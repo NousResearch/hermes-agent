@@ -1010,8 +1010,13 @@ class AuthorityConnection:
             # A micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows.
             display['display_messages'] = display_projection(
                 [row for row in history if not model_only(row)], self.authority.profile_id)
-        return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                **await _resume_transcript(self.authority, ref, snapshot, history, omit), **display,
+        transcript = await _resume_transcript(self.authority, ref, snapshot, history, omit)
+        if params.get('source') == 'desktop' and not omit:
+            # Desktop paints ``messages`` as it paints a REST history page, so they get that page's display
+            # fields (``display_content``, ``display_kind``); ``content`` stays the stored text.
+            from hermes_cli.web_routers.sessions import _project_for_display
+            transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
+        return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,

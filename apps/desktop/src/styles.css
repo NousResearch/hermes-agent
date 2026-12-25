@@ -2558,7 +2558,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   background: transparent !important;
 }
 
-/* A bubble whose every part folded into its turn's "Worked for" line (turn-work-fold.tsx). */
+/* A bubble whose every part folded into a "Worked for" line (turn-work-fold.tsx). */
 [data-slot='aui_assistant-message-root']:has(> [data-slot='aui_work-folded-message']) {
   display: none;
 }
@@ -2670,6 +2670,20 @@ body.guest-pointer-lock :is(webview, iframe) {
   > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md)
   + :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md) {
   margin-top: var(--turn-block-gap);
+}
+
+/* A "Worked for" line heads what follows it (its opened rows, the answer) and stands clear of what
+   came before it, the same between two parts of a bubble and between two bubbles of a live turn. */
+[data-slot='aui_assistant-message-content'] > * + [data-slot='aui_turn-work-summary'] {
+  margin-top: var(--turn-block-gap);
+}
+
+[data-slot='aui_assistant-message-content'] > [data-slot='aui_turn-work-summary'] + * {
+  margin-top: var(--scaffold-block-gap);
+}
+
+[data-slot='aui_response-group'] > * + [data-slot='aui_turn-work-summary'] {
+  margin-top: calc(var(--turn-block-gap) - var(--scaffold-block-gap));
 }
 
 /* Except prose ↔ prose: one reading column that happens to arrive as several

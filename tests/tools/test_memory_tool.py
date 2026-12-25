@@ -145,6 +145,20 @@ def test_memory_join_cannot_move_a_section_sign_into_the_next_entry(store):
     assert store.add("memory", "coffee")["success"]
 
 
+@pytest.mark.parametrize("target", ["memory", "user"])
+def test_spaces_after_a_section_sign_cannot_block_later_saves(store, target):
+    """A reload drops the spaces that hid the separator, and every later save was then refused."""
+    for entry in ("tea", "coffee"):
+        assert store.add(target, entry)["success"]
+    before = store._path_for(target).read_bytes()
+    ops = [{"action": "patch", "old_text": "tea", "content": "tea\n§ "}, {"action": "add", "content": "milk"}]
+    for result in (store.resolve_batch_entries(target, ops), store.apply_batch(target, ops)):
+        assert not result["success"] and "separator" in result["error"]
+    assert store._path_for(target).read_bytes() == before
+    ops[0]["content"] = "tea § "  # an inline section sign still saves
+    assert store.apply_batch(target, ops)["success"] and store.add(target, "sugar")["success"]
+
+
 def test_single_pending_patch_defers_budget_and_keeps_lookup_evidence(store):
     from tools.memory_tool import _pin_matched_entries
 
@@ -932,6 +946,36 @@ class TestExternalDriftGuard:
 
         assert result["success"] is True
         assert Path(result["drift_backup"]).read_text(encoding="utf-8") == drifted
+
+    @pytest.mark.parametrize("target", ["memory", "user"])
+    def test_full_remove_and_add_replaces_an_oversized_entry(self, store, target):
+        """Naming the whole entry may replace it in one call, and a copy is kept. Naming part of it stays
+        refused: outside text may have been glued onto that entry since the caller read it."""
+        store.add(target, "Keep me.")
+        path = self._plant_drift(store, target)
+        drifted = path.read_text(encoding="utf-8")
+        ops = [{"action": "remove", "old_text": "Keep me"}, {"action": "add", "content": "Short note."}]
+        assert store.apply_batch(target, ops)["success"] is False
+        assert path.read_text(encoding="utf-8") == drifted
+        ops[0]["old_text"] = drifted
+        result = store.apply_batch(target, ops)
+        assert result["success"] is True and MemoryStore._read_file(path) == ["Short note."]
+        assert Path(result["drift_backup"]).read_text(encoding="utf-8") == drifted
+
+    def test_outside_save_during_an_oversized_removal_is_kept(self, store, monkeypatch):
+        import utils.files
+        store.add("memory", "User likes brevity.")
+        path = self._plant_drift(store)
+        stage = utils.files.mkstemp_beside
+
+        def outside_save(*args, **kwargs):
+            with path.open("a", encoding="utf-8") as f:
+                f.write(" outside")
+            return stage(*args, **kwargs)
+        monkeypatch.setattr(utils.files, "mkstemp_beside", outside_save)
+        result = store.remove("memory", "User likes")
+        assert result["success"] is False and "changed" in result["error"]
+        assert path.read_text(encoding="utf-8").endswith(" outside") and not list(path.parent.glob(".mem_*"))
 
     def test_drift_guard_also_protects_user_target(self, store):
         """USER.md gets the same guarantee as MEMORY.md."""

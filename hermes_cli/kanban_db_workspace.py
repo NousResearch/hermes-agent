@@ -100,9 +100,13 @@ def _conn_uses_path(
         rows = conn.execute(_OTHER_LIVE_PATHS_SQL, (task_id,)).fetchall()
     else:
         rows = conn.execute(_ANY_LIVE_PATHS_SQL).fetchall()
+    # A board's default directory can be shared by hundreds of tasks. Keep the
+    # first few hundred successful resolutions for this scan only. SQL DISTINCT
+    # can spill unique paths to disk before we even check the first match.
+    checked: set[str] = set()
     for row in rows:
         other = row["workspace_path"]
-        if not other:
+        if not other or other in checked:
             continue
         try:
             other_key = _path_key(Path(other).expanduser().resolve(strict=False))
@@ -112,6 +116,8 @@ def _conn_uses_path(
         # Use path components so a sibling such as work-2 does not pin work.
         if Path(other_key).is_relative_to(key):
             return True
+        if len(checked) < 256:
+            checked.add(other)
     return False
 
 

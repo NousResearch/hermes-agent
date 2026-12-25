@@ -62,7 +62,8 @@ _SHUTDOWN_GRACE_SECS = 3.0
 _ABANDON_ACK_SECS = 1.0
 # Keyword arguments that cross to the host as callables the plugin may call back only while that one
 # invocation runs: the middleware continuation, and a CLI action's terminal line and Ctrl-C wait.
-_CONTINUATIONS = ("next_call", "cli_echo", "cli_wait", "cli_choose", "cli_checklist", "cli_ask", "cli_confirm", "cli_model")
+_CONTINUATIONS = ("next_call", "cli_echo", "cli_wait", "cli_choose", "cli_checklist", "cli_ask", "cli_confirm", "cli_model",
+                  "cli_read_input", "cli_open_browser")
 # A host that dies is restarted (its plugins reloaded) at most this many times per window; a plugin
 # that kills the host while loading is not reloaded, so one bad plugin cannot crash-loop the rest.
 _RESTART_BUDGET = 3
@@ -159,13 +160,17 @@ class PluginHost:
         context = contextvars.Context()
 
         def bind() -> None:
-            from hermes_cli.plugin_sdk.backends import no_caller
+            from hermes_cli.plugin_sdk.backends import host_start_secrets, no_caller
             from hermes_constants import set_hermes_home_override
             no_caller.set(True)
             set_hermes_home_override(self._home)
-            from agent.secret_scope import build_profile_secret_scope, is_multiplex_active, set_secret_scope
-            if is_multiplex_active():
-                set_secret_scope(build_profile_secret_scope(self._home), profile_home=str(self._home))
+            from agent.secret_scope import is_multiplex_active, set_secret_scope
+            from tui_gateway.launch_profile_policy import owner_secret_scope
+            if is_multiplex_active():  # the launch profile keeps its env-only keys; any other has its files only
+                secrets = owner_secret_scope(self._home)
+                # health: allow HX016 -- a bound Scope would keep this name after a linked profile is renamed
+                set_secret_scope(secrets, profile_home=str(self._home))
+                host_start_secrets.set(secrets)
 
         context.run(bind)
         return context
@@ -174,8 +179,8 @@ class PluginHost:
         """The host's launcher, and the env its ``.env`` templates resolved against (``launcher_for``)."""
         from hermes_cli.plugin_isolation import launcher_for
         # For the home this start took (``_home``), not ``owner_home`` read again nor the caller's binding, either
-        # of which can name a link renamed since. Not in the host's context either: its secret scope holds only
-        # the profile's files, without the launch profile's env-only keys.
+        # of which can name a link renamed since. Not in the host's context either: its secret scope is the one
+        # built with the host, not the files as they are at this start.
         return launcher_for(self._home, own)
 
     def _env(self, own: bool, templates: Optional[dict[str, str]], launcher: list) -> dict[str, str]:

@@ -39,8 +39,10 @@ def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
     # The joining newline can itself complete a separator in the prior entry.
+    # The next write rejoins entries as _parse_entries stripped them, so check that form too.
     normalized = list(map(_disk_text, entries))
-    if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
+    if any(rows and ENTRY_DELIMITER.join(rows).split(ENTRY_DELIMITER) != rows
+           for rows in (normalized, [entry.strip() for entry in normalized])):
         return _error("A line containing only § is the memory entry separator. "
                       "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
     return None
@@ -100,6 +102,10 @@ def _drift_error(path: Path, bak_path: str) -> dict[str, Any]:
         "Open the .bak file, integrate the missing entries into the memory tool with one add op per entry via "
         f"memory(target='{_store_target(path.name)}', operations=[{{action: 'add', content: ...}}]), then remove or "
         "rewrite the original file to a clean state."))
+
+
+class _ChangedOnDisk(Exception):
+    """An outside program saved the memory file after this write read it."""
 
 
 def _read_failed_error(path: Path) -> dict[str, Any]:
@@ -447,7 +453,7 @@ class MemoryStore:
                    usage=self._usage(target),
                    **({"closest_entries": closest_entries} if closest_entries else {})))
 
-    def _mutate(self, target: str, mutate, *, skip_drift: bool = False) -> dict[str, Any]:
+    def _mutate(self, target: str, mutate, *, skip_drift: bool = False, dropped: tuple | list = ()) -> dict[str, Any]:
         """Lock, re-read from disk, run ``mutate(entries, limit)`` -> ``(new_entries, message)``
         or an error dict, then persist and return the success response. The reload aborts
         on an existing-but-unreadable file (even append-only ``add`` rewrites the whole
@@ -457,7 +463,9 @@ class MemoryStore:
         third value, a dict merged into the success payload (``_error``'s ``**extra``
         convention) — e.g. the full text a replace overwrote (#117952). ANY dict the closure
         returns is passed through verbatim and nothing is persisted: error dicts, or the
-        success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``)."""
+        success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``).
+        *dropped* is filled by the closure with entries a remove named in FULL: once every oversized
+        entry is among them, the same write may add text."""
         from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
@@ -470,11 +478,13 @@ class MemoryStore:
             before = list(dict.fromkeys(self._parse_entries(raw)))
             self._set_entries(target, before)
             FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
-            result = mutate(self._entries_for(target), self._char_limit(target))
+            limit = self._char_limit(target)
+            result = mutate(self._entries_for(target), limit)
+            blocked = oversized and not {e for e in before if len(e) > limit} <= set(dropped)
             if isinstance(result, dict):
                 # Over budget beside an oversized entry: that entry is the obstacle, so report
                 # the drift (with its snapshot) rather than a budget the model cannot meet.
-                if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
+                if blocked and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
             if error := _separator_error(result[0]):
@@ -483,10 +493,10 @@ class MemoryStore:
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
+            bak = None
             if oversized:
-                if not set(result[0]) <= set(before):
+                if blocked and not set(result[0]) <= set(before):
                     return _drift_error(path, self._drift_backup(target, raw))
-                limit = self._char_limit(target)
                 if any(len(e) > limit for e in before if e not in result[0]):
                     bak = self._drift_backup(target, raw)
                     if bak.endswith(_BACKUP_FAILED):  # no copy, no delete of possibly glued text
@@ -495,7 +505,17 @@ class MemoryStore:
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
-            self._write_file(path, result[0])
+
+            def unchanged():  # outside programs take no lock: look once more before dropping text
+                if self._read_raw_checked(path) != (raw, True):
+                    raise _ChangedOnDisk
+
+            try:
+                self._write_file(path, result[0], **({"before_replace": unchanged} if bak else {}))
+            except _ChangedOnDisk:
+                return _error(f"Refusing to write {path.name}: another program changed it, or it could not be read "
+                              "again, while this edit was being saved. The edit was not applied. Re-read the entry, "
+                              "then retry.", "drift", drift_backup=bak)
             self._set_entries(target, result[0])
             _LAST_COMMITTED_SCOPE_VERSION.set(_entries_version(result[0]))
             return self._success_response(target, result[1], **extra_fields)
@@ -715,6 +735,8 @@ class MemoryStore:
             if scan_error:
                 return _error(f"Operation {i + 1}: {scan_error}", "scan_blocked")
 
+        dropped: list[str] = []
+
         def _apply(entries, limit):
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
@@ -736,6 +758,9 @@ class MemoryStore:
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
+                # A short old_text may match an entry that outside text was glued onto since the caller read it.
+                if act == "remove" and previous_content in (old_text, op.get("matched_entry")):
+                    dropped.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
             if entries and not working and not (len(ops) == 1 and ops[0].get("action") == "remove"):
@@ -783,7 +808,7 @@ class MemoryStore:
             if removed:
                 replaced_fields["removed_entries"] = removed
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
-        return self._mutate(target, _apply, skip_drift=not commit)
+        return self._mutate(target, _apply, skip_drift=not commit, dropped=dropped)
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch
@@ -843,12 +868,12 @@ class MemoryStore:
         return MemoryStore._parse_entries(MemoryStore._read_raw_checked(path)[0])
 
     @staticmethod
-    def _write_file(path: Path, entries: list[str]):
+    def _write_file(path: Path, entries: list[str], before_replace=None):
         """Atomic temp-file + rename: readers never see a truncated file. Callers
         hold ``_file_lock`` (via ``_mutate``): a bare write from an earlier snapshot
         drops concurrent entries (#119668)."""
         try:
-            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_")
+            atomic_write_text(path, ENTRY_DELIMITER.join(entries), tmp_prefix=".mem_", before_replace=before_replace)
         except OSError as e:
             raise RuntimeError(f"Failed to write memory file {path}: {e}")
 

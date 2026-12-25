@@ -1,4 +1,13 @@
 """Concrete worker compression APIs; scope and receipts stay in RuntimeSessionStore."""
+import logging
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from threading import RLock
+    from typing import Any
+
+logger = logging.getLogger(__name__)
 
 
 def _handoff_rows(messages):
@@ -32,6 +41,18 @@ def _held_cas_row(message):
 
 
 class RuntimeSessionCompressionMixin:
+    if TYPE_CHECKING:
+        # RuntimeSessionStore owns the transport, journal lock and receipt operations.
+        compaction_prompt: bool
+        rpc: Callable[..., dict]
+        scope: dict[str, Any]
+        journal: dict[str, Any]
+        lock: RLock
+
+        def _session(self, session_id): ...
+        def _apply(self, operation, payload) -> dict: ...
+        def update_system_prompt(self, session_id, system_prompt): ...
+
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
         self._session(session_id)
@@ -84,9 +105,22 @@ class RuntimeSessionCompressionMixin:
         self._session(session_id)
         return self._apply('compression.watermark', {})['value']
 
+    def owner_takes_compaction_prompt(self):
+        """Whether the owner serving now advertised ``system_prompt`` in ``compression.archive``. A successor
+        that reattached to a detached worker was never asked, so it counts as one that did not."""
+        return self.compaction_prompt and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
+
+    def _store_prompt_after_commit(self, session_id, system_prompt):
+        """An older owner's second write. The transcript is already durable, so a failure here must not
+        reach the caller as an aborted compaction; the store still keeps its own failure and journal."""
+        try:
+            self.update_system_prompt(session_id, system_prompt)
+        except Exception:  # health: allow BLE001 -- the compaction itself committed
+            logger.warning('Compaction of %s committed but its system prompt was not stored', session_id, exc_info=True)
+
     def archive_and_compact(self, session_id, compacted_messages, model_config_patch=None,
                             watermark=None, lock_holder=None, tail_count=0, carried_messages=None,
-                            covered_ids=None, unresolved_held=None, held_for_cas=None):
+                            covered_ids=None, unresolved_held=None, held_for_cas=None, system_prompt=None):
         self._session(session_id)
         # A carried message names an exact durable original (its _row_id) to rewind rather than
         # archive (#118900); the owner resolves identities against its own store. Held-row
@@ -98,12 +132,21 @@ class RuntimeSessionCompressionMixin:
         # persistence marker the CAS compare reads; anything else stays worker-local.
         cas = None if held_for_cas is None else [
             _held_cas_row(m) for m in held_for_cas if isinstance(m, dict) and m.get('_db_persisted')]
-        result = self._apply('compression.archive', dict(messages=_handoff_rows(compacted_messages),
+        payload = dict(messages=_handoff_rows(compacted_messages),
             model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
             tail_count=tail_count, carried_messages=carried, covered_ids=covered_ids,
-            unresolved_held=unresolved, held_for_cas=cas))
+            unresolved_held=unresolved, held_for_cas=cas)
+        with self.lock:  # no adoption between reading the capability and journaling the entry it allows
+            atomic = system_prompt is not None and self.owner_takes_compaction_prompt()
+            if atomic:
+                payload['system_prompt'] = system_prompt
+            result = self._apply('compression.archive', payload)
+            if system_prompt is not None and not atomic:
+                self._store_prompt_after_commit(session_id, system_prompt)
+        from agent.conversation_compression_archive import post_commit_annotations
         from agent.runtime_session_store import apply_row_annotations
-        apply_row_annotations(compacted_messages, result['annotations'])
+        with post_commit_annotations():
+            apply_row_annotations(compacted_messages, result['annotations'])
         # The worker's local context version (the prompt-cache clock's compaction witness): every
         # in-place rewrite archives through here, a prune or micro-compaction included.
         self.context_rewrites = getattr(self, 'context_rewrites', 0) + 1

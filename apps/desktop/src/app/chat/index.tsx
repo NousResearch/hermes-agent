@@ -2,7 +2,7 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -172,20 +172,30 @@ function composerSessionKey(queueKey: null | string | undefined, runtimeId: null
  * delta flush (~30×/s) — five busy tabs quintuple the per-token render cost
  * and the app crawls. Hidden tabs freeze their transcript instead (status
  * dots stay live through the separate status atoms) and catch up in one
- * commit on reveal — the subscribe fires immediately with the current value.
+ * commit on reveal.
+ *
+ * An external-store read, like every other atom the shell reads: copied through `setState` it committed one lane
+ * after `$messagesEmpty` and the route did, so a switch painted a frame that was done loading and had no messages.
  */
 function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
   const visible = usePaneVisible()
-  const [messages, setMessages] = useState(() => $messages.get())
+  const live = visible && enabled
+  const heldRef = useRef<ChatMessage[] | null>(null)
 
-  // nanostores types the listener value ReadonlyIfObject; the store publishes
-  // a fresh array per flush, so the cast is safe and avoids a per-token clone.
-  useEffect(
-    () => (visible && enabled ? $messages.subscribe(value => setMessages(value as ChatMessage[])) : undefined),
-    [$messages, visible, enabled]
+  const subscribe = useCallback(
+    (onChange: () => void) => (live ? $messages.listen(onChange) : () => undefined),
+    [$messages, live]
   )
 
-  return messages
+  const read = useCallback(() => {
+    if (live || heldRef.current === null) {
+      heldRef.current = $messages.get()
+    }
+
+    return heldRef.current
+  }, [$messages, live])
+
+  return useSyncExternalStore(subscribe, read)
 }
 
 /**

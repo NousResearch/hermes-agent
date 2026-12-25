@@ -34,6 +34,7 @@ from agent.skill_utils import (
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
+    may_declare_name,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools import skill_ledger, skill_provenance, skill_usage
@@ -254,16 +255,18 @@ def _iter_skill_dirs(root: Path):
             yield skill_md.parent
 
 
-def _read_frontmatter_name(skill_md: Path) -> Optional[str]:
+def _read_frontmatter_name(skill_md: Path, wanted: Optional[str] = None) -> Optional[str]:
     """Read a SKILL.md's frontmatter ``name:`` — the name skills_list displays.
 
     Fail-quiet on unreadable files: the fallback lookup in ``_find_skill``
     must never break the directory-name match, and an unreadable SKILL.md
     simply has no second name to offer. The value is truncated with the
     same ``MAX_NAME_LENGTH`` budget skills_list applies when displaying it.
+    With ``wanted``, a header that cannot declare that name is None without a YAML parse.
     """
     try:
-        return _frontmatter_name(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
+        content = skill_md.read_text(encoding="utf-8-sig", errors="replace")
+        return None if wanted is not None and not may_declare_name(content[:4000], wanted) else _frontmatter_name(content)
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)
         return None
@@ -305,8 +308,7 @@ def _find_skill(name: str, labels: Optional[dict[Path, Optional[str]]] = None) -
                 "skills dir resolve failed; categorized lookups fall back to the unresolved path",
                 exc_info=True)
             local_root = _skills_dir()
-    display_matches: list[Path] = []
-    seen_display: set = set()
+    scanned: list[Path] = []
     for skills_dir in get_all_skills_dirs():
         if not skills_dir.exists():
             continue
@@ -326,14 +328,20 @@ def _find_skill(name: str, labels: Optional[dict[Path, Optional[str]]] = None) -
                     and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
             ):
                 return {"path": skill_dir}
-            if (labels[skill_dir] if labels and skill_dir in labels
-                    else _read_frontmatter_name(skill_dir / "SKILL.md")) == name:
-                key = skill_dir / "SKILL.md"
-                with suppress(Exception):
-                    key = key.resolve()
-                if key not in seen_display:
-                    seen_display.add(key)
-                    display_matches.append(skill_dir)
+            scanned.append(skill_dir)
+    # Frontmatter is read only once no directory matched: one skill_manage call resolves its target
+    # several times, and each lookup used to parse the header of every skill walked before it.
+    display_matches: list[Path] = []
+    seen_display: set = set()
+    for skill_dir in scanned:
+        if (labels[skill_dir] if labels and skill_dir in labels
+                else _read_frontmatter_name(skill_dir / "SKILL.md", name)) == name:
+            key = skill_dir / "SKILL.md"
+            with suppress(Exception):
+                key = key.resolve()
+            if key not in seen_display:
+                seen_display.add(key)
+                display_matches.append(skill_dir)
     if len(display_matches) == 1:
         return {"path": display_matches[0]}
     if display_matches:
@@ -570,13 +578,18 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     return result
 
 
-def _edit_skill(name: str, content: str) -> dict[str, Any]:
+def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "edit")
-    # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
-    if guard := guard or _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
+    if skill_dir is None:
+        skill_dir, guard = _locate_for_write(name, "edit")
+        if guard:
+            return guard
+        if skill_dir is None:
+            return _err(_skill_not_found_error(name))
+    # SKILL.md always exists here (_find_skill or a verified catalog entry), so a blocked scan restores it.
+    if guard := _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
         return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",

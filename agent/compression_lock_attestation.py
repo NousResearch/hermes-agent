@@ -19,7 +19,22 @@ the wall clock is stepped back.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
+from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import NamedTuple
+
+
+@dataclass(frozen=True)
+class DeferredSession:
+    """The snapshot stays detached for queue routing, but only a live holder can block a send."""
+
+    session_id: str
+    holder: str
+    active: Callable[[], bool]
+
+
+deferred_session: ContextVar[DeferredSession | None] = ContextVar("deferred_session", default=None)
 
 
 class LeaseBound(NamedTuple):

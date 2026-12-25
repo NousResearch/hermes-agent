@@ -552,6 +552,7 @@ class MicroCompactionMixin:
         ``repair_message_sequence`` pass 2, done here so the marker and cursor are never collateral
         damage of the downstream repair. Lists untouched."""
         from session_rules.turns import drop_stale_api_content
+        from session_rules.user_provenance import can_fold_user_sources
 
         def _plain_user(m: Any) -> bool:
             return (
@@ -562,7 +563,7 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if prev is not None and _plain_user(msg) and _plain_user(prev):
+            if prev is not None and _plain_user(msg) and _plain_user(prev) and can_fold_user_sources(prev, msg):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too

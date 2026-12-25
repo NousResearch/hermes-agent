@@ -157,15 +157,23 @@ def read_blob(sha256: str) -> Optional[bytes]:
     return None
 
 
-def snapshot_paths(root: Optional[Path], *, complete_package: bool = False) -> list[dict[str, str]]:
+def snapshot_paths(
+    root: Optional[Path], *, complete_package: bool = False, strict: bool = False,
+) -> list[dict[str, str]]:
     """{path, sha256} for every file under *root*, each stored as a blob; [] when root is
     None/missing. Transient local artifacts (venvs, node_modules, caches, .git) are
     excluded wherever they appear under *root*. Raises on I/O failure — callers decide
     whether that is fatal (rollback safety capture) or swallowed (telemetry).
-    ``complete_package`` unions in the newest curator tarball's files (disk hashes win)."""
+    ``complete_package`` unions in the newest curator tarball's files (disk hashes win).
+    ``strict`` also raises on a folder that cannot be listed, which the scan otherwise skips."""
     if root is None:
         return []
     root = Path(root)  # gone from disk -> []; the complete_package fill may still recover it
+    if strict:
+        def _fail(exc: OSError) -> None:
+            raise exc
+        for _ in os.walk(root, onerror=_fail):
+            pass
     files = ([root] if root.is_file()
              else sorted(p for p in root.rglob("*") if p.is_file()
                          and not any(part in _SNAPSHOT_EXCLUDE_DIRS
@@ -525,13 +533,15 @@ def record_mutation(
 
 def capture_before(
     root: Optional[Path], *, complete_package: bool = False, skill: Optional[str] = None,
+    strict: bool = False,
 ) -> Optional[list[dict[str, str]]]:
     """Best-effort pre-mutation capture; None on failure/disabled (pass straight to
-    record_mutation). ``complete_package=True`` for delete/archive/purge."""
+    record_mutation). ``complete_package=True`` for delete/archive; purge passes ``strict``
+    instead, because it must record exactly the archived files."""
     if not ledger_enabled():
         return None
     try:
-        captured = snapshot_paths(root)
+        captured = snapshot_paths(root, strict=strict)
         return fill_snapshot_from_curator_backup(root, captured, skill=skill) if complete_package else captured
     except Exception as e:
         logger.warning("skill_ledger: before-capture failed (%s) — mutation unaffected", e)
@@ -585,8 +595,10 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
     after = list(entry.get("after") or [])
     # Historical hollow delete/archive/purge entries (SKILL.md only): fill from the
     # newest curator backup so the complete package is restored. Entry hashes win;
-    # only missing paths are added, and the filled set is re-validated.
-    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS:
+    # only missing paths are added, and the filled set is re-validated. Purge entries marked
+    # ``exact`` already hold every archived file, so a fill would add files that were not there.
+    exact = entry.get("action") == "purge" and (entry.get("evidence") or {}).get("exact")
+    if entry.get("action") in _PACKAGE_RESTORE_ACTIONS and not exact:
         before = fill_snapshot_from_curator_backup(
             next(iter(_skill_md_parents(before)), None), before,
             skill=str(entry.get("skill") or "") or None)

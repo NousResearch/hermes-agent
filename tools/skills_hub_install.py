@@ -20,8 +20,10 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
+from tools import skill_revocation
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
+from tools.skills_hub_search import unsearched_source_notice
 from tools.skills_hub_models import (
     SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
     _validate_install_parent_path, _validate_skill_name,
@@ -228,6 +230,8 @@ def install_from_quarantine(
     if not quarantine_resolved.is_relative_to(_quarantine_dir().resolve()):
         raise ValueError(f"Unsafe quarantine path: {quarantine_path}")
 
+    skill_revocation.refuse_install(bundle.identifier, bundle.source, bundle.metadata,
+                                    content_hash(quarantine_path))
     install_dir = resolve_install_dir(skill_name, category)
     _check_install_target(install_dir)
 
@@ -359,6 +363,9 @@ def check_for_skill_updates(
         installed = [entry for entry in installed if entry.get("name") == name]
     if sources is None:
         sources = create_source_router(auth=auth)
+    if installed:
+        skill_revocation.refresh()
+    revoked = skill_revocation.revocations()
 
     results: list[dict] = []
     for entry in installed:
@@ -377,6 +384,13 @@ def check_for_skill_updates(
             # instead of re-paying it on every update run (#104291).
             results.append({**row, "status": "orphaned"})
             continue
+        if listed := skill_revocation.match_installed(entry, revoked):
+            results.append({**row, "status": "revoked",
+                            "reason": skill_revocation.installed_notice(row["name"], listed)})
+            continue
+        if notice := unsearched_source_notice(source_name):
+            results.append({**row, "status": "source_unsearched", "reason": notice})
+            continue
         matching = [src for src in sources if _source_matches(src, source_name)]
         recorded = (entry.get("metadata") or {}).get("source_revision", "")
         if recorded and any(_current_revision_or_empty(src, identifier) == recorded for src in matching):
@@ -385,14 +399,23 @@ def check_for_skill_updates(
             content_hash = entry.get("content_hash", "")
             results.append({**row, "status": "up_to_date", "current_hash": content_hash, "latest_hash": content_hash})
             continue
-        bundle = None
+        bundle, refused = None, ""
         for src in matching:
             try:
                 bundle = src.fetch(identifier)
+                if bundle:
+                    skill_revocation.refuse_install(
+                        bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
+            except skill_revocation.SkillRevoked as exc:  # a listed hash, or now a listed repository
+                refused = f"'{row['name']}' was not updated: {exc}"
+                break
             except Exception:
                 bundle = None
             if bundle:
                 break
+        if refused:
+            results.append({**row, "status": "revoked", "reason": refused})
+            continue
         if not bundle:
             results.append({**row, "status": "unavailable"})
             continue

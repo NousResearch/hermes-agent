@@ -150,6 +150,27 @@ def test_old_driver_without_structured_content_is_clean():
     assert res.path is None
 
 
+@pytest.mark.parametrize("code", ["timeout_outcome_unknown", "transport_outcome_unknown"])
+def test_lost_input_reply_requires_observation_before_retry(code):
+    from tools.computer_use.backend import ActionResult
+    from tools.computer_use.cua_backend_session import _outcome_unknown
+    from tools.computer_use.tool import _step_stops, _text_response
+
+    response = _outcome_unknown("click", TimeoutError(), code)
+    result = _make_backend(_FakeSession(response)).click(element=3)
+    payload = json.loads(_text_response(result))
+    assert not payload["ok"] and payload["code"] == code
+    assert payload["verdict"]["decision"] == "verify_fresh_state"
+    assert "may have" in payload["verdict"]["hint"]
+    assert "recommended" not in payload["verdict"]
+    assert _step_stops(payload)
+    # Even a transport marked successful cannot authorize the next input.
+    uncertain = ActionResult(ok=True, action="click", code=code)
+    assert _step_stops(json.loads(_text_response(uncertain)))
+    confirmed = ActionResult(ok=True, action="click", code=code, verified=True)
+    assert json.loads(_text_response(confirmed))["verdict"]["decision"] == "done"
+
+
 def test_text_response_surfaces_fields_additively():
     from tools.computer_use.backend import ActionResult
     from tools.computer_use.tool import _text_response

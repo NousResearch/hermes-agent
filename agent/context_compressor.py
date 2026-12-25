@@ -748,7 +748,7 @@ def _skill_view_failed(content: Any) -> bool:
     """True for a ``skill_view`` that loaded nothing: the raw failure payload or its ``[skill_view] … FAILED`` stub."""
     if not isinstance(content, str):
         return False
-    return bool(_result_failure_suffix(content)) or (
+    return bool(_result_failure_suffix(content) or unfinished_outcome("skill_view", content)) or (
         content.startswith("[skill_view] ") and (is_outcome_stub(content) or " FAILED" in content.split(" (", 1)[0]))
 
 
@@ -1458,10 +1458,10 @@ def _str_arg(args: dict, key: str, default: str = "") -> str:
     return val if isinstance(val, str) else default if val is None else str(val)
 
 
-def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """1-line summary of a tool call + result. Never raises: a malformed historical call must not crash-loop compression."""
     try:
-        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content)
+        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content, disposition)
     except Exception as exc:
         logger.debug("Tool-result summary failed for %s: %s", tool_name, exc)
         _len = len(tool_content) if isinstance(tool_content, str) else 0
@@ -1751,7 +1751,7 @@ _TOOL_RESULT_SUMMARIZERS = {
 }
 
 
-def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
+def _summarize_refused_tool_result(tool_name: str, args: dict, content: str, disposition: str | None = None) -> str | None:
     """Preserve non-completion and no-retry instructions before any tool-specific success summary."""
     payload = _result_dict(content)
     status = payload.get("status")
@@ -1764,7 +1764,7 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
         outcome = "BLOCKED, not run"
         if "NOT consented" in error:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
-    elif (outcome := unfinished_outcome(tool_name, content)) is None:
+    elif (outcome := unfinished_outcome(tool_name, content, disposition)) is None:
         return None
     target = _str_arg(args, "command") or _str_arg(args, "path")
     if not target and not outcome.startswith(("BLOCKED", "awaiting")):
@@ -1773,11 +1773,11 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 
 
-def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
     content = without_loop_text(tool_name, tool_content or "")
-    if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
+    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
         return refused
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)
@@ -2924,7 +2924,7 @@ class ContextCompressor(
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:

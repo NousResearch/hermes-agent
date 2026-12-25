@@ -708,29 +708,83 @@ def test_a_pre_151775_route_with_its_own_base_url_compares_that_url_not_custom_b
 
 
 def test_a_corrupt_stored_reference_reads_as_moved():
-    """A stored reference that cannot be decoded cannot say what it froze; comparing secrets against it
-    counts as moved instead of raising JSONDecodeError out of a policy refresh (#174804)."""
+    """A stored reference that cannot be decoded, or whose entries are not the ``[path, digest]`` pairs
+    the reference format writes, cannot say what it froze; comparing secrets against it counts as moved
+    instead of raising JSONDecodeError, IndexError or AttributeError out of a policy refresh (#174804)."""
     from gateway.session_policy_credentials import PREFIX, secrets_moved
     assert secrets_moved(None, {}, {'mcp_servers'}) is False
     assert secrets_moved('mem-ref', {'k': 'v'}, {'k'}) is False
     assert secrets_moved(PREFIX + json.dumps({'entries': []}), {}, {'mcp_servers'}) is False
-    for ref in (PREFIX + '{bad', PREFIX + '[]', PREFIX + '{}', PREFIX + 'null',
-                PREFIX + '{"entries": null}', PREFIX + '{"entries": [["x"]]}',
-                PREFIX + '{"entries": [[[], "f"]]}'):
+    corrupt = (
+        PREFIX + '{bad', PREFIX + '[]', PREFIX + '{}', PREFIX + 'null',
+        PREFIX + '{"entries": null}', PREFIX + '{"entries": [["x"]]}',
+        PREFIX + '{"entries": [[[], "f"]]}',
+        PREFIX + '{"entries": [["xy", "f"]]}',           # a two-character path unpacks as two values
+        PREFIX + '{"entries": [["mcp_servers", "f"]]}',  # a string path, not a list of components
+        PREFIX + '{"entries": {"xy": 1}}',               # entries is a mapping, not a list
+        PREFIX + '{"entries": [[["mcp_servers", "docs"], 5]]}',
+        PREFIX + '{"entries": [[[["nested"], "k"], "f"]]}',
+        PREFIX + '{"entries": [], "bound": [[[], "d"]]}',
+        PREFIX + '{"entries": [], "bound": "not-a-list"}',
+        PREFIX + '{"entries": ' + '[' * 50000 + ']' * 50000 + '}',
+    )
+    for ref in (*corrupt, 5, [], {}, 1.5, True):
         assert secrets_moved(ref, {}, {'mcp_servers'}) is True, ref
 
 
+def test_a_well_formed_stored_reference_still_compares_fingerprints():
+    """The shape check accepts every path form ``config_reference`` writes (named sections, list indices
+    and the terminal-scope ``None`` root) and keeps its fingerprint comparison unchanged."""
+    from agent.credential_persistence import fingerprint_secret_value
+    from gateway.session_policy_credentials import PREFIX, secrets_moved
+    path = ('mcp_servers', 'docs', 'env', 'DOCS_TOKEN')
+    digest = fingerprint_secret_value('mcp-token')
+    ref = PREFIX + json.dumps({
+        'home': '/profile', 'profile': 'profile',
+        'entries': [[list(path), digest], [[None, 'api_key'], digest],
+                    [['fallback_providers', 0, 'api_key'], digest]],
+        'bound': [[list(path), 'sha256:endpoint']]})
+    assert secrets_moved(ref, {path: 'mcp-token'}, {'mcp_servers'}) is False
+    assert secrets_moved(ref, {(None, 'api_key'): 'mcp-token'}, {None}) is False
+    assert secrets_moved(ref, {path: 'rotated'}, {'mcp_servers'}) is True
+    assert secrets_moved(ref, {}, {'mcp_servers'}) is True
+    assert secrets_moved(ref, {}, {'other'}) is False
+
+
+def _corrupt_reference(shape, home, profile):
+    from gateway.session_policy_credentials import PREFIX
+    scope = {'home': home, 'profile': profile}
+    if shape == 'invalid_json':
+        return PREFIX + '{bad'
+    if shape == 'malformed_entry':
+        return PREFIX + json.dumps({**scope, 'bound': [], 'entries': [[[], 'f']]})
+    if shape == 'non_list_entries':
+        return PREFIX + json.dumps({**scope, 'bound': [], 'entries': {'xy': 1}})
+    if shape == 'string_path_entry':
+        return PREFIX + json.dumps({**scope, 'bound': [], 'entries': [['mcp_servers', 'f']]})
+    if shape == 'malformed_bound':
+        return PREFIX + json.dumps({**scope, 'bound': [[[], 'digest']], 'entries': []})
+    if shape == 'deeply_nested':
+        return PREFIX + '{"entries": ' + '[' * 50000 + ']' * 50000 + '}'
+    if shape == 'non_string':
+        return 5
+    raise AssertionError(shape)
+
+
 @pytest.mark.asyncio
-async def test_a_corrupt_stored_reference_refuses_the_refresh_instead_of_a_decode_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize('shape', ['invalid_json', 'malformed_entry', 'non_list_entries', 'string_path_entry',
+                                   'malformed_bound', 'deeply_nested', 'non_string'])
+async def test_a_corrupt_stored_reference_refuses_the_refresh_instead_of_a_decode_error(
+        tmp_path, monkeypatch, shape):
     """A session whose stored config_secret_ref is corrupt gets the controlled launch_credentials_unavailable
-    refusal from its refresh instead of JSONDecodeError escaping out of reload.mcp (#174804)."""
+    refusal from its refresh instead of a parse or shape error (JSONDecodeError, IndexError, RecursionError,
+    AttributeError) escaping out of reload.mcp (#174804)."""
     home = _home(monkeypatch)
     store, first = await _owner_authority(home, 'first')
     owner = _connect(first)
     sid = (await _call(owner, 'session.create', request_id='s', source='cli', cwd=str(tmp_path)))['session_id']
     await owner.close()
-    from gateway.session_policy_credentials import PREFIX
-    _store_reference(store, sid, PREFIX + '{bad')
+    _store_reference(store, sid, _corrupt_reference(shape, str(profile_scope(home=home).profile_dir), str(home)))
     store.close_all_db_handles()
     store, cold = await _owner_authority(home, 'cold')
     viewer = _connect(cold)
@@ -745,3 +799,11 @@ async def test_a_corrupt_stored_reference_refuses_the_refresh_instead_of_a_decod
     finally:
         await viewer.close()
         store.close_all_db_handles()
+
+
+def test_a_branch_child_ignores_a_non_string_parent_reference():
+    """A corrupt non-string parent ``config_secret_ref`` is not a durable reference a branch child can
+    re-stamp (nor an in-memory slot); preparing the child leaves it instead of failing on ``startswith``."""
+    from gateway.session_local_mcp import _child_secret_ref
+    policy, parent = SimpleNamespace(config_secret_ref=5), SimpleNamespace(config_secret_ref=5)
+    assert _child_secret_ref(None, 'child', parent, policy) is policy

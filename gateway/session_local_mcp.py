@@ -451,7 +451,8 @@ def _child_secret_ref(authority, child, parent, policy):
     """A durable config-secret reference names the policy identity, which the child's own editor
     selection changed; the frozen secrets themselves are the parent's."""
     from gateway.session_policy_credentials import PREFIX, config_reference, recover_config_secrets
-    if parent.config_secret_ref is None or not parent.config_secret_ref.startswith(PREFIX):
+    ref = parent.config_secret_ref
+    if not isinstance(ref, str) or not ref.startswith(PREFIX):
         return policy
     secrets = recover_config_secrets(authority, parent, skip=())
     return replace(policy, config_secret_ref=config_reference(authority, child, policy, secrets))

@@ -1111,12 +1111,16 @@ def socket_safe_tmpdir() -> str:
 # turn reports on or point them somewhere else. ``HERMES_INSTALL_STATE_DIR`` names the folder a
 # launcher gave its process for install state (``pm.environments.named_install_state_dir``): a value
 # read from a file after start-up would move every later lock and marker somewhere else.
+# ``HERMES_PLUGIN_HOST_PROCESS`` is the stamp the plugin host's parent puts on its child
+# (``hermes_cli.plugin_isolation.isolation_mode`` reads it as "already outside Hermes"): from a
+# user-writable layer it would load plugins in-process under a managed ``plugins.isolation: host``.
 # Skipped by ``hermes_cli.env_loader._load_dotenv_with_fallback``,
 # ``hermes_cli.config.reload_env``, ``agent.secret_sources.registry.apply_all`` (reported as
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
 LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
-                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
+                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET",
+                                  "HERMES_PLUGIN_HOST_PROCESS"})
 
 
 def is_launch_only_env_key(name: str) -> bool:

@@ -1676,13 +1676,13 @@ _RETRYABLE_ERROR_PATTERNS = (
 MessageHandler = Callable[[MessageEvent], Awaitable[Optional[Union[str, "EphemeralReply"]]]]
 
 
-def resolve_channel_prompt(config_extra: dict, channel_id: str, parent_id: str | None = None) -> str | None:
-    """Per-channel ephemeral prompt from ``config.extra["channel_prompts"]``: exact *channel_id*
-    first, then *parent_id* (threads inherit the parent prompt). Blank prompts count as absent."""
+def resolve_channel_prompt(config_extra: dict, *channel_ids: str | None) -> str | None:
+    """Per-channel ephemeral prompt from ``config.extra["channel_prompts"]``: the first of *channel_ids*
+    with one (exact id, then its parent: threads inherit the prompt). Blank prompts count as absent."""
     prompts = config_extra.get("channel_prompts") or {}
     if not isinstance(prompts, dict):
         return None
-    for key in (channel_id, parent_id):
+    for key in channel_ids:
         prompt = prompts.get(key) if key else None
         if prompt is not None and (prompt := str(prompt).strip()):
             return prompt

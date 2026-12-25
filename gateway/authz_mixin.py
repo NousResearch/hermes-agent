@@ -18,6 +18,7 @@ from gateway.bot_loop_guard import BotLoopGuard
 from gateway.config import Platform
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
+from gateway.telegram_identity import known_chat_ids
 from gateway.whatsapp_identity import (
     expand_whatsapp_aliases as _expand_whatsapp_auth_aliases,
     normalize_whatsapp_identifier as _normalize_whatsapp_identifier,
@@ -97,6 +98,12 @@ def _coerce_allow_set(raw) -> set[str]:
 
 def _allows(allowed: set[str], candidate: Optional[str]) -> bool:
     return "*" in allowed or candidate in allowed
+
+
+def _allows_chat(raw: Any, source: SessionSource) -> bool:
+    """Whether the chat allowlist *raw* names *source*'s chat, by any id the chat is known by."""
+    allowed = _coerce_allow_set(raw)
+    return any(_allows(allowed, chat_id) for chat_id in known_chat_ids(source.platform, source.chat_id))
 
 
 def _adapter_config_extra(adapter) -> dict:
@@ -814,13 +821,13 @@ class GatewayAuthorizationMixin:
         # sender_chat posts, channel broadcasts).
         if is_group and source.chat_id:
             chat_allowlist_env = _group_chat_env(source.platform)
-            if chat_allowlist_env and _allows(_coerce_allow_set(_auth_env(chat_allowlist_env)), source.chat_id):
+            if chat_allowlist_env and _allows_chat(_auth_env(chat_allowlist_env), source):
                 return True
             # config.yaml fallback (``extra.group_allowed_chats``): Telegram observe-unmentioned mode
             # strips user_id, so the env-only check above misses it.
             with contextlib.suppress(Exception):
                 adapter_group_allowed = self._adapter_extra_for_source(source).get("group_allowed_chats")
-                if adapter_group_allowed and _allows(_coerce_allow_set(adapter_group_allowed), source.chat_id):
+                if adapter_group_allowed and _allows_chat(adapter_group_allowed, source):
                     return True
         # Bots admitted by the platform's ``allow_bots_env`` (scoped env → the routed adapter's YAML
         # ``allow_bots`` → none) bypass the human allowlist (#4466). Checked here, before the no-user-id
@@ -859,7 +866,7 @@ class GatewayAuthorizationMixin:
                 ",".join(sorted(legacy_chat_ids)),
             )
             self._warned_telegram_group_users_legacy = True
-        return source.chat_id in legacy_chat_ids
+        return not legacy_chat_ids.isdisjoint(known_chat_ids(source.platform, source.chat_id))
 
     def _bot_loop_guard_instance(self) -> BotLoopGuard:
         guard = getattr(self, "_bot_loop_guard", None)
@@ -991,7 +998,7 @@ class GatewayAuthorizationMixin:
 
         if is_group_or_forum and source.chat_id:
             # Telegram group traffic authorized by chat ID (TELEGRAM_GROUP_ALLOWED_USERS gates the sender).
-            if group_chat_allowlist and _allows(_coerce_allow_set(group_chat_allowlist), source.chat_id):
+            if group_chat_allowlist and _allows_chat(group_chat_allowlist, source):
                 return True
             if (
                 source.platform == Platform.TELEGRAM and group_user_allowlist

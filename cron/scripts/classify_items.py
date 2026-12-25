@@ -124,6 +124,7 @@ def main() -> int:
 
     # Import here so --help works without the package importable.
     try:
+        from agent.agent_runtime_helpers import _flatten_content_text
         from agent.auxiliary_client import call_llm
     except Exception as e:  # pragma: no cover - import guard
         _eprint(f"classify_items: cannot import auxiliary client: {e}")
@@ -136,6 +137,8 @@ def main() -> int:
             temperature=0,
         )
         content = resp.choices[0].message.content
+        if isinstance(content, list) and not (content := _flatten_content_text(content).strip()):
+            raise ValueError("reply has no visible text")
         if not isinstance(content, str):
             content = str(content) if content else ""
     except Exception as e:

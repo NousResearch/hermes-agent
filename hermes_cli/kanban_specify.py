@@ -184,8 +184,9 @@ def _call_aux(verb: str, task_id: str, *, aux_task: str, system: str, user: str,
     finally:
         if affinity_token is not None:
             reset_affinity_scope(affinity_token)
+    from agent.agent_runtime_helpers import _flatten_content_text
     try:
-        return resp.choices[0].message.content or "", ""
+        return _flatten_content_text(resp.choices[0].message.content or ""), ""
     except Exception:
         return "", ""
 

@@ -970,8 +970,9 @@ def _call_goal_judge_llm(call_llm, system_prompt: str, user_prompt: str, timeout
         messages=[{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         temperature=0, max_tokens=_goal_judge_max_tokens(), timeout=timeout,
     )
+    from agent.agent_runtime_helpers import _flatten_content_text
     try:
-        return resp.choices[0].message.content or ""
+        return _flatten_content_text(resp.choices[0].message.content or "")
     except Exception:
         return ""
 

@@ -73,6 +73,20 @@ class TestJudgeGoal:
         assert verdict == "done"
         assert reason == "achieved"
 
+    @pytest.mark.parametrize(("text_blocks", "expected"), [
+        ([{"type": "text", "text": '{"verdict": "done", "reason": "all tests pass"}'}],
+         ("done", "all tests pass", False, None, False)),
+        ([], ("continue", "judge returned empty response", True, None, False)),
+    ])
+    def test_block_list_reply_is_read_or_fails_open(self, text_blocks, expected):
+        from hermes_cli.goals import manager as goals
+        content = [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]
+        with patch(
+            "agent.auxiliary_client.call_llm",
+            return_value=MagicMock(choices=[MagicMock(message=MagicMock(content=content))]),
+        ):
+            assert goals.judge_goal("goal", "agent response") == expected
+
 
 
 # ──────────────────────────────────────────────────────────────────────

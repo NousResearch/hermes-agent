@@ -572,6 +572,21 @@ def test_run_reference_prepends_advisory_system_prompt(monkeypatch):
     assert msgs[-1]["role"] == "user"
 
 
+@pytest.mark.parametrize(("text_blocks", "expected"), [
+    ([{"type": "text", "text": "advice"}], "advice"),
+    ([], "(empty response)"),
+])
+def test_run_reference_reads_block_list_reply(monkeypatch, text_blocks, expected):
+    from agent.moa_loop import _run_reference
+
+    content = [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]
+    monkeypatch.setattr("agent.moa_loop.call_llm", lambda **_kwargs: _response(content))
+    _label, text, _acct = _run_reference(
+        {"provider": "openai-codex", "model": "gpt-5.5"}, [{"role": "user", "content": "review this PR"}],
+    )
+    assert text == expected
+
+
 
 
 

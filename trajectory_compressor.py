@@ -439,7 +439,10 @@ Write only the summary, starting with "[CONTEXT SUMMARY]:" prefix."""
             # Storing a truncated summary silently corrupts the trajectory's memory, so raise and
             # let the retry/backoff loop handle it.
             raise RuntimeError("trajectory summarization hit the output token cap (finish_reason=length); summary is incomplete")
+        from agent.agent_runtime_helpers import _flatten_content_text
         content = response.choices[0].message.content
+        if isinstance(content, list) and not (content := _flatten_content_text(content).strip()):
+            raise RuntimeError("trajectory summarization returned no visible text")
         text = (content if isinstance(content, str) else str(content) if content else "").strip()
         if text.startswith("[CONTEXT SUMMARY]:"):
             return text

@@ -646,7 +646,7 @@ _REASONING_MANDATORY_PATTERN = "reasoning is mandatory"
 # field as "extra inputs are not permitted" (#109774). Enum-rejecting aggregators (commandcode.ai)
 # say "Invalid option: expected one of ..." with no "unsupported" anywhere, naming the field only
 # in the structured 'param' tail (#115277). Shared with the auxiliary retry ladder
-# (``agent.auxiliary_client._is_unsupported_parameter_error``).
+# (``is_unsupported_parameter_rejection``).
 UNSUPPORTED_PARAM_MARKERS = (
     "unsupported parameter", "unsupported_parameter", "not supported", "does not support",
     "doesn't support", "is deprecated for this model",
@@ -689,6 +689,15 @@ _REASONING_REQUIRED_MARKERS = (
 # without these markers the title lane fails outright instead of retrying at the floor.
 _REASONING_LEVEL_REJECTION_MARKERS = ("must be one of", "invalid value for")
 _REASONING_CONFLICT_MARKERS = ("conflicting values", "both provided", "mutually exclusive", "cannot be used together")
+
+
+def is_unsupported_parameter_rejection(error_msg: str, param: str) -> bool:
+    """Auxiliary ladder: *param* is named next to a generic marker or Mistral's "temperature is controlled
+    by reasoning_effort ...; omit it or use 1.0." (#173225). That phrase stays out of the shared markers:
+    the main loop would read it as a reasoning rejection and drop the effort, not the temperature."""
+    msg, name = (error_msg or "").lower(), (param or "").lower()
+    return bool(name) and name in msg and (
+        "is controlled by reasoning_effort" in msg or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS))
 
 
 def is_workspace_reasoning_rejection(error_msg: str) -> bool:
@@ -735,10 +744,12 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     ``thinking``/``think``): the field token plus either a generic unsupported marker ("Unrecognized
     request argument supplied: reasoning_effort", #112781) or a standalone "unsupported" next to the
     field in either word order ("unsupported reasoning_effort"; "reasoning_effort 'none' unsupported;
-    use minimal|low|medium|high|xhigh", #114460). The route default is the right answer for such a
-    model, so both the main loop and the auxiliary ladder retry once without the disable. A body
-    whose structured ``param``/code names the reasoning field (``'param': 'reasoning.effort'``,
-    ``invalid_reasoning_effort``, #100536) is a rejection whatever the message says — even none.
+    use minimal|low|medium|high|xhigh", #114460) or "not enabled for this model" next to it (Mistral
+    codestral-2508 / ministral-*, at every effort including ``none``, #119249). The route default is
+    the right answer for such a model, so both the main loop and the auxiliary ladder retry once
+    without the disable. A body whose structured ``param``/code names the reasoning field
+    (``'param': 'reasoning.effort'``, ``invalid_reasoning_effort``, #100536) is a rejection whatever
+    the message says — even none.
 
     Known trade-off: a 400 about a thinking *state* ("Function calling is not supported when
     thinking is enabled") also matches — the marker sits right next to the token, so no proximity
@@ -751,7 +762,8 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     if token is None:
         return False
     near = msg[max(0, token.start() - 32):token.end() + 32]
-    if "unsupported" in near or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS):
+    if ("unsupported" in near or "not enabled for this model" in near
+            or any(m in msg for m in UNSUPPORTED_PARAM_MARKERS)):
         return True
     return any(
         m in msg[max(0, match.start() - 64):match.end() + 96]

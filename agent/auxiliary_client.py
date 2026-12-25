@@ -31,9 +31,9 @@ from agent.local_prompt_progress import (
 from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
 from agent.error_classifier import (
     FailoverReason,
-    UNSUPPORTED_PARAM_MARKERS,
     is_reasoning_field_rejection,
     is_reasoning_required_rejection,
+    is_unsupported_parameter_rejection,
 )
 from agent.auxiliary_custom_credentials import (
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
@@ -3180,11 +3180,7 @@ def _transient_retry_count() -> int:
 def _is_unsupported_parameter_error(exc: Exception, param: str) -> bool:
     """Provider 400 for an unsupported request parameter: the parameter name plus a generic
     unsupported/unknown/unrecognized marker, so call sites can retry without the key."""
-    param_lower = (param or "").lower()
-    if not param_lower:
-        return False
-    err_lower = str(exc).lower()
-    return param_lower in err_lower and _contains_any(err_lower, UNSUPPORTED_PARAM_MARKERS)
+    return is_unsupported_parameter_rejection(str(exc), param)
 
 
 def _is_structured_output_rejection(exc: Exception) -> bool:
@@ -8015,13 +8011,13 @@ def extract_content_or_reasoning(response, *, max_reasoning_chars: int | None = 
         return ""
     if isinstance(msg, str):
         return msg.strip()
+    # Same precompiled closed-pair patterns and block-list flattener as strip_think_blocks.
+    from agent.agent_runtime_helpers import _REASONING_BLOCK_PATTERNS, _flatten_content_text
     raw = _message_field(msg, "content")
     if not isinstance(raw, str):
-        raw = str(raw) if raw else ""
+        raw = _flatten_content_text(raw) if raw else ""  # thinking blocks dropped, never a repr
     content = raw.strip()
     if content:
-        # Same precompiled closed-pair patterns as strip_think_blocks.
-        from agent.agent_runtime_helpers import _REASONING_BLOCK_PATTERNS
         cleaned = content
         for pattern in _REASONING_BLOCK_PATTERNS:
             cleaned = pattern.sub("", cleaned)

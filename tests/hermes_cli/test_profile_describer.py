@@ -108,6 +108,16 @@ def test_describer_still_accepts_plain_prose_fallback(registered_profile):
     assert profiles_mod.read_profile_meta(registered_profile)["description"] == outcome.description
 
 
+@pytest.mark.parametrize(("text_blocks", "description"), [
+    ([{"type": "text", "text": '{"description": "block-list profile"}'}], "block-list profile"),
+    ([], None),
+])
+def test_describer_reads_block_list_reply(registered_profile, text_blocks, description):
+    with _patch_aux_client([{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]):
+        outcome = describer.describe_profile("myprof")
+    assert (outcome.ok, outcome.description) == (description is not None, description)
+
+
 def test_describer_refuses_to_overwrite_user_authored(profile_env, monkeypatch):
     profiles_mod.write_profile_meta(
         profile_env, description="curated", description_auto=False,

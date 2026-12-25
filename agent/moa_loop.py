@@ -882,9 +882,8 @@ def _extract_text(response: Any) -> str:
     try:
         message = response.choices[0].message
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", message)
-        if not isinstance(content, str):
-            content = str(content) if content else ""
-        return content.strip()
+        from agent.agent_runtime_helpers import _flatten_content_text
+        return _flatten_content_text(content or "").strip()
     except Exception:
         return ""
 

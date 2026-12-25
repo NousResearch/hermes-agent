@@ -18,6 +18,7 @@ its guard is covered by site 1.)
 """
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -303,6 +304,17 @@ class TestMicroSummarizeTruncationGuard:
         fake_llm.push_aux(Text("merged summary", finish_reason="stop"))
         result = c._micro_summarize_one("user: hi\nassistant: hello")
         assert result == "merged summary"
+
+    @pytest.mark.parametrize(("text_blocks", "expected"), [
+        ([{"type": "text", "text": "merged summary"}], "merged summary"),
+        ([], None),
+    ])
+    def test_block_list_reply_never_stored_as_repr(self, text_blocks, expected):
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        message = {"content": [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]}
+        response = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
+        with patch("agent.auxiliary_client.call_llm", return_value=response):
+            assert c._micro_summarize_one("user: hi\nassistant: hello") == expected
 
     def test_refusal_leaves_exchange_and_cursor_unchanged(self, fake_llm):
         c = ContextCompressor(

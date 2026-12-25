@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
 from agent.message_metadata import INFLIGHT_TASK_RESTATEMENT
 from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import ConversationRequest, NewMessage

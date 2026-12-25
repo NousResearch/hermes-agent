@@ -75,7 +75,7 @@ def held_archive_watermark(
         # suppress the version check for the durable prefix this caller does hold exactly.
         exact = [m for m in messages if isinstance(m, dict) and _exact_id(m, False) is not None]
         if persistence is not None:
-            from agent.conversation_compression_archive import held_message
+            from agent.compaction.conversation_compression_archive import held_message
             rewritten = persistence.messages.rewritten_held_row_ids(session_id, [held_message(m) for m in exact])
         else:
             rewritten_of = getattr(session_db, "rewritten_held_row_ids", None)

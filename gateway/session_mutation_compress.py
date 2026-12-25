@@ -120,7 +120,7 @@ async def prepare_compress(authority, live, payload, prepared):
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     if compressed is None:
         if owner.owned:
             await asyncio.to_thread(_end_engine, owner, snapshot['target'], messages)
@@ -278,7 +278,7 @@ async def finish_compress_engine(authority, prepared, result):
 async def fire_post_compaction_hook(authority, prepared, result):
     """``post_compaction`` for a committed ``/compress``: this path summarizes outside the agent's
     ``compress_context``, so it fires here, after the commit, in the session's profile."""
-    from agent.compaction_events import fire_post_compaction
+    from agent.compaction.compaction_events import fire_post_compaction
     from gateway.run import _async_profile_runtime_scope
     target, previous = result['target_session_id'], result['previous_target_session_id']
     try:

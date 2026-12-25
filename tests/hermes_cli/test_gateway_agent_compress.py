@@ -61,7 +61,7 @@ def test_cli_compress_prints_the_gateways_noop_report_and_changes_nothing(make_a
     """The owner's ``noop`` answer (a failed summary, or nothing removable) committed nothing: the CLI
     prints the owner's report, keeps its history (an aborted ``here N`` tail is not doubled or lost),
     counts no compression and leaves the status-bar estimate alone."""
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     from cli import HermesCLI
     agent, client = make_agent([])
     history = six_rows()

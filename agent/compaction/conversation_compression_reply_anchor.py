@@ -326,7 +326,7 @@ def _ensure_compressed_keeps_last_assistant_reply(
 def _is_todo_snapshot_row(message: Any) -> bool:
     """A user row holding only a todo snapshot. Judged by content: the runtime flag is not stored, so a
     chat read back from the store carries the row without it."""
-    from agent.conversation_compression_scaffolding import _strip_stale_todo_snapshot, _todo_snapshot_is_only_content
+    from agent.compaction.conversation_compression_scaffolding import _strip_stale_todo_snapshot, _todo_snapshot_is_only_content
 
     if not isinstance(message, dict) or message.get("role") != "user":
         return False

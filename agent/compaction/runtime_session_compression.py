@@ -143,7 +143,7 @@ class RuntimeSessionCompressionMixin:
             result = self._apply('compression.archive', payload)
             if system_prompt is not None and not atomic:
                 self._store_prompt_after_commit(session_id, system_prompt)
-        from agent.conversation_compression_archive import post_commit_annotations
+        from agent.compaction.conversation_compression_archive import post_commit_annotations
         from agent.runtime_session_store import apply_row_annotations
         with post_commit_annotations():
             apply_row_annotations(compacted_messages, result['annotations'])

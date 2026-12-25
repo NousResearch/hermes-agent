@@ -2,13 +2,14 @@
 // is replaced, by a small backend that keeps the watched list.
 import type { AwarenessStatusResult } from '@hermes/shared'
 import { JsonRpcGatewayError } from '@hermes/shared'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 
+import { useDisconnectAccount } from '../data/mutations'
 import type { AccountRow } from '../types'
 
 import { AccountWatchRow, WatchStatusLine } from './account-watch'
@@ -49,6 +50,12 @@ function backend(options: { missing?: boolean; refusal?: string; set?: (params: 
 
     if (method === 'awareness.status') {
       return structuredClone(status)
+    }
+
+    if (method === 'connectors.accounts.remove') {
+      status.accounts = []
+
+      return { connection_id: 'ca_first', connector: 'gmail', status: 'removed' }
     }
 
     writes.push({ account: params.account, on: params.on })
@@ -179,6 +186,17 @@ it('says why an agent cannot watch, with the switch disabled', async () => {
   expect(screen.getByText('Only the default agent can watch accounts. Turn this on there.')).toBeTruthy()
   fireEvent.click(only)
   expect(writes).toEqual([])
+})
+
+it('stops counting an account as soon as it is removed', async () => {
+  backend()
+  mount(FIRST)
+  fireEvent.click((await switches())[0])
+  await screen.findByText(/^Watching 1 account/)
+
+  const { result } = renderHook(() => useDisconnectAccount('default'))
+  await act(async () => void (await result.current.disconnect('ca_first')))
+  await waitFor(() => expect(screen.queryByText(/Watching/)).toBeNull())
 })
 
 it('shows nothing on a backend that does not know the feature', async () => {

@@ -108,3 +108,41 @@ def test_task_snapshot_is_not_reset_to_an_opening_row(monkeypatch):
     out = c.compress(messages, force=True)
     summary = next(m["content"] for m in out if m.get(COMPRESSED_SUMMARY_METADATA_KEY))
     assert "User asked: the newer task" in summary
+
+
+def _no_newer_request(mode):
+    """Only assistant work since the summary, whose recorded task is newer than the opening rows."""
+    messages = _messages()
+    messages[4]["content"] = f"{SUMMARY_PREFIX}\n## Historical Task Snapshot\nUser asked: the newer task\n\n## Constraints\nCorrected by the user: {NOW}"
+    messages[5:8] = [{"role": "assistant", "content": "work one", "timestamp": 40.0}, {"role": "assistant", "content": "work two", "timestamp": 41.0}]
+    return messages, ContextCompressor(model="test/model", threshold_percent=0.85, protect_first_n=3, protect_last_n=1,
+                                       quiet_mode=True, config_context_length=100_000, tail_mode=mode)
+
+
+def _summary(rows):
+    return next(m["content"] for m in rows if m.get(COMPRESSED_SUMMARY_METADATA_KEY))
+
+
+@pytest.mark.parametrize("mode", ["lean", "legacy"])
+def test_opening_requirement_the_summarizer_dropped_is_still_quoted(monkeypatch, mode):
+    _capture(monkeypatch)
+    messages, c = _no_newer_request(mode)
+    messages[1]["content"] = OLD + " x" * 5_000
+    summary = _summary(c.compress(messages, force=True))
+    assert f"[SENT BEFORE AN EARLIER SUMMARY]\n> {OLD}" in summary
+    if mode == "legacy":
+        assert len(summary[summary.index("## User Messages"):]) < 2_000
+        assert "Each still applies unless a later change is recorded above" in summary
+
+
+@pytest.mark.parametrize("mode", ["lean", "legacy"])
+def test_fallback_keeps_the_newer_task(monkeypatch, mode):
+    monkeypatch.setattr(ContextCompressor, "_generate_summary", lambda self, *a, **k: None)
+    messages, c = _no_newer_request(mode)
+    out = c.compress(messages, force=True)
+    summary = _summary(out)
+    task = summary.split("## Historical Task Snapshot\n", 1)[1].split("\n\n## ", 1)[0]
+    assert c._last_summary_fallback_used and task == "User asked: the newer task"
+    assert "- [SENT BEFORE AN EARLIER SUMMARY] USER: start" in summary and "\n- USER: start" not in summary
+    # A request newer than the summary still becomes the task.
+    assert "User asked: 'ship it'" in _summary(_no_newer_request(mode)[1].compress(_messages(first_tail="ship it"), force=True))

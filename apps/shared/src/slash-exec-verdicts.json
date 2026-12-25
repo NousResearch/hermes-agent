@@ -67,6 +67,7 @@
   "/reasoning": true,
   "/redraw": false,
   "/refine": true,
+  "/refresh": true,
   "/reload": false,
   "/reset": false,
   "/restart": false,

@@ -55,6 +55,13 @@ approval:
     second_one: "{count} segundo"
     second_other: "{count} segundos"
 gateway:
+  refresh:
+    done: "✓ Context refreshed."
+    done_all: "✓ Context refreshed — {count} session(s)."
+    no_match: "No session matches {arg!r}."
+    scope_profile: "every session in this profile"
+    all_detail: "Refresh every session in this profile with a stored prompt ({count} session(s)). Each pays one prompt-cache break on its next turn."
+    all_refused: "Confirm `/refresh all` from a messaging chat. Here: `/refresh <session-prefix>` per session, or `hermes sessions refresh-prompts` in a terminal."
   approval_expired: "⚠️ La aprobación ha caducado (el agente ya no está esperando). Pida al agente que lo intente de nuevo."
   draining: "⏳ Esperando a que terminen {count} agente(s) activo(s) antes de reiniciar..."
   goal_cleared: "✓ Objetivo eliminado."

@@ -394,11 +394,50 @@ def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     return str(response.get("result", {}).get("output") or "")
 
 
+def _format_live_refresh_output(sid: str, session: Optional[dict], arg: str) -> str:
+    """``/refresh``: ask this session's next turn to rebuild its stored system prompt once (updated
+    SOUL.md, skills and context files are adopted; history is kept). The request is one ``state_meta``
+    epoch row in the session's own profile store — the call the CLI verb ``hermes sessions
+    refresh-prompts`` and the shared gateway's ``_handle_refresh_command`` both make — and the live
+    session's ``session_key`` is the id already in hand, so the bare form re-derives nothing.
+    ``/refresh all`` confirms in a messaging chat: refused here with the hint."""
+    from agent.i18n import t
+    with _session_profile_runtime_scope(session or {}, hydrate_secrets=False):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        raw = (arg or "").strip()
+        if session is not None and session.get("running"):
+            # Busy means busy: no form queues while this session's turn is generating, and the epoch
+            # would land against the prompt the running turn holds.
+            return t("gateway.busy.slash_rejected", command="refresh")
+        if raw.lower() in {"all", "--all"}:
+            return t("gateway.refresh.all_refused")
+        if session is None:
+            return "No active session for /refresh — send a message first."
+        with _session_db(session) as db, _persistence_for(db) as persistence:
+            if persistence is None:
+                return "This session's database is unavailable — nothing was queued."
+            target = str(session.get("session_key") or "").strip()
+            if raw:
+                target = str(persistence.sessions.resolve_id(raw) or "")
+                if not target:
+                    return t("gateway.refresh.no_match", arg=raw)
+            elif not target:
+                return "This session has no stored conversation yet — nothing to refresh."
+            # A compressed conversation continues on its tip; a request keyed on the ended root
+            # never fires (same redirect the CLI verb does).
+            target = str(persistence.lineage.tip(target) or target)
+            record = persistence.sessions.get(target)
+            count = 1 if record is not None and record.system_prompt else 0
+            epoch = persistence.sessions.request_prompt_refresh(target)
+            logger.info("Slash /refresh queued epoch %s for session=%s", epoch, target)
+            return t("gateway.refresh.done")
+
+
 # name → (reply when there is no session, formatter(sid, session, arg) or a fixed reply).
 # A None no-session reply means the formatter handles a missing session itself.
 _LIVE_SLASH_OUTPUT = {
     "compress": ("no active session for /compress",
                  lambda sid, session, arg: _mirror_slash_side_effects(sid, session, f"/compress {arg}".strip())),
+    "refresh": (None, _format_live_refresh_output),
     "usage": (_NO_AGENT_USAGE, _format_live_usage_output),
     "review": (None, _format_live_review_output),
     "history": ("No conversation history yet.", _format_live_history_output),

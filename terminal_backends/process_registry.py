@@ -45,29 +45,10 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_stdin.command_check import checked
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
-
-def _check_process_stdin_guards(data: str) -> dict | None:
-    """Run the terminal command guard (tirith + dangerous-command + hardline floor) on a stdin
-    payload. ``terminal()`` guards only the launcher; a live shell/interpreter turns
-    ``process(write|submit)`` into a second execution channel, so the follow-on text passes the
-    same guard (same approval UI, session/permanent allowlists, gateway wait) before it reaches
-    the process. Returns the process-tool error result, or None when approved."""
-    if not data:
-        return None
-    from tools.terminal_tool import _check_all_guards
-
-    approval = _check_all_guards(data, "local")
-    if approval.get("approved"):
-        return None
-    result = {"status": approval.get("status") or "blocked",
-              "error": approval.get("message") or "Process stdin rejected by approval policy"}
-    if approval.get("user_summary"):
-        result["user_summary"] = approval["user_summary"]
-    return result
-
 
 def _checkpoint_path() -> Path:
     """Active profile's crash-recovery checkpoint file, resolved per call: the multiplexed gateway
@@ -1813,7 +1794,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return None
 
     def _stdin_op(self, session_id: str, pty_op, pipe_op, ok: dict) -> dict:
-        """``pty_op(pty)`` under PTY mode, else ``pipe_op(stdin)`` on the Popen pipe; *ok* on success."""
+        """``pty_op(pty)`` under PTY mode, else ``pipe_op(stdin)`` on the Popen pipe; the op's own result (a refusal), else *ok*."""
         from tools.process_registry_stdin import already_exited_error, stdin_unavailable_error
         session = self.get(session_id)
         if session is None:
@@ -1822,25 +1803,17 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             return {"status": "already_exited", "error": already_exited_error(session)}
         try:
             if session._pty:
-                pty_op(session._pty)
+                refused = pty_op(session._pty)
             elif not session.process or not session.process.stdin:
                 return {"status": "error", "error": stdin_unavailable_error(session)}
             else:
-                pipe_op(session.process.stdin)
-            return ok
+                refused = pipe_op(session.process.stdin)
+            return refused or ok
         except Exception as e:
             return {"status": "error", "error": str(e)}
 
     def write_stdin(self, session_id: str, data: str) -> dict:
-        """Send raw data to a running process's stdin (no newline appended)."""
-
-        # Second-stage execution channel: the launcher (``bash``) passed the terminal guard, so the
-        # follow-on command text must pass the same guard before it reaches a live shell/interpreter.
-        session = self.get(session_id)
-        if session is not None and not session.exited:
-            guard_error = _check_process_stdin_guards(data)
-            if guard_error is not None:
-                return guard_error
+        """Send raw data to a running process's stdin (no newline appended), once it passes the terminal command check."""
 
         def via_pty(pty):
             if _IS_WINDOWS:  # pywinpty expects str; ptyprocess (POSIX) expects bytes
@@ -1851,7 +1824,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         def via_pipe(stdin):
             stdin.write(data)
             stdin.flush()
-        return self._stdin_op(session_id, via_pty, via_pipe, {"status": "ok", "bytes_written": len(data)})
+        return self._stdin_op(session_id, checked(via_pty, data), checked(via_pipe, data), {"status": "ok", "bytes_written": len(data)})
 
     def submit_stdin(self, session_id: str, data: str = "") -> dict:
         """Send data + Enter. On a PTY Enter is the CR a keyboard sends: raw-mode TUIs (prompt_toolkit,

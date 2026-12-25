@@ -67,7 +67,7 @@ def register(ctx):
     )
 
 
-def _start_gateway(home, monkeypatch, enabled):
+def _start_gateway(home, monkeypatch, enabled, *, disabled=(), isolation="in-process"):
     from hermes_cli.config import load_config, save_config
     from hermes_cli.plugins import discover_plugins
 
@@ -80,6 +80,8 @@ def _start_gateway(home, monkeypatch, enabled):
 
     config = load_config()
     config["plugins"]["enabled"] = enabled
+    config["plugins"]["disabled"] = list(disabled)
+    config["plugins"]["isolation"] = isolation
     config["model"] = {"context_length": 128_000}
     config["tools"]["tool_search"]["enabled"] = "off"
     save_config(config)
@@ -133,8 +135,35 @@ def test_remove_drops_only_the_removed_plugins_tools_from_new_chats(tmp_path, mo
     assert manager._plugins["keep-probe"] is kept
 
 
+@pytest.mark.parametrize("category_link", [False, True], ids=["directory", "symlink"])
+def test_remove_category_unloads_a_missing_child_only_with_its_own_category(tmp_path, monkeypatch, category_link):
+    from tools.registry import registry
+
+    plugins = tmp_path / "plugins"
+    group = plugins / "group"
+    target = plugins / "__checkout__" / "group" if category_link else group
+    child = target / "remove-probe"
+    _write_tool_plugin(child, "remove-probe", "removed_probe_tool")
+    _write_tool_plugin(target / "second-probe", "second-probe", "second_probe_tool")
+    _write_tool_plugin(plugins / "keep-probe", "keep-probe", "kept_probe_tool")
+    if category_link:
+        group.symlink_to(target, target_is_directory=True)
+    new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["group/remove-probe", "group/second-probe", "keep-probe"])
+    tools = {"removed_probe_tool", "second_probe_tool"}
+    assert tools | {"kept_probe_tool"} <= new_chat_tools()
+
+    child.rename(tmp_path / "moved")
+    assert _remove("keep-probe")["result"]["ok"]
+    assert tools <= new_chat_tools()
+    assert _remove("group")["result"]["ok"]
+    assert not group.exists()
+    assert all(registry.get_entry(name) is None for name in tools)
+    assert tools.isdisjoint(new_chat_tools())
+
+
+@pytest.mark.parametrize("moved", [False, True], ids=["present", "moved"])
 @pytest.mark.parametrize("bridge", ["remove-probe", "__bridge__"])
-def test_remove_category_breaks_an_indirect_link_to_a_surviving_checkout(tmp_path, monkeypatch, bridge):
+def test_remove_category_breaks_an_indirect_link_to_a_checkout(tmp_path, monkeypatch, bridge, moved):
     from hermes_cli.plugins import discover_plugins
     from tools.registry import registry
 
@@ -148,6 +177,8 @@ def test_remove_category_breaks_an_indirect_link_to_a_surviving_checkout(tmp_pat
     install.symlink_to(middle, target_is_directory=True)
     new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
     assert "removed_probe_tool" in new_chat_tools()
+    if moved:
+        target = target.rename(tmp_path / "moved")
 
     assert _remove("group")["result"]["ok"]
     assert target.is_dir() and install.is_symlink() and not install.exists()
@@ -157,10 +188,11 @@ def test_remove_category_breaks_an_indirect_link_to_a_surviving_checkout(tmp_pat
     assert "removed_probe_tool" not in new_chat_tools()
 
 
+@pytest.mark.parametrize("isolation", ["in-process", "host"])
 @pytest.mark.parametrize("folder,alias", [
     ("remove-probe", "a-alias"), ("remove-probe", "z-alias"), ("a-backup", "remove-probe"),
 ])
-def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_path, monkeypatch, folder, alias):
+def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_path, monkeypatch, folder, alias, isolation):
     from hermes_cli.config import load_config
     from hermes_cli.plugins import discover_plugins, get_plugin_manager
     from tools.registry import registry
@@ -168,10 +200,11 @@ def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_pat
     plugin = tmp_path / "plugins" / folder
     _write_tool_plugin(plugin, "remove-probe", "removed_probe_tool")
     (plugin.parent / alias).symlink_to(plugin, target_is_directory=True)
-    new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
+    new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"], isolation=isolation)
     assert "removed_probe_tool" in new_chat_tools()
     manager = get_plugin_manager()
     loaded = manager._plugins["remove-probe"]
+    assert manager._runs_in_plugin_host(loaded.manifest) == (isolation == "host")
 
     assert _remove(alias)["result"]["ok"]
     assert "removed_probe_tool" in new_chat_tools()
@@ -183,6 +216,44 @@ def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_pat
     discover_plugins(force=True)
     assert "removed_probe_tool" in new_chat_tools()
     assert _remove(plugin.name)["result"]["ok"]
+    assert "removed_probe_tool" not in new_chat_tools()
+
+
+@pytest.mark.parametrize("activation", ["remove-probe", "group/a-backup"])
+def test_unlink_keeps_the_surviving_category_plugins_activation(tmp_path, monkeypatch, activation):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    plugin = tmp_path / "plugins" / "group" / "a-backup"
+    _write_tool_plugin(plugin, "remove-probe", "removed_probe_tool")
+    (plugin.parent / "remove-probe").symlink_to(plugin, target_is_directory=True)
+    new_chat_tools = _start_gateway(tmp_path, monkeypatch, [activation], disabled=["group/remove-probe"])
+    assert "removed_probe_tool" in new_chat_tools()
+    assert get_plugin_manager()._plugins["group/a-backup"].enabled
+    assert not get_plugin_manager()._plugins["group/remove-probe"].enabled
+
+    assert _remove("group/remove-probe")["result"]["ok"]
+    assert "removed_probe_tool" in new_chat_tools()
+    assert load_config()["plugins"]["enabled"] == [activation]
+    discover_plugins(force=True)
+    assert "removed_probe_tool" in new_chat_tools()
+
+
+def test_unlink_flat_plugin_does_not_transfer_activation_to_a_nested_copy(tmp_path, monkeypatch):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    plugins = tmp_path / "plugins"
+    target = plugins / "group" / "a-backup"
+    _write_tool_plugin(target, "remove-probe", "removed_probe_tool")
+    (plugins / "remove-probe").symlink_to(target, target_is_directory=True)
+    new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
+    assert "removed_probe_tool" in new_chat_tools()
+    assert not get_plugin_manager()._plugins["group/a-backup"].enabled
+
+    assert _remove("remove-probe")["result"]["ok"]
+    assert load_config()["plugins"]["enabled"] == []
+    discover_plugins(force=True)
     assert "removed_probe_tool" not in new_chat_tools()
 
 

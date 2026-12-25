@@ -152,6 +152,41 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
     return names
 
 
+def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | None]) -> bool:
+    """Whether resolving *found* passes through the canonical directory entry *removed*."""
+    parts = list(found.absolute().parts)
+    current = Path(parts.pop(0))
+    links = 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        if candidate.is_relative_to(removed):
+            return True
+        if candidate not in link_targets:
+            try:
+                link_targets[candidate] = candidate.readlink() if candidate.is_symlink() else None
+            except OSError:
+                # The link may disappear or change after the manifest scan.
+                return False
+        target = link_targets[candidate]
+        if target is None:
+            current = candidate
+            continue
+        links += 1
+        # A link cycle may appear after discovery collected a readable manifest.
+        if links > 64:
+            return False
+        if target.is_absolute():
+            current = Path(target.anchor)
+            parts = list(target.parts[1:]) + parts
+        else:
+            parts = list(target.parts) + parts
+    return False
+
+
 def _installed_in(entry: tuple, path: Path) -> bool:
     """Whether inventory row *entry* is installed at or under *path*, by the path discovery found it at."""
     return entry[3] != "entrypoint" and Path(str(entry[4])).is_relative_to(path)
@@ -169,16 +204,22 @@ def _goes_with(entry: tuple, path: Path) -> bool:
     return entry[3] != "entrypoint" and _deleted_with(Path(str(entry[4])), path)
 
 
-def _native_installations(manager):
+def _native_installations(manager, path: Path):
     """Keep the original discovery paths as well as their targets before links break."""
+    removed = path.parent.resolve() / path.name
+    link_targets: dict[Path, Path | None] = {}
     for key, loaded in manager._plugins.items():
         manifest = loaded.manifest
         # A project scan can rediscover the user's own plugins when the two homes coincide.
         if manifest.source not in {"user", "project"} or manifest.portable or not manifest.path:
             continue
         found = Path(manifest.path)
+        # A child can disappear before its category is removed. Keep that owner,
+        # but leave missing paths from unrelated installations alone.
         if found.is_dir():
             yield key, loaded, found, found.resolve()
+        elif _path_traverses(found, removed, link_targets):
+            yield key, loaded, found, None
 
 
 def _surviving_installation(winners: dict, key: str, target: Path):
@@ -197,7 +238,7 @@ def _remove_and_unload(path: Path, *, unlink: bool = False) -> dict:
     manager = get_plugin_manager()
     # Keep discovery from replacing an owner between the snapshot and the targeted unload.
     with manager._discovery_lock:
-        installations = list(_native_installations(manager))
+        installations = list(_native_installations(manager, path))
         if unlink:
             path.unlink()
         else:
@@ -210,7 +251,7 @@ def _remove_and_unload(path: Path, *, unlink: bool = False) -> dict:
         for key, loaded, target in reversed(lost):
             if manager._plugins.get(key) is not loaded:
                 continue
-            if survivor := _surviving_installation(remaining, key, target):
+            if target is not None and (survivor := _surviving_installation(remaining, key, target)):
                 # Keep the instance and track the surviving path for its eventual removal.
                 loaded.manifest.path = survivor.path
                 loaded.manifest.source = survivor.source
@@ -270,13 +311,20 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if not force:
         _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
     if link.is_symlink():
+        from hermes_cli.plugin_identity import keyed_identity
+
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         # The inventory lists one path per key. A link named after the key can
         # hide a second path to the same installation, even in a fresh CLI.
         linked_target = link.resolve()
         survivors = _remove_and_unload(link, unlink=True)
-        if _surviving_installation(survivors, link.name, linked_target):
+        # A bare manifest name can select a nested plugin, unless an exact
+        # key owned that setting before unlink or owns it now.
+        keys = survivors.keys() | {e[5] for e in entries}
+        if any(link.name in keyed_identity(key, manifest.name, keys)
+               and _surviving_installation(survivors, key, linked_target)
+               for key, manifest in survivors.items()):
             remaining.add(link.name)
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
     rows = [e for e in entries if e[3] in ("user", "git")]

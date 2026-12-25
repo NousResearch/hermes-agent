@@ -8,8 +8,11 @@ import threading
 
 import pytest
 
+from tools.cards.grant import GRANT, GrantData
+from tools.cards.model import CardState
+from tools.cards.run import Card
 from tools.connectors import effects
-from tools.connectors.grants import request_access
+from tools.connectors.grants import _AskedOnPortal, request_access
 from tools.connectors.portal.client import PortalConnectorClient
 from tools.managed_gateway_identity import connector_headers
 
@@ -20,10 +23,8 @@ LATER = "2999-01-01T00:00:00.000Z"
 
 
 class Reply:
-    headers: dict = {}
-
-    def __init__(self, status_code, body):
-        self.status_code, self._body = status_code, body
+    def __init__(self, status_code, body, headers=None):
+        self.status_code, self._body, self.headers = status_code, body, headers or {}
 
     def json(self):
         return self._body
@@ -35,6 +36,7 @@ class Portal:
         self.withdraws, self.expires_at = withdraws, expires_at
         self.status, self.created, self.calls = "pending", None, []
         self.fails = {}  # route -> the HTTP statuses its next calls fail with
+        self.retry_after = "0"
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
         path = url.removeprefix("https://portal.test")
@@ -47,7 +49,7 @@ class Portal:
         if not self.exists:
             return Reply(404, {"error": "not_found"})
         if self.fails.get((method, path)):
-            return Reply(self.fails[method, path].pop(0), {"error": "unavailable"})
+            return Reply(self.fails[method, path].pop(0), {"error": "unavailable"}, {"Retry-After": self.retry_after})
         if self.quiet:
             return Reply(429, {"error": "ask_again_later"})
         if (method, path) == ("POST", "/api/v1/grants/requests"):
@@ -165,6 +167,43 @@ def test_what_the_portal_says_about_an_account_when_it_fails_stays_out_of_the_an
     result = request_access("gmail", ["read"], None, channel=None, client=Portal(broken=True).client())
     assert "could not be sent" in result
     assert ACCOUNT not in result and ACCOUNT not in caplog.text
+
+
+@pytest.mark.parametrize("status, code, says, never_says", [
+    (429, "ask_again_later", "user said not now", "rate limited"),
+    (429, "rate_limited", "retry after 17s", "user said not now"),
+    (503, "flags_unavailable", "not turned off", "cannot take access requests"),
+])
+def test_a_portal_that_is_busy_is_not_a_refusal_by_the_user_or_a_missing_feature(status, code, says, never_says):
+    portal = Portal()
+    portal.request = lambda *_args, **_kw: Reply(status, {"error": code}, {"Retry-After": "17"})
+    result = request_access("gmail", ["read"], None, channel=None, client=portal.client())
+    assert says in result and never_says not in result
+
+
+def test_a_throttled_status_read_waits_as_long_as_the_portal_asks(monkeypatch):
+    portal = Portal()
+    portal.fails[STATUS] = [429, 503]
+    portal.retry_after = "17"
+    now, reads = [1000.0], []
+    monkeypatch.setattr("tools.connectors.grants.time.monotonic", lambda: now[0])
+    client = portal.client()
+    read = client.grant_status
+
+    def timed(request_id):
+        reads.append(now[0])
+        return read(request_id)
+
+    client.grant_status = timed
+    asked = _AskedOnPortal(client, "gr_1")
+    card = Card(GRANT, GrantData(request_id="gr_1", connector="gmail", app="Gmail", permissions=["read"],
+                                 approve_url="https://portal.test/grants/gr_1"), timeout_seconds=600)
+    portal.status = "approved"
+    while not card.settled and now[0] < 1100:
+        asked.look(card)
+        now[0] += 3
+    assert reads == [1000.0, 1018.0, 1021.0], "one read when throttled, then none until 17 seconds have passed"
+    assert card.state is CardState.done
 
 
 def test_not_now_closes_the_link_on_the_portal():

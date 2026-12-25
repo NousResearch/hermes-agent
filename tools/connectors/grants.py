@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -33,6 +35,10 @@ POLL_SECONDS = 3.0
 _NOT_AVAILABLE = "This Nous Portal cannot take access requests yet. Tell the user; do not retry."
 _ASKED_TOO_SOON = ("The user said not now a few minutes ago, or has too many of these requests waiting. "
                    "Do not ask again unless they bring it up.")
+_RATE_LIMITED = ("The access request was not sent: Nous Portal is rate limited, retry after {seconds}s. "
+                 "The user has not seen or refused anything.")
+_TRY_LATER = ("Nous Portal could not take the access request just now. Access requests are not turned off: "
+              "try once more in a minute, then tell the user.")
 
 _NOTES = {
     CardState.done: "The user allowed it. Retry the call that was refused.",
@@ -56,11 +62,15 @@ def request_access(connector: str, permissions: list[Permission], reason: str | 
                                        permissions={p: p in permissions for p in PERMISSIONS}, reason=reason)
     except GatewayUnavailable:
         return tool_error(_NOT_AVAILABLE)
-    except RateLimited:
-        return tool_error(_ASKED_TOO_SOON)
+    except RateLimited as exc:
+        if exc.code == "ask_again_later":
+            return tool_error(_ASKED_TOO_SOON)
+        return tool_error(_RATE_LIMITED.format(seconds=math.ceil(exc.retry_after)))
     except ToolGatewayError as exc:
         # The Portal's own words stay out of the result: they could name an account.
         logger.warning("access request for %s was not created: %s (HTTP %s)", connector, type(exc).__name__, exc.status)
+        if exc.status == 503:
+            return tool_error(_TRY_LATER)
         return tool_error("The access request could not be sent. Tell the user; try again only if they ask.")
     try:
         if channel is None:
@@ -90,13 +100,18 @@ class _AskedOnPortal:
     def __init__(self, client: PortalConnectorClient, request_id: str):
         self._client, self._request_id = client, request_id
         self.status = "pending"
+        self._quiet_until = 0.0
 
     def look(self, card: Card[GrantData]) -> None:
+        if time.monotonic() < self._quiet_until:
+            return
         try:
             status = self._client.grant_status(self._request_id).status
         except (GatewayAuthError, GatewayUnavailable) as exc:
             logger.warning("access request %s cannot be read: %s", self._request_id, type(exc).__name__)
             card.give_up()
+        except RateLimited as exc:
+            self._quiet_until = time.monotonic() + exc.retry_after
         except ToolGatewayError as exc:
             logger.info("access request %s: status read failed (HTTP %s)", self._request_id, exc.status)
         else:

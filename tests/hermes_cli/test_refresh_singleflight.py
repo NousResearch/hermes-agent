@@ -44,11 +44,13 @@ def isolated_registry():
     with replay._guard:
         replay._cache.clear()
         replay._flights.clear()
+        replay._token_to_chain.clear()
     yield
     clear_providers()
     with replay._guard:
         assert not replay._flights
         replay._cache.clear()
+        replay._token_to_chain.clear()
 
 
 @pytest.mark.parametrize("case", ["hint-fallback", "negative", "outage", "replacement",
@@ -279,3 +281,98 @@ def test_an_unrelated_logout_keeps_a_rotating_burst_on_one_rotation():
         owner.release.set()
         assert leader.result(5) is not None and follower.result(5) is not None
     assert owner.calls == 1
+
+
+class _StrictChainProvider(StubAuthProvider):
+    """Models a Portal that rotates each RT and revokes the family on any replayed token."""
+
+    def __init__(self, *, overlap_barrier: threading.Barrier | None = None):
+        super().__init__()
+        self.name = "owner"
+        self.refresh_reuse_detection = True
+        self.current_rt = "rt-0"
+        self.used_rt: set[str] = set()
+        self.calls = 0
+        self.reuse_attempts = 0
+        self.revoked = False
+        self.active = 0
+        self.max_active = 0
+        self.overlap_barrier = overlap_barrier
+        self._mu = threading.Lock()
+
+    def refresh_session(self, *, refresh_token):
+        with self._mu:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            if self.overlap_barrier is not None:
+                try:
+                    self.overlap_barrier.wait(timeout=0.15)
+                except threading.BrokenBarrierError:
+                    pass
+            with self._mu:
+                self.calls += 1
+                if self.revoked or refresh_token in self.used_rt:
+                    self.reuse_attempts += 1
+                    self.revoked = True
+                    raise RefreshExpiredError("refresh token reuse detected")
+                if refresh_token != self.current_rt:
+                    raise RefreshExpiredError("stale refresh token")
+                self.used_rt.add(refresh_token)
+                self.current_rt = f"rt-{len(self.used_rt)}"
+                return Session(user_id="u", email="u@example.test", display_name="u",
+                               org_id="o", provider=self.name, expires_at=int(time.time()) + 900,
+                               access_token=f"at-{self.calls}", refresh_token=self.current_rt)
+        finally:
+            with self._mu:
+                self.active -= 1
+
+
+def test_chain_grace_coalesces_new_tip_token_without_extra_rotation(monkeypatch):
+    provider = _StrictChainProvider()
+    register_provider(provider)
+    now = [1000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    first, _ = _refresh("rt-0")
+    assert first is not None and first.refresh_token == "rt-1"
+    now[0] += 5  # inside the 30 s rotation-grace window, but "rt-1" has its own exact cache key
+    second, _ = _refresh("rt-1")
+
+    assert second is not None and second.refresh_token == "rt-1"
+    assert provider.calls == 1 and provider.reuse_attempts == 0
+
+
+def test_staggered_ancestor_retry_past_grace_rotates_tip_not_consumed_rt(monkeypatch):
+    provider = _StrictChainProvider()
+    register_provider(provider)
+    now = [1000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    first, _ = _refresh("rt-0")
+    assert first is not None  # chain tip becomes rt-1
+    now[0] += replay._SUCCESS_TTL + 10  # past the 30 s grace cache, within the chain-link lifetime
+    result = _refresh("rt-0")  # lagging client task retries with the already-consumed ancestor
+    retry = result[0] if result is not None else None
+
+    assert retry is not None and retry.refresh_token == "rt-2"
+    assert provider.calls == 2
+    assert provider.reuse_attempts == 0 and not provider.revoked
+
+
+def test_overlapping_rotations_across_chain_tokens_serialize_portal_calls(monkeypatch):
+    provider = _StrictChainProvider(overlap_barrier=threading.Barrier(2))
+    register_provider(provider)
+    now = [1000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+
+    assert _refresh("rt-0") is not None
+    now[0] += replay._SUCCESS_TTL + 10
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(_refresh, token) for token in ("rt-0", "rt-1")]
+        results = [f.result(5) for f in futures]
+
+    assert all(result is not None for result in results)
+    assert provider.max_active == 1  # one Portal call at a time for the whole rotation family
+    assert provider.reuse_attempts == 0 and not provider.revoked
+

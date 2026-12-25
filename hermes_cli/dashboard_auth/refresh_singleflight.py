@@ -28,6 +28,10 @@ from hermes_cli.dashboard_auth.request_utils import keyed_identity, scan_session
 _SUCCESS_TTL = 30.0
 _FAILURE_TTL = 5.0
 _MAX_ENTRIES = 256
+# How long rotated-away ancestor tokens stay linked to their rotation chain. Staggered client
+# retry loops can resurface with an older RT minutes after newer tokens were already issued.
+_CHAIN_LINK_TTL = 300.0
+_MAX_CHAIN_LINKS = 1024
 _guard = threading.Lock()
 
 
@@ -39,14 +43,41 @@ class _Flight:
     generation: int = 0
 
 
+@dataclass
+class _Chain:
+    """One rotating token family: all member tokens serialize under one lock and share its tip."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    generation: int = 0
+    latest: tuple[float, DashboardAuthProvider, Session] | None = None
+
+
 # Hold the provider itself while caching: replacement (including same-name scoped
 # registrations) invalidates identity, and Python cannot recycle its id under a live entry.
 _cache: dict[tuple[int, bytes], tuple[float, DashboardAuthProvider, Session | None]] = {}
 _flights: dict[tuple[int, bytes], _Flight] = {}
+# Maps (provider identity, token digest) -> (expiry, chain). Values hold the _Chain directly so
+# a caller that resolved a chain keeps it alive even if a mapping entry is later pruned.
+_token_to_chain: dict[tuple[int, bytes], tuple[float, _Chain]] = {}
 
 
 def _digest(token: str) -> bytes:
     return hashlib.sha256(token.encode()).digest()
+
+
+def _prune_chain_links(now: float) -> None:
+    # Caller holds _guard.
+    for key, (expires, _chain) in list(_token_to_chain.items()):
+        if expires <= now:
+            del _token_to_chain[key]
+    while len(_token_to_chain) > _MAX_CHAIN_LINKS:
+        del _token_to_chain[min(_token_to_chain, key=lambda key: _token_to_chain[key][0])]
+
+
+def _link_chain_token(key: tuple[int, bytes], chain: _Chain, now: float) -> None:
+    # Caller holds _guard. Re-insert so expiry order tracks the most recently refreshed tip.
+    _token_to_chain.pop(key, None)
+    _token_to_chain[key] = (now + _CHAIN_LINK_TTL, chain)
 
 
 def forget(refresh_token: str) -> None:
@@ -56,6 +87,19 @@ def forget(refresh_token: str) -> None:
     was keyed on to the RT it handed out."""
     linked = {_digest(refresh_token)}
     with _guard:
+        _prune_chain_links(time.monotonic())
+        victim_chains: list[_Chain] = []
+        for key, (_expires, chain) in list(_token_to_chain.items()):
+            latest_d = _digest(chain.latest[2].refresh_token) if chain.latest and chain.latest[2].refresh_token else None
+            if key[1] in linked or (latest_d is not None and latest_d in linked):
+                if all(existing is not chain for existing in victim_chains):
+                    victim_chains.append(chain)
+        for chain in victim_chains:
+            chain.generation += 1
+            chain.latest = None
+            for key in [k for k, (_e, v) in _token_to_chain.items() if v is chain]:
+                del _token_to_chain[key]
+                linked.add(key[1])
         changed = True
         while changed:
             changed = False
@@ -77,9 +121,80 @@ def _prune(now: float) -> None:
             del _cache[key]
     while len(_cache) > _MAX_ENTRIES:
         del _cache[min(_cache, key=lambda key: _cache[key][0])]
+    _prune_chain_links(now)
+
+
+def _lookup_chain(provider: DashboardAuthProvider, token: str) -> _Chain | None:
+    key = (id(provider), _digest(token))
+    with _guard:
+        _prune_chain_links(time.monotonic())
+        entry = _token_to_chain.get(key)
+        if entry is None or entry[0] <= time.monotonic():
+            return None
+        chain = entry[1]
+        if chain.latest is not None and chain.latest[1] is not provider:
+            return None
+        return chain
+
+
+def _record_chain_rotation(provider: DashboardAuthProvider, token: str, session: Session, now: float) -> None:
+    # Caller holds _guard.
+    if not session.refresh_token or not provider.refresh_reuse_detection:
+        return
+    input_key = (id(provider), _digest(token))
+    existing = _token_to_chain.get(input_key)
+    chain = existing[1] if existing is not None else _Chain()
+    if chain.latest is None or now >= chain.latest[0]:
+        chain.latest = (now, provider, session)
+    _link_chain_token(input_key, chain, now)
+    _link_chain_token((id(provider), _digest(session.refresh_token)), chain, now)
+    _prune_chain_links(now)
+
+
+def _refresh_in_chain(provider: DashboardAuthProvider, token: str, chain: _Chain) -> Session | None:
+    """Refresh within one rotation chain so ancestor retries never replay a consumed RT."""
+    key = (id(provider), _digest(token))
+    with chain.lock:
+        with _guard:
+            cached = _cache.get(key)
+            if cached is not None and cached[0] > time.monotonic() and cached[1] is provider:
+                return cached[2]
+            generation = chain.generation
+            latest = chain.latest
+        now = time.monotonic()
+        if (provider.refresh_reuse_detection and latest is not None and latest[1] is provider
+                and now - latest[0] < _SUCCESS_TTL):
+            session = latest[2]
+            with _guard:
+                if generation == chain.generation:
+                    _cache[key] = (latest[0] + _SUCCESS_TTL, provider, session)
+                    _link_chain_token(key, chain, now)
+                    _prune(now)
+            return session
+        call_token = token
+        if latest is not None and latest[1] is provider and latest[2].refresh_token:
+            call_token = latest[2].refresh_token
+        try:
+            session = provider.refresh_session(refresh_token=call_token)
+        except RefreshExpiredError:
+            session = None
+        # ProviderError and unexpected execution failures are deliberately not cached.
+        with _guard:
+            now = time.monotonic()
+            if generation == chain.generation:
+                if session is None or provider.refresh_reuse_detection:
+                    _cache[key] = (now + (_SUCCESS_TTL if session is not None else _FAILURE_TTL), provider, session)
+                if session is not None:
+                    _record_chain_rotation(provider, token, session, now)
+            _prune(now)
+        return session
 
 
 def _refresh_provider(provider: DashboardAuthProvider, token: str) -> Session | None:
+    if getattr(provider, "refresh_reuse_detection", False):
+        chain = _lookup_chain(provider, token)
+        if chain is not None:
+            return _refresh_in_chain(provider, token, chain)
     # Keyed on the token alone: whoever presents this RT already owns the session, and a client
     # that changed network between two requests of one burst must still hit the cache.
     key = (id(provider), _digest(token))
@@ -91,7 +206,7 @@ def _refresh_provider(provider: DashboardAuthProvider, token: str) -> Session | 
         with flight.lock:
             with _guard:
                 cached = _cache.get(key)
-                if cached is not None and cached[0] > time.monotonic():
+                if cached is not None and cached[0] > time.monotonic() and cached[1] is provider:
                     return cached[2]
                 generation = flight.generation
             try:
@@ -101,8 +216,11 @@ def _refresh_provider(provider: DashboardAuthProvider, token: str) -> Session | 
             # ProviderError and unexpected execution failures are deliberately not cached.
             with _guard:
                 now = time.monotonic()
-                if generation == flight.generation and (session is None or provider.refresh_reuse_detection):
-                    _cache[key] = (now + (_SUCCESS_TTL if session is not None else _FAILURE_TTL), provider, session)
+                if generation == flight.generation:
+                    if session is None or provider.refresh_reuse_detection:
+                        _cache[key] = (now + (_SUCCESS_TTL if session is not None else _FAILURE_TTL), provider, session)
+                    if session is not None:
+                        _record_chain_rotation(provider, token, session, now)
                 _prune(now)
             return session
     finally:

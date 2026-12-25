@@ -957,6 +957,9 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:
     """Cache entry for one ``/models`` item; optional keys are set only when known."""
     optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None))
+    supported = model.get("supported_parameters")
+    if isinstance(supported, list):
+        optional += (("supported_parameters", supported),)
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 
@@ -1054,6 +1057,13 @@ def fetch_endpoint_model_metadata(base_url: str, api_key: object = "", force_ref
     if last_error:
         logger.debug("Failed to fetch model metadata from %s/models: %s", normalized, last_error)
     return _remember_endpoint_models(memo_key, {})
+
+
+def endpoint_model_supports_reasoning(model: str, base_url: str, api_key: object = "") -> Optional[bool]:
+    """Whether the endpoint's ``/models`` entry lists ``reasoning``; None when unknown. Exact id only."""
+    entry = fetch_endpoint_model_metadata(base_url, api_key=api_key).get(model)
+    supported = entry.get("supported_parameters") if entry else None
+    return "reasoning" in supported if isinstance(supported, list) else None
 
 
 @model_metadata_http.offline_skip()

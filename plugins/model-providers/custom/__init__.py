@@ -75,7 +75,11 @@ class CustomProfile(ProviderProfile):
         # think=True (Ollama-only flag).
         if reasoning_config and isinstance(reasoning_config, dict):
             effort = (reasoning_config.get("effort") or "").strip().lower()
-            if effort == "none" or reasoning_config.get("enabled", True) is False:
+            off = effort == "none" or reasoning_config.get("enabled", True) is False
+            # A catalog that lists ``reasoning`` gets the object form instead of the flat field.
+            if ctx.get("catalog_reasoning"):
+                extra_body["reasoning"] = {"enabled": not off, "effort": "none" if off else effort or "medium"}
+            elif off:
                 # See #14820. MiniMax-M4 / M3.1-Flash always think and 400 on "none", so they get the lowest level.
                 top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
                 if _looks_like_ollama_endpoint(ctx.get("base_url")):

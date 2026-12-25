@@ -375,7 +375,9 @@ async def _execute_claimed(authority, ref, row):
     else:
         from gateway.session_ingress_media import restore_attachments
         event = MessageEvent(text=row['payload']['text'], source=live.source,
-                             message_id=row['admission_id'], **restore_attachments(row['payload']))
+                             # Keep the local ID for the ledger, never as a platform reply target.
+                             message_id=row['admission_id'], reply_anchor_override='',
+                             **restore_attachments(row['payload']))
         if 'local_automation_v1' in row['payload']:
             from gateway.session_automation import restore_local_automation
             event = restore_local_automation(authority, ref, row)

@@ -78,6 +78,8 @@ All of these paths write a `.no-bundled-skills` marker into the agent directory.
 
 ## Using Skills
 
+If a skill was merged into another one, looking up its old name with `skill_view` may suggest the replacement recorded in the current profile’s skill ledger. The lookup still returns “not found” and does not load the replacement. Check that the suggested skill fits your task before opening it.
+
 Every installed skill is automatically available as a slash command:
 
 ```bash

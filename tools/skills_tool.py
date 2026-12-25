@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_constants import get_hermes_home
 from hermes_platform.host.filesystems import filesystem_type
 from tools.registry import registry, tool_error
+from tools.skill_ledger import consolidation_target
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
@@ -903,6 +904,31 @@ def _owning_search_dir(skill_md: Path, all_dirs) -> Optional[Path]:
     return max(owners, key=lambda d: len(d.parts), default=None)
 
 
+def _consolidation_hint(name: str, all_dirs) -> str:
+    """Pointer to the skill a missing plain *name* was merged into, or "". Only names a target this
+    session can load: the one skill holding that name in *all_dirs*, if the visible catalog lists it."""
+    if any(sep in name for sep in "/\\:"):
+        return ""
+    try:
+        if not (target := consolidation_target(name)):
+            return ""
+        found = _collect_skill_candidates(target, None, all_dirs)
+        if len(found) != 1:  # gone, or another skill now shares the name
+            return ""
+        folder, path = found[0]
+        # A display alias can move to another skill without a ledger row under that alias.
+        if folder is None or folder.name != target.rsplit("/", 1)[-1]:
+            return ""
+        load_name = next((s["load_name"] for s in _skill_catalog() if s["path"] == path), None)
+        if not load_name or _collect_skill_candidates(load_name, None, all_dirs) != found:
+            return ""
+    except Exception as exc:
+        logger.debug("Consolidation lookup for skill '%s' failed: %s", name, exc, exc_info=True)
+        return ""
+    return (f"An earlier skill named {name!r} was merged into {load_name!r}. If that fits the task, load it with "
+            f"skill_view(name={load_name!r}). ")
+
+
 def locate_skill(name: str, local_category_name: Optional[str], roots):
     """Unique on-disk skill for *name* over ``(tier, dir)`` *roots*: cross-tier precedence
     (project > local > create_dir > external, shadowed copies logged), same-tier collision refusal,
@@ -961,7 +987,7 @@ def locate_skill(name: str, local_category_name: Optional[str], roots):
     if not skill_md or not skill_md.exists():
         available = [s["name"] for s in sort_skills(find_all_skills())[:20]]
         return _fail(f"Skill '{name}' not found.", available_skills=available,
-                     hint="Use skills_list to see all available skills"), None, None
+                     hint=_consolidation_hint(name, all_dirs) + "Use skills_list to see all available skills"), None, None
     return None, skill_dir, skill_md
 
 

@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from functools import partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
@@ -272,8 +272,12 @@ def _reset_screenshot_dedup(session_id: Optional[str] = None) -> None:
     with _screenshot_dedup_lock:
         if session_id is None:
             _last_screenshot_state.clear()
+            with _ELEMENT_TREE_LOCK:
+                _ELEMENT_TREE_CACHE.clear()
         else:
             _last_screenshot_state.pop(session_id, None)
+            with _ELEMENT_TREE_LOCK:
+                _ELEMENT_TREE_CACHE.pop(session_id, None)
 
 def reset_screenshot_dedup(session_id: str) -> None:
     """Compaction boundary hook (mirrors ``reset_file_dedup``): the summary may have dropped the frame an
@@ -339,6 +343,8 @@ def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[thr
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
     _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
+    with _ELEMENT_TREE_LOCK:
+        _ELEMENT_TREE_CACHE.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
     return backend, call_lock
 
@@ -602,7 +608,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 book.scope(session_id, epoch)
             if snapshot is not None and not _still_bound(backend, snapshot):
                 return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
-            result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
+            result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None, device_task=device_task)
             _fence()
             return result
     except _bd_lease.HumanHasControl as e:
@@ -710,7 +716,7 @@ def _do_scroll(backend, action, args, **delivery):
     return backend.scroll(direction=args.get("direction", "down"), amount=int(args.get("amount", 3)),
                           element=args.get("element"), **_scroll_xy(args), modifiers=args.get("modifiers"), **delivery)
 
-def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_):
+def _do_capture(backend, action, args, fence=lambda: None, session_id=None, device_task=None, **_):
     app = args.get("app")
     if isinstance(getattr(backend, "notebook", None), Notebook):
         previous = backend._last_target
@@ -720,11 +726,17 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
         backend._clear_active_target()
     if (mode := str(args.get("mode", "som"))) not in {"som", "vision", "ax"}:
         return json.dumps({"error": f"bad mode {mode!r}; use som|vision|ax"})
+    if args.get("page") is not None or args.get("element_offset") is not None:
+        # Capture-scoped pagination: read the last capture's spilled element tree, no new walk.
+        if not session_id:
+            return json.dumps({"error": "pagination needs a session-scoped capture; call action='capture' first",
+                               "code": "no_element_spill"})
+        return _page_elements(_scoped_sid(session_id, device_task), args)
     # pid/window_id forwarded only when given so older backends keep their defaults.
     cap = backend.capture(mode=mode, app=app, **{k: args[k] for k in ("pid", "window_id") if args.get(k) is not None})
     fence()
     _remember_capture(backend, cap)
-    return _capture_response(cap, session_id=session_id)
+    return _capture_response(cap, session_id=session_id, device_task=device_task, backend=backend)
 
 def _program_element(e: UIElement) -> dict[str, Any]:
     row = _element_to_dict(e)
@@ -1272,7 +1284,7 @@ _ACTION_SUGGESTIONS = {
 }
 
 def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fence: Callable[[], None] = lambda: None,
-              session_id: Optional[str] = None) -> Any:
+              session_id: Optional[str] = None, device_task: Optional[str] = None) -> Any:
     """``fence`` raises when the screen lease moved since admission; capture paths call it as soon as the
     frame is in hand, before anything derived from it leaves the process (including the screenshot dedup
     cache keyed by ``session_id``)."""
@@ -1302,12 +1314,13 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         backend.input_fence = fence
     try:
         res = spec.handler(backend, action, args, **(dict(delivery_mode=args.get("delivery_mode"), bring_to_front=bool(args.get("bring_to_front")))
-                                                     if spec.input else dict(fence=fence, session_id=session_id)))
+                                                     if spec.input else dict(fence=fence, session_id=session_id,
+                                                                             device_task=device_task)))
     finally:
         if spec.input:
             backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id, bound=bound)
+                                                                         session_id=session_id, device_task=device_task, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -1404,11 +1417,12 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
-def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
+def _format_elements(elements: list[UIElement], max_lines: int = 40,
+                     more_hint: str = "call capture with app= to narrow") -> list[str]:
     out = [f"  #{e.index} {e.role} {e.label.replace(chr(10), ' ')[:60]!r} "
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
-    return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
+    return out + ([f"  ... +{len(elements) - max_lines} more ({more_hint})"] if len(elements) > max_lines else [])
 
 def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int) -> tuple[Optional[float], Optional[str]]:
     """(scale, note) when element bounds live in a different coordinate space than the screenshot, else (None, None).
@@ -1447,10 +1461,12 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
     # NOT the full tree, and the hint must not promise one.
     ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
+    elements_file = _spill_elements_to_file(cap) if lost_detail else None
     return SimpleNamespace(cap=cap, visible=visible, total=len(cap.elements), width=width, height=height,
                            truncated=len(cap.elements) - len(visible), bounds_scale=scale, bounds_note=note,
                            ax_capped=cap.ax_max_elements if ax_capped else 0,
-                           elements_file=_spill_elements_to_file(cap) if lost_detail else None,
+                           generation=uuid.uuid4().hex[:12] if elements_file else None,
+                           elements_file=elements_file,
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
 
@@ -1463,9 +1479,12 @@ def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = Fal
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
         v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "
-                             f"saved to {v.elements_file} — read_file/search_files it if you need dropped label "
-                             "text or elements beyond the cap"),
-        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
+                             f"saved to {v.elements_file} — "
+                             + ("page it with action='capture' page=N / element_offset=N, or " if v.generation else "")
+                             + "read_file/search_files it for dropped label text"),
+        v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements (computer_use.ax_max_elements) — "
+                         "nodes beyond the walk were never collected, so pagination cannot recover them; "
+                         "pass app= to narrow"),
     )
     # A single control doubles as a useful inline preview for summary-only clients.
     if has_elements_field and len(v.visible) > 1:
@@ -1490,18 +1509,133 @@ def _text_capture_payload(v: SimpleNamespace, summary: str, extra: Optional[dict
         "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app, "window_title": v.cap.window_title,
         "elements": [_element_to_dict(e) for e in v.visible], "total_elements": v.total, "summary": summary,
         **(extra or {}),
-        **_present(truncated_elements=v.truncated, elements_file=v.elements_file, screenshot_path=v.screenshot_path,
-                   bounds_scale=v.bounds_scale),
+        **_present(truncated_elements=v.truncated, elements_file=v.elements_file,
+                   elements_generation=getattr(v, "generation", None), ax_capped=getattr(v, "ax_capped", 0),
+                   screenshot_path=v.screenshot_path, bounds_scale=v.bounds_scale),
     })
 
 def _capture_digest(cap: CaptureResult) -> str:
     return hashlib.sha256((str(cap.image_mime_type or "") + ":").encode("utf-8")
                           + (cap.png_b64 or "").encode("ascii", "ignore")).hexdigest()
 
+# Capture-scoped pagination: the LAST spilled element tree per session, keyed by the generation token of the
+# capture that produced it. Pages read this cache (no new accessibility walk); a newer capture (new generation)
+# supersedes the record, and a page request carrying an old generation token is refused rather than mis-paged.
+_ELEMENT_TREE_CACHE: "OrderedDict[str, dict[str, Any]]" = OrderedDict()
+_ELEMENT_TREE_CACHE_MAX = 16
+_ELEMENT_TREE_LOCK = threading.Lock()
+
+
+def _remember_capture_tree(session_key: str, v: SimpleNamespace) -> None:
+    with _ELEMENT_TREE_LOCK:
+        _ELEMENT_TREE_CACHE[session_key] = {
+            "generation": v.generation, "elements": list(v.cap.elements), "total": v.total, "ax_capped": v.ax_capped,
+            "mode": v.cap.mode, "width": v.width, "height": v.height, "app": v.cap.app,
+            "window_title": v.cap.window_title, "elements_file": v.elements_file,
+        }
+        _ELEMENT_TREE_CACHE.move_to_end(session_key)
+        while len(_ELEMENT_TREE_CACHE) > _ELEMENT_TREE_CACHE_MAX:
+            _ELEMENT_TREE_CACHE.popitem(last=False)
+
+
+def _forget_capture_tree(session_key: str) -> None:
+    """A newer capture without a spilled tree supersedes the old one: leave a tombstone so an old
+    ``elements_generation`` is refused as stale instead of paging the previous tree."""
+    with _ELEMENT_TREE_LOCK:
+        if session_key in _ELEMENT_TREE_CACHE:
+            _ELEMENT_TREE_CACHE[session_key] = {"generation": None}
+            _ELEMENT_TREE_CACHE.move_to_end(session_key)
+
+
+def _page_elements(session_key: str, args: dict[str, Any]) -> str:
+    """One page of the session's LAST capture's element tree from the spill cache — no new capture. Pages are
+    bound to the capture generation that produced the tree: a supplied ``elements_generation`` that no longer
+    matches is refused (stale) instead of silently paging a different tree. When the driver's walk itself was
+    capped, the page says so — those nodes were never collected and pagination cannot recover them."""
+    with _ELEMENT_TREE_LOCK:
+        rec = _ELEMENT_TREE_CACHE.get(session_key)
+        if rec is not None:
+            _ELEMENT_TREE_CACHE.move_to_end(session_key)
+    if rec is None:
+        return json.dumps({"error": "no captured element tree in this session to page; call action='capture' first",
+                           "code": "no_element_spill"})
+    gen = args.get("elements_generation")
+    if rec.get("generation") is None:  # tombstone: the session's last capture had no spilled tree
+        if gen not in (None, ""):
+            return json.dumps({"error": f"stale elements_generation {gen!r}: a newer capture in this session has no "
+                                        "spilled element tree", "code": "stale_elements_generation"})
+        return json.dumps({"error": "the session's last capture has no spilled element tree (<=100 elements, or the "
+                                    "spill failed) — the elements array from that capture is the full tree",
+                           "code": "no_element_spill"})
+    if gen not in (None, "") and str(gen) != rec["generation"]:
+        return json.dumps({"error": f"stale elements_generation {gen!r}: pages are bound to the capture that produced "
+                                     f"them (the session's last capture is {rec['generation']!r}); re-capture instead",
+                           "code": "stale_elements_generation", "elements_generation": rec["generation"]})
+    raw_page, raw_offset = args.get("page"), args.get("element_offset")
+    if any(v is not None and (isinstance(v, bool) or not isinstance(v, int)) for v in (raw_page, raw_offset)):
+        return json.dumps({"error": f"bad pagination args page={raw_page!r} element_offset={raw_offset!r}; "
+                                    "use integer page>=1 or element_offset>=0", "code": "bad_pagination_args"})
+    if raw_offset is not None:  # element_offset wins when both are given
+        if raw_offset < 0:
+            return json.dumps({"error": f"bad pagination args page={raw_page!r} element_offset={raw_offset!r}; "
+                                        "use integer page>=1 or element_offset>=0", "code": "bad_pagination_args"})
+        offset, page_n = raw_offset, raw_offset // _DEFAULT_MAX_ELEMENTS + 1
+    elif raw_page is not None:
+        if raw_page < 1:
+            return json.dumps({"error": f"bad pagination args page={raw_page!r} element_offset={raw_offset!r}; "
+                                        "use integer page>=1 or element_offset>=0", "code": "bad_pagination_args"})
+        page_n, offset = raw_page, (raw_page - 1) * _DEFAULT_MAX_ELEMENTS
+    else:  # defensive: _do_capture routes only page / element_offset here
+        page_n, offset = 1, 0
+    total, elements = rec["total"], rec["elements"]
+    if offset >= total:
+        return json.dumps({"error": f"element_offset {offset} is past the end of the captured tree ({total} elements)",
+                           "code": "element_offset_out_of_range", "total_elements": total,
+                           "elements_generation": rec["generation"]})
+    page_elements = elements[offset:offset + _DEFAULT_MAX_ELEMENTS]
+    remaining = total - offset - len(page_elements)
+    lines = [f"capture elements page {page_n} (elements {offset}-{offset + len(page_elements) - 1} of {total}; "
+             f"generation {rec['generation']})"]
+    if rec["ax_capped"]:
+        lines.append(f"  (accessibility walk capped at {rec['ax_capped']} elements (computer_use.ax_max_elements) — "
+                     "nodes beyond the walk were never collected, so pagination cannot recover them; pass app= to narrow)")
+    lines.append(f"  element tree saved to {rec['elements_file']}")
+    lines.extend(_format_elements(page_elements, more_hint="page through with element_offset"))
+    if remaining > 0:
+        lines.append(f"  ... +{remaining} more element(s); request element_offset={offset + len(page_elements)} "
+                     "for the next page")
+    else:
+        lines.append("  (last page — end of the collected element tree)")
+    return json.dumps({
+        "mode": rec["mode"], "width": rec["width"], "height": rec["height"], "app": rec["app"],
+        "window_title": rec["window_title"], "elements": [_element_to_dict(e) for e in page_elements],
+        "total_elements": total, "summary": "\n".join(lines),
+        "truncated_elements": total - len(page_elements), "page": page_n, "element_offset": offset,
+        "elements_generation": rec["generation"], "elements_file": rec["elements_file"],
+        **({"ax_capped": rec["ax_capped"]} if rec["ax_capped"] else {}),
+    })
+
+
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
-                      session_id: Optional[str] = None) -> Any:
+                      session_id: Optional[str] = None, device_task: Optional[str] = None,
+                      backend: Optional[ComputerUseBackend] = None) -> Any:
     v = _capture_view(cap, max_elements)
+    if not session_id:
+        v.generation = None
+    else:
+        session_key = _scoped_sid(session_id, device_task)
+        with _backend_lock:
+            if backend is not None and _backends.get(session_key) is not backend:
+                v.generation = None
+            elif v.elements_file:
+                _remember_capture_tree(session_key, v)
+            else:
+                _forget_capture_tree(session_key)
     lines = _capture_summary_lines(v, has_elements_field=True)
+    if v.truncated and v.generation:
+        lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements (presentation cap); "
+                     f"page the rest with action='capture' page=2 or element_offset={len(v.visible)} "
+                     f"(elements_generation={v.generation}), or pass app= to narrow scope)")
     extra = None
     dedup = (_scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))) \
         if v.has_image and session_id else None
@@ -1527,7 +1661,9 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                             {"type": "image_url", "image_url": {"url": f"data:{_capture_image_format(cap)[0]};base64,{cap.png_b64}"}}],
                 "text_summary": summary,
                 "meta": {"mode": cap.mode, "width": v.width, "height": v.height, "elements": v.total, "png_bytes": cap.png_bytes_len,
-                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file, bounds_scale=v.bounds_scale)},
+                         **_present(screenshot_path=v.screenshot_path, elements_file=v.elements_file,
+                                    elements_generation=v.generation, ax_capped=v.ax_capped,
+                                    bounds_scale=v.bounds_scale)},
             }
         # Decide whether to hand the screenshot to the auxiliary.vision pipeline (text-only result) or keep
         # the multimodal envelope (main model handles vision natively). Issue #24015: previously the
@@ -1535,7 +1671,8 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
         routed = _route_capture_through_aux_vision(
             cap, summary, text_summary="\n".join(lines), visible_elements=v.visible, truncated_elements=v.truncated,
-            elements_file=v.elements_file, screenshot_path=v.screenshot_path)
+            elements_file=v.elements_file, screenshot_path=v.screenshot_path,
+            elements_generation=v.generation, ax_capped=v.ax_capped)
         if routed is not None:
             if dedup:
                 _screenshot_dedup_record(*dedup)
@@ -1545,7 +1682,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
                      "omitted. Element-index actions still work — drive via the element list above.)")
         extra = {"vision_unavailable": True}
-    if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
+    if v.truncated and not v.generation:  # text paths carry the `elements` array; without a paging token, point at the file
         hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
@@ -1553,7 +1690,7 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
                           fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
-                          bound: Optional[InputTarget] = None) -> Any:
+                          device_task: Optional[str] = None, bound: Optional[InputTarget] = None) -> Any:
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
@@ -1574,7 +1711,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         return _text_response(res)
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
     _remember_capture(backend, cap)
-    resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
+    resp, payload = _capture_response(cap, session_id=session_id, device_task=device_task, backend=backend), _action_payload(res)
     if isinstance(resp, dict) and resp.get("_multimodal"):
         # Keep the evidence/verdict contract visible alongside the image — it governs whether input may repeat.
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]
@@ -1747,7 +1884,8 @@ _VISION_PROMPT = ("Describe what is visible in this desktop application screensh
 
 def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visible_elements: Optional[list[UIElement]] = None,
                                       truncated_elements: int = 0, elements_file: Optional[str] = None,
-                                      screenshot_path: Optional[str] = None, text_summary: Optional[str] = None) -> Optional[str]:
+                                      screenshot_path: Optional[str] = None, text_summary: Optional[str] = None,
+                                      elements_generation: Optional[str] = None, ax_capped: int = 0) -> Optional[str]:
     """Pre-analyse the capture via ``vision_analyze_tool`` (temp file under ``$HERMES_HOME/cache/vision/``) and merge
     the description with the AX/SOM summary into one text payload. JSON, or None on any failure."""
     if not cap.png_b64:
@@ -1789,7 +1927,8 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
     # exactly for non-vision main models. Dimensions are the backend's on this branch.
     view = SimpleNamespace(cap=cap, visible=cap.elements if visible_elements is None else visible_elements,
                            total=len(cap.elements), width=cap.width, height=cap.height, truncated=truncated_elements,
-                           elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None)
+                           elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None,
+                           generation=elements_generation, ax_capped=ax_capped)
     return _text_capture_payload(view, text_summary or summary, {"vision_analysis": analysis_text,
                                                  "vision_analysis_routed_via": "auxiliary.vision"})
 

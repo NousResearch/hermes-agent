@@ -1100,7 +1100,7 @@ class Searcher:
         if not paths:
             return paths
 
-        escaped_root = self.shell.quote(root)
+        escaped_root = self.shell.quote_native(root)
         lookup_cwd = self.shell.lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
@@ -1110,11 +1110,11 @@ class Searcher:
             return paths
 
         result = self.shell.run(
-            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore -z --stdin",
             cwd=lookup_cwd, timeout=10,
-            stdin_data="\n".join(paths),
+            stdin_data="\0".join(paths),
         )
-        ignored = set(result.stdout.splitlines())
+        ignored = {item for item in result.stdout.split("\0") if item}
         return [item_path for item_path in paths if item_path not in ignored]
 
     def _sort_paths_by_mtime(self, paths: list[str]) -> list[str]:
@@ -1200,10 +1200,15 @@ class Searcher:
                 dirs.append(line)
 
         if dirs:
+            if _IS_WINDOWS and self.shell.host_fs:
+                dirs = [_msys_to_windows_path(d) for d in dirs]
+                hidden_root = Path(_msys_to_windows_path(path))
+            else:
+                hidden_root = Path(path)
             # An explicitly selected hidden root keeps its (hidden) subtree;
             # any other hidden descendants stay invisible, matching rg.
             if self._root_under_hidden_dir(path):
-                dirs = self._filter_hidden_descendants(dirs, Path(path))
+                dirs = self._filter_hidden_descendants(dirs, hidden_root)
             dirs = self._filter_gitignored_paths(dirs, path)
         return self._sort_paths_by_mtime(dirs)[:fetch_limit], limit_reason
 

@@ -40,10 +40,12 @@ const ids = (rows: SessionInfo[]) => rows.map(row => row.id)
 
 function List({
   onReorder,
+  onUpdate = noop,
   pinnedIds = new Set(),
   searching = false
 }: {
-  onReorder: (rows: SessionInfo[]) => void
+  onReorder?: (rows: SessionInfo[]) => void
+  onUpdate?: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
   pinnedIds?: ReadonlySet<string>
   searching?: boolean
 }) {
@@ -60,7 +62,7 @@ function List({
             onDeleteSession={noop}
             onReorder={onReorder}
             onResumeSession={noop}
-            onUpdate={noop}
+            onUpdate={onUpdate}
             pinnedIds={pinnedIds}
             searching={searching}
             sessions={chats}
@@ -121,6 +123,28 @@ describe('orderAgentChats', () => {
 })
 
 describe('reordering a chat list', () => {
+  it('pins a project chat dropped on Pinned without a custom chat order', () => {
+    const onUpdate = vi.fn()
+    render(
+      <>
+        <section aria-label="Pinned" data-session-pin-drop="" />
+        <List onUpdate={onUpdate} />
+      </>
+    )
+    const shelf = screen.getByRole('region', { name: 'Pinned' })
+    const doc = shelf.ownerDocument
+    // jsdom has no layout. Give the real drag sensor the hit target at release.
+    doc.elementsFromPoint = () => [shelf]
+    const pointer = { button: 0, clientX: 20, isPrimary: true, pointerId: 1, pointerType: 'mouse' }
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Chat 0' }), { ...pointer, clientY: 80 })
+    fireEvent.pointerMove(doc, { ...pointer, clientY: 60 })
+    fireEvent.pointerMove(doc, { ...pointer, clientY: 20 })
+    expect(shelf.getAttribute('data-session-drop-hover')).toBe('true')
+    fireEvent.pointerUp(doc, { ...pointer, clientY: 20 })
+
+    expect(onUpdate.mock.calls).toEqual([[chats[0], 'pinned', true]])
+  })
+
   it('moves a row a place with Alt+ArrowDown and leaves rows past the cap where they were', () => {
     const onReorder = vi.fn()
 

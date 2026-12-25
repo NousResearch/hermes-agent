@@ -250,9 +250,10 @@ def _generate_pyproject(plugin_dirs: list[Path] | Mapping[Path, Path], root: Pat
                for entry in declaring.values())
         else {}
     )
-    candidates = _fold_identical_copies(candidates, extras, target)
+    candidates, demoted = _fold_identical_copies(candidates, extras, target)
     # A set: homes sharing one metadata-only plugin share its member.
-    members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target)
+    members = {_workspace_member(entry, root, identity=identity, extras=extras, target=target,
+                                 demote=identity in demoted)
                .relative_to(root).as_posix() for identity, entry in candidates.items()}
 
     if members:
@@ -858,17 +859,22 @@ def _build_inputs_digest(identity: Path, entry: Path, declaration, document: dic
 
 
 def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str],
-                           target: Mapping[str, str] | None) -> dict[Path, Path]:
-    """One member for a buildable plugin that several homes hold identical copies of.
+                           target: Mapping[str, str] | None) -> tuple[dict[Path, Path], frozenset[Path]]:
+    """``(kept, demoted)`` for buildable plugins several homes hold copies of.
 
     A buildable member keeps its declared ``[project].name`` (uv checks it against the metadata
     its backend builds), so the same plugin enabled from two homes, a cloned profile's copy of
     the default home's, put one name into the workspace twice: every ``uv lock`` failed with
-    "Two workspace members are both named" and no home's plugin dependencies could be prepared.
-    Copies with the same build inputs build the same package, so the first in selection order
-    stands for all of them; each home still loads the plugin from its own tree. Copies that
-    differ stay separate members. Only names declared more than once are compared, so a plugin
-    no other home holds is never read here.
+    "Two workspace members are both named" and no home's plugin dependencies could be prepared
+    (#142712). Copies with the same build inputs build the same package, so the first in
+    selection order stands for all of them; each home still loads the plugin from its own
+    tree. Copies that differ cannot share the name either — uv identifies members by it and
+    one venv cannot install two versions of one package — so the first differing copy stays
+    the buildable member and each later one is *demoted*: it joins the workspace under a
+    unique ``hermes-plugin-<key>`` name as a non-package member, contributing its declared
+    dependencies to the shared resolution while the winning home's copy supplies the
+    installed package. Only names declared more than once are compared, so a plugin no other
+    home holds is never read here.
     """
     from collections import Counter
 
@@ -880,20 +886,27 @@ def _fold_identical_copies(candidates: Mapping[Path, Path], extras: Iterable[str
              for identity, (_declaration, document) in buildable.items()}
     repeated = {name for name, count in Counter(names.values()).items() if count > 1}
     kept: dict[Path, Path] = {}
+    demoted: set[Path] = set()
     seen: set[tuple[str, str]] = set()
+    buildable_names: set[str] = set()
     for identity, entry in candidates.items():
-        if names.get(identity) in repeated:
-            fingerprint = (names[identity], _build_inputs_digest(identity, entry, *buildable[identity],
-                                                                 extras, target))
+        name = names.get(identity)
+        if name in repeated:
+            fingerprint = (name, _build_inputs_digest(identity, entry, *buildable[identity],
+                                                      extras, target))
             if fingerprint in seen:
                 continue
             seen.add(fingerprint)
+            if name in buildable_names:
+                demoted.add(identity)
+            else:
+                buildable_names.add(name)
         kept[identity] = entry
-    return kept
+    return kept, frozenset(demoted)
 
 
 def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: Iterable[str] = (),
-                      target: Mapping[str, str] | None = None) -> Path:
+                      target: Mapping[str, str] | None = None, demote: bool = False) -> Path:
     """Keep workspace members with their generation, not a temporary install clone.
 
     A metadata-only member is keyed by its content (``_shared_member_inputs``), so every home
@@ -932,6 +945,16 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
         # package metadata its backend produces.
         # tool.uv.package = true opts into uv package mode: real build metadata, so buildable.
         virtual = "build-system" not in document and document.get("tool", {}).get("uv", {}).get("package") is not True
+        if demote:
+            # A second, differing copy of a buildable plugin (``_fold_identical_copies``):
+            # the declared name is already taken by the first copy's member, and one
+            # venv cannot install two versions of one package anyway. Join as a
+            # non-package member under the unique key: its declared dependencies
+            # still reach the shared resolution, the first copy supplies the
+            # installed package, and every home still loads code from its own tree.
+            document.pop("build-system", None)
+            document.setdefault("tool", {}).setdefault("uv", {})["package"] = False
+            virtual = True
         changed = _project_member_metadata(document, declaration, f"hermes-plugin-{key}" if virtual else None,
                                            extras, target)
         for spec, path in _external_path_sources(document, plugin_dir, identity):

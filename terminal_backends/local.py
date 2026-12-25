@@ -27,6 +27,7 @@ from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
+from hermes_cli.kanban_board_resolution import session_project_board_slug
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli.plugins_session_env import session_env_names
@@ -995,6 +996,15 @@ def _make_run_env(env: dict) -> dict:
         _plugin_terminal_env_strip_keys(),
         lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
     )
+    # Apply a session Project board to this spawn only. Never mutate os.environ or
+    # the persistent login-shell snapshot, which is shared by later commands.
+    if not run_env.get("HERMES_KANBAN_BOARD"):
+        try:
+            project_board = session_project_board_slug()
+            if project_board:
+                run_env["HERMES_KANBAN_BOARD"] = project_board
+        except Exception:
+            logger.debug("Could not inject session Project board into terminal child", exc_info=True)
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
     # apps the agent launches from the terminal open on the Bot Screen the user is watching, not
     # on the user's own seat (#125830). host_published_env() is the pure read (no activity stamp — a
@@ -1533,7 +1543,11 @@ class HostEnvShell(BaseEnvironment):
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
-        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+        # The board is resolved per local session turn and injected into each child spawn.
+        # Never persist it in the shared shell snapshot, or a cached terminal could retain
+        # a previous session's Project board after the session changes workspace.
+        return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(),
+                             *declared, "HERMES_KANBAN_BOARD"}))
 
     def _captured_env_names(self) -> set[str]:
         """Every env name the host knows this terminal's commands may get: the process and backend env."""

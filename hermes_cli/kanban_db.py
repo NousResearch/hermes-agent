@@ -29,6 +29,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
+from hermes_cli.kanban_board_resolution import (
+    _CURRENT_BOARD_OVERRIDE, _PIN_FIRST_BOARD_RESOLUTION,
+    pin_first_board_resolution, project_board_for_path, scoped_current_board,
+    session_project_board, session_project_board_slug,
+)
 from hermes_cli.kanban_constants import (
     DEFAULT_CLAIM_TTL_SECONDS,
     VALID_BLOCK_KINDS,
@@ -328,47 +333,6 @@ def _resolve_rate_limit_cooldown_seconds() -> int:
 # --- Paths ---
 
 DEFAULT_BOARD = "default"
-_CURRENT_BOARD_OVERRIDE: ContextVar[str | None] = ContextVar(
-    "hermes_kanban_current_board_override", default=None,
-)
-# Machine flows that enumerate boards (gateway notifier / watcher / dispatcher
-# ticks) resolve board paths env-pin-first — see pin_first_board_resolution().
-_PIN_FIRST_BOARD_RESOLUTION: ContextVar[bool] = ContextVar(
-    "hermes_kanban_pin_first_board_resolution", default=False,
-)
-
-
-@contextlib.contextmanager
-def pin_first_board_resolution():
-    """Resolve board paths env-pin-first for machine flows that enumerate boards.
-
-    The gateway notifier, per-subscription cursor writes and the embedded
-    dispatcher poll every board slug from ``list_boards()`` — the slug is not
-    caller intent, it is an iteration variable. On a box whose environment pins
-    ``HERMES_KANBAN_DB`` (the dispatcher default) every slug must map to that
-    one pinned file: the notifier dedupes resolved DB paths, and per-slug
-    paths read empty boards nobody writes, silently killing wake
-    notifications. Explicit cross-board intent (CLI ``--board``, a model
-    tool's ``board=``) is a USER property and must never run inside this
-    context; with no pin set this context changes nothing.
-    """
-    token = _PIN_FIRST_BOARD_RESOLUTION.set(True)
-    try:
-        yield
-    finally:
-        _PIN_FIRST_BOARD_RESOLUTION.reset(token)
-
-
-@contextlib.contextmanager
-def scoped_current_board(slug: str):
-    """Pin the active board for the current context only."""
-    token: Token[str | None] = _CURRENT_BOARD_OVERRIDE.set(slug)
-    try:
-        yield
-    finally:
-        _CURRENT_BOARD_OVERRIDE.reset(token)
-
-
 # Slug = directory name: strict enough to stop traversal / separators, loose
 # enough for kebab-case. Display names (spaces, emoji) live in board.json.
 _BOARD_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9\-_]{0,63}$")
@@ -421,9 +385,9 @@ def current_board_path() -> Path:
 
 
 def get_current_board() -> str:
-    """Active slug: context override -> ``HERMES_KANBAN_BOARD`` -> ``<root>/kanban/current``
-    (only while that board exists) -> ``DEFAULT_BOARD``. A malformed/stale slug
-    falls through — the dispatcher must never crash on a hand-edited file."""
+    """Active slug: explicit context -> ``HERMES_KANBAN_BOARD`` -> session Project board
+    -> ``<root>/kanban/current`` -> ``DEFAULT_BOARD``. The Project fallback is disabled
+    under worker/database pins and delegated or machine-flow fences."""
     def _existing(candidate: str) -> Optional[str]:
         if not candidate:
             return None
@@ -445,6 +409,11 @@ def get_current_board() -> str:
         os.environ.get("HERMES_KANBAN_BOARD", "").strip(),
     ):
         found = _existing(candidate)
+        if found:
+            return found
+    project_board = session_project_board_slug()
+    if project_board:
+        found = _existing(project_board)
         if found:
             return found
     try:

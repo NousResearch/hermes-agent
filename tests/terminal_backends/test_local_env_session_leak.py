@@ -66,6 +66,29 @@ def _engage():
 # Foreground path (_make_run_env)
 # --------------------------------------------------------------------------- #
 
+def test_session_project_board_is_injected_per_terminal_spawn_only(monkeypatch, tmp_path):
+    from hermes_cli import kanban_db as kb
+    from terminal_backends.local import LocalEnvironment
+
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(tmp_path / "kanban"))
+    monkeypatch.delenv("HERMES_KANBAN_DB", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_BOARD", raising=False)
+    monkeypatch.delenv("HERMES_KANBAN_TASK", raising=False)
+    monkeypatch.delenv("HERMES_DELEGATED_CHILD_CONTEXT", raising=False)
+    kb.create_board("session-project", name="Session Project")
+    with kb.session_project_board("session-project"):
+        env = _make_run_env({})
+    assert env["HERMES_KANBAN_BOARD"] == "session-project"
+    assert "HERMES_KANBAN_BOARD" not in os.environ
+
+    terminal = LocalEnvironment.__new__(LocalEnvironment)
+    terminal.env = {}
+    terminal._secret_handoff = None
+    terminal._snapshot_path = None
+    terminal._snapshot_passthrough_names = set()
+    assert "HERMES_KANBAN_BOARD" in terminal._snapshot_excluded_passthrough_names()
+
+
 def test_engaged_unset_contextvar_strips_foreign_session_key(monkeypatch):
     """Engaged host + UNSET ContextVar must NOT inherit a foreign global.
 

@@ -6,6 +6,7 @@ from functools import cached_property
 import contextlib
 import json
 import logging
+import sqlite3
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from persistence.core.errors import AuthorityRefusal
@@ -1464,6 +1465,20 @@ def policy_scope(policy, *, authority=None, home=None):
     from terminal_backends.terminal_scope import reset_terminal_scope
     terminal = json.loads(policy.terminal_json)
     live = policy.read_profile(authority, for_turn=True)
+    # Resolve from this session's owning profile and frozen workspace, not the gateway's
+    # launch profile or process cwd. Refresh every turn so Project edits apply on the next turn.
+    project_board = None
+    if authority is not None:
+        try:
+            from gateway.session_persistence import authority_persistence
+            from hermes_cli.kanban_board_resolution import project_board_for_path
+            from hermes_cli.projects_db import shared_projects_root
+            profile_home = authority_persistence(authority).scope.profile_dir
+            project_name = shared_projects_root(profile_home)[1]
+            project_board = project_board_for_path(
+                policy.cwd, home=profile_home, profile=project_name)
+        except (ImportError, OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
+            logger.debug("Could not resolve session Project board", exc_info=True)
     if policy.config_secret_ref is not None:
         from gateway.session_policy_credentials import recover_config_secrets
         for path, value in recover_config_secrets(authority, policy, skip=secret_skip(policy, live)).items():
@@ -1478,6 +1493,8 @@ def policy_scope(policy, *, authority=None, home=None):
     cwd_token = set_session_cwd(policy.cwd)
     owner = home if home is not None else getattr(authority, 'profile_id', None)
     terminal_token = bind_terminal_policy(terminal, profile_home=owner)
+    from hermes_cli.kanban_db import session_project_board
+    project_board_scope = session_project_board(project_board)
     policy_token = _ACTIVE_POLICY.set(active)
     from gateway.session_local_editor import editor_scope
     try:
@@ -1487,7 +1504,7 @@ def policy_scope(policy, *, authority=None, home=None):
         # session never reads the profile: its side tasks use its own saved section (code defaults only).
         aux_scope = (session_auxiliary_scope(policy.config(authority, secrets=False).get('auxiliary'))
                      if policy.ignore_user_config else contextlib.nullcontext())
-        with (editor_scope(policy), editor_mcp_scope(authority, policy), aux_scope,
+        with (project_board_scope, editor_scope(policy), editor_mcp_scope(authority, policy), aux_scope,
               policy.client_env_scope()):
             yield
     finally:

@@ -111,12 +111,36 @@ def test_macos_live_cpu_facts(cleared_fact_caches) -> None:
     assert facts.native_arch() in {"arm64", "amd64"}
     assert facts.gpu_class() != "unknown"
 
+@pytest.mark.parametrize(
+    ("cpuinfo", "has_v2"),
+    [
+        # Pentium Dual-Core E5200 (Core 2 era): stops at ssse3, lacks sse4_1/sse4_2/popcnt.
+        ("processor\t: 0\nflags\t\t: fpu sse sse2 ssse3 cx16 lahf_lm\n", False),
+        # Modern x86-64-v2+ CPU.
+        ("processor\t: 0\nflags\t\t: fpu sse sse2 ssse3 cx16 lahf_lm sse4_1 sse4_2 popcnt avx2\n", True),
+        # Missing sse4_2 alone fails x86-64-v2.
+        ("processor\t: 0\nflags\t\t: cx16 lahf_lm popcnt sse4_1 ssse3\n", False),
+    ],
+)
+def test_parse_cpuinfo_flags_x86_64_v2(cpuinfo: str, has_v2: bool) -> None:
+    flags = facts.parse_cpuinfo_flags(cpuinfo)
+    assert (facts._X86_64_V2_FLAGS <= flags) is has_v2
+
+
+def test_parse_cpuinfo_flags_empty_when_missing() -> None:
+    assert facts.parse_cpuinfo_flags("processor : 0\nmodel name : Unknown\n") == frozenset()
+
+
 @pytest.mark.platforms("linux")
 def test_linux_live_cpu_facts_match_cpuinfo(cleared_fact_caches) -> None:
     cpuinfo = Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="replace")
 
     assert facts.cpu_vendor() == facts.parse_cpuinfo_vendor(cpuinfo)
     assert facts.cpu_model() in cpuinfo
+    if facts.process_arch() == "amd64":
+        flags = facts.parse_cpuinfo_flags(cpuinfo)
+        expected_v2 = True if not flags else facts._X86_64_V2_FLAGS <= flags
+        assert facts.has_x86_64_v2() is expected_v2
 
 
 def test_machine_name_normalizes_case_and_clears_cache(cleared_fact_caches, monkeypatch) -> None:

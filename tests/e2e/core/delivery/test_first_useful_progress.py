@@ -24,6 +24,7 @@ from tests.e2e.core.delivery._fake_platform import read_jsonl, wait_until
 from tests.e2e.core.delivery._progress_timeline import (
     OwnershipUnresolved,
     ProgressTimeline,
+    ProvenanceMissing,
     Replay,
     ReplayBench,
     run_fixtures,
@@ -79,7 +80,7 @@ def test_delivery_stall_keeps_its_sign_beside_the_floored_value(tmp_path, final_
     t0 = 1_000.0
     (tmp_path / "platform.jsonl").write_text(json.dumps(
         {"kind": "post", "platform": "fk", "chat_id": "c", "message_id": "m1", "t": t0 + 2 + final_after_done,
-         "text": replay.answer}) + "\n")
+         "text": replay.answer, "via": "final"}) + "\n")
     gw = SimpleNamespace(spool=tmp_path, ops=lambda: [
         {"op": "inbound", "platform": "fk", "chat_id": "c", "message_id": "in1", "t": t0}])
     llm = SimpleNamespace(requests=[{"replay_token": "tok", "done_t": t0 + 2}])
@@ -148,7 +149,7 @@ def test_a_turn_answered_twice_takes_its_latest_completion(tmp_path):
     t0 = 1_000.0
     (tmp_path / "platform.jsonl").write_text(json.dumps(
         {"kind": "post", "platform": "fk", "chat_id": "c", "message_id": "m1", "t": t0 + 12.05,
-         "text": replay.answer}) + "\n")
+         "text": replay.answer, "via": "final"}) + "\n")
     gw = SimpleNamespace(spool=tmp_path, ops=lambda: [
         {"op": "inbound", "platform": "fk", "chat_id": "c", "message_id": "in1", "t": t0}])
     llm = SimpleNamespace(requests=[{"replay_token": "tok", "done_t": t0 + 2}, {"replay_token": "other", "done_t": t0 + 13},
@@ -162,11 +163,14 @@ def _journal_case(tmp_path, records, turns):
 
     ``turns`` = [(token, command, answer, inbound_t, run_t, out_t)]: the inbound op carries ``[in:<token>]``,
     the fake model logs the turn's first request at ``run_t`` (its newest user message carries the token)
-    and its first output at ``out_t``. ``records`` = [(t, text)] or [(t, text, reply_to)] posts.
+    and its first output at ``out_t``. ``records`` = [(t, text)], [(t, text, reply_to)] or
+    [(t, text, reply_to, via)] posts; ``via`` (how the gateway sent it) defaults to ``plain`` for a
+    ``terminal: ...`` progress line and ``final`` for anything else.
     """
     (tmp_path / "platform.jsonl").write_text("".join(json.dumps(
         {"kind": "post", "platform": "fk", "chat_id": "c", "message_id": f"p{i}", "t": rec[0], "text": rec[1],
-         "reply_to": rec[2] if len(rec) > 2 else None}) + "\n"
+         "reply_to": rec[2] if len(rec) > 2 else None,
+         "via": rec[3] if len(rec) > 3 else "plain" if rec[1].startswith("terminal: ") else "final"}) + "\n"
         for i, rec in enumerate(records)))
     ops = [{"op": "inbound", "platform": "fk", "chat_id": "c", "message_id": f"in-{tok}", "t": t0,
             "content": f"please check [in:{tok}]"} for tok, _, _, t0, _, _ in turns]
@@ -214,7 +218,7 @@ def test_the_reviewers_identical_answer_witness_keeps_b_its_own_window(tmp_path)
 def test_a_receipt_notice_anchored_to_a_waiting_turn_is_that_turns_acknowledgement(tmp_path):
     # B arrives while A works; the gateway answers B's receipt at once with a busy notice anchored to B.
     # It is B's own acknowledgement (never A's boilerplate); B's tool line and answer come from B's run.
-    records = [(0.3, "terminal: sleep 2"), (1.1, "Queued: I'll answer after the current task", "in-b"),
+    records = [(0.3, "terminal: sleep 2"), (1.1, "Queued: I'll answer after the current task", "in-b", "interim"),
                (2.4, "DONE result ready", "in-a"), (2.7, "terminal: sleep 2"), (4.8, "DONE result ready", "in-a")]
     a, b = _journal_case(tmp_path, records, [("a", "sleep 2", "DONE result ready", 0.0, 0.05, 0.06),
                                              ("b", "sleep 2", "DONE result ready", 1.0, 2.5, 2.51)])
@@ -278,6 +282,79 @@ def test_two_real_turns_sharing_command_and_whole_answer_each_keep_their_own_rec
     assert tb.ack_ms is not None and tb.ack_ms <= tb.evidence_ms, tb
     assert tb.generation_ms is not None and tb.generation_ms <= tb.final_ms + 500, tb
 
+
+# ---- Astra r4 #2: an answer whose text is this turn's own heartbeat or tool row ----
+
+
+def _one_turn(tmp_path, records, *, command="sleep 2", answer):
+    """One turn received at 0 s, its run at 0.05 s; ``records`` as in _journal_case."""
+    (t,) = _journal_case(tmp_path, records, [("a", command, answer, 0.0, 0.05, 0.06)])
+    return t
+
+
+@pytest.mark.parametrize("answer", ["still on it", "still waiting on the result"])
+def test_a_heartbeat_sharing_the_answers_text_is_only_acknowledgement(tmp_path, answer):
+    # fk_ne: no tool rows; the generic heartbeat "still on it" every second (interim sends), then the real
+    # final send of an answer that IS the heartbeat phrase, or shares its first word. Only the final send
+    # is evidence and final; the heartbeats are acknowledgement.
+    records = [(1.0, "still on it", None, "interim"), (2.0, "still on it", None, "interim"),
+               (3.0, "still on it", None, "interim"), (3.6, answer, "in-a", "final")]
+    t = _one_turn(tmp_path, records, answer=answer)
+    assert (t.evidence_ms, t.final_ms, t.boilerplate_before_evidence) == (3600, 3600, 3), t
+    assert (t.ack_ms, t.ack_kind) == (1000, "boilerplate"), t
+
+
+def test_a_tool_row_equal_to_the_answer_is_evidence_but_never_the_final(tmp_path):
+    # fk_tg: the progress line names the command "sleep 2" (a plain send) and the answer is "sleep 2" too.
+    t = _one_turn(tmp_path, [(0.3, "💻 Running sleep 2", None, "plain"), (1.0, "⏳ Working", None, "interim"),
+                             (2.4, "sleep 2", "in-a", "final")], answer="sleep 2")
+    assert (t.evidence_ms, t.final_ms, t.boilerplate_before_evidence) == (300, 2400, 0), t
+
+
+def test_a_record_without_send_provenance_is_refused(tmp_path):
+    # A journal that does not say how the gateway sent a record cannot tell a heartbeat from the answer.
+    with pytest.raises(ProvenanceMissing, match="no known send provenance"):
+        _one_turn(tmp_path, [(1.0, "still on it", None, None), (3.6, "still on it", "in-a", "final")],
+                  answer="still on it")
+
+
+PINNED_HEARTBEAT = "  status_phrases:\n    mode: replace\n    status:\n    - still on it\n    generic:\n    - still on it\n"
+
+
+def test_real_answers_colliding_with_heartbeat_and_tool_row_keep_ack_evidence_and_final_apart(tmp_path):
+    # Astra r4 #2 through the real gateway. The status catalog is pinned to the one phrase "still on it" (a
+    # documented user setting), so every heartbeat collides: fk_ne answers "still on it" and "still waiting
+    # on the result" behind 1 s heartbeats; fk_tg answers "sleep 2", the command its tool row names. A first
+    # turn warms the gateway (the heartbeat loop gives up when the first tick finds no agent yet). Waiting is
+    # on the model's completion and an idle chat, never on text a heartbeat already shows.
+    cases = [("warm", "fk_ne", "c-warm", 1, None), ("hb-whole", "fk_ne", "c-hb1", 3, "still on it"),
+             ("hb-first", "fk_ne", "c-hb2", 3, "still waiting on the result"), ("tool", "fk_tg", "c-tool", 2, "sleep 2")]
+    got = {}
+    with ReplayBench(tmp_path, extra_config=PINNED_HEARTBEAT) as bench:
+        for name, platform, chat, sleep_s, answer in cases:
+            replay = bench.send(name, platform, chat, sleep_s=sleep_s, answer=answer)
+            wait_until(lambda: any(r.get("replay_token") == replay.token and "done_t" in r for r in list(bench.llm.requests)),
+                       f"{name}: the model finished", proc=bench.gw.proc, log=bench.gw.log)
+            got[name] = bench.settle(name)[0]
+        journal = read_jsonl(bench.gw.spool / "platform.jsonl")
+    print("OBSERVED " + json.dumps({k: v.__dict__ for k, v in got.items()}))
+    beats = {chat: [r for r in journal if r["kind"] == "post" and r.get("chat_id") == chat and r.get("via") == "interim"]
+             for _, _, chat, _, _ in cases}
+    assert all(b["text"] == "still on it" for chat in ("c-hb1", "c-hb2") for b in beats[chat]), beats  # fk_ne: generic
+    assert beats["c-hb1"] or beats["c-hb2"], "no pinned heartbeat showed: the collision never occurred"
+    for name, chat in (("hb-whole", "c-hb1"), ("hb-first", "c-hb2")):
+        t = got[name]
+        # every heartbeat is acknowledgement; evidence and final are the answer itself, after the model
+        assert t.boilerplate_before_evidence == len(beats[chat]), (t, beats[chat])
+        assert t.evidence_ms == t.final_ms and t.generation_ms is not None and t.generation_ms <= t.final_ms, t
+        assert t.delivery_stall_raw_ms is not None and t.delivery_stall_raw_ms >= 0, t
+        if beats[chat]:
+            assert t.ack_kind is not None and t.ack_ms is not None and t.ack_ms < t.evidence_ms, t
+    tool = got["tool"]
+    # the tool row is evidence (it lands while the tool runs); the final is the answer itself, after the model
+    assert tool.evidence_ms is not None and tool.generation_ms is not None and tool.final_ms is not None, tool
+    assert tool.evidence_ms < tool.generation_ms <= tool.final_ms, tool
+    assert tool.delivery_stall_raw_ms is not None and tool.delivery_stall_raw_ms >= 0, tool
 
 def test_consecutive_turns_with_the_same_command_time_their_own_tool_line(tmp_path):
     # Real gateway, as run_fixtures runs it: cold and warm on one chat, both ``sleep 2``. The oracle is

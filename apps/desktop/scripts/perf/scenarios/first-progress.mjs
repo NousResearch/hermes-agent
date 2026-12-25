@@ -255,7 +255,7 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
   await typeIntoComposer(cdp, text, { cps: 120 })
   await assertComposerHolds(cdp, text)
   await cdp.eval(recorder(baseTurns, { evidence, answer }))
-  // which session this prompt goes to, from the app's own prompt.submit (lib/owned-turn.mjs)
+  // which run this prompt starts, from the app's own wire (lib/owned-turn.mjs)
   await cdp.eval(ownerWire(tag))
   let frames = null
   let settled = false

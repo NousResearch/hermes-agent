@@ -7,7 +7,7 @@ the scripted fake model. Every turn reports durations from the inbound message, 
                        that carries nothing from this turn's work (a generic "still on it" heartbeat).
 * ``evidence_ms``    - first VISIBLE text only this turn's work could produce: the tool progress line
                        naming the scripted command, or the scripted answer. Typing and boilerplate
-                       never count, however early they arrive.
+                       never count, however early they arrive, whatever their text.
 * ``generation_ms``  - when the model finished the final answer (the fake provider's ``done_t``).
 * ``final_ms``       - when the complete final answer became visible on the platform.
 * ``delivery_stall_ms`` - ``final_ms - generation_ms`` floored at 0: time the finished answer spent
@@ -34,9 +34,19 @@ typing indicators it is credited with start only once the earlier turn's last re
 follow-up's own run is visible: typing carries no turn id, and until then it belongs to the turn still
 working.
 
-Evidence is classified positively from the replay script (``Replay.evidence``), so the rule cannot
-be gamed by a new kind of boilerplate: anything visible that lacks this turn's tool argument or
-answer text is acknowledgement, not progress.
+Within a turn every record is classified by HOW the gateway sent it, which the fake platform journals
+beside the text (``via``, from the send's own metadata markers: ``_fake_platform.send_provenance``), and
+only then by text. A replay's answer may be any text, including this turn's own heartbeat phrase or its
+tool command, so text alone cannot tell them apart:
+
+* ``interim`` (the long-running heartbeat, status bubbles) is acknowledgement, never evidence or final;
+* ``plain`` (tool progress) is evidence when it names the scripted command, and never the final answer;
+* ``stream`` / ``final`` (the answer stream, the turn-final send) is evidence when it holds the answer's
+  first word and the final answer when it holds the whole answer;
+* a record without provenance is refused (``ProvenanceMissing``), never guessed.
+
+Evidence is still positive (``Replay.evidence``): anything visible that lacks this turn's tool argument or
+answer is acknowledgement, not progress.
 
 Standalone: ``python -m tests.e2e.core.delivery._progress_timeline <out-dir>`` runs the cold, warm,
 reconnect, boilerplate-heartbeat and stalled-final fixtures and prints one JSON report.
@@ -103,6 +113,15 @@ class ProgressTimeline:
 
 class OwnershipUnresolved(RuntimeError):
     """A record inside a turn's window that the journals cannot attribute to one turn."""
+
+
+class ProvenanceMissing(RuntimeError):
+    """A record of this turn whose journal entry does not say how the gateway sent it."""
+
+
+# how each send provenance can count for a turn (``_fake_platform.send_provenance``)
+ACK, TOOL, ANSWER = "ack", "tool", "answer"
+_ROLE = {"interim": ACK, "plain": TOOL, "stream": ANSWER, "final": ANSWER}
 
 
 @dataclass(frozen=True)
@@ -211,7 +230,14 @@ def timeline(gw: GatewayProcess, llm: FakeLLMServer, replay: Replay, *, fixture:
     owner = {mid: record_owner(post, turns) for mid, post in posts.items()}  # an edit is its post's
     shown = [r for r in journal if r["kind"] in ("post", "edit") and r["message_id"] in posts and r["t"] >= t0]
     visible = [r for r in shown if owner[r["message_id"]] == message_id]
-    final_t = next((r["t"] for r in visible if replay.answer in r["text"]), None)
+    role = {}  # an edit is its post's: a heartbeat edited is still a heartbeat, a stream edited still the answer
+    for r in visible:
+        via = posts[r["message_id"]].get("via")
+        if via not in _ROLE:
+            raise ProvenanceMissing(f"{fixture}: record {r['message_id']} at t={r['t']:.3f} has no known send "
+                                    f"provenance ({via!r}); it cannot be classified as ack, tool evidence or final")
+        role[r["message_id"]] = _ROLE[via]
+    final_t = next((r["t"] for r in visible if role[r["message_id"]] == ANSWER and replay.answer in r["text"]), None)
     unresolved = [r for r in shown if owner[r["message_id"]] is None and (final_t is None or r["t"] <= final_t)]
     if unresolved:
         raise OwnershipUnresolved(f"{fixture}: {len(unresolved)} record(s) in this turn's window cannot be attributed "
@@ -223,7 +249,10 @@ def timeline(gw: GatewayProcess, llm: FakeLLMServer, replay: Replay, *, fixture:
                            and (me.run_t is None or r["t"] < me.run_t)])
     typing = next((o["t"] for o in ops if o["op"] == "typing" and o["t"] >= own_from), None)
 
-    evidence_t = next((r["t"] for r in visible if any(_holds(r["text"], e) for e in replay.evidence)), None)
+    command, first_word = replay.evidence
+    evidence_t = next((r["t"] for r in visible
+                       if (role[r["message_id"]] == TOOL and _holds(r["text"], command))
+                       or (role[r["message_id"]] == ANSWER and _holds(r["text"], first_word))), None)
     boilerplate = [r["t"] for r in visible if evidence_t is None or r["t"] < evidence_t]
     first_boilerplate = boilerplate[0] if boilerplate else None
     ack_candidates = [(t, k) for t, k in ((typing, "typing"), (first_boilerplate, "boilerplate")) if t is not None]
@@ -294,10 +323,19 @@ class ReplayBench:
         assert gw is not None
         for fixture in fixtures:
             replay, platform, chat_id, _ = self.turns[fixture]
-            wait_until(lambda: any(replay.answer in m.text for m in gw.platform_view().visible(platform, chat_id)),
-                       f"final answer of {fixture}", proc=gw.proc, log=gw.log)
+            wait_until(lambda: self.answer_shown(replay, platform, chat_id), f"final answer of {fixture}",
+                       proc=gw.proc, log=gw.log)
         gw.wait_idle(sorted({self.turns[f][2] for f in fixtures}), f"{', '.join(fixtures)} idle")
         return [self.retime(f) for f in fixtures]
+
+    def answer_shown(self, replay: Replay, platform: str, chat_id: str) -> bool:
+        """The answer is on screen in an answer-class record (never a heartbeat or tool row sharing its text)."""
+        assert self.gw is not None
+        journal = read_jsonl(self.gw.spool / "platform.jsonl")
+        answers = {r["message_id"] for r in journal if r["kind"] == "post" and r["platform"] == platform
+                   and r["chat_id"] == chat_id and _ROLE.get(r.get("via")) == ANSWER}
+        return any(r["kind"] in ("post", "edit") and r["message_id"] in answers and replay.answer in r["text"]
+                   for r in journal)
 
     def turn(self, fixture: str, platform: str, chat_id: str, *, sleep_s: float = 2.0,
              fault: Optional[dict[str, Any]] = None) -> ProgressTimeline:

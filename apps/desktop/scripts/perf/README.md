@@ -119,9 +119,13 @@ re-dial) and opt-in `stalled` (the re-dialled socket holds the turn's own answer
 sample whose hold never fired on that answer is rejected).
 A failed turn (deadline, missing completion, a log read) is rejected only after the app is idle again:
 it may settle for `--cleanup-ms` (default 90000); if it is still mid-turn, the scenario stops its own
-turn (the session the app's own `prompt.submit` for that turn's tag went to, only when that chat is in
-front and working) and waits `--stop-wait-ms` (default 30000). Anything else, or work still live after
-that, fails as `cleanup failed, the app is NOT idle: …`, naming the original failure (`lib/owned-turn.mjs`).
+run and waits `--stop-wait-ms` (default 30000). Its run is the one the gateway started for the admission
+of the tagged `prompt.submit` (its `message.start` carries the execution generation); the stop is
+`session.interrupt` fenced to that generation, without `hold_queue`, sent on the submitting socket in the
+same renderer task as the check, so a later run in that chat (the user's follow-up) is refused by the
+gateway and the chat's queue is never parked. Once that run ended, a later run started, or the chat got
+other input, nothing is stopped. Anything else, or work still live after that, fails as
+`cleanup failed, the app is NOT idle: …`, naming the original failure (`lib/owned-turn.mjs`).
 An isolated instance's teardown then kills whatever Electron's quit guard still holds 5 s after SIGTERM.
 Spend-free against a `just desktop-rig` leg, whose fake model replays `[replay:tool-first]`:
 

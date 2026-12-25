@@ -106,7 +106,7 @@ async function seedChats(cdp, token, { readyTimeoutMs }) {
   const hashB = await cdp.eval('location.hash')
 
   await newChat(cdp)
-  // chat A is this run's long turn: bind its session from the app's own prompt.submit (lib/owned-turn.mjs)
+  // chat A is this run's long turn: bind its run from the app's own wire (lib/owned-turn.mjs)
   await cdp.eval(ownerWire(`[${titleA}]`))
   const sentAt = Date.now()
   await send(cdp, `[${titleA}] ${TOOL_HEAVY_PROMPT}`, { readyTimeoutMs })
@@ -354,17 +354,16 @@ async function measure(cdp, mode, ctx) {
 
 // A mode hands back an idle app on every exit path (lib/owned-turn.mjs): chat A's turn settles a few
 // seconds after its last frame, and a failure anywhere (a mid-run action, the post-measurement
-// provider-log read) would otherwise return with it live. If it outlives the wait, chat A (this run's
-// own turn, brought back to the front) is stopped; the original error escapes only once the app is
-// idle, otherwise an explicit cleanup failure does.
+// provider-log read) would otherwise return with it live. If it outlives the wait, chat A's run (this
+// run's own, bound by its admission and generation) is stopped while it is still provably that run; the
+// original error escapes only once the app is idle, otherwise an explicit cleanup failure does.
 async function runMode(cdp, mode, opts) {
-  const run = { token: busyToken(mode), seeded: null }
+  const run = { token: busyToken(mode) }
 
   try {
     return await measureMode(cdp, mode, opts, run)
   } catch (error) {
-    const focus = run.seeded ? () => switchTo(cdp, run.seeded.titleA, run.seeded.hashA) : undefined
-    throw handBack(error, await settleOwnedTurn(cdp, `[turn:${run.token}]`, { focus }))
+    throw handBack(error, await settleOwnedTurn(cdp, `[turn:${run.token}]`))
   }
 }
 
@@ -372,7 +371,6 @@ async function measureMode(cdp, mode, opts, run) {
   const busy = mode === 'busy'
   const token = run.token
   const seeded = await seedChats(cdp, token, opts)
-  run.seeded = seeded
 
   if (busy) {
     await waitFor(cdp, threadHas('def step_3'), 60000, 'code block streaming after the tool calls')

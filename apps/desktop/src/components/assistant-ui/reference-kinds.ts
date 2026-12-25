@@ -220,5 +220,17 @@ export function unquoteReferenceValue(raw: string): string {
 export function unwrapReferenceValue(raw: string): string {
   const value = unquoteReferenceValue(raw)
 
-  return value === raw ? value.replace(/[,.;!?]+$/, '') : value
+  if (value !== raw) {
+    return value
+  }
+
+  const punctuation = /[,.;!?，。；：！？、]+$/
+  let bare = value.replace(punctuation, '')
+
+  // Like the Python parser, drop an unbalanced `）` and any punctuation inside it.
+  while (bare.endsWith('）') && bare.split('）').length > bare.split('（').length) {
+    bare = bare.slice(0, -1).replace(punctuation, '')
+  }
+
+  return bare
 }

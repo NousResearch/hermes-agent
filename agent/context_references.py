@@ -126,9 +126,12 @@ _FILE_VALUE_PATTERN = re.compile(
     r'^(?:(?P<quote>`|"|\')(?P<qpath>.+?)(?P=quote)|(?P<path>.+?))(?::(?P<start>\d+)(?:-(?P<end>\d+))?)?$'
 )
 
-TRAILING_PUNCTUATION = ",.;!?"
-_OPENERS = {")": "(", "]": "[", "}": "{"}
-_NEEDS_QUOTING = re.compile(r"""[\s()\[\]{}<>"'`]""")
+TRAILING_PUNCTUATION = ",.;!?，。；：！？、"
+_OPENERS = {")": "(", "]": "[", "}": "{", "）": "（"}
+# Also quote an ending the parser could strip as prose: sentence punctuation or a full-width closer.
+_NEEDS_QUOTING = re.compile(r"""[\s()\[\]{}<>"'`]|[,.;!?，。；：！？、）]$""")
+# A final ``.``/``..`` path segment: its dots are the path, not the end of a sentence.
+_DOT_SEGMENT = re.compile(r"(?:^|[/\\])\.{1,2}$")
 _SENSITIVE_HERMES_DIRS = (Path("skills") / ".hub",)
 _SENSITIVE_HOME_FILES = tuple(Path(p) for p in (
     ".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519", ".ssh/config", ".bashrc", ".zshrc",
@@ -730,8 +733,11 @@ def _ensure_git_repo_outside_other_profiles(cwd: Path, git: str, env: dict, own_
 def _strip_trailing_punctuation(value: str) -> str:
     stripped = value.rstrip(TRAILING_PUNCTUATION)
     # Drop unbalanced closers so "(see @file:x.py)" does not swallow the ")".
-    while stripped.endswith((")", "]", "}")) and stripped.count(stripped[-1]) > stripped.count(_OPENERS[stripped[-1]]):
+    while stripped.endswith(tuple(_OPENERS)) and stripped.count(stripped[-1]) > stripped.count(_OPENERS[stripped[-1]]):
         stripped = stripped[:-1]
+        # Punctuation can sit inside the closer too: "(see @file:x.py.)".
+        if not _DOT_SEGMENT.search(stripped):
+            stripped = stripped.rstrip(TRAILING_PUNCTUATION)
     return stripped
 
 

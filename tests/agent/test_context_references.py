@@ -72,6 +72,24 @@ def test_parse_typed_references_ignores_emails_and_handles():
     assert refs[2].target == "2"
 
 
+@pytest.mark.parametrize(
+    ("message", "target"),
+    [
+        ("解释一下 @file:src/main.py。", "src/main.py"),
+        ("有问题吗 @file:src/main.py？", "src/main.py"),
+        ("修一下（见 @file:src/main.py:1-2）。", "src/main.py"),
+        ("打开 @folder:项目（旧）", "项目（旧）"),
+        ("打开 @folder:`重要！`", "重要！"),
+        ("（见 @file:src/main.py。）", "src/main.py"),
+        ("(see @file:src/main.py.)", "src/main.py"),
+        ("(see @folder:..)", ".."),
+        ("(see @folder:src/..)", "src/.."),
+    ],
+)
+def test_parse_references_followed_by_full_width_punctuation(message, target):
+    from agent.context_references import parse_context_references
+
+    assert [ref.target for ref in parse_context_references(message)] == [target]
 
 
 
@@ -647,17 +665,19 @@ async def test_canonical_guard_fails_closed_when_lookup_raises(tmp_path: Path, m
         "/tmp/report (final).pdf",
         "/tmp/it's here.png",
         '/tmp/say "hi".png',
+        "/tmp/report!",
+        "/tmp/重要！",
+        "/tmp/草稿）",
     ],
 )
 def test_format_reference_value_round_trips_through_the_parser(value):
     """Whatever the path contains, the formatted ref must parse back whole —
     an unquoted value stops at the first space and strands the tail as text."""
-    from agent.context_references import REFERENCE_PATTERN, format_reference_value
+    from agent.context_references import parse_context_references, format_reference_value
 
-    match = REFERENCE_PATTERN.search(f"@file:{format_reference_value(value)}")
+    refs = parse_context_references(f"@file:{format_reference_value(value)}")
 
-    assert match is not None
-    assert match.group("value").strip("`\"'") == value
+    assert [ref.target for ref in refs] == [value]
 
 
 @pytest.mark.asyncio

@@ -646,3 +646,29 @@ def test_is_locked_ignores_malformed_records_but_never_relaxes_a_truthy_flag(ski
     assert mod.is_locked("b") is True
     assert mod.is_locked("c") is False
     assert mod.is_locked("missing") is False
+
+
+def test_usage_sidecar_mode_survives_rewrites(skills_home):
+    """Regression for #14181: .usage.json rewrites must not collapse to the
+    writer's mkstemp 0600. Shared skills dirs with agents running as different
+    uids need the sidecar readable by every agent; skill_lock fails closed
+    (refusing all skill mutations) when the record is unreadable."""
+    from tools.skill_usage import bump_view, _usage_file
+
+    path = Path(_usage_file())
+    # Pin create_mode: a fresh sidecar must be 0644 even under a permissive
+    # umask (create_mode overrides umask), so every agent's uid can read it
+    # regardless of the writer's umask.
+    prev_umask = os.umask(0o002)
+    try:
+        bump_view("my-skill")
+        assert path.exists(), "sidecar should exist after first bump"
+        assert (path.stat().st_mode & 0o777) == 0o644, (
+            "fresh sidecar must pin create_mode=0644; umask must not widen it"
+        )
+    finally:
+        os.umask(prev_umask)
+
+    os.chmod(path, 0o664)  # what a shared deployment normalizes to
+    bump_view("my-skill")
+    assert (path.stat().st_mode & 0o777) == 0o664, "rewrite must preserve existing mode"

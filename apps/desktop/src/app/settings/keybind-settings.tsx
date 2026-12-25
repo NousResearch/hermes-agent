@@ -254,6 +254,21 @@ function gestureSearchMatches(
   return { hud: matches(SETTING_IDS.keybinds.hudModifier), screenshot: matches(SETTING_IDS.keybinds.screenshot) }
 }
 
+/** Quick Entry is a system-wide hotkey with its own settings, outside the shortcut lists. */
+function quickEntrySearchMatches(
+  copy: Translations['settings']['quickEntry'],
+  needle: string,
+  isSearching: boolean
+) {
+  return (
+    isSearching &&
+    canUseQuickEntry() &&
+    [copy.enabledTitle, copy.shortcutTitle, 'quick entry', 'global shortcut'].some(text =>
+      text.toLowerCase().includes(needle)
+    )
+  )
+}
+
 /** Everything the Keyboard Shortcuts page derives from its live query. */
 function useShortcutSearch({
   actionList,
@@ -286,13 +301,7 @@ function useShortcutSearch({
   const showHud = redesign && Boolean(window.hermesDesktop?.hudModifier)
   const redesignScreenshot = showScreenshot && (!isSearching || gesture.screenshot)
   const classicScreenshotMatches = classicScreenshot && (!isSearching || gesture.screenshot)
-  const quickEntry = t.settings.quickEntry
-  const quickEntryMatches =
-    isSearching &&
-    canUseQuickEntry() &&
-    [quickEntry.enabledTitle, quickEntry.shortcutTitle, 'quick entry', 'global shortcut'].some(text =>
-      text.toLowerCase().includes(needle)
-    )
+  const quickEntryMatches = quickEntrySearchMatches(t.settings.quickEntry, needle, isSearching)
   const shortcutMatches = matched.primary.length > 0 || matched.actions.length > 0 || matched.readonly.length > 0
   const pageHasMatches =
     shortcutMatches ||

@@ -54,7 +54,11 @@ function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionIn
   const merged: SessionInfo = {
     ...existing,
     ...updated,
-    ...(existing.is_running !== undefined && updated.is_running === undefined ? { is_running: false } : {})
+    ...(updated.is_running !== undefined
+      ? { is_running: Boolean(updated.is_running) }
+      : updated.ended_at != null && existing.is_running
+        ? { is_running: false }
+        : {})
   }
 
   if (!updated.preview?.trim() && existing.preview?.trim()) {

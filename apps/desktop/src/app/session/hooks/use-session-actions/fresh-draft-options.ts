@@ -1,5 +1,5 @@
-import { revealTreePane } from '@/components/pane-shell/tree/store'
 import type { NewChatWorkspaceTarget } from '@/store/session'
+import { focusMainChatTab } from '@/store/session-focus'
 
 export interface FreshSessionDraftOptions {
   /** The rail already owns this draft request; do not supersede its activation. */
@@ -16,7 +16,7 @@ export interface FreshSessionDraftOptions {
 
 export function revealWorkspaceOnFreshDraft(options: FreshSessionDraftOptions): void {
   if (options.revealWorkspace !== false) {
-    revealTreePane('workspace')
+    focusMainChatTab()
   }
 }
 

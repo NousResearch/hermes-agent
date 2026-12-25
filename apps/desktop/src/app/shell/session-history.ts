@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { type NavigateFunction, useLocation, useNavigationType } from 'react-router'
 
-import { noteActiveTreeGroup, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { WorkspaceMode } from '@/contrib/types'
 import { clearStaleBrowserProfileSearch, sessionRouteOwnerForWindow } from '@/lib/browser-session-url'
 import {
@@ -11,7 +10,7 @@ import {
   ownerLookupSessionRows,
   sessionMatchesStoredId
 } from '@/store/session'
-import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedSessionIsTile, focusMainChatTab } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import {
   $sessionTiles,
@@ -275,8 +274,7 @@ export function useSessionHistoryReplay(navigate: NavigateFunction): void {
     // A plain entry names the workspace itself — either main's chat or a page behind a tile.
     if ($focusedSessionIsTile.get()) {
       // Same front a primary navigation does: show the chat tab and drop the tracker to the primary.
-      revealTreePane('workspace')
-      noteActiveTreeGroup(null)
+      focusMainChatTab()
     }
   }, [action, location.key, location.pathname, location.state, navigate])
 }

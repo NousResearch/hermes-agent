@@ -1,4 +1,5 @@
 import {
+  agentUserDeviceMode,
   type ConnectionState,
   decideLivenessForceClose,
   type GatewayEvent,
@@ -78,6 +79,7 @@ import {
 import { noteGatewaySocketState } from '@/store/gateway-socket-states'
 import {
   cancelTurnLeaseRelease,
+  hasTurnLeaseForScope,
   releaseTurnLeasesForScope,
   retainGatewayForSessionTurnNow,
   turnLeaseKey
@@ -87,6 +89,7 @@ import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
+import { $userDevice } from '@/store/user-device'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 
 // ── Multi-profile gateway routing ──────────────────────────────────────────
@@ -2001,6 +2004,21 @@ export function pruneSecondaryGateways(keep: Set<string>): void {
     // #94769 flicker loop. A young socket rides one prune tick; the keepalive
     // tick recomputes the keep-set so an idle one is still reaped within a minute.
     if (now - entry.lastOpenedAt < SECONDARY_MIN_LIFETIME_MS) {
+      continue
+    }
+
+    // A background turn can outlive the renderer keep set. Its device requests still
+    // travel over the declaring socket. Let the usual terminal event release the lease;
+    // a saved device setting alone must never keep an idle profile connected.
+    const device = $userDevice.get()
+    if (
+      device &&
+      entry.connectionId &&
+      entry.connection?.mode === 'remote' &&
+      isOpen(entry.gateway) &&
+      agentUserDeviceMode(device, { connectionId: entry.connectionId, profile: entry.profile }) === 'on' &&
+      hasTurnLeaseForScope(key)
+    ) {
       continue
     }
 

@@ -3908,11 +3908,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         explicit_allowlist = bool(triggers)
         if explicit_allowlist and reaction_name.strip(":") not in triggers:
             return
-        thread_ts = await self._reaction_thread_ts(
+        routed = await self._reaction_thread_ts(
             client, channel_id, msg_ts, event, team_id, explicit_allowlist)
-        if thread_ts is None:
+        if routed is None:
             return
+        thread_ts, reacted_text, reacted_user = routed
         synthetic = self._synthetic_reaction_event(event, action, thread_ts, team_id)
+        if reacted_text:
+            # Lets the agent see WHICH message was reacted to (the reply pointer), without
+            # touching the ``reaction:<action>:<emoji>`` text.
+            synthetic["_hermes_reaction"]["reacted_to_text"] = reacted_text
+            synthetic["_hermes_reaction"]["reacted_to_user"] = reacted_user
         # The synthetic event stamps the install team, so without the reactor's own
         # workspace an external-org user reacting in a DM — or handed off into a DM
         # target — would pass the prefilter's external-DM gate (#143792).
@@ -3989,33 +3995,53 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 synthetic["_hermes_no_thread_response"] = True
         return synthetic
 
+    _REACTED_TEXT_MAX = 2000  # reply-pointer text for a reaction; an emoji needs the gist, not 40k chars
+
     async def _reaction_thread_ts(
         self, client, channel_id: str, msg_ts: str, event: dict, team_id: str,
-        explicit_allowlist: bool) -> Optional[str]:
-        """Thread to route a reaction into, or None to drop. Looks up the reacted-to message for
-        thread + author; on failure the message itself is the parent (right top-level, loses
-        linkage in-thread). Without an explicit allowlist only the bot's own messages route."""
+        explicit_allowlist: bool) -> Optional[tuple[str, str, str]]:
+        """``(thread_ts, text, author)`` to route a reaction into, or None to drop. Looks up the
+        reacted-to message for thread, text + author; on failure the message itself is the parent
+        (right top-level, loses linkage in-thread) and ``text`` is "". Without an explicit
+        allowlist only the bot's own messages route."""
         thread_ts: str = msg_ts
         item_user = event.get("item_user") or ""
+        text = author = ""
         if client is not None:
             try:
                 history = await client.conversations_replies(
                     channel=channel_id, ts=msg_ts, limit=1, inclusive=True)
                 messages = (history or {}).get("messages") or []
-                if messages:
-                    first = messages[0]
-                    thread_ts = first.get("thread_ts") or first.get("ts") or msg_ts
-                    item_user = item_user or first.get("user") or ""
-                else:
-                    return thread_ts
+                if not messages:
+                    return thread_ts, "", ""
+                first = messages[0]
+                thread_ts = first.get("thread_ts") or first.get("ts") or msg_ts
+                item_user = item_user or first.get("user") or ""
+                target = self._message_with_ts(messages, msg_ts)
+                if target is None and thread_ts != msg_ts:
+                    # For a reply, Slack puts the thread parent first: read the reply itself
+                    # (limit=2 leaves room for the parent, which may come back first again).
+                    # Its text and author must never be the parent's.
+                    target = self._message_with_ts(((await client.conversations_replies(
+                        channel=channel_id, ts=thread_ts, oldest=msg_ts, latest=msg_ts,
+                        inclusive=True, limit=2)) or {}).get("messages") or [], msg_ts)
+                if target is not None:
+                    text = str(target.get("text") or "").strip()
+                    author = str(target.get("user") or "")
+                    if len(text) > self._REACTED_TEXT_MAX:
+                        text = text[: self._REACTED_TEXT_MAX - 1] + "…"
             except Exception as e:  # pragma: no cover - network path
                 logger.debug("[Slack] reaction thread_ts lookup failed for %s: %s", msg_ts, e)
-                return thread_ts
+                return thread_ts, "", ""
         if not explicit_allowlist:
             bot_uid = self._team_bot_user_ids.get(team_id) or self._bot_user_id
             if item_user and bot_uid and item_user != bot_uid:
                 return None
-        return thread_ts
+        return thread_ts, text, author
+
+    @staticmethod
+    def _message_with_ts(messages: list, ts: str) -> Optional[dict]:
+        return next((m for m in messages if isinstance(m, dict) and m.get("ts") == ts), None)
 
     def _slack_reaction_triggers(self) -> Optional[set]:
         """Reaction-routing opt-in: None = disabled (default, events acked+dropped);
@@ -4854,6 +4880,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Remaining ``<@UID>`` are OTHER participants (own mention stripped
         # above); render as ``@DisplayName`` so the agent knows who is addressed.
         text = await self._humanize_user_mentions(text, chat_id=channel_id, team_id=team_id)
+        # A reaction names the message it landed on (the thread root is in channel_context).
+        reacted = event.get("_hermes_reaction") or {}
+        reacted_text = reacted.get("reacted_to_text") or None
         return MessageEvent(
             text=(inert_special_labels(command_probe_text) if is_command_text else text),
             message_type=msg_type,
@@ -4863,12 +4892,16 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             media_urls=media_urls,
             media_types=media_types,
             media_text_inlined=media_text_inlined,
-            reply_to_message_id=thread_ts if thread_ts != ts else None,
+            reply_to_message_id=(reacted["reacted_to_ts"] if reacted_text
+                                 else thread_ts if thread_ts != ts else None),
             channel_prompt=self._channel_prompt_with_identity(channel_id, team_id),
             channel_context=channel_context,
             reply_expected=reply_expected,
             # thread_ts is the thread root, not an explicit reply (root is in channel_context).
-            reply_to_text=None,
+            reply_to_text=reacted_text,
+            reply_to_is_own_message=bool(
+                reacted_text and reacted.get("reacted_to_user")
+                and reacted.get("reacted_to_user") == self._team_bot_user_ids.get(team_id, self._bot_user_id)),
             auto_skill=resolve_channel_skills(self.config.extra, channel_id, None))
 
     def _note_attachment_failure(

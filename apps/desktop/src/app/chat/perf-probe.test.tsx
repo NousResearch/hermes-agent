@@ -5,14 +5,14 @@
 // there. The assertions are on what the page reports and what the app's stores do, never on source text.
 import { Script } from 'node:vm'
 
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { readActiveTerminal, registerTerminalReader, setActiveTerminalId } from '@/app/right-sidebar/terminal/buffer'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $reviewOpen, closeReview } from '@/store/review'
-import { $currentCwd, $sessionsLoading, setBusy } from '@/store/session'
+import { $activeSessionId, $currentCwd, $sessionsLoading, setBusy } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 // Typed by the sibling .d.mts declarations (the convention for .mjs modules a TypeScript file imports).
@@ -28,7 +28,8 @@ type Drive = Record<string, unknown>
 declare global {
   interface Window {
     __BUSY__?: unknown
-    __FIRST_PROGRESS__?: { frames: { working: boolean }[]; stop: () => void }
+    __FIRST_PROGRESS__?: { frames: Record<string, unknown>[]; stop: () => void }
+    __PERF_OWNERS__?: { tags: Record<string, { submits: number; sessions: string[] }> }
   }
 }
 
@@ -58,6 +59,8 @@ afterEach(() => {
   window.__FIRST_PROGRESS__?.stop()
   delete window.__FIRST_PROGRESS__
   delete window.__BUSY__
+  delete window.__PERF_OWNERS__
+  $activeSessionId.set(null)
   $sessionStates.set({})
   $sessionsLoading.set(false)
   setBusy(false)
@@ -115,21 +118,145 @@ describe('perf scenario page code against the bundled probe, with no module load
     expect(await page.eval(readinessProbe(SELECTORS.composer))).toMatchObject({ connected: false, sessionsSettled: null })
   })
 
-  it('the first-progress recorder samples the chat working and idle as the app flips busy, and stops listening', async () => {
-    await page.eval(recorder(0, { evidence: ['evidence'], answer: 'answer' }))
-    const frames = () => window.__FIRST_PROGRESS__!.frames.map(f => f.working)
+  it('sessionBusy is the given session\'s own turn, not the foreground flag; activeSession is the chat in front', () => {
     setBusy(true)
-    await frame()
-    await frame()
-    setBusy(false)
-    await frame()
-    await frame()
-    expect(frames()).toEqual([false, true, false])
-    window.__FIRST_PROGRESS__!.stop()
-    setBusy(true)
-    await frame()
-    await frame()
-    expect(frames()).toEqual([false, true, false])
+    $sessionStates.set({ s1: { ...createClientSessionState('stored-1'), busy: false }, s2: { ...createClientSessionState('stored-2'), busy: true } } as never)
+    $activeSessionId.set('s1')
+    const d = probe as { activeSession: () => unknown; sessionBusy: (id: string) => boolean }
+    expect([d.activeSession(), d.sessionBusy('s1'), d.sessionBusy('s2')]).toEqual(['s1', false, true])
+  })
+
+  describe('the first-progress recorder samples only the measured turn (Astra r5)', () => {
+    const TAG = '[turn:fpr6-1]'
+    const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
+    const innerText = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'innerText')
+    beforeAll(() => {
+      // jsdom paints nothing, so innerText is its text content here
+      Object.defineProperty(HTMLElement.prototype, 'innerText', { configurable: true, get() { return this.textContent } })
+    })
+    afterAll(() => {
+      if (innerText) {
+        Object.defineProperty(HTMLElement.prototype, 'innerText', innerText)
+      } else {
+        delete (HTMLElement.prototype as { innerText?: string }).innerText
+      }
+    })
+
+    // One chat's thread as the app renders it: per turn, the user's message then the assistant's parts.
+    const pairHtml = (tag: string, parts: string) =>
+      `<div data-slot="aui_turn-pair"><div data-slot="aui_user-message-root" data-role="user">${tag} time a tool-first turn [replay:tool-first]</div>` +
+      `<div data-slot="aui_assistant-message-root" data-role="assistant">${parts}</div></div>`
+    const TOOL = '<div data-slot="tool-block">terminal sleep 2</div>'
+    const REPLY = `<div data-reply-content="">${ANSWER}</div>`
+    const show = (...pairs: string[]) => { globalThis.document.body.innerHTML = `<div data-slot="aui_thread-content">${pairs.join('')}</div>` }
+    const busy = (states: Record<string, boolean>) =>
+      $sessionStates.set(Object.fromEntries(Object.entries(states).map(([id, b]) => [id, { ...createClientSessionState(`stored-${id}`), busy: b }])) as never)
+    const submitted = (submits = 1, sessions = ['s1']) => { window.__PERF_OWNERS__ = { tags: { [TAG]: { submits, sessions } } } }
+    const KEYS = ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'final', 'working'] as const
+    const frames = () => window.__FIRST_PROGRESS__!.frames.map(f => Object.fromEntries(KEYS.map(k => [k, f[k]])))
+    const last = () => frames().at(-1)
+    const settle = async () => { await frame(); await frame() }
+    const start = (answer = ANSWER, evidence = ['sleep 2', 'REPLAY-ANSWER']) => page.eval(recorder(TAG, { evidence, answer }))
+
+    it('is unbound before its own prompt.submit, then reads its pair: echo, tool row, reply, idle', async () => {
+      await start()
+      expect(last()).toMatchObject({ bound: false, shown: false, working: true })
+      // a new chat: the echo paints before the session exists; it acknowledges, nothing else counts yet
+      show(pairHtml(TAG, TOOL + REPLY))
+      await settle()
+      expect(last()).toEqual({ bound: false, ambiguous: false, front: true, shown: true, evidence: false, final: false, working: true })
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      show(pairHtml(TAG, ''))
+      await settle()
+      expect(last()).toEqual({ bound: true, ambiguous: false, front: true, shown: true, evidence: false, final: false, working: true })
+      show(pairHtml(TAG, TOOL))
+      await settle()
+      expect(last()).toMatchObject({ evidence: true, final: false })
+      show(pairHtml(TAG, TOOL + REPLY))
+      await settle()
+      expect(last()).toMatchObject({ final: true, working: true })
+      busy({ s1: false })
+      await settle()
+      expect(last()).toMatchObject({ final: true, working: false })
+    })
+
+    it('a tool row holding the configured answer text is evidence, never the answer; a real reply with it is', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: false })
+      await start('sleep 2')
+      show(pairHtml(TAG, TOOL + REPLY))
+      await settle()
+      expect(last()).toMatchObject({ evidence: true, final: false, working: false })
+      show(pairHtml(TAG, TOOL + '<div data-reply-content="">Ran sleep 2; done.</div>'))
+      await settle()
+      expect(last()).toMatchObject({ final: true })
+    })
+
+    it('another chat in front with the same completed turn, idle, is never this turn; switching back reads it again', async () => {
+      submitted()
+      busy({ s1: true, f1: false })
+      setBusy(false) // the foreground chat is idle
+      $activeSessionId.set('f1')
+      show(pairHtml('[turn:fpold-1]', TOOL + REPLY))
+      await start()
+      await settle()
+      expect(last()).toEqual({ bound: true, ambiguous: false, front: false, shown: false, evidence: false, final: false, working: true })
+      busy({ s1: false, f1: false }) // the measured chat finished while away: still nothing seen of it
+      await settle()
+      expect(last()).toMatchObject({ front: false, final: false, working: false })
+      show(pairHtml(TAG, TOOL + REPLY))
+      $activeSessionId.set('s1')
+      await settle()
+      expect(last()).toMatchObject({ front: true, final: true, working: false })
+    })
+
+    it('a newer pair in the measured chat (a successor) is not read in place of the measured one', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      await start()
+      show(pairHtml(TAG, TOOL), pairHtml('[turn:fpr6-2]', TOOL + REPLY))
+      await settle()
+      expect(last()).toMatchObject({ front: true, evidence: true, final: false, working: true })
+    })
+
+    it('an ambiguous identity (submitted twice, into two chats, or two pairs) is flagged and never read', async () => {
+      $activeSessionId.set('s1')
+      busy({ s1: false })
+      show(pairHtml(TAG, TOOL + REPLY))
+      submitted(2)
+      await start()
+      expect(last()).toMatchObject({ bound: true, ambiguous: true, front: false, final: false })
+      submitted(1, ['s1', 's2'])
+      busy({ s1: true })
+      await settle()
+      expect(last()).toMatchObject({ ambiguous: true, final: false })
+      submitted()
+      show(pairHtml(TAG, TOOL + REPLY), pairHtml(TAG, TOOL + REPLY))
+      await settle()
+      expect(last()).toMatchObject({ ambiguous: true, final: false })
+    })
+
+    it('stops on stop(): a sample already queued, a later paint or a session change adds nothing', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      show(pairHtml(TAG, TOOL))
+      await start()
+      await settle()
+      const before = frames().length
+      show(pairHtml(TAG, TOOL + REPLY)) // queues a sample for the next frame
+      await Promise.resolve()
+      window.__FIRST_PROGRESS__!.stop()
+      await settle()
+      busy({ s1: false })
+      $activeSessionId.set('f1')
+      await settle()
+      expect(frames().length).toBe(before)
+    })
   })
 
   it('the terminal sampler counts each agent terminal\'s writes through the probe and leaves the last one selected', async () => {

@@ -10,7 +10,7 @@ import { SELECTORS } from './perf/lib/cdp.mjs'
 import { waitForComposerReady } from './perf/lib/composer-ready.mjs'
 import { progressTimeline } from './perf/lib/progress.mjs'
 import busyWorkspace, { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
-import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
+import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, measuredTurn, turnGap } from './perf/scenarios/first-progress.mjs'
 import { turnId } from './perf/lib/turn-log.mjs'
 import { handBack, ownedRun, ownerWire, readOwner, stopFrame } from './perf/lib/owned-turn.mjs'
 import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
@@ -399,19 +399,26 @@ describe('turn ids across legs sharing one provider log', () => {
 
 describe('first-progress attribution: the user echo is acknowledgement only', () => {
   const USER = '[data-slot="aui_user-message-root"]'
+  const ASSISTANT = '[data-slot="aui_assistant-message-root"]'
+  const REPLY = '[data-reply-content]'
   const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
-  // A minimal element: innerText is what it paints; children are elements.
-  const el = (slot, innerText, children = []) => ({
-    slot, children,
-    get innerText() { return children.length ? children.map(c => c.innerText).join('\n') : innerText },
-    matches: sel => sel === USER && slot === 'user',
-    querySelector(sel) { return children.find(c => c.matches(sel) || c.querySelector(sel)) ?? null }
-  })
+  // A minimal element: innerText is what it paints; children are elements; `slot` picks the selector it matches.
+  const SLOT = { user: USER, assistant: ASSISTANT, reply: REPLY }
+  const el = (slot, innerText, children = []) => {
+    const node = {
+      slot, children,
+      get innerText() { return children.length ? children.map(c => c.innerText).join('\n') : innerText },
+      matches: sel => SLOT[slot] === sel,
+      querySelector: sel => node.querySelectorAll(sel)[0] ?? null,
+      querySelectorAll: sel => children.flatMap(c => [...(c.matches(sel) ? [c] : []), ...c.querySelectorAll(sel)])
+    }
+    return node
+  }
   const echo = el('user', `[turn:fpmz0a1b2c3d4-1] Reply exactly: ${ANSWER} [replay:tool-first]`)
-  const pairAt = parts => el('pair', '', [echo, ...parts])
+  const pairAt = parts => el('pair', '', [echo, el('assistant', '', parts)])
   const tool = el('tool', 'terminal  sleep 2')
-  const reply = el('assistant', ANSWER)
-  const opts = { evidence: ['sleep 2'], answer: ANSWER, userSelector: USER }
+  const reply = el('reply', ANSWER)
+  const opts = { evidence: ['sleep 2'], answer: ANSWER, userSelector: USER, assistantSelector: ASSISTANT, replySelector: REPLY }
 
   it('classifies echo, tool and answer in paint order from the work only', () => {
     const steps = [pairAt([]), pairAt([tool]), pairAt([tool, reply])].map(p => classifyPair(p, opts))
@@ -429,6 +436,60 @@ describe('first-progress attribution: the user echo is acknowledgement only', ()
 
   it('never takes the generated turn tag in the echo as evidence', () => {
     expect(classifyPair(pairAt([]), { ...opts, evidence: ['turn:fp'] })).toEqual({ shown: true, evidence: false, final: false })
+  })
+
+  it('a tool row, status line or reasoning holding the answer text is evidence, never the delivered answer (Astra r5)', () => {
+    const answer = 'sleep 2'
+    const status = el('status', 'Worked for 3s · sleep 2')
+    const thought = el('reasoning', 'I will run sleep 2')
+    expect(classifyPair(pairAt([tool, status, thought]), { ...opts, evidence: [answer], answer })).toEqual({ shown: true, evidence: true, final: false })
+    // the provider's own different answer painted: still not this answer
+    expect(classifyPair(pairAt([tool, reply]), { ...opts, evidence: [answer], answer })).toEqual({ shown: true, evidence: true, final: false })
+    // a reply that really says it is the answer, even with the same text as the tool row
+    expect(classifyPair(pairAt([tool, el('reply', 'Ran sleep 2 and it finished.')]), { ...opts, evidence: [answer], answer }).final).toBe(true)
+  })
+
+  it('reply text outside an assistant message (the user\'s own quotable text) is not the answer', () => {
+    const pair = el('pair', '', [el('user', '', [el('reply', ANSWER)]), el('assistant', '', [tool])])
+    expect(classifyPair(pair, opts)).toEqual({ shown: true, evidence: true, final: false })
+  })
+})
+
+describe('first-progress measured turn: bound by its own prompt.submit and chat, never by what is in front', () => {
+  const TAG = '[turn:fpid-1]'
+  const PAIR = '[data-slot="aui_turn-pair"]'
+  const USER = '[data-slot="aui_user-message-root"]'
+  const sel = { pairSelector: PAIR, userSelector: USER }
+  const user = text => ({ innerText: text })
+  const pair = text => ({ users: [user(text)], querySelectorAll: s => (s === USER ? [user(text)] : []) })
+  const root = pairs => ({ querySelectorAll: s => (s === PAIR ? pairs : []) })
+  const drive = active => ({ activeSession: () => active })
+  const rec = (submits, sessions) => ({ submits, sessions })
+
+  it('is unbound until the tagged prompt.submit is on the wire; meanwhile only its own echo is offered', () => {
+    const echo = pair(TAG)
+    expect(measuredTurn(TAG, null, drive(null), root([pair('[turn:fpold-1]'), echo]), sel)).toEqual({ bound: false, ambiguous: false, session: null, pair: echo })
+    expect(measuredTurn(TAG, rec(0, []), drive('f1'), root([pair('[turn:fpold-1]')]), sel)).toEqual({ bound: false, ambiguous: false, session: null, pair: null })
+    expect(measuredTurn(TAG, rec(0, []), drive(null), root([echo, pair(TAG)]), sel)).toMatchObject({ bound: false, ambiguous: true, pair: null })
+  })
+
+  it('reads only its own pair while its own chat is in front, whatever is newest', () => {
+    const own = pair(`${TAG} time a tool-first turn`)
+    const newer = pair('[turn:fpid-2] a later turn')
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('s1'), root([own, newer]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', pair: own })
+  })
+
+  it('another chat in front, even one with the same prompt and answer, is not this turn', () => {
+    const foreign = pair('[turn:fpold-1] time a tool-first turn')
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('f1'), root([foreign]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', pair: null })
+    // a stale DOM still holding the pair while the front chat is another session is not read either
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('f1'), root([pair(TAG)]), sel).pair).toBeNull()
+  })
+
+  it('a tag submitted twice or into two chats, or held by two pairs, is ambiguous and never read', () => {
+    expect(measuredTurn(TAG, rec(2, ['s1']), drive('s1'), root([pair(TAG)]), sel)).toMatchObject({ ambiguous: true, pair: null })
+    expect(measuredTurn(TAG, rec(1, ['s1', 's2']), drive('s1'), root([pair(TAG)]), sel)).toMatchObject({ ambiguous: true, pair: null })
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('s1'), root([pair(TAG), pair(TAG)]), sel)).toMatchObject({ ambiguous: true, pair: null })
   })
 })
 
@@ -526,7 +587,7 @@ describe('scenarios refuse a renderer without the perf probe before touching the
     ['first-progress', () => firstProgress.run, { fixtures: 'cold', rounds: 1 }],
     ['busy-workspace', () => busyWorkspace.run, { 'review-cwd': '/r', profile: 'second', 'provider-log': '/l' }]
   ])('%s refuses a renderer lacking the methods before it types or submits anything', async (_, run, opts) => {
-    const page = pageWith(['busy', 'readTerminals'])
+    const page = pageWith(['busy', 'connected', 'readTerminals'])
     await expect(run()(page, opts)).rejects.toThrow(/__PERF_DRIVE__ lacks/)
     expect(page.sent).toEqual([])
   })
@@ -545,7 +606,7 @@ describe('first-progress turn exits', () => {
     submits: 1, sessions: ['s1'], submissions: ['sub1'], admissions: ['adm1'], profile: 'default', envelope: { jsonrpc: '2.0' },
     runs: [{ session: 's1', generation: 1 }], ended: false, laterStarts: [], laterInput: [], stop: null, ...extra
   })
-  function page({ settles, idleAfterPolls = 3, owner = record(), stopWorks = true, foreignAfterStop = false, successorAfterPolls = null, raceSuccessor = false }) {
+  function page({ settles, idleAfterPolls = 3, owner = record(), stopWorks = true, foreignAfterStop = false, successorAfterPolls = null, raceSuccessor = false, ambiguous = false }) {
     const p = { events: [], working: false, polls: 0, enters: 0, draft: 0, escapes: 0, stops: [], gen: 1, owner }
     p.eval = async expr => {
       if (expr.includes('typeof d[m]')) return p.lacking ?? [] // requireDriver
@@ -577,11 +638,12 @@ describe('first-progress turn exits', () => {
       if (expr.includes('.stop(); return')) {
         p.events.push('recorder-stopped')
         const at = p.submitAt
+        if (ambiguous) return [{ at: at + 100, shown: false, evidence: false, final: false, working: true, ambiguous: true }]
         return settles ? [{ at: at + 100, shown: true, evidence: false, final: false, working: true },
           { at: at + 300, shown: true, evidence: true, final: false, working: true },
           { at: at + 500, shown: true, evidence: true, final: true, working: false }] : [{ at: at + 100, shown: true, evidence: false, final: false, working: true }]
       }
-      if (expr.includes('const f = window.__FIRST_PROGRESS__.frames')) return { n: 3, done: settles }
+      if (expr.includes('const f = window.__FIRST_PROGRESS__.frames')) return { n: 3, done: settles && !ambiguous, ambiguous }
       return true
     }
     p.send = async (method, params) => {
@@ -596,6 +658,16 @@ describe('first-progress turn exits', () => {
   }
   const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
   writeFileSync(log, '')
+
+  it('a turn whose identity became ambiguous is refused at once, handed back idle, nothing more submitted', async () => {
+    const p = page({ settles: true, ambiguous: true, idleAfterPolls: 2 })
+    let workingAtReject = null
+    const started = Date.now()
+    await expect(firstProgress.run(p, { fixtures: 'cold,warm', rounds: 1, timeoutMs: 20000, 'provider-log': log })
+      .catch(e => { workingAtReject = p.working; throw e })).rejects.toThrow(/became ambiguous/)
+    expect(Date.now() - started).toBeLessThan(15000) // not left to run out its deadline
+    expect([p.enters, workingAtReject]).toEqual([1, false])
+  })
 
   it('a turn that misses its deadline while live is rejected after idle, with no next prompt submitted', async () => {
     const p = page({ settles: false })

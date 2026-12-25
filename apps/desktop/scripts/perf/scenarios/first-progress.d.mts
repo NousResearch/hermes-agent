@@ -2,10 +2,18 @@ import type { PageSession } from '../lib/cdp.mjs'
 
 export function classifyPair(
   pair: Element | null,
-  options: { evidence: string[]; answer: string; userSelector: string }
+  options: { evidence: string[]; answer: string; userSelector: string; assistantSelector: string; replySelector: string }
 ): { shown: boolean; evidence: boolean; final: boolean }
-/** The page expression that installs `window.__FIRST_PROGRESS__` (frames sampled per change and busy flip). */
-export function recorder(baseTurns: number, options: { evidence: string[]; answer: string }): string
+/** The measured turn's session (from its own prompt.submit) and, while that chat is in front, the one pair holding its tag. */
+export function measuredTurn(
+  tag: string,
+  record: { submits: number; sessions: string[] } | null | undefined,
+  drive: { activeSession(): string | null },
+  root: ParentNode,
+  options: { pairSelector: string; userSelector: string }
+): { bound: boolean; ambiguous: boolean; session: string | null; pair: Element | null }
+/** The page expression that installs `window.__FIRST_PROGRESS__`: samples of the turn tagged `tag` only. */
+export function recorder(tag: string, options: { evidence: string[]; answer: string }): string
 export function generationDoneAt(providerLog: string, turn: string): number | null
 export function firstProgressRunId(): string
 export function newChat(cdp: PageSession): Promise<unknown>

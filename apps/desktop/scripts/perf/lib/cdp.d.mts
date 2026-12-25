@@ -19,6 +19,7 @@ export const SELECTORS: {
   readonly assistantMessage: string
   readonly userMessage: string
   readonly turnPair: string
+  readonly replyContent: string
   readonly profileRail: string
   readonly rowButton: string
 }

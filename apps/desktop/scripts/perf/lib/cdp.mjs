@@ -16,6 +16,8 @@ export const SELECTORS = {
   assistantMessage: '[data-slot="aui_assistant-message-root"]',
   userMessage: '[data-slot="aui_user-message-root"]',
   turnPair: '[data-slot="aui_turn-pair"]',
+  // the prose an assistant wrote for the user (a text part); tool rows, status and reasoning are not in it
+  replyContent: '[data-reply-content]',
   profileRail: '[data-slot="profile-rail"]',
   rowButton: '[data-slot="row-button"]'
 }

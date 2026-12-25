@@ -18,7 +18,10 @@ what *hermes* installed; this module only reads it.
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 import subprocess
+import urllib.parse
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -102,6 +105,60 @@ def _git_origin_url(plugin_dir: Path) -> Optional[str]:
             url = value.strip()
             return url or None
     return None
+
+
+#: ``plugins.allowed_sources`` entry that admits a Hermes catalog install at its reviewed pin.
+CATALOG_ORIGIN = "catalog"
+_SCP_LIKE = re.compile(r"^(?:[^@/:]+@)?(?P<host>[^/:]+):(?P<path>(?!//).*)$")
+
+
+def origin_key(url: str, subdir: Optional[str] = None) -> Optional[str]:
+    """The comparable form of a plugin source: ``scheme://host[:port]/path[/subdir]``, or None when
+    *url* names no usable origin. Credentials, query, fragment, a trailing ``.git`` and ``/`` are
+    dropped; scheme and host are lowercased; ``git@host:path`` becomes ``ssh://host/path``; ``..``
+    and ``.`` segments are collapsed (a local ``file://`` path is also resolved through symlinks), so
+    ``<approved>/../elsewhere`` is judged as ``elsewhere``. Path case is kept: hosts differ on it."""
+    url = url.strip()
+    if "://" not in url:
+        m = _SCP_LIKE.match(url)
+        if not m:
+            return None
+        url = f"ssh://{m['host']}/{m['path']}"
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme == "file":
+        path = str(Path(urllib.parse.unquote(parts.path) or "/").resolve()).replace("\\", "/")
+        host = ""
+    else:
+        try:
+            port = parts.port
+        except ValueError:
+            return None
+        if not parts.hostname:
+            return None
+        host = parts.hostname.lower() + (f":{port}" if port is not None else "")
+        path = posixpath.normpath("/" + urllib.parse.unquote(parts.path).lstrip("/"))
+    path = path.rstrip("/").removesuffix(".git")
+    if subdir:
+        path += "/" + posixpath.normpath(subdir.replace("\\", "/").strip("/"))
+    return f"{scheme}://{host}{path}"
+
+
+def origin_allowed(key: Optional[str], patterns: tuple[str, ...], *, catalog_pin: bool = False) -> bool:
+    """Whether a source whose :func:`origin_key` is *key* is admitted by *patterns*: a pattern matches
+    its own origin and anything beneath it at a ``/`` boundary (``https://git.acme.internal/tools``
+    admits ``.../tools/notes`` but not ``.../tools-x``). :data:`CATALOG_ORIGIN` admits an install the
+    caller verified is the Hermes catalog's reviewed pin (*catalog_pin*), never a URL that happens to
+    match a catalog entry's name."""
+    if catalog_pin and CATALOG_ORIGIN in patterns:
+        return True
+    if key is None:
+        return False
+    for pattern in patterns:
+        allowed = origin_key(pattern) if pattern != CATALOG_ORIGIN else None
+        if allowed and (key == allowed or key.startswith(allowed + "/")):
+            return True
+    return False
 
 
 def plugins_provenance(plugins_dir: Path) -> list[Provenance]:

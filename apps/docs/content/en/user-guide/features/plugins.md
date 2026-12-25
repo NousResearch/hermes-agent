@@ -277,6 +277,40 @@ installs from git, and agent distributions fetched from a git URL.
 (under **API Connectivity**) and, when GitHub rejects it, names the variable and the
 `.env` file that carries the expired token so you can remove or replace it.
 
+### Restricting where plugins come from (`plugins.allowed_sources`) [#plugin-origin-policy]
+
+By default a plugin can be installed from any source. `plugins.allowed_sources`
+turns on an origin policy: a list of approved URL prefixes, plus the word
+`catalog` for Hermes catalog installs at their reviewed pin.
+
+```yaml
+plugins:
+  allowed_sources:
+    - https://git.example.internal/hermes-plugins   # this feed and everything under it
+    - git@git.example.internal:hermes-plugins       # the same feed over SSH
+    - catalog                                       # Hermes catalog entries at their reviewed pin
+```
+
+With the list set, `hermes plugins install`, the Desktop and Webapp install
+dialogs, `hermes plugins update`, the dashboard Update button and unattended
+auto-updates refuse a plugin whose resolved clone URL is not under one of the
+entries, before anything is downloaded. The check reads the canonical source,
+never the plugin or catalog name: a plugin named like an approved one but cloned
+from another host or path is refused. Paths are compared at `/` boundaries after
+`..` segments are collapsed (and, for `file://`, symlinks resolved), so
+`https://git.example.internal/hermes-plugins-x` and
+`file:///approved/../elsewhere` do not match. A catalog install with an off-pin
+`--ref` is judged on its URL, not as `catalog`.
+
+An approved source is not a free pass: the catalog kill list, the install-time
+security scan, dependency consent and capability consent all still run.
+
+To enforce the list for every user on a machine, pin it in the managed
+`/etc/hermes/config.yaml` ([Managed scope](../managed-scope.md)); the managed value
+replaces the user's own, and the refusal says it was set by an administrator. The
+policy does not remove plugins already installed and does not cover a Desktop-only
+plugin half that native Desktop clones itself.
+
 ### What the allow-list does NOT gate
 
 Several categories of plugin bypass `plugins.enabled` — they're part of Hermes' built-in surface and would break basic functionality if gated off by default:

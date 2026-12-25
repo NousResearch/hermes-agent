@@ -40,6 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_cli._subprocess_compat import agent_job_prefix
+from hermes_constants import get_process_hermes_home, get_scratch_dir, socket_safe_tmpdir
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
@@ -782,8 +783,7 @@ def _bind_rpc_socket(kernel: SessionKernel) -> str:
         host, port = server_sock.getsockname()[:2]
         rpc_endpoint = f"tcp://{host}:{port}"
     else:
-        from hermes_constants import socket_safe_tmpdir
-        sock_tmpdir = socket_safe_tmpdir()
+        sock_tmpdir = socket_safe_tmpdir(os.path.dirname(kernel.tmpdir))
         rpc_endpoint = kernel.sock_path = os.path.join(sock_tmpdir, f"hermes_rpc_{uuid.uuid4().hex}.sock")
         server_sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server_sock.bind(kernel.sock_path)
@@ -824,11 +824,23 @@ def _parent_process_handle(child_env: dict[str, str]):
     return handle, close, startupinfo
 
 
+def _kernel_staging_root(cached: str) -> str:
+    # tempfile caches its first successful probe, even after the launch directory disappears.
+    if _IS_WINDOWS or (os.path.isdir(cached) and os.access(cached, os.W_OK | os.X_OK)):
+        return cached
+    return str(get_scratch_dir(get_process_hermes_home(), prune=False))
+
+
 def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
            sandbox_tools: frozenset, max_tool_calls: int, task_id: str = "") -> None:
     from tools.code_execution_env import _build_child_env
     from tools.code_execution_tool import generate_hermes_tools_module
-    kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_")
+    cached_root = tempfile.gettempdir()
+    staging_root = _kernel_staging_root(cached_root)
+    if staging_root != cached_root:
+        logger.warning("Ignoring cached kernel temp directory %r: missing or not writable and searchable. Using %r.",
+                       cached_root, staging_root)
+    kernel.tmpdir = tempfile.mkdtemp(prefix="hermes_kernel_", dir=staging_root)
     kernel.rpc_token = secrets.token_urlsafe(32)
     kernel.sentinel = "@@HERMES-KERNEL-" + secrets.token_urlsafe(16) + "@@"
     rpc_endpoint = _bind_rpc_socket(kernel)
@@ -930,7 +942,9 @@ def _sweep_stale_staging_dirs(now: Optional[float] = None) -> int:
     follows symlinks, so a planted link is rejected rather than chased."""
     now = time.time() if now is None else now
     removed = 0
-    for path in glob.glob(os.path.join(tempfile.gettempdir(), "hermes_kernel_*")):
+    root = _kernel_staging_root(tempfile.gettempdir())
+    for name in glob.glob("hermes_kernel_*", root_dir=root):
+        path = os.path.join(root, name)
         try:
             if now - os.path.getmtime(path) > _STALE_STAGING_DIR_AGE:
                 # No ignore_errors: a rejected symlink (or a half-removed dir) must not

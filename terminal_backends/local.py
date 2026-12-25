@@ -1603,9 +1603,17 @@ class LocalEnvironment(HostEnvShell):
             return p.rstrip("/") or "/"
         for env_var in ("TERMINAL_TEMP_DIR", "TMPDIR", "TMP", "TEMP"):
             candidate = self.env.get(env_var) or os.environ.get(env_var)
-            if candidate and candidate.startswith("/") and (
-                    env_var != "TERMINAL_TEMP_DIR" or os.path.isdir(candidate)):
+            if not candidate:
+                continue
+            if not candidate.startswith("/"):
+                reason = "not an absolute path"
+            elif not os.path.isdir(candidate):
+                reason = "not a directory"
+            elif not os.access(candidate, os.W_OK | os.X_OK):
+                reason = "not writable or searchable"
+            else:
                 return _posix(candidate)
+            logger.warning("Ignoring %s=%r: %s", env_var, candidate, reason)
         try:
             cache_dir = _default_terminal_temp_dir()
             cache_dir.mkdir(parents=True, exist_ok=True)

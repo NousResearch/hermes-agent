@@ -7,6 +7,7 @@ logs/pid/exit files, code-execution sandboxes) at real storage.
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -69,6 +70,53 @@ def test_default_is_hermes_cache_not_tmp(tmp_path, monkeypatch):
     result = env.get_temp_dir()
     assert Path(result) == tmp_path / ".hermes" / "cache" / "terminal"
     assert os.path.isdir(result)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("env_var", ["TMPDIR", "TMP", "TEMP"])
+def test_vanished_temp_dir_falls_through(env_var, tmp_path, monkeypatch, caplog):
+    for key in ("TERMINAL_TEMP_DIR", "TMPDIR", "TMP", "TEMP"):
+        monkeypatch.delenv(key, raising=False)
+    missing = tmp_path / "shell scratch"
+    missing.mkdir()
+    monkeypatch.setenv(env_var, str(missing))
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    env = _make_local_env({})
+    assert Path(env.get_temp_dir()) == missing
+
+    missing.rmdir()
+    with tempfile.TemporaryFile(dir=env.get_temp_dir()) as scratch:
+        assert scratch.write(b"data") == 4
+    assert Path(env.get_temp_dir()) == hermes_home / "cache" / "terminal"
+    assert env_var in caplog.text
+    assert str(missing) in caplog.text
+    assert "not a directory" in caplog.text
+
+
+@pytest.mark.platforms("posix")
+def test_unwritable_terminal_temp_dir_falls_through(tmp_path, monkeypatch, caplog):
+    if os.geteuid() == 0:
+        pytest.skip("root can write to a read-only directory")
+    blocked = tmp_path / "blocked"
+    backend_tmp = tmp_path / "backend scratch"
+    process_tmp = tmp_path / "process scratch"
+    for directory in (blocked, backend_tmp, process_tmp):
+        directory.mkdir()
+    monkeypatch.setenv("TMPDIR", str(process_tmp))
+    env = _make_local_env({
+        "TERMINAL_TEMP_DIR": str(blocked),
+        "TMPDIR": str(backend_tmp),
+    })
+
+    blocked.chmod(0o500)
+    try:
+        assert Path(env.get_temp_dir()) == backend_tmp
+    finally:
+        blocked.chmod(0o700)
+    assert "TERMINAL_TEMP_DIR" in caplog.text
+    assert str(blocked) in caplog.text
+    assert "not writable or searchable" in caplog.text
 
 
 def test_cleanup_terminal_temp_cache(tmp_path, monkeypatch):

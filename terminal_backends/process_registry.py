@@ -34,6 +34,7 @@ from gateway.systemd_scope import (
 
 from agent.completion_notices.rendering import (
     format_process_notification, heartbeat_output_tail, is_child_process_notification, should_surface_notification)
+from terminal_backends.listening_ports import session_ports
 from terminal_backends.process_registry_checkpoint import ProcessCheckpointMixin
 from terminal_backends.process_registry_env_scope import ProcessEnvScopeMixin
 from terminal_backends.process_registry_output_log import ProcessOutputLogMixin, open_output_log, record_exit_command, worker_output_log
@@ -1914,10 +1915,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 entry["notify_on_complete"] = True
             if s.persist_on_release:
                 entry["persist_on_release"] = True
+            entry.update(session_ports(self, s))  # a dev server's port, so nobody digs it out of the log
             if s.exited:
-                entry["exit_code"] = s.exit_code
-                entry["exited_at"] = s.exited_at
-                entry["completion_reason"] = s.completion_reason
+                entry.update(exit_code=s.exit_code, exited_at=s.exited_at, completion_reason=s.completion_reason)
             if s.detached:
                 entry["detached"] = True
             result.append(entry)

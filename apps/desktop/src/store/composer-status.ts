@@ -63,6 +63,8 @@ export interface ComposerStatusItem {
   id: string
   /** background process: captured stdout/stderr tail for the inline viewer. */
   output?: string
+  /** background process: TCP ports its process tree is listening on. */
+  ports?: number[]
   /** A durable projection row standing in for roster-reported work whose live
    *  runtime rows have not arrived yet. Placeholders are display-only: no
    *  Stop/Output/terminal action may fire with their synthetic id. */
@@ -358,7 +360,8 @@ export const sameStatusItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
   a.todoStatus === b.todoStatus &&
   a.depth === b.depth &&
   a.sessionId === b.sessionId &&
-  a.placeholder === b.placeholder
+  a.placeholder === b.placeholder &&
+  String(a.ports ?? '') === String(b.ports ?? '')
 
 export const stabilizeItems = (
   prev: ComposerStatusItem[] | undefined,
@@ -471,6 +474,7 @@ interface GatewayProcessEntry {
   command?: string
   exit_code?: number
   output_tail?: string
+  ports?: number[]
   session_id?: string
   status?: string
 }
@@ -483,6 +487,7 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
     exitCode,
     id: proc.session_id ?? '',
     output: proc.output_tail || undefined,
+    ports: !exited && proc.ports?.length ? proc.ports : undefined,
     state: exited ? (exitCode ? 'failed' : 'done') : 'running',
     title: (proc.command ?? '').split('\n')[0]!.trim() || 'background process',
     type: 'background'
@@ -490,7 +495,11 @@ const toBackgroundItem = (proc: GatewayProcessEntry): ComposerStatusItem => {
 }
 
 const sameItem = (a: ComposerStatusItem, b: ComposerStatusItem) =>
-  a.state === b.state && a.title === b.title && a.output === b.output && a.exitCode === b.exitCode
+  a.state === b.state &&
+  a.title === b.title &&
+  a.output === b.output &&
+  a.exitCode === b.exitCode &&
+  String(a.ports ?? '') === String(b.ports ?? '')
 
 function backgroundOwner(runtimeId: string) {
   return runtimeSessionOwner(runtimeId) ?? knownOwnerForSession(runtimeId)

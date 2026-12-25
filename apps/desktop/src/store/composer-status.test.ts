@@ -85,6 +85,17 @@ describe('reconcileBackgroundProcesses', () => {
     expect(items()[2]!.exitCode).toBe(1)
   })
 
+  it('repaints the row when only its listening port changed', () => {
+    const ports = () => $statusItemsBySession.get()[SID]?.[0]?.ports
+
+    reconcileBackgroundProcesses(SID, [running('web')])
+    expect(ports()).toBeUndefined()
+    reconcileBackgroundProcesses(SID, [{ ...running('web'), ports: [5173] }])
+    expect(ports()).toEqual([5173])
+    reconcileBackgroundProcesses(SID, [running('web')])
+    expect(ports()).toBeUndefined()
+  })
+
   it('keeps row order stable when a process flips state or the snapshot reorders', () => {
     reconcileBackgroundProcesses(SID, [running('a'), running('b')])
     // Snapshot arrives reordered AND `a` has exited — rows must not move.

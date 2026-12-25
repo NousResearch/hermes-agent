@@ -307,6 +307,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
               onDismiss={onDismissStatus}
               onOpen={() => openSubagent(item)}
               onStop={onStopStatus}
+              sessionId={sessionId}
             />
           ))}
         </StatusSection>

@@ -139,7 +139,8 @@ _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
-                               'approval.respond', 'clarify.respond'})
+                               'approval.respond', 'clarify.respond',
+                               'bot_relay.roster.sync', 'bot_relay.outbox.drain', 'bot_relay.reply'})
 # Connection-local verbs touch only ``self.transport`` and need no off-loop profile-scope hop.
 _CONNECTION_LOCAL_METHODS = frozenset({'client.capabilities', 'client.activity'})
 

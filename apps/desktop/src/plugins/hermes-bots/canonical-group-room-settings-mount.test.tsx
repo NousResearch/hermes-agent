@@ -1,11 +1,13 @@
+import type { OverviewContribution } from '@hermes/plugin-sdk'
 import { useStore } from '@nanostores/react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const { request, toggleOverviewPane, portalMode } = vi.hoisted(() => ({
+const { request, toggleOverviewPane, portalMode, publish } = vi.hoisted(() => ({
   portalMode: { value: false },
+  publish: vi.fn<(entry: OverviewContribution) => void>(),
   request: vi.fn(),
   toggleOverviewPane: vi.fn()
 }))
@@ -15,6 +17,7 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { en } = await import('@/i18n/en')
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
   const { ConfirmDialog } = await import('@/components/ui/confirm-dialog')
+  const { captureGroupRequests } = await import('./canonical-group-contract-test-utils')
 
   return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog,
     Dialog: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? <div role="dialog">{children}</div> : null),
@@ -28,7 +31,8 @@ vi.mock('@hermes/plugin-sdk', async () => {
     Button: (p: ComponentProps<'button'>) => <button {...p} />,
     Input: (p: ComponentProps<'input'>) => <input {...p} />,
     RowButton: (p: ComponentProps<'button'>) => <button type="button" {...p} />,
-    host: { ...gateway.host, requestProfile: request, toggleOverviewPane } }
+    publishOverviewContribution: publish,
+    host: { ...gateway.host, requestProfile: captureGroupRequests(request).request, toggleOverviewPane } }
 })
 
 import { $groupOverviews } from './canonical-group-overview'
@@ -79,6 +83,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  publish.mockClear()
   request.mockReset()
   toggleOverviewPane.mockReset()
   $groupOverviews.set({})
@@ -137,7 +142,7 @@ it('omits onOpenSettings when a runtime reports context: null', async () => {
   request.mockImplementation(async (_route, method) => method === 'groups.state'
     ? { room: { name: 'Legacy room', members }, context: null, driver_status: {} }
     : method === 'groups.log' ? { events: [] } : {})
-  render(<CanonicalGroupWorkspace binding={binding} />)
+  render(<CanonicalGroupWorkspace binding={binding} paneId="plugin-workspace:hermes-bots:group:legacy" />)
 
   const entry = await waitFor(() => {
     const published = Object.values($groupOverviews.get())[0]
@@ -147,6 +152,95 @@ it('omits onOpenSettings when a runtime reports context: null', async () => {
   })
 
   expect(entry.onOpenSettings).toBeUndefined()
+  expect(publish.mock.calls.at(-1)?.[0].workspace).toBeUndefined()
   fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
   expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it('changes and clears the room folder on its owner, keeping the last saved folder on refusal', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'stable-room' }
+  const paneId = 'plugin-workspace:hermes-bots:group:release'
+  const workspace = () => publish.mock.calls.at(-1)?.[0].workspace
+  let cwd = ''
+  const room = { room_id: binding.roomId, name: 'Release', members: [{ member_id: 'ops', profile: 'ops', handle: 'ops' }] }
+  request.mockImplementation(async (_route, method, params) => {
+    if (method === 'groups.capabilities') {return { methods: ['groups.workspace.set'] }}
+    if (method === 'groups.state') {return { room, workspace: cwd, driver_status: {} }}
+    if (method === 'groups.log') {return { events: [] }}
+    if (method === 'groups.workspace.set') {
+      if (params.cwd === '/missing') {throw new Error('Folder unavailable')}
+      cwd = params.cwd
+
+      return { workspace: cwd }
+    }
+  })
+  const view = render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+  await waitFor(() => expect(workspace()).toMatchObject({ connectionId: 'local', profile: 'team', cwd: '', busy: false }))
+  expect(publish.mock.calls.at(-1)?.[0].paneId).toBe(paneId)
+  await act(() => workspace()!.change('/work/release'))
+  expect(workspace()?.cwd).toBe('/work/release')
+  await act(() => workspace()!.change('/missing'))
+  expect(screen.getByRole('alert').textContent).toContain('Folder unavailable')
+  expect(workspace()).toMatchObject({ cwd: '/work/release', busy: false })
+  await act(() => workspace()!.change(''))
+  expect(workspace()?.cwd).toBe('')
+  expect(screen.queryByRole('alert')).toBeNull()
+  const oldPicker = workspace()!
+  view.unmount()
+  await act(() => oldPicker.change('/late'))
+  const writes = request.mock.calls.filter(([, method]) => method === 'groups.workspace.set')
+  expect(writes.map(([, , params]) => params.cwd)).toEqual(['/work/release', '/missing', ''])
+  for (const [route, , params] of writes) {
+    expect(route).toMatchObject({ connectionId: 'local', profile: 'team', targetProfile: 'team' })
+    expect(params).toMatchObject({ room_id: binding.roomId, event_id: expect.any(String), profile: 'team' })
+  }
+  expect(request.mock.calls.some(([, method]) => method.startsWith('session.'))).toBe(false)
+})
+
+it('locks the workspace until the send journal is successfully read', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'journal-room' }
+  const workspace = () => publish.mock.calls.at(-1)?.[0].workspace
+  const firstRead = Promise.withResolvers<string>()
+  const read = vi.fn().mockReturnValueOnce(firstRead.promise).mockResolvedValue('{}')
+  window.hermesDesktop = { preparedSubmissions: { read } } as unknown as typeof window.hermesDesktop
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Room', members: [] }, workspace: '/saved', driver_status: {} }
+    : method === 'groups.log' ? { events: [] } : { methods: ['groups.workspace.set'] })
+  render(<CanonicalGroupWorkspace binding={binding} paneId="plugin-workspace:hermes-bots:group:journal" />)
+  await waitFor(() => expect(workspace()?.busy).toBe(true))
+  await act(() => workspace()!.change('/too-early'))
+  await act(async () => { firstRead.reject(new Error('Journal unreadable')) })
+  const retry = await screen.findByRole('button', { name: 'Try loading again' })
+  expect(workspace()?.busy).toBe(true)
+  await act(() => workspace()!.change('/unreadable'))
+  expect(request.mock.calls.some(([, method]) => method === 'groups.workspace.set')).toBe(false)
+  fireEvent.click(retry)
+  await waitFor(() => expect(workspace()).toMatchObject({ cwd: '/saved', busy: false }))
+})
+
+it('locks the workspace during room activity and withdraws it for peers on another machine', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'busy-room' }
+  const workspace = () => publish.mock.calls.at(-1)?.[0].workspace
+  const refresh = () => act(() => Object.values($groupOverviews.get())[0]!.onSaved())
+  let driver: Record<string, unknown> = { working: true }
+  const member = { member_id: 'ops', profile: 'ops', handle: 'ops', target: { kind: 'local' } }
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Room', members: [member] }, workspace: '/saved', driver_status: driver }
+    : method === 'groups.log' ? { events: [] } : { methods: ['groups.workspace.set'] })
+  render(<CanonicalGroupWorkspace binding={binding} paneId="plugin-workspace:hermes-bots:group:busy" />)
+  await waitFor(() => expect(workspace()).toMatchObject({ cwd: '/saved', busy: true }))
+  await act(() => workspace()!.change('/ignored'))
+  expect(request.mock.calls.some(([, method]) => method === 'groups.workspace.set')).toBe(false)
+  driver = { blocked: true }
+  await refresh()
+  expect(workspace()?.busy).toBe(true)
+  driver = {}
+  await refresh()
+  expect(workspace()?.busy).toBe(false)
+  const oldPicker = workspace()!
+  member.target = { kind: 'peer' }
+  await refresh()
+  expect(workspace()).toBeUndefined()
+  await act(() => oldPicker.change('/ignored'))
+  expect(request.mock.calls.some(([, method]) => method === 'groups.workspace.set')).toBe(false)
 })

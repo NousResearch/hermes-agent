@@ -5,12 +5,14 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from gateway import hosted_room_context as context
 from gateway import hosted_room_discussion as discussion
 from gateway import hosted_rooms
+from persistence.core.errors import AuthorityRefusal
 from persistence_assembly import open_persistence, profile_scope
 
 ROOM_ID = "room-ctx"
@@ -40,6 +42,82 @@ def _plan(db, *, before_seq: int | None = None) -> discussion.DiscussionDecision
 def _post(db, text: str, *, run_key: str = "run-1", notice: bool = False) -> dict:
     return context.post_scheduled_message(
         db, placement="profile", room_id=ROOM_ID, job_id="job42", job_name="Nightly", run_key=run_key, text=text, notice=notice)
+
+
+def test_workspace_survives_rename_is_scoped_to_the_room_and_frozen_per_message(room_db, tmp_path):
+    idle = SimpleNamespace(status=lambda _: {"working": False, "blocked": False, "pending_actions": []})
+    owner = hosted_rooms.local_authority_gateway_id()
+    hosted_rooms.create_room(room_db, placement="profile", room_id="other", name="Other", members=MEMBERS,
+                             authority_gateway_id=owner)
+    workspace = tmp_path / "Team One"
+    workspace.mkdir()
+    target = {"placement": "profile", "room_id": ROOM_ID}
+    assert context.room_workspace(room_db, **target) is None
+    context.set_room_workspace(room_db, service=idle, **target, event_id="folder", cwd=str(workspace))
+    event = _post(room_db, "@build check the project")
+    assert _plan(room_db).task.member.profile == "build"
+    hosted_rooms.rename_room(room_db, **target, event_id="renamed", name="Ops 2")
+    room = hosted_rooms.room_state(room_db, **target)
+    assert context.groups_state_result(room_db, room, None, placement="profile")["workspace"] == str(workspace.resolve())
+    assert context.room_workspace(room_db, placement="profile", room_id="other") is None
+    context.set_room_workspace(room_db, service=idle, **target, event_id="reset", cwd="")
+    assert context.room_workspace(room_db, **target) == ""
+    assert context.room_workspace(room_db, **target, before_seq=event["seq"]) == str(workspace.resolve())
+
+
+@pytest.mark.parametrize("path", [r"C:\Projects\Example", "/srv/projects/example"])
+def test_migrated_room_remains_readable_with_a_foreign_workspace(room_db, path):
+    target = {"placement": "profile", "room_id": ROOM_ID}
+    hosted_rooms.append_event(
+        room_db, **target, event_id="migrated", kind="room.workspace_set",
+        actor={"kind": "system", "id": "room-control"}, payload={"cwd": path},
+        authority_gateway_id=hosted_rooms.local_authority_gateway_id(), authority_epoch=1)
+    room = hosted_rooms.room_state(room_db, **target)
+    assert context.groups_state_result(room_db, room, None, placement="profile")["workspace"] == path
+
+
+def test_workspace_retry_acknowledges_only_the_committed_change(room_db, tmp_path):
+    folder = tmp_path / "one"
+    folder.mkdir()
+    status = {"working": False, "blocked": False, "pending_actions": []}
+    request = dict(placement="profile", room_id=ROOM_ID, event_id="change",
+                   service=SimpleNamespace(status=lambda _: status))
+    saved = context.set_room_workspace(room_db, **request, cwd=str(folder))
+    status["working"] = True
+    folder.rmdir()
+    assert context.set_room_workspace(room_db, **request, cwd=str(folder)) == saved
+    with pytest.raises(hosted_rooms.EventConflictError):
+        context.set_room_workspace(room_db, **request, cwd="")
+
+
+def test_workspace_requires_a_live_driver_and_local_members(room_db, tmp_path):
+    target = dict(placement="profile", room_id=ROOM_ID, event_id="change", cwd=str(tmp_path))
+    with pytest.raises(AuthorityRefusal, match="runtime_coordination_required"):
+        context.set_room_workspace(room_db, **target, service=None)
+    peer = {"kind": "peer", "profile": "build", "peer_id": "remote", "installation_id": "remote",
+            "capability_digest": "a" * 64}
+    hosted_rooms.create_room(room_db, placement="profile", room_id="mixed", name="Mixed",
+                             members=[MEMBERS[0], {**MEMBERS[1], "target": peer}],
+                             authority_gateway_id=hosted_rooms.local_authority_gateway_id())
+    target["room_id"] = "mixed"
+    with pytest.raises(AuthorityRefusal, match="invalid_params"):
+        context.set_room_workspace(room_db, **target, service=SimpleNamespace())
+    assert context.room_workspace(room_db, placement="profile", room_id="mixed") is None
+
+
+def test_group_workspace_rejects_invalid_or_busy_moves_before_writing(room_db, tmp_path):
+    state = {"working": False, "blocked": False, "pending_actions": []}
+    service = SimpleNamespace(status=lambda _: state)
+    target = {"placement": "profile", "room_id": ROOM_ID}
+    file = tmp_path / "file.txt"
+    file.touch()
+    for invalid in ("relative", str(file), str(tmp_path / "missing")):
+        with pytest.raises(AuthorityRefusal, match="invalid_params"):
+            context.set_room_workspace(room_db, service=service, **target, event_id="invalid", cwd=invalid)
+    state["working"] = True
+    with pytest.raises(AuthorityRefusal, match="session_busy"):
+        context.set_room_workspace(room_db, service=service, **target, event_id="busy", cwd=str(tmp_path))
+    assert context.room_workspace(room_db, **target) is None
 
 
 def test_scheduled_post_without_mention_is_only_a_message(room_db):

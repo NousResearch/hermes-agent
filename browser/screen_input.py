@@ -179,6 +179,7 @@ class _TargetCDPSession:
         self.navigated = False
         self.dialog_open = False
         self.detached = False
+        self.held_button: Optional[tuple[str, int]] = None
 
     def _ensure_connected(self) -> None:
         if self._ws is not None and self._session_id and not self.detached:
@@ -261,6 +262,7 @@ class _TargetCDPSession:
         if session_id:
             payload["sessionId"] = session_id
         self._ws.send(json.dumps(payload))
+        was_dialog = self.dialog_open
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
@@ -274,6 +276,11 @@ class _TargetCDPSession:
                 return msg.get("result") or {}
             if "method" in msg:
                 self._handle_event_locked(msg)
+                # Chromium withholds the Input.* reply while a native JS dialog is open; return
+                # immediately without closing the socket so the caller sees blocked_by_dialog=True
+                # and can accept/dismiss via browser.action("dialog").
+                if method.startswith("Input.") and not was_dialog and self.dialog_open:
+                    return {}
 
     def call(
         self,
@@ -322,6 +329,7 @@ class _TargetCDPSession:
         ws, self._ws, self._session_id = self._ws, None, None
         self.detached = False
         self.dialog_open = False
+        self.held_button = None
         if ws is not None:
             with contextlib.suppress(Exception):  # health: allow BLE001 -- closing stale socket
                 ws.close()
@@ -505,7 +513,10 @@ def _dispatch_click(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
         "Input.dispatchMouseEvent",
         {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": clicks},
         check_still_holder=check,
+        stop_on_page_change=True,
     )
+    if sess.dialog_open:
+        return
     sess.call(
         "Input.dispatchMouseEvent",
         {"type": "mouseReleased", "x": x, "y": y, "button": btn_name, "buttons": 0, "clickCount": clicks},
@@ -518,7 +529,8 @@ def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
     action = str(event.get("action") or "").lower()
     x = _clamp_coord(event.get("x"))
     y = _clamp_coord(event.get("y"))
-    btn_name, btn_mask = _MOUSE_BUTTONS.get(str(event.get("button") or "left").lower(), ("left", 1))
+    raw_btn = event.get("button")
+    raw_btn_lower = str(raw_btn).lower() if raw_btn is not None else ""
     t_ms = event.get("t")
     if isinstance(t_ms, (int, float)) and not isinstance(t_ms, bool):
         prev_t = state.get("prev_pointer_t")
@@ -532,20 +544,41 @@ def _dispatch_mouse(sess: _TargetCDPSession, event: dict[str, Any], state: dict[
                     raise ControlLostError("browser control lost during pointer gesture")
         state["prev_pointer_t"] = float(t_ms)
     if action == "down":
+        btn_name, btn_mask = _MOUSE_BUTTONS.get(raw_btn_lower or "left", ("left", 1))
         sess.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}, check_still_holder=check, stop_on_page_change=True)
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mousePressed", "x": x, "y": y, "button": btn_name, "buttons": btn_mask, "clickCount": 1},
             check_still_holder=check,
+            stop_on_page_change=True,
         )
+        if not sess.dialog_open:
+            sess.held_button = (btn_name, btn_mask)
     elif action == "move":
+        if raw_btn_lower == "none":
+            move_params: dict[str, Any] = {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}
+        elif raw_btn_lower in _MOUSE_BUTTONS:
+            btn_name, btn_mask = _MOUSE_BUTTONS[raw_btn_lower]
+            move_params = {"type": "mouseMoved", "x": x, "y": y, "button": btn_name, "buttons": btn_mask}
+        elif sess.held_button is not None:
+            btn_name, btn_mask = sess.held_button
+            move_params = {"type": "mouseMoved", "x": x, "y": y, "button": btn_name, "buttons": btn_mask}
+        else:
+            move_params = {"type": "mouseMoved", "x": x, "y": y, "buttons": 0}
         sess.call(
             "Input.dispatchMouseEvent",
-            {"type": "mouseMoved", "x": x, "y": y, "button": btn_name, "buttons": btn_mask},
+            move_params,
             check_still_holder=check,
             stop_on_page_change=True,
         )
     elif action == "up":
+        if raw_btn_lower in _MOUSE_BUTTONS:
+            btn_name, _ = _MOUSE_BUTTONS[raw_btn_lower]
+        elif sess.held_button is not None:
+            btn_name, _ = sess.held_button
+        else:
+            btn_name = "left"
+        sess.held_button = None
         sess.call(
             "Input.dispatchMouseEvent",
             {"type": "mouseReleased", "x": x, "y": y, "button": btn_name, "buttons": 0, "clickCount": 1},
@@ -588,6 +621,8 @@ def _dispatch_key(sess: _TargetCDPSession, event: dict[str, Any], state: dict[st
         down["text"] = text
         down["unmodifiedText"] = text
     sess.call("Input.dispatchKeyEvent", down, check_still_holder=check, stop_on_page_change=True)
+    if sess.dialog_open:
+        return
     sess.call("Input.dispatchKeyEvent", {**base, "type": "keyUp"}, check_still_holder=check)
 
 
@@ -642,6 +677,16 @@ def dispatch_input(
             sent += 1
             if sess.dialog_open or sess.navigated:
                 break
+
+        if sess.navigated and not sess.dialog_open and sess.held_button is not None:
+            btn_name, _ = sess.held_button
+            sess.held_button = None
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- best-effort button release after navigation
+                sess.call(
+                    "Input.dispatchMouseEvent",
+                    {"type": "mouseReleased", "x": 0.0, "y": 0.0, "button": btn_name, "buttons": 0, "clickCount": 1},
+                    check_still_holder=check_still_holder,
+                )
 
         result: dict[str, Any] = {
             "sent": sent,
@@ -753,11 +798,31 @@ def _action_focused_field(
     return {"ok": True, "field": _eval_focused_field(sess, check_still_holder=check_still_holder)}
 
 
+def _action_dialog(
+    sess: _TargetCDPSession,
+    params: dict[str, Any],
+    *,
+    home_key: str,
+    lease_epoch: int,
+    resizable: bool,
+    check_still_holder: Optional[Callable[[], bool]] = None,
+) -> dict[str, Any]:
+    accept = True if params.get("accept") is None else bool(params.get("accept"))
+    cdp_params: dict[str, Any] = {"accept": accept}
+    prompt_text = params.get("prompt_text")
+    if isinstance(prompt_text, str):
+        cdp_params["promptText"] = prompt_text
+    sess.call("Page.handleJavaScriptDialog", cdp_params, check_still_holder=check_still_holder)
+    sess.dialog_open = False
+    return {"ok": True}
+
+
 _ACTION_HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "resize": _action_resize,
     "clear_resize": _action_clear_resize,
     "reload": _action_reload,
     "focused_field": _action_focused_field,
+    "dialog": _action_dialog,
 }
 
 

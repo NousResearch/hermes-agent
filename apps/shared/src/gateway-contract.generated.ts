@@ -732,8 +732,10 @@ export interface BrowserActionParams {
   action: BrowserActionKind
   width?: number | null
   height?: number | null
+  accept?: boolean | null
+  prompt_text?: string | null
 }
-export type BrowserActionKind = 'resize' | 'clear_resize' | 'reload' | 'focused_field'
+export type BrowserActionKind = 'resize' | 'clear_resize' | 'reload' | 'focused_field' | 'dialog'
 export interface BrowserActionResult {
   ok?: boolean
   width?: number | null

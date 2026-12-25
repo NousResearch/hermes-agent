@@ -869,3 +869,135 @@ def test_stale_lease_read_does_not_end_newer_epoch(tmp_path):
     finally:
         unsub()
         screen_lease.release("v2", profile_key=str(tmp_path))
+
+
+def test_input_opening_js_dialog_returns_early_and_dialog_action_dismisses(monkeypatch):
+    """When Input.dispatchMouseEvent opens a native JS dialog and Chromium withholds the reply,
+    _send_locked returns immediately without closing the socket, skips mouseReleased, and
+    browser.action('dialog') dismisses it via Page.handleJavaScriptDialog."""
+    import json
+
+    from browser import screen_input
+
+    sent_calls: list[tuple[str, dict]] = []
+
+    class _DialogWS:
+        def __init__(self):
+            self.state = type("S", (), {"name": "OPEN"})()
+            self._queue: list[str] = []
+            self.closed = False
+
+        def send(self, raw: str) -> None:
+            msg = json.loads(raw)
+            method = msg["method"]
+            params = msg.get("params") or {}
+            sent_calls.append((method, params))
+            if method == "Input.dispatchMouseEvent" and params.get("type") == "mousePressed":
+                # Emit dialog opening and withhold the command reply (Chromium behavior).
+                self._queue.append(json.dumps({
+                    "method": "Page.javascriptDialogOpening",
+                    "sessionId": "S-1",
+                    "params": {"message": "Delete?"},
+                }))
+                return
+            self._queue.append(json.dumps({"id": msg["id"], "result": {}}))
+
+        def recv(self, timeout=None):
+            if self._queue:
+                return self._queue.pop(0)
+            raise TimeoutError()
+
+        def close(self):
+            self.closed = True
+
+    ws = _DialogWS()
+    sess = screen_input._TargetCDPSession("ws://127.0.0.1:9222/browser", "T-dlg")
+    sess._ws = ws
+    sess._session_id = "S-1"
+    monkeypatch.setattr(screen_input, "_get_session", lambda _url, _tid: sess)
+
+    res = screen_input.dispatch_input(
+        "ws://127.0.0.1:9222/browser",
+        "T-dlg",
+        [{"kind": "click", "x": 10, "y": 10}, {"kind": "text", "text": "after"}],
+    )
+    assert res["blocked_by_dialog"] is True
+    assert ws.closed is False
+    assert sess._ws is ws
+    assert [p.get("type") for m, p in sent_calls if m == "Input.dispatchMouseEvent"] == ["mouseMoved", "mousePressed"]
+    assert all(m != "Input.insertText" for m, _ in sent_calls)
+
+    ans = screen_input.run_action(
+        "ws://127.0.0.1:9222/browser",
+        "T-dlg",
+        "dialog",
+        {"accept": False, "prompt_text": "no"},
+        home_key="h",
+    )
+    assert ans == {"ok": True}
+    assert sess.dialog_open is False
+    assert ("Page.handleJavaScriptDialog", {"accept": False, "promptText": "no"}) in sent_calls
+
+
+def test_mouse_hover_sends_buttons_zero_and_drag_tracks_held_button(monkeypatch):
+    """Plain hover (missing button or button='none') sends buttons=0, while down -> move -> up
+    tracks the held button across separate dispatch_input batches."""
+    import json
+
+    from browser import screen_input
+
+    mouse_events: list[dict] = []
+
+    class _MouseWS:
+        def __init__(self):
+            self.state = type("S", (), {"name": "OPEN"})()
+            self._queue: list[str] = []
+
+        def send(self, raw: str) -> None:
+            msg = json.loads(raw)
+            if msg["method"] == "Input.dispatchMouseEvent":
+                mouse_events.append(msg.get("params") or {})
+            self._queue.append(json.dumps({"id": msg["id"], "result": {}}))
+
+        def recv(self, timeout=None):
+            if self._queue:
+                return self._queue.pop(0)
+            raise TimeoutError()
+
+        def close(self):
+            pass
+
+    sess = screen_input._TargetCDPSession("ws://127.0.0.1:9222/browser", "T-hover")
+    sess._ws = _MouseWS()
+    sess._session_id = "S-1"
+    monkeypatch.setattr(screen_input, "_get_session", lambda _url, _tid: sess)
+
+    screen_input.dispatch_input(
+        "ws://127.0.0.1:9222/browser",
+        "T-hover",
+        [
+            {"kind": "mouse", "action": "move", "x": 10, "y": 20},
+            {"kind": "mouse", "action": "move", "button": "none", "x": 30, "y": 40},
+        ],
+    )
+    assert mouse_events[0]["buttons"] == 0
+    assert mouse_events[1]["buttons"] == 0
+
+    mouse_events.clear()
+    screen_input.dispatch_input(
+        "ws://127.0.0.1:9222/browser",
+        "T-hover",
+        [{"kind": "mouse", "action": "down", "button": "left", "x": 5, "y": 5}],
+    )
+    screen_input.dispatch_input(
+        "ws://127.0.0.1:9222/browser",
+        "T-hover",
+        [
+            {"kind": "mouse", "action": "move", "x": 50, "y": 60},
+            {"kind": "mouse", "action": "up", "x": 50, "y": 60},
+        ],
+    )
+    drag_move = [e for e in mouse_events if e["type"] == "mouseMoved" and e["x"] == 50.0][0]
+    assert drag_move["buttons"] == 1
+    assert drag_move["button"] == "left"
+    assert sess.held_button is None

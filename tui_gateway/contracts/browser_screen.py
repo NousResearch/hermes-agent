@@ -46,6 +46,7 @@ class BrowserActionKind(WireEnum):
     clear_resize = "clear_resize"
     reload = "reload"
     focused_field = "focused_field"
+    dialog = "dialog"
 
 
 class BrowserFieldKind(WireEnum):
@@ -162,7 +163,10 @@ class BrowserInputEvent(Params):
     kind: BrowserInputKind
     x: float | None = None
     y: float | None = None
-    button: str | None = None
+    button: str | None = Field(
+        default=None,
+        description="Mouse button: 'left', 'middle', 'right', or 'none' for plain hover.",
+    )
     click_count: int | None = None
     action: BrowserMouseAction | None = None
     t: float | None = None
@@ -197,6 +201,8 @@ class BrowserActionParams(ProfileParams):
     action: BrowserActionKind
     width: int | None = None
     height: int | None = None
+    accept: bool | None = None
+    prompt_text: str | None = None
 
 
 class BrowserActionResult(Result):

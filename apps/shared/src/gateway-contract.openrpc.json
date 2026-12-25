@@ -8922,7 +8922,8 @@
           "resize",
           "clear_resize",
           "reload",
-          "focused_field"
+          "focused_field",
+          "dialog"
         ],
         "title": "BrowserActionKind",
         "type": "string"
@@ -8976,6 +8977,30 @@
             ],
             "default": null,
             "title": "Height"
+          },
+          "accept": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accept"
+          },
+          "prompt_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Text"
           }
         },
         "required": [
@@ -9257,6 +9282,7 @@
               }
             ],
             "default": null,
+            "description": "Mouse button: 'left', 'middle', 'right', or 'none' for plain hover.",
             "title": "Button"
           },
           "click_count": {

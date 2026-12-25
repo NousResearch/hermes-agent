@@ -63,7 +63,9 @@ class _FakeCDPServer:
             if handler := dispatch.get(method):
                 handler(mid, params, sid)
                 continue
-            if self.trigger_navigation_on_call == method and sid:
+            if self.trigger_navigation_on_call == method and sid and (
+                method != "Input.dispatchMouseEvent" or params.get("type") == "mouseReleased"
+            ):
                 conn.send(json.dumps({
                     "method": "Page.frameNavigated",
                     "sessionId": sid,

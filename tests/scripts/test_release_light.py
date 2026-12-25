@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import xml.etree.ElementTree as ET
@@ -114,6 +115,20 @@ def test_light_never_replaces_full_desktops_files_in_the_shared_archive(tmp_path
     assert {name: r2_server.store[r2.staging_key_for(TAG, name)][0].decode() for name in FULL_FEEDS} == FULL_FEEDS
     staged = {key.rsplit("/", 1)[-1] for key in r2_server.store} - set(FULL_FEEDS)
     assert all(name.startswith(("HermesLight-", "light-", "handoff-light-")) for name in staged)
+
+
+def test_a_rebuild_keeps_the_packages_the_first_run_staged(tmp_path, r2_server):
+    # A retry after one platform failed rebuilds them all, and signing never repeats the same bytes.
+    _stage_all(tmp_path)
+    staged = dict(r2_server.store)
+    root = tmp_path / TAG / "win32-x64"
+    (root / _name(TAG, "win-x64.msix")).write_bytes(b"signed again")
+
+    light.stage(_claim(), "win32-x64", root)
+
+    assert r2_server.store == staged
+    with pytest.raises(ValueError):
+        light.stage(dataclasses.replace(_claim(), commit="e" * 40), "win32-x64", root)
 
 
 def test_publish_moves_every_ready_platform_and_lists_it_on_the_canary_page(tmp_path, r2_server):

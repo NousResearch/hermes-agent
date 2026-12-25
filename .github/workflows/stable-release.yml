@@ -1030,10 +1030,11 @@ jobs:
       RELEASE_TAG: ${{ needs.admit.outputs.tag }}
       RELEASE_ARCHIVE_TAG: ${{ needs.admit.outputs.claim-tag }}
       RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
-      LINUX_X64_STAGED: ${{ needs.candidates-linux-x64.outputs.linux-x64-staged }}
-      LINUX_X64_SMOKE_PASSED: ${{ needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
-      LINUX_ARM64_STAGED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
-      LINUX_ARM64_SMOKE_PASSED: ${{ needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
+      # A retry reuses a diagnostic build only when its smoke passed too (resume.DIAGNOSTIC_SMOKES).
+      LINUX_X64_STAGED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-x64') || needs.candidates-linux-x64.outputs.linux-x64-staged }}
+      LINUX_X64_SMOKE_PASSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-x64') || needs.candidates-linux-x64.outputs.linux-x64-smoke-passed }}
+      LINUX_ARM64_STAGED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-arm64') || needs.candidates-linux-arm64.outputs.linux-arm64-staged }}
+      LINUX_ARM64_SMOKE_PASSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-linux-arm64') || needs.candidates-linux-arm64.outputs.linux-arm64-smoke-passed }}
       PUBLISH_CANARY_RESULT: ${{ needs.publish-canary.result }}
       CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
       CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -1065,7 +1066,8 @@ jobs:
       && needs.publish-canary.result == 'success'
       && (needs.candidates-light.outputs.macos-ready == 'true'
           || needs.candidates-light.outputs.windows-ready == 'true'
-          || needs.candidates-light.outputs.linux-ready == 'true')
+          || needs.candidates-light.outputs.linux-ready == 'true'
+          || contains(fromJSON(needs.admit.outputs.reused), 'candidates-light'))
     continue-on-error: true
     runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: release-signing
@@ -1077,6 +1079,8 @@ jobs:
       MACOS_READY: ${{ needs.candidates-light.outputs.macos-ready }}
       WINDOWS_READY: ${{ needs.candidates-light.outputs.windows-ready }}
       LINUX_READY: ${{ needs.candidates-light.outputs.linux-ready }}
+      # A retry reuses the Light build only when every smoke in it passed (resume.DIAGNOSTIC_SMOKES).
+      REUSED: ${{ contains(fromJSON(needs.admit.outputs.reused), 'candidates-light') }}
       CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
       CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
       CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
@@ -1094,9 +1098,9 @@ jobs:
         # Feed parsing uses hermes_yaml (ruamel); bootstrap Python has none.
         run: |
           ready=()
-          if [ "$MACOS_READY" = true ]; then ready+=(macos); fi
-          if [ "$WINDOWS_READY" = true ]; then ready+=(windows); fi
-          if [ "$LINUX_READY" = true ]; then ready+=(linux); fi
+          if [ "$MACOS_READY" = true ] || [ "$REUSED" = true ]; then ready+=(macos); fi
+          if [ "$WINDOWS_READY" = true ] || [ "$REUSED" = true ]; then ready+=(windows); fi
+          if [ "$LINUX_READY" = true ] || [ "$REUSED" = true ]; then ready+=(linux); fi
           python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.light publish --ready "${ready[@]}"
 
   stage-linux-evidence:

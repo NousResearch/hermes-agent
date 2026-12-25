@@ -1,11 +1,12 @@
 """Hermes Light builds beside a canary: signed and smoked, never gating it or touching full Desktop's files."""
 import json
+import os
+import subprocess
 
 import pytest
 
 from scripts.releases import light
-from scripts.releases.lanes import CANARY, jobs_to_run
-from tests.ci.desktop_release_roles import CANARY_TAG, ROOT, SHA, SMOKE_WORKFLOW, gate, load, needs_of
+from tests.ci.desktop_release_roles import CANARY_TAG, ROOT, SHA, SMOKE_WORKFLOW, evaluate, gate, load, needs_of
 from tests.ci.test_commit_build_staging import shell_step
 from tests.ci.test_desktop_bundle_smoke import smoke_fetch_script, transport_env
 from tests.ci.test_stable_release_graph import ancestors, workflow
@@ -38,12 +39,41 @@ def test_a_light_failure_can_never_reach_a_release_verdict():
 def test_only_a_published_canary_with_a_ready_platform_moves_light_feeds():
     job = workflow("stable-release.yml")["jobs"]["publish-light"]
     outputs = {"macos-ready": "false", "windows-ready": "false", "linux-ready": "true"}
-    needs = {"admit": {"result": "success", "outputs": {"policy": "canary", "jobs": json.dumps(jobs_to_run(CANARY, "canary"))}},
+    needs = {"admit": {"result": "success", "outputs": {"policy": "canary", "reused": "[]"}},
              "candidates-light": {"result": "success", "outputs": outputs}, "publish-canary": {"result": "success"}}
     assert gate(job["if"], {}, needs)
     assert not gate(job["if"], {}, {**needs, "candidates-light": {"result": "success", "outputs": dict.fromkeys(outputs, "false")}})
     assert not gate(job["if"], {}, {**needs, "publish-canary": {"result": "failure"}})
     assert not gate(job["if"], {}, {**needs, "admit": {"result": "success", "outputs": {"policy": "stable"}}})
+
+
+def test_a_retry_publishes_the_diagnostic_builds_it_reuses():
+    # A reused build's call is skipped, so it hands its feed job no outputs; admission's `reused` stands in for them.
+    release = workflow("stable-release.yml")["jobs"]
+    calls = ("candidates-light", "candidates-linux-x64", "candidates-linux-arm64")
+
+    def needs(reused):
+        admit = {"policy": "canary", "reused": json.dumps(reused)}
+        return {"admit": {"result": "success", "outputs": admit}, "publish-canary": {"result": "success"},
+                **{call: {"result": "skipped", "outputs": {}} for call in calls}}
+
+    def ready(job, reused):
+        """The readiness flags the job would run with that come out true."""
+        values = {key: str(evaluate(value, {}, needs(reused), job_if=False)).lower() for key, value in job["env"].items()
+                  if key.endswith(("_READY", "_STAGED", "_PASSED", "REUSED"))}
+        return {key for key, value in values.items() if value == "true"}
+
+    light_job = release["publish-light"]
+    assert gate(light_job["if"], {}, needs(["candidates-light"])) and not gate(light_job["if"], {}, needs([]))
+    script = next(step["run"] for step in light_job["steps"] if "releases.light publish" in step.get("run", ""))
+    env = dict.fromkeys(("MACOS_READY", "WINDOWS_READY", "LINUX_READY", "REUSED"), "")
+    result = subprocess.run(["bash", "-euc", 'python() { echo "$@"; }\n' + script], capture_output=True, text=True, check=True,
+                            env={**os.environ, **env, **dict.fromkeys(ready(light_job, ["candidates-light"]), "true")})
+    assert result.stdout.split("--ready")[1].split() == ["macos", "windows", "linux"]
+
+    linux_job = release["publish-linux-updater"]
+    assert ready(linux_job, ["candidates-linux-x64"]) == {"LINUX_X64_STAGED", "LINUX_X64_SMOKE_PASSED"}
+    assert ready(linux_job, ["candidates-linux-arm64"]) == {"LINUX_ARM64_STAGED", "LINUX_ARM64_SMOKE_PASSED"}
 
 
 def test_every_light_target_is_built_staged_and_smoked():

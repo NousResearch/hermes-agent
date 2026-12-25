@@ -491,6 +491,10 @@ the run that really ran it, so you can chain retries) and builds the plan:
   signed-package arm), so no smoke vouches for bytes it did not install.
 - Transitions, `candidate-manifest`, Docker, the gates and publication always
   run. They are cheap and idempotent against the immutable archive.
+- A diagnostic build (`candidates-linux-*`, `candidates-light`) that did not
+  pass runs again instead of refusing the retry, since nothing gates on it. It
+  counts as passed only if every install smoke inside it ran and passed
+  (`resume.DIAGNOSTIC_SMOKES`); a canary's feed jobs then publish what it staged.
 
 Admission turns reused jobs off in its `jobs` output and lists them in
 `reused`. The acceptance and final gates, and `candidate-manifest`, read a

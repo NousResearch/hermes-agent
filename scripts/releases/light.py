@@ -63,13 +63,18 @@ def _require_canary(tag: str) -> None:
 
 
 def stage(claim: Claim, target: str, root: Path) -> dict:
-    """Stage one leg's Light files into the canary's archive under the ``light-<target>`` receipt."""
+    """Stage one leg's Light files into the canary's archive under the ``light-<target>`` receipt, once per claim."""
     _require_canary(claim.tag)
     spec = TARGETS[target]
-    for name in spec.sidecars:
-        shutil.copyfile(root / name, root / f"{PREFIX}{name}")
-    return handoff.stage(claim.archive, claim.commit, f"{PREFIX}{target}", root,
-                         [*spec.packages, *(f"{PREFIX}{name}" for name in spec.sidecars)])
+    name = f"{PREFIX}{target}"
+    if R2ChannelStore(*r2.credentials()).get(r2.staging_key_for(claim.archive, handoff.receipt_name(name))) is not None:
+        # One red platform makes a retry rebuild them all, and signing never repeats the same bytes.
+        print(f"{name} is already staged for {claim.archive}; keeping those packages")
+        return handoff.read_receipt(claim.archive, claim.commit, name)
+    for sidecar in spec.sidecars:
+        shutil.copyfile(root / sidecar, root / f"{PREFIX}{sidecar}")
+    return handoff.stage(claim.archive, claim.commit, name, root,
+                         [*spec.packages, *(f"{PREFIX}{sidecar}" for sidecar in spec.sidecars)])
 
 
 def _fetch(claim: Claim, target: str, root: Path, includes: list[str]) -> list[Path]:

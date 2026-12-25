@@ -25440,6 +25440,18 @@
       "LearningEditParams": {
         "additionalProperties": false,
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "id": {
             "anyOf": [
               {
@@ -25513,6 +25525,18 @@
       "LearningFramesParams": {
         "additionalProperties": false,
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "cols": {
             "anyOf": [
               {
@@ -25694,6 +25718,18 @@
       "LearningNodeParams": {
         "additionalProperties": false,
         "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
           "id": {
             "anyOf": [
               {

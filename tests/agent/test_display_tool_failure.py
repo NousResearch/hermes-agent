@@ -113,6 +113,13 @@ class TestDetectToolFailureStructured:
         # _trim_error reduces the path to the basename.
         assert suffix == " [File not found: missing.py]"
 
+    def test_missing_folder_note_does_not_replace_the_file_name(self):
+        """read_file explains a missing folder on a second paragraph full of paths; the inline tag
+        still names the file."""
+        result = json.dumps({
+            "error": "File not found: /repo/gone/sub/foo.py\n\n"
+                     "The folder /repo/gone does not exist. The nearest folder that does is /repo."})
+        assert _detect_tool_failure("read_file", result) == (True, " [File not found: foo.py]")
 
     def test_successful_result_not_flagged(self):
         result = json.dumps({"success": True, "data": "hello"})

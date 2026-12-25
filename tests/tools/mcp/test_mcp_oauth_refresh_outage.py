@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -43,8 +44,7 @@ class _SignedIn:
         with suppress_interactive_oauth():
             self.provider = coordinator.get_manager().get_or_build_provider("srv", self.url, {})
         self.skew = 0.0
-        real = time.monotonic
-        monkeypatch.setattr(coordinator.time, "monotonic", lambda: real() + self.skew)
+        monkeypatch.setattr(coordinator, "time", SimpleNamespace(time=time.time, monotonic=lambda: 100.0 + self.skew))
 
     def get(self) -> list[tuple[str, str | None]]:
         """One resource request; returns what reached the wire as (path, bearer)."""
@@ -64,7 +64,7 @@ class _SignedIn:
                 if ".well-known" not in r["path"]]
 
 
-@pytest.mark.parametrize(("status", "retry_after", "delay"), [(429, "900", 900), (503, None, 1), (500, "soon", 1)])
+@pytest.mark.parametrize(("status", "retry_after", "delay"), [(429, "900", 900), (503, None, 1), (500, "soon", 1), (429, "-1", 1)])
 def test_refresh_outage_keeps_the_sign_in_and_waits_for_retry_after(
         hermes_home, monkeypatch, status, retry_after, delay) -> None:
     with RunningFakeOAuthServer() as srv:
@@ -76,11 +76,10 @@ def test_refresh_outage_keeps_the_sign_in_and_waits_for_retry_after(
         for kept in (asyncio.run(signed_in.storage.get_tokens()), signed_in.provider.context.current_tokens):
             assert (kept.access_token, kept.refresh_token) == ("A1", "R1")
 
-        signed_in.skew = delay / 2
         srv.config.refresh_failure = None
-        if delay > 1:
-            assert signed_in.get() == []  # still inside Retry-After: nothing is sent
-            assert _classify_mcp_failure(signed_in.error) == "transient", signed_in.error
+        signed_in.skew = delay - 1  # the clock is frozen, so this is still inside Retry-After: nothing is sent
+        assert signed_in.get() == []
+        assert _classify_mcp_failure(signed_in.error) == "transient", signed_in.error
 
         signed_in.skew = delay + 1
         assert signed_in.get() == [("/token", None), ("/mcp", f"Bearer {srv.config.refreshed_token}")]

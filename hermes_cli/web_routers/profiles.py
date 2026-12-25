@@ -628,13 +628,71 @@ async def get_profiles_sessions(
     return await run_in_threadpool(_conditional_list_response, request, payload)
 
 
-@functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
-def _profiles_sessions_payload(
+def _profiles_sessions_stores_fingerprint(profile: str) -> Optional[tuple[Any, ...]]:
+    """Target-store fingerprint for coalescing ``GET /api/profiles/sessions`` reads.
+
+    ``_sidebar_targets_fingerprint`` scopes a named profile by the raw query value while the
+    reader resolves it through ``_cron_profile_home`` (canonical, validated name). Refuse the
+    fingerprint when the two disagree: it would not cover the store the read opens.
+    """
+    stores = _sidebar_targets_fingerprint(
+        "GET /api/profiles/sessions", profile, include_storage_state=True,
+    )
+    entries = stores[1]
+    # A provider without a local file or an unreadable DB has no reliable change token.
+    if not entries or any(db is None or db[1][0] is None for _, _, db, *_ in entries):
+        return None
+    if not profile or profile == "all":
+        return stores
+    target = _cron_profile_home(profile)
+    if len(entries) != 1:
+        return None
+    return stores if (entries[0][0], entries[0][1]) == (target[0], str(Path(target[1]))) else None
+
+
+async def _profiles_sessions_payload(
     *, limit: int, offset: int, min_messages: int, archived: str, order: str, profile: str,
     source: str | None, sources: str | None, exclude_sources: str | None, full: bool,
     search: str | None, active_before: float | None, max_messages: int | None, exclude_pinned: bool,
 ) -> dict[str, Any]:
-    """Read each selected store once for overlapping polls with the same home and filters."""
+    """Build the aggregate payload, sharing a read only while the target stores are unchanged.
+
+    Overlapping polls with the same home, filters and target-store fingerprint share one
+    in-flight read. A poll arriving after a session write sees a new DB/WAL fingerprint and
+    starts its own read instead of joining a flight that read the pre-write snapshot. When
+    the fingerprint cannot be trusted to cover the stores the read opens, the read is not
+    shared. The built payload is shared by coalesced callers and must not be mutated.
+    """
+    kwargs = dict(
+        limit=limit, offset=offset, min_messages=min_messages, archived=archived, order=order,
+        profile=profile, source=source, sources=sources, exclude_sources=exclude_sources,
+        full=full, search=search, active_before=active_before, max_messages=max_messages,
+        exclude_pinned=exclude_pinned,
+    )
+    try:
+        stores = await run_in_threadpool(_profiles_sessions_stores_fingerprint, profile)
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("GET /api/profiles/sessions: store fingerprint failed; reading unshared")
+        stores = None
+    if stores is None:
+        # A per-request key keeps the coalescer from sharing a read with an unknown store state.
+        stores = object()
+    return await _profiles_sessions_payload_shared(**kwargs, stores=stores)
+
+
+@functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
+def _profiles_sessions_payload_shared(
+    *, limit: int, offset: int, min_messages: int, archived: str, order: str, profile: str,
+    source: str | None, sources: str | None, exclude_sources: str | None, full: bool,
+    search: str | None, active_before: float | None, max_messages: int | None, exclude_pinned: bool,
+    stores: Any,
+) -> dict[str, Any]:
+    """Read each selected store once for overlapping polls with the same home, filters and stores.
+
+    ``stores`` participates only in the coalescing key; it is not part of the payload.
+    """
     targets = ([_cron_profile_home(profile)] if profile and profile != "all"
                else _profile_targets("GET /api/profiles/sessions"))
 

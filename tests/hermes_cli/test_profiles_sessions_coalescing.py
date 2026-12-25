@@ -3,7 +3,7 @@
 import asyncio
 from collections import Counter
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 
 import httpx
 import pytest
@@ -428,3 +428,292 @@ def test_profiles_sessions_gzip_and_identity_validators_with_real_middleware(tmp
     assert own_gzip.content == b""
     assert own_gzip.headers["etag"] == compressed_etag
     assert "accept-encoding" in own_gzip.headers.get("vary", "").lower()
+
+
+def test_archived_session_is_visible_before_the_earlier_read_finishes(tmp_path, monkeypatch):
+    from hermes_cli.web_routers import profiles
+    from persistence_assembly import open_persistence, profile_scope
+
+    default_home = tmp_path / "default"
+    second_home = tmp_path / "second"
+    _seed_sessions(default_home, ("to-archive",))
+    _seed_sessions(second_home, ("second-chat",))
+    targets = [("default", default_home), ("second", second_home)]
+    monkeypatch.setattr(profiles, "_profile_targets", lambda _label: targets)
+    original = profiles._read_profile_db
+    calls = Counter()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        at_second = asyncio.Event()
+        release = Event()
+
+        def read_profile(name, *args):
+            calls[name] += 1
+            if name == "second" and calls[name] == 1:
+                loop.call_soon_threadsafe(at_second.set)
+                assert release.wait(5)
+            return original(name, *args)
+
+        monkeypatch.setattr(profiles, "_read_profile_db", read_profile)
+        app = FastAPI()
+        app.include_router(profiles.sessions_router)
+        url = "/api/profiles/sessions?profile=all&archived=only"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = asyncio.create_task(client.get(url))
+            try:
+                await asyncio.wait_for(at_second.wait(), 5)
+                # The first request has read default and is still waiting on second.
+                assert not first.done()
+                with open_persistence(profile_scope(home=default_home)) as store:
+                    store.sessions.set_archived("to-archive", True)
+                second = await asyncio.wait_for(client.get(url), 5)
+                assert not first.done()
+            finally:
+                release.set()
+            first_response = await asyncio.wait_for(first, 5)
+        return first_response, second
+
+    first_response, second_response = asyncio.run(exercise())
+    assert second_response.status_code == 200
+    assert [row["id"] for row in second_response.json()["sessions"]] == ["to-archive"]
+    assert calls == {"default": 2, "second": 2}
+    assert first_response.status_code == 200
+    assert first_response.json()["sessions"] == []
+
+
+def test_new_chat_is_visible_before_the_earlier_read_finishes(tmp_path, monkeypatch):
+    from hermes_cli.web_routers import profiles
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_session
+
+    default_home = tmp_path / "default"
+    second_home = tmp_path / "second"
+    _seed_sessions(default_home, ("older-chat",))
+    _seed_sessions(second_home, ("second-chat",))
+    targets = [("default", default_home), ("second", second_home)]
+    monkeypatch.setattr(profiles, "_profile_targets", lambda _label: targets)
+    original = profiles._read_profile_db
+    calls = Counter()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        at_second = asyncio.Event()
+        release = Event()
+
+        def read_profile(name, *args):
+            calls[name] += 1
+            if name == "second" and calls[name] == 1:
+                loop.call_soon_threadsafe(at_second.set)
+                assert release.wait(5)
+            return original(name, *args)
+
+        monkeypatch.setattr(profiles, "_read_profile_db", read_profile)
+        app = FastAPI()
+        app.include_router(profiles.sessions_router)
+        url = "/api/profiles/sessions?profile=all&limit=50"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = asyncio.create_task(client.get(url))
+            try:
+                await asyncio.wait_for(at_second.wait(), 5)
+                assert not first.done()
+                with open_persistence(profile_scope(home=default_home)) as store:
+                    seed_session(store, "fresh-chat", "cli")
+                second = await asyncio.wait_for(client.get(url), 5)
+                assert not first.done()
+            finally:
+                release.set()
+            first_response = await asyncio.wait_for(first, 5)
+        return first_response, second
+
+    first_response, second_response = asyncio.run(exercise())
+    assert second_response.status_code == 200
+    assert {row["id"] for row in second_response.json()["sessions"]} == {
+        "older-chat", "fresh-chat", "second-chat",
+    }
+    assert calls == {"default": 2, "second": 2}
+    assert first_response.status_code == 200
+    assert {row["id"] for row in first_response.json()["sessions"]} == {
+        "older-chat", "second-chat",
+    }
+
+
+def test_twelve_concurrent_requests_read_five_profiles_once_and_keep_etag(tmp_path, monkeypatch):
+    from hermes_cli.web_routers import profiles
+
+    names = ("default", "one", "two", "three", "four")
+    targets = [(name, tmp_path / name) for name in names]
+    for name, home in targets:
+        _seed_sessions(home, (f"chat-{name}",))
+    monkeypatch.setattr(profiles, "_profile_targets", lambda _label: targets)
+    original = profiles._read_profile_db
+    calls = Counter()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        reading = asyncio.Event()
+        release = Event()
+
+        def read_profile(name, *args):
+            calls[name] += 1
+            if name == "default" and calls[name] == 1:
+                loop.call_soon_threadsafe(reading.set)
+                assert release.wait(5)
+            return original(name, *args)
+
+        monkeypatch.setattr(profiles, "_read_profile_db", read_profile)
+
+        shared = profiles._profiles_sessions_payload_shared
+        arrived = 0
+        all_inside = asyncio.Event()
+        gate = asyncio.Event()
+
+        async def gated(*args, **kwargs):
+            nonlocal arrived
+            arrived += 1
+            if arrived == 12:
+                all_inside.set()
+            await gate.wait()
+            return await shared(*args, **kwargs)
+
+        monkeypatch.setattr(profiles, "_profiles_sessions_payload_shared", gated)
+        app = FastAPI()
+        app.include_router(profiles.sessions_router)
+        url = "/api/profiles/sessions?profile=all&limit=50"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            requests = [asyncio.create_task(client.get(url)) for _ in range(12)]
+            try:
+                await asyncio.wait_for(all_inside.wait(), 5)
+                gate.set()
+                await asyncio.wait_for(reading.wait(), 5)
+            finally:
+                release.set()
+            responses = await asyncio.gather(*requests)
+            reads_after_burst = dict(calls)
+            etag = responses[0].headers["etag"]
+            conditional = await client.get(url, headers={"If-None-Match": etag})
+        return responses, conditional, reads_after_burst
+
+    responses, conditional, reads_after_burst = asyncio.run(exercise())
+    assert all(response.status_code == 200 for response in responses)
+    assert {response.headers["etag"] for response in responses} == {responses[0].headers["etag"]}
+    assert all(response.json() == responses[0].json() for response in responses)
+    assert reads_after_burst == dict.fromkeys(names, 1)
+    assert conditional.status_code == 304
+    assert conditional.headers["etag"] == responses[0].headers["etag"]
+    assert conditional.content == b""
+
+
+@pytest.mark.parametrize("failure", ["error", "missing_stat", "no_file"])
+def test_untrusted_store_fingerprint_reads_unshared(tmp_path, monkeypatch, failure):
+    from hermes_cli.web_routers import profiles
+
+    home = tmp_path / "default"
+    _seed_sessions(home, ("chat",))
+    monkeypatch.setattr(profiles, "_profile_targets", lambda _label: [("default", home)])
+
+    def broken_fingerprint(*_args, **_kwargs):
+        raise RuntimeError("stat failed")
+
+    if failure == "missing_stat":
+        monkeypatch.setattr(profiles, "_stat_fingerprint", lambda path: None)
+    elif failure == "no_file":
+        # Only the change token is unavailable. The reader still has a real store.
+        fingerprint = profiles._sidebar_targets_fingerprint
+
+        def without_db_token(*args, **kwargs):
+            managed, entries = fingerprint(*args, **kwargs)
+            return managed, tuple((name, path, None, *rest) for name, path, _, *rest in entries)
+
+        monkeypatch.setattr(profiles, "_sidebar_targets_fingerprint", without_db_token)
+    else:
+        monkeypatch.setattr(profiles, "_sidebar_targets_fingerprint", broken_fingerprint)
+    original = profiles._read_profile_db
+    calls = Counter()
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        reading = asyncio.Event()
+        release = Event()
+
+        def read_profile(name, *args):
+            calls[name] += 1
+            if calls[name] == 1:
+                loop.call_soon_threadsafe(reading.set)
+                assert release.wait(5)
+            return original(name, *args)
+
+        monkeypatch.setattr(profiles, "_read_profile_db", read_profile)
+        app = FastAPI()
+        app.include_router(profiles.sessions_router)
+        url = "/api/profiles/sessions?profile=all"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            first = asyncio.create_task(client.get(url))
+            try:
+                await asyncio.wait_for(reading.wait(), 5)
+                second = await asyncio.wait_for(client.get(url), 5)
+                assert not first.done()
+            finally:
+                release.set()
+            first_response = await asyncio.wait_for(first, 5)
+        return first_response, second
+
+    first_response, second_response = asyncio.run(exercise())
+    assert first_response.status_code == 200
+    assert second_response.status_code == 200
+    assert {row["id"] for row in first_response.json()["sessions"]} == {"chat"}
+    assert {row["id"] for row in second_response.json()["sessions"]} == {"chat"}
+    assert calls == {"default": 2}
+
+
+def test_admission_limit_is_per_function_and_event_loop(monkeypatch):
+    from hermes_cli import web_read_coalescing as coalescing
+
+    monkeypatch.setattr(coalescing, "_MAX_CONCURRENT_READS", 1)
+    first_started = Event()
+    release_first = Event()
+    other_func_ran = Event()
+
+    def slow_read(key):
+        if key == "first":
+            first_started.set()
+            assert release_first.wait(5)
+        return key
+
+    def other_read(key):
+        other_func_ran.set()
+        return key
+
+    slow = coalescing.coalesced_read(slow_read)
+    other = coalescing.coalesced_read(other_read)
+
+    async def exercise():
+        first = asyncio.create_task(slow("first"))
+        try:
+            await async_wait_until(first_started.is_set, timeout=5, what="slow read to start")
+            # A different decorated function on the same loop has its own admission slots.
+            assert await asyncio.wait_for(other("other"), 5) == "other"
+            assert other_func_ran.is_set()
+            # The same decorated function on another event loop has its own admission slots.
+            results = []
+
+            def second_loop():
+                results.append(asyncio.run(asyncio.wait_for(slow("loop-two"), 5)))
+
+            thread = Thread(target=second_loop, daemon=True)
+            thread.start()
+            thread.join(5)
+            assert results == ["loop-two"]
+        finally:
+            release_first.set()
+        assert await asyncio.wait_for(first, 5) == "first"
+
+    asyncio.run(exercise())

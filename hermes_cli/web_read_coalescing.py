@@ -9,8 +9,10 @@ from typing import get_type_hints
 from anyio.to_thread import run_sync
 from hermes_constants import get_hermes_home
 
-# Enough parallel slots for concurrent filters (and the other coalesced reads)
-# while still bounding how many workers a poll burst can tie up in the threadpool.
+# Concurrent in-flight reads allowed per decorated function on one event loop: enough
+# parallel slots for concurrent filters while still bounding how many workers a poll
+# burst can tie up in the threadpool. Each coalesced_read has its own per-loop budget;
+# consumers do not share one admission gate.
 _MAX_CONCURRENT_READS = 8
 
 
@@ -38,7 +40,7 @@ class _Flight:
 
 
 class _LoopReads:
-    """Per-event-loop in-flight reads and the bounded threadpool admission gate."""
+    """One decorated function's in-flight reads and bounded admission gate on one loop."""
 
     __slots__ = ("admission", "pending")
 
@@ -51,13 +53,15 @@ def coalesced_read(func, *, thread_runner=run_sync):
     """Return an async, in-flight-only wrapper around a synchronous read.
 
     Identical home + bound arguments share one in-flight result per decorated
-    function and event loop. Distinct keys run concurrently up to a small
-    per-loop admission bound, so one slow filter does not serialize unrelated
-    reads and a poll burst still cannot occupy the threadpool without limit.
-    Nothing is cached after completion. Arguments must be hashable or built-in
-    containers of hashable values and must not be mutated during the read.
-    A custom async thread_runner must await the supplied zero-argument callable
-    through a context-preserving threadpool, not abandon running work.
+    function and event loop. Distinct keys run concurrently up to
+    ``_MAX_CONCURRENT_READS`` in-flight reads per decorated function and event
+    loop, so one slow filter does not serialize unrelated reads and a poll burst
+    still cannot occupy the threadpool without limit. The result is shared by
+    every waiting caller and must not be mutated. Nothing is cached after
+    completion. Arguments must be hashable or built-in containers of hashable
+    values and must not be mutated during the read. A custom async thread_runner
+    must await the supplied zero-argument callable through a context-preserving
+    threadpool, not abandon running work.
     """
     signature = inspect.signature(func)
     hints = get_type_hints(func, include_extras=True)

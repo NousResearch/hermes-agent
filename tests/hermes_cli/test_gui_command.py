@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -13,11 +14,13 @@ from unittest.mock import patch
 
 import pytest
 
+from hermes_cli import linux_desktop_entry
 from hermes_cli import main as cli_main
 from hermes_cli import main_desktop
 from hermes_cli import main_desktop_tcc
 from hermes_cli import main_install_repair
 from hermes_cli import main_web_build
+from hermes_cli.subcommands.gui import build_gui_parser
 
 
 @pytest.fixture(autouse=True)
@@ -1002,8 +1005,62 @@ def test_relaunchable_fixup_legacy_when_pinned_adhoc_also_fails(tmp_path, monkey
 
 
 @pytest.mark.platforms("linux")
-def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch):
-    """A terminal launch (no DESKTOP_STARTUP_ID) still installs the entry before spawning Electron."""
+@pytest.mark.parametrize("uri", [
+    None, "hermes://plugin/install?repo=owner%2Frepo&enable=1", "hermes://launch/--force-build?arg=--no-sandbox",
+])
+def test_linux_launcher_passes_one_optional_link_to_electron(tmp_path, monkeypatch, capsys, uri):
+    """Exercise both XDG expansions of the installed command, including a menu launch."""
+    root = _make_desktop_tree(tmp_path)
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
+    monkeypatch.delenv("DESKTOP_STARTUP_ID", raising=False)
+    executable = _make_packaged_executable(root, monkeypatch)
+    monkeypatch.setattr(linux_desktop_entry, "refresh_desktop_databases", lambda _: [])
+    monkeypatch.setattr(main_desktop, "_desktop_linux_sandbox_fixup", lambda _: True)
+    entry = linux_desktop_entry.install_desktop_entry(root)
+    lines = entry.read_text(encoding="utf-8").splitlines()
+    assert "MimeType=x-scheme-handler/hermes;" in lines
+    command = shlex.split(next(line[5:] for line in lines if line.startswith("Exec=")))
+    assert command[-1] == "%u"
+    # A launcher can outlive a downgrade. With %u omitted the old parser takes no positional.
+    if uri is None:
+        old = argparse.ArgumentParser()
+        old.add_argument("--skip-build", action="store_true")
+        old.parse_args(command[command.index("desktop") + 1:-1])
+    parser = argparse.ArgumentParser()
+    build_gui_parser(parser.add_subparsers(), cmd_gui=cli_main.cmd_gui)
+    links = [uri] if uri else []
+    args = parser.parse_args(command[command.index("desktop"):-1] + links)
+    with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run, \
+         pytest.raises(SystemExit) as exit_info:
+        args.func(args)
+    assert exit_info.value.code == 0
+    argv = run.call_args.args[0]
+    assert argv[0] == str(executable)
+    assert [arg for arg in argv[1:] if not arg.startswith("--")] == links
+    assert "--force-build" not in argv and "--no-sandbox" not in argv
+    assert run.call_args.kwargs["env"]["HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION"] == "1"
+    if uri:
+        assert uri not in capsys.readouterr().out
+
+
+def test_desktop_rejects_non_hermes_links_before_launch(capsys):
+    parser = argparse.ArgumentParser()
+    build_gui_parser(parser.add_subparsers(), cmd_gui=cli_main.cmd_gui)
+    for value in ("https://example.org/private", "hermes:--force-build", "hermes://", "hermes://launch\n"):
+        with pytest.raises(SystemExit) as exc:
+            parser.parse_args(["desktop", value])
+        assert exc.value.code == 2
+        error = capsys.readouterr().err
+        assert "expected a hermes:// link" in error
+        assert "example.org/private" not in error
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("skip_registration", [False, True])
+def test_gui_registers_linux_desktop_entry_before_launch(tmp_path, monkeypatch, skip_registration):
+    """The Electron protocol opt-out does not disable the Python launcher install."""
+    if skip_registration:
+        monkeypatch.setenv("HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION", "1")
     root = _make_desktop_tree(tmp_path)
     monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
     monkeypatch.delenv("DESKTOP_STARTUP_ID", raising=False)

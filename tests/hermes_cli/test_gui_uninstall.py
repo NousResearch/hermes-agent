@@ -64,6 +64,8 @@ def test_uninstall_removes_launcher_entry_and_refreshes_cache(tmp_path, monkeypa
     # a GUI uninstall must take it with the real one.
     legacy_alias = entry.with_name(lde.LEGACY_DESKTOP_ENTRY_NAME)
     legacy_alias.write_text("x", encoding="utf-8")
+    link = entry.with_name(lde.LINK_ENTRY_NAME)
+    link.write_text(lde._render_link_entry("/opt/hermes desktop", "hermes"), encoding="utf-8")
 
     refreshed: list[Path] = []
     monkeypatch.setattr(
@@ -81,6 +83,7 @@ def test_uninstall_removes_launcher_entry_and_refreshes_cache(tmp_path, monkeypa
 
     assert entry in removed and not entry.exists()
     assert legacy_alias in removed and not legacy_alias.exists()
+    assert link in removed and not link.exists()
     assert refreshed == [entry.parent]
     # The icon lives in the checkout. A GUI uninstall must not delete it.
     assert lde.icon_path(hermes_home / "hermes-agent").exists()

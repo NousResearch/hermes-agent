@@ -9,6 +9,7 @@ missing tool is not an error.
 
 from __future__ import annotations
 
+import configparser
 import io
 import os
 import re
@@ -29,6 +30,7 @@ from typing import Callable, Mapping, Optional
 # "hermes.desktop" name a packaged launch matches neither rung and lands on the placeholder icon.
 APP_ID = "com.nousresearch.hermes"
 DESKTOP_ENTRY_NAME = f"{APP_ID}.desktop"
+LINK_ENTRY_NAME = f"{APP_ID}-url.desktop"
 
 # Entry name written before the app-id rename; a successful install converts it into a hidden
 # alias (NoDisplay=true) so pre-rename taskbar pins keep resolving (see _alias_legacy_desktop_entry).
@@ -577,8 +579,8 @@ def _quote_exec_arg(arg: str) -> str:
     return f'"{escaped}"'
 
 
-def render_desktop_entry(exec_command: str, icon: str) -> str:
-    """The app-id entry: identity lives in the file name and ``StartupWMClass``."""
+def _render_menu_entry(exec_command: str, icon: str) -> str:
+    """The launch-only format, also recognized during migration from an older checkout."""
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
@@ -594,9 +596,67 @@ def render_desktop_entry(exec_command: str, icon: str) -> str:
     )
 
 
+def render_desktop_entry(exec_command: str, icon: str) -> str:
+    # A scheme URL starts with hermes:. XDG drops %u for menu launches, leaving
+    # exactly the command a downgraded CLI understands, without a stray "--".
+    return _render_menu_entry(f"{exec_command} %u", icon) + "MimeType=x-scheme-handler/hermes;\n"
+
+
+def _render_link_entry(exec_command: str, icon: str) -> str:
+    return render_desktop_entry(exec_command, icon) + "NoDisplay=true\n"
+
+
+def _accepts_links(entry: Path) -> bool:
+    """Only the main desktop group can advertise and receive a scheme URL."""
+    parser = configparser.RawConfigParser(strict=False)
+    parser.optionxform = lambda optionstr: optionstr  # XDG keys are case-sensitive.
+    try:
+        parser.read_string(entry.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeError, configparser.Error):
+        return False
+    group = "Desktop Entry"
+    if parser.get(group, "Hidden", fallback="false").lower() == "true":
+        return False
+    types = parser.get(group, "MimeType", fallback="").split(";")
+    command = parser.get(group, "Exec", fallback="")
+    return "x-scheme-handler/hermes" in types and bool({"%u", "%U"}.intersection(command.split()))
+
+
+def is_generated_link_entry(path: Path) -> bool:
+    """Never replace or retire a hand-edited fallback or a symlink."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return False
+    command = re.search(r"^Exec=(.+) %u$", text, re.MULTILINE)
+    return command is not None and text == _render_link_entry(command[1], "hermes")
+
+
+def _sync_link_entry(entry: Path, project_root: Path, *, needed: bool) -> bool:
+    """Maintain a hidden handler only while a protected launcher lacks URL support."""
+    link = entry.with_name(LINK_ENTRY_NAME)
+    exists = link.exists()
+    if link.is_symlink() or (exists and not is_generated_link_entry(link)):
+        return False
+    try:
+        if not needed:
+            if not exists:
+                return False
+            link.unlink()
+            return True
+        command = resolve_exec_command(project_root)
+        if _persisted_exec_serves_desktop(command) is False:
+            return False
+        return _write_entry(link, _render_link_entry(command, "hermes"))
+    except OSError:
+        return False
+
+
 def _render_legacy_alias_entry(exec_command: str, icon: str) -> str:
     """The app-id entry, hidden from the app grid; ``StartupWMClass`` still groups old pins."""
-    return render_desktop_entry(exec_command, icon) + "NoDisplay=true\n"
+    return _render_menu_entry(exec_command, icon) + "NoDisplay=true\n"
 
 
 def refresh_desktop_databases(applications_dir: Path) -> list[str]:
@@ -796,11 +856,22 @@ def _alias_legacy_desktop_entry(applications_dir: Path, exec_command: str, icon:
     return True
 
 
+def _write_entry(path: Path, contents: str) -> bool:
+    """Replace atomically so an interrupted write cannot break a taskbar pin."""
+    from utils import atomic_write_text
+
+    if path.is_file() and path.read_text(encoding="utf-8-sig") == contents:
+        return False
+    atomic_write_text(path, contents, create_mode=0o755)
+    path.chmod(0o755)
+    return True
+
+
 def install_desktop_entry(project_root: Path) -> Optional[Path]:
     """Create or refresh the app-id entry, respecting the opt-out for existing entries.
 
-    Only the app-id entry is written; a pre-rename ``hermes.desktop`` beside it is converted
-    into a hidden alias once the new entry exists, and only while launcher management is
+    A protected launch-only entry gets a separate hidden URL handler. A pre-rename
+    ``hermes.desktop`` becomes a hidden alias only while launcher management is
     enabled — deleting it instead would silently kill existing taskbar pins (#124492).
     ``None`` on non-Linux platforms, when the write fails, or when the resolved ``Exec``
     provably cannot serve ``hermes desktop`` — a convenience, never a reason to fail a launch.
@@ -814,6 +885,8 @@ def install_desktop_entry(project_root: Path) -> Optional[Path]:
     # stops the every-launch clobber, not first-run creation.
     manage_enabled = _launcher_entry_management_enabled()
     if entry_path.is_file() and not manage_enabled:
+        if _sync_link_entry(entry_path, project_root, needed=not _accepts_links(entry_path)):
+            refresh_desktop_databases(entry_path.parent)
         return entry_path
 
     exec_command = resolve_exec_command(project_root)
@@ -834,19 +907,7 @@ def install_desktop_entry(project_root: Path) -> Optional[Path]:
 
     try:
         entry_path.parent.mkdir(parents=True, exist_ok=True)
-        # When nothing changed, skip the rewrite. Then a launch does not
-        # churn the menu caches.
-        unchanged = entry_path.is_file() and entry_path.read_text(encoding="utf-8-sig") == contents
-        if not unchanged:
-            # Atomic replace: an interrupted plain write leaves a zero-byte entry, which permanently
-            # breaks the taskbar pin (nothing later rewrites a file that exists at the right path).
-            # The temp+rename dance in utils.atomic_write_text is the codebase's shared implementation — ported
-            # from #80547, which closed unmerged with this piece unlanded.
-            from utils import atomic_write_text
-
-            atomic_write_text(entry_path, contents, create_mode=0o755)
-            # Some launchers (and older Plasma) offer the entry only when it is executable.
-            entry_path.chmod(0o755)
+        changed = _write_entry(entry_path, contents)
     except OSError:
         return None
 
@@ -854,7 +915,8 @@ def install_desktop_entry(project_root: Path) -> Optional[Path]:
     # launcher stays untouched even here, in the missing-entry path where the new
     # entry is still created.
     aliased = manage_enabled and _alias_legacy_desktop_entry(entry_path.parent, exec_command, icon_value)
-    if aliased or not unchanged:
+    retired = _sync_link_entry(entry_path, project_root, needed=False)
+    if changed or aliased or retired:
         refresh_desktop_databases(entry_path.parent)
     return entry_path
 

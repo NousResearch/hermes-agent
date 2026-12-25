@@ -702,13 +702,13 @@ Running `hermes uninstall --gui` from a **source checkout** (a `hermes desktop` 
 
 To launch via the CLI, simply run `hermes desktop`. By default it installs workspace Node dependencies, builds the current OS's unpacked Electron app, then launches that packaged artifact.
 
-On Linux, launches refresh `$XDG_DATA_HOME/applications/hermes.desktop` (by default `~/.local/share/applications/hermes.desktop`) so Hermes appears in the application menu. To preserve a hand-edited entry, disable refreshes:
+On Linux, `hermes desktop` refreshes `$XDG_DATA_HOME/applications/com.nousresearch.hermes.desktop` (under `~/.local/share/applications` by default). This adds Hermes to the application menu and lets browsers open `hermes://` links in Desktop. If you already chose another handler, that choice stays in place. To preserve a hand-edited entry, disable refreshes:
 
 ```bash
 hermes config set desktop.manage_launcher_entry false
 ```
 
-A missing entry is still created; the flag only stops `hermes desktop` from rewriting an entry that already exists.
+Hermes still creates a missing launcher. If your existing launcher cannot open `hermes://` links, Hermes adds a hidden link handler alongside it. Once the launcher supports links, Hermes removes the generated handler.
 
 When you start Hermes from the application grid or menu (the launcher sets `DESKTOP_STARTUP_ID`), the entry is written only after the window is on screen. If the app exits before a window appears, nothing is written that time; the next terminal launch, updater relaunch, or grid launch that shows a window installs it. Some GNOME Shell versions lose track of an app whose `.desktop` file changes while it is still starting (they keep it in that state until the startup notification completes or times out, not until the process exits), and that can crash the whole session later; waiting for the window avoids it. Terminal launches and the updater's relaunch still write the entry immediately.
 

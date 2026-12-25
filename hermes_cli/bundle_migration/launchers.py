@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 
+from hermes_cli import linux_desktop_entry as menu
 from hermes_cli.bundle_migration._paths import (
     _argv_references_source,
     _extract_path_candidates,
@@ -577,7 +578,7 @@ def find_source_gui_leftovers(
     elif plat == "linux":
         xdg_data = os.environ.get("XDG_DATA_HOME", "").strip()
         apps_dir = (Path(xdg_data) if xdg_data else Path.home() / ".local" / "share") / "applications"
-        for name in ("com.nousresearch.hermes.desktop", "hermes.desktop", "Hermes.desktop"):
+        for name in (menu.DESKTOP_ENTRY_NAME, menu.LINK_ENTRY_NAME, menu.LEGACY_DESKTOP_ENTRY_NAME, "Hermes.desktop"):
             entry = apps_dir / name
             if not entry.is_file():
                 continue

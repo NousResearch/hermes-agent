@@ -90,6 +90,18 @@ Second sentence.`
     expect(sanitizeTextForSpeech('See MEDIA:/tmp/report-2026-q3.xlsx. Then reply.')).toBe('See. Then reply.')
   })
 
+  it('strips a MEDIA token followed by a long punctuation run in linear time', () => {
+    // A lazy token tail with a punctuation lookahead rescanned the run at every
+    // step: 50k dots took seconds. The scan is now a single pass.
+    const text = `See MEDIA:/a${'.'.repeat(50_000)}x then.`
+    const started = performance.now()
+    const spoken = sanitizeTextForSpeech(text)
+
+    expect(performance.now() - started).toBeLessThan(2000)
+    expect(spoken).not.toContain('MEDIA')
+    expect(sanitizeTextForSpeech('See MEDIA:/tmp/a.py;; then')).toBe('See;; then')
+  })
+
   it('does not speak a placeholder word for URLs', () => {
     // Used to say the English word "link" (#86602); URLs are silence now.
     expect(sanitizeTextForSpeech('See https://example.com/a-huge-page for details')).toBe('See for details')

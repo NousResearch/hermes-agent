@@ -245,6 +245,10 @@ _TCP_INFO_BYTES_ACKED = 120
 
 _DRAIN_GUARDED: dict[Any, type[Any]] = {}
 
+#: ASGI scope extension, and the ``websocket.send`` key it announces: a text message as UTF-8 bytes.
+#: ``text`` must be a str, which costs a 16 MiB reply a decode and then an encode on the event loop.
+WS_UTF8_TEXT = "hermes.utf8_text"
+
 
 def _sock_counters(sock: Any) -> Optional[tuple[int, int]]:
     """``(unsent, acked)`` for one TCP socket: the kernel send queue (``SIOCOUTQ``: bytes not yet
@@ -365,6 +369,34 @@ def _make_drain_guard_protocol(base: type) -> type:
     return DrainGuardProtocol
 
 
+def _make_utf8_text_protocol(base: type) -> type:
+    """*base* (a sansio transport) accepting ``WS_UTF8_TEXT`` messages; on the wire an ordinary text frame."""
+    from uvicorn.protocols.utils import ClientDisconnected
+    from websockets.exceptions import InvalidState
+
+    class Utf8TextProtocol(base):  # type: ignore[valid-type]
+        def handle_connect(self, event: Any) -> None:
+            super().handle_connect(event)
+            if self.response.status_code == 101:
+                self.scope["extensions"][WS_UTF8_TEXT] = {}
+
+        async def send(self, message: Any) -> None:
+            data = message.get(WS_UTF8_TEXT)
+            if data is None:
+                await super().send(message)
+                return
+            await self.writable.wait()
+            if self.disconnected:
+                raise ClientDisconnected()
+            try:
+                self.conn.send_text(data)
+            except InvalidState:
+                raise ClientDisconnected() from None
+            self.transport.write(b"".join(self.conn.data_to_send()))
+
+    return Utf8TextProtocol
+
+
 def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> Any:
     """The ``uvicorn.Config(ws=...)`` value for every Hermes listener: the transport the keepalive
     policy picks (``strike_keepalive_protocol``), with the drain guard on top. ``"auto"`` only when
@@ -381,5 +413,7 @@ def listener_ws_protocol(ws_ping: tuple[Optional[float], Optional[float]]) -> An
         chosen = AutoWebSocketsProtocol
     guarded = _DRAIN_GUARDED.get(chosen)
     if guarded is None:
-        guarded = _DRAIN_GUARDED[chosen] = _make_drain_guard_protocol(chosen)
+        sansio = _sansio_strike_base()  # None: not the transport whose ``send`` this extends
+        extended = _make_utf8_text_protocol(chosen) if sansio and issubclass(chosen, sansio) else chosen
+        guarded = _DRAIN_GUARDED[chosen] = _make_drain_guard_protocol(extended)
     return guarded

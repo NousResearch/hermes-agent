@@ -14,10 +14,12 @@ from dataclasses import dataclass, field
 import contextlib
 import contextvars
 import errno
+import functools
 import json
 import logging
 import os
 import threading
+import time
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
 # Errno values that mean "the peer is gone" rather than "the host has a real I/O problem". Anything
@@ -93,6 +95,85 @@ def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
         fallback = {"jsonrpc": "2.0", "id": rid,
                     "error": {"code": -32603, "message": f"response serialization error: {exc}"}}
         return json.dumps(fallback, ensure_ascii=False)
+
+
+#: A result holding a list this long is packed by ``pack_frame`` in a worker, not on the loop.
+LONG_LIST = 64
+#: Rows encoded per slice: the encoder holds the GIL, so the loop runs between slices.
+_PACK_ROWS = 256
+
+
+def carries_long_list(obj: Any) -> bool:
+    result = obj.get("result") if isinstance(obj, dict) else None
+    return isinstance(result, dict) and any(isinstance(v, list) and len(v) >= LONG_LIST for v in result.values())
+
+
+def _same_float(value: float) -> float:
+    if value and -1e-4 < value < 1e-4:
+        raise ValueError("json.dumps writes this exponent differently")
+    return value
+
+
+def _same_key(key: str) -> str:
+    if key is None:
+        raise ValueError("json.dumps writes a None key as null")
+    return key
+
+
+@functools.cache
+def _json_encoder() -> Any:
+    """An encoder for exactly the values it writes as compact ``json.dumps(ensure_ascii=False)`` does.
+
+    Anything else (a datetime, a tuple, a lone surrogate, a non-string key) raises, so ``_json_bytes``
+    hands it to ``json.dumps``: ``pydantic_core.to_json`` alone would turn a datetime into a string where
+    clients are owed the -32603 error frame (#92506)."""
+    from pydantic_core import SchemaSerializer, core_schema as cs
+    value = cs.definition_reference_schema("json")
+    key = cs.str_schema(serialization=cs.plain_serializer_function_ser_schema(
+        _same_key, return_schema=cs.str_schema(), when_used="json"))
+    number = cs.float_schema(serialization=cs.plain_serializer_function_ser_schema(
+        _same_float, return_schema=cs.float_schema(), when_used="json"))
+    return SchemaSerializer(cs.definitions_schema(value, [cs.union_schema([
+        cs.str_schema(), cs.none_schema(), cs.bool_schema(), cs.int_schema(), number,  # bool before int
+        cs.dict_schema(key, value), cs.list_schema(value)], ref="json")]), cs.CoreConfig(ser_json_inf_nan="constants"))
+
+
+def _json_bytes(value: Any) -> bytes:
+    try:
+        return _json_encoder().to_json(value, warnings="error")
+    except ValueError:  # PydanticSerializationError included
+        from agent.message_sanitization import _sanitize_surrogates
+        return _sanitize_surrogates(json.dumps(value, ensure_ascii=False, separators=(",", ":"))).encode()
+
+
+def _pack_into(value: Any, out: list[bytes], depth: int = 2) -> None:
+    if depth and isinstance(value, dict) and value and all(isinstance(key, str) for key in value):
+        opener = b"{"
+        for key, item in value.items():
+            out += (opener, _json_bytes(key), b":")
+            _pack_into(item, out, depth - 1)
+            opener = b","
+        out.append(b"}")
+    elif isinstance(value, list) and len(value) >= LONG_LIST:
+        opener = b"["
+        for start in range(0, len(value), _PACK_ROWS):
+            out += (opener, _json_bytes(value[start:start + _PACK_ROWS])[1:-1])
+            opener = b","
+            time.sleep(0)  # let the event loop take the GIL
+        out.append(b"]")
+    else:
+        out.append(_json_bytes(value))
+
+
+def pack_frame(obj: dict, peer: str, log: logging.Logger) -> bytes:
+    """``serialize_frame`` for a long reply: the same JSON as compact, surrogate-free UTF-8."""
+    parts: list[bytes] = []
+    try:
+        _pack_into(obj, parts)
+    except (TypeError, ValueError):
+        from agent.message_sanitization import _sanitize_surrogates
+        return _sanitize_surrogates(serialize_frame(obj, peer, log)).encode()
+    return b"".join(parts)
 
 
 def accepts_encoded(write):

@@ -1124,7 +1124,8 @@ def _collect_pre_llm_call_context(
             model=agent.model,
             platform=platform,
             parent_session_id=getattr(agent, "_parent_session_id", None) or "",
-            sender_id=getattr(agent, "_user_id", None) or "",
+            # A delegated child has no gateway identity; it reports the sender it inherited at spawn.
+            sender_id=getattr(agent, "_user_id", None) or getattr(agent, "_inherited_sender_id", None) or "",
         )
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent

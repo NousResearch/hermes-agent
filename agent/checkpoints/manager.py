@@ -1007,6 +1007,7 @@ class CheckpointManager:
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
         self._checkpointed_dirs: set[str] = set()
+        self._fallback_eligible_dirs: set[str] = set()
 
     # ------------------------------------------------------------------
     # Turn lifecycle
@@ -1015,6 +1016,7 @@ class CheckpointManager:
     def new_turn(self) -> None:
         """Reset per-turn dedup.  Call at the start of each agent iteration."""
         self._checkpointed_dirs.clear()
+        self._fallback_eligible_dirs.clear()
 
     def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
         """Explain why host checkpoints are off limits for a container-backed session.
@@ -1148,6 +1150,7 @@ class CheckpointManager:
 
         # Skip root, home, and other overly broad directories
         if _too_broad(abs_dir):
+            self._fallback_eligible_dirs.add(abs_dir)
             logger.debug("Checkpoint skipped: directory too broad (%s)", abs_dir)
             return False
 
@@ -1162,6 +1165,8 @@ class CheckpointManager:
             # Counted before the lock, which never waits: a slow walk under it cost every
             # other session its snapshot.
             oversized = _dir_file_count(abs_dir) > _MAX_FILES
+            if oversized:
+                self._fallback_eligible_dirs.add(abs_dir)
             with store_lock(_resolve_checkpoint_base()):
                 return self._take(abs_dir, reason, oversized=oversized)
         except Exception as e:
@@ -1443,6 +1448,14 @@ class CheckpointManager:
                 restore_paths = plan["restore"]
                 skipped_user_edits = plan["skipped"]
                 if not restore_paths:
+                    if subdir is not None and not skipped_user_edits:
+                        return {
+                            "success": False,
+                            "error": (
+                                f"Nothing to restore inside '{subdir}' "
+                                f"(no changes under this subfolder since checkpoint {commit_hash[:8]})"
+                            ),
+                        }
                     return {
                         "success": True,
                         "restored_to": commit_hash[:8],

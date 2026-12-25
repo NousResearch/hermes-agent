@@ -66,7 +66,7 @@ At a high level:
   - Initialises or reuses the **single shared shadow store** at `~/.hermes/checkpoints/store/`.
   - Stages into a per-project index, builds a tree, and commits to a per-project ref (`refs/hermes/<project-hash>`).
 - These per-project refs form a checkpoint history that you can inspect and restore via `/rollback`.
-- When a chat works in a **subfolder** of a project (below `.git`, `pyproject.toml`, `package.json`, etc.), `/rollback`, `/rollback diff`, `/diff session`, and `/undo` resolve to the project's checkpoint root and scope diffs and restores to that subfolder so edits outside it are not touched. If a subfolder already has its own direct checkpoint store (for example from a destructive terminal command), it reads its own store instead.
+- When a chat works in a **subfolder** of a project (below `.git`, `pyproject.toml`, `package.json`, etc.), `/rollback`, `/rollback diff`, `/diff session`, and `/undo` resolve to the project's checkpoint root and scope diffs and restores to that subfolder so edits outside it are not touched. Destructive terminal commands also snapshot the project root when it is within the file limit, falling back to the subfolder itself if the project root is over the limit; a subfolder with its own direct checkpoint store reads that store.
 
 ```mermaid
 flowchart LR

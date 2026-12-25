@@ -91,6 +91,14 @@ def escape_git_glob(path_posix: str) -> str:
     return re.sub(r"([*?\[\]\\])", r"\\\1", path_posix)
 
 
+def _safe_subfolder_git_spec(subdir: str, rel_posix: str, has_glob: bool) -> str:
+    """Build a git pathspec for *rel_posix* inside *subdir* that cannot interpret a
+    subfolder name starting with ``:`` (e.g. ``:!x``, ``:^x``, ``:(exclude)x``) as pathspec magic."""
+    if has_glob:
+        return f":(glob){escape_git_glob(subdir)}/{rel_posix}"
+    return f":(literal){PurePosixPath(subdir, rel_posix).as_posix()}"
+
+
 def resolve_subfolder_file_path(
     file_path: str,
     raw_dir: str,
@@ -101,34 +109,58 @@ def resolve_subfolder_file_path(
 ) -> tuple[Optional[str], Optional[str], Optional[str]]:
     """Rebase a file-scoped restore path from a subfolder onto the project root.
 
-    Returns ``(plain_rel_path, git_pathspec, error)``. Rejects absolute paths and
-    traversal outside *raw_dir* or *abs_dir*. Accepts both subfolder-relative paths
-    (``memo.txt`` → ``sub/memo.txt``) and project-relative paths copy-pasted from
-    ``/rollback diff`` when they stay inside *subdir* (``sub/memo.txt``).
+    Returns ``(plain_rel_path, git_pathspec, error)``. Rejects absolute paths,
+    traversal outside *raw_dir* or *abs_dir*, and git pathspec magic (``:...``).
+    Accepts both subfolder-relative paths (``memo.txt`` → ``sub/memo.txt``) and
+    project-relative paths copy-pasted from ``/rollback diff`` when they stay
+    inside *subdir* (``sub/memo.txt``).
     """
+    req_posix = file_path.replace("\\", "/")
+    if req_posix.lstrip().startswith(":") and not path_in_subdir(req_posix, subdir):
+        return (
+            None,
+            None,
+            f"Git pathspec magic is not supported for subfolder file restores: {file_path!r}",
+        )
+
     raw_err = validate_fn(file_path, raw_dir)
     if raw_err:
         return None, None, raw_err
 
-    req_posix = file_path.replace("\\", "/")
     rebased_plain = PurePosixPath(subdir, req_posix).as_posix()
 
     if path_in_subdir(req_posix, subdir) and not commit_has_path(rebased_plain) and commit_has_path(req_posix):
         root_err = validate_fn(req_posix, abs_dir)
         if root_err:
             return None, None, root_err
-        spec = f":(literal){req_posix}" if not any(ch in req_posix for ch in "*?[]") else req_posix
-        return req_posix, spec, None
+        tail = req_posix[len(subdir) + 1:] if len(req_posix) > len(subdir) else ""
+        if not tail:
+            return req_posix, f":(literal){req_posix}", None
+        has_glob = any(ch in tail for ch in "*?[")
+        return req_posix, _safe_subfolder_git_spec(subdir, tail, has_glob), None
 
     root_err = validate_fn(rebased_plain, abs_dir)
     if root_err:
         return None, None, root_err
 
-    if any(ch in subdir for ch in "*?[]\\"):
-        git_spec = f"{escape_git_glob(subdir)}/{req_posix}"
-    else:
-        git_spec = rebased_plain
-    return rebased_plain, git_spec, None
+    has_glob = any(ch in req_posix for ch in "*?[")
+    return rebased_plain, _safe_subfolder_git_spec(subdir, req_posix, has_glob), None
+
+
+def ensure_terminal_checkpoint(mgr: Any, cwd: str, command: str) -> None:
+    """Snapshot the owning project root before a destructive terminal command, falling back to
+    *cwd* when the root was refused as oversized or too broad (not when already checkpointed)."""
+    from agent.checkpoints.manager import CheckpointManager
+
+    reason = f"before terminal: {command[:60]}"
+    target = mgr.get_working_dir_for_path(cwd)
+    if not mgr.ensure_checkpoint(target, reason):
+        if (
+            target != cwd
+            and isinstance(mgr, CheckpointManager)
+            and target in mgr._fallback_eligible_dirs
+        ):
+            mgr.ensure_checkpoint(cwd, reason)
 
 
 def check_nested_repos_for_restore(

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from hermes_constants import get_hermes_home
+from tools.skill_provenance import get_review_stage_batch
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -91,6 +92,8 @@ def stage_write(subsystem: str, payload: dict[str, Any], *, summary: str, origin
         "summary": (summary or "").strip(), "origin": origin or "foreground",
         "created_at": time.time(), "payload": payload,
     }
+    if batch := _stage_batch():
+        record["batch"] = batch
     try:
         atomic_json_write(_pending_path(subsystem, pid), record)
     except Exception as e:  # pragma: no cover - disk failure path
@@ -153,6 +156,11 @@ def current_origin() -> str:
     return "foreground"
 
 
+def _stage_batch() -> str:
+    """The recovered-lessons batch label the active review stages under, else ``""``."""
+    return get_review_stage_batch()
+
+
 # --- Gate decision ---
 
 @dataclass(slots=True, kw_only=True)
@@ -191,22 +199,25 @@ def _slash_review_surface() -> bool:
     return platform not in {"webhook", "msgraph_webhook", "api_server"}
 
 
-def _staged(subsystem: str) -> GateDecision:
+def _staged(subsystem: str, reason: str = "") -> GateDecision:
     command = f"/{subsystem} pending"
     if _slash_review_surface():
         where = f"review with {command}"
     else:
         where = (f"pending records live in {_pending_dir(subsystem)} "
                  f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
-                                             f"Not yet saved — {where}."))
+    why = reason or f"{subsystem}.write_approval is on"
+    return GateDecision(stage=True, message=f"Staged for approval ({why}). Not yet saved — {where}.")
 
 
 def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
     """Decide what to do with a pending write: gate off → allow; gate on + skills (any origin) or
     background → stage; gate on + memory + foreground → inline prompt when an interactive channel
     exists, else stage. The gate only ever delays a write, never silently refuses it; ``blocked``
-    is produced only when the user actively denies the inline prompt."""
+    is produced only when the user actively denies the inline prompt. A review of lessons recovered
+    from older sessions always stages, whatever the config."""
+    if _stage_batch():
+        return _staged(subsystem, reason="lessons recovered from older sessions wait for review")
     if not write_approval_enabled(subsystem):
         return GateDecision(allow=True)
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.

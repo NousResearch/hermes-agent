@@ -20,6 +20,7 @@ import uuid
 from contextlib import redirect_stdout, suppress
 from io import StringIO
 from datetime import datetime
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from rich import box as rich_box
@@ -389,6 +390,10 @@ _BROWSER_SUBCOMMANDS = {
 
 class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
     """Mixin holding the interactive-CLI slash-command handlers."""
+
+    # Provided by HermesCLI (CLIInitMixin opens the store, CLISessionMixin lists it).
+    _session_db: Any
+    _list_recent_sessions: Callable[..., list[dict[str, Any]]]
 
     # ---- /rollback ------------------------------------------------------------------------
     def _checkpoint_manager(self, disabled_lines):
@@ -1449,6 +1454,9 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         automatic post-turn ``_spawn_background_review``), with optional focus text. Background
         fork; the live conversation and prompt cache are never touched."""
         focus = _command_arg(cmd)
+        word, _, rest = focus.partition(" ")
+        if word in {"--from", "--go"}:
+            return self._refine_from_sessions(word, rest.strip())
         agent = getattr(self, "agent", None)
         if agent is None:
             return _cp(_dim_line(_t("refine.nothing_yet")))
@@ -1464,6 +1472,47 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             return _cp(f"  {_t('refine.failed', error=exc)}")
         tail = _t("refine.focus_suffix", focus=focus) if focus else ""
         _cp(f"  {_t('refine.started', focus=tail)}")
+
+    def _refine_from_sessions(self, word: str, rest: str) -> None:
+        """``/refine --from <n|id>[,...] [focus]`` previews lessons recovery from older sessions;
+        ``/refine --go`` re-checks the picked sessions and starts one review whose writes are all staged."""
+        from agent.session_lessons import RECOVERY_FOCUS, build_recovery, check_sources, format_preview
+        from hermes_cli.profiles import current_profile_name
+        if not self._session_db:
+            return _cp(_db_unavailable_line())
+        scope = dict(profile=current_profile_name(default="default"), current_session_id=self.session_id)
+        if word == "--from":
+            picks, _, focus = rest.partition(" ")
+            recent = self._list_recent_sessions(limit=10)
+            if not picks:
+                for i, row in enumerate(recent, 1):
+                    _cp(f"  {i}. {row.get('title') or row.get('preview') or row.get('id')}  ({row.get('id')})")
+                return _cp(_dim_line("Pick sessions: /refine --from 1,3,<session id> [focus]"))
+            refs = [recent[int(p) - 1]["id"] if p.isdigit() and 0 < int(p) <= len(recent) else p
+                    for p in picks.split(",") if p]
+            self._pending_lesson_recovery = (refs, focus.strip())
+            for line in format_preview(check_sources(self._session_db, refs, **scope)):
+                _cp(line)
+            return _cp(_dim_line("/refine --go stages one set of lessons for /memory pending and /skills pending."))
+        pending, self._pending_lesson_recovery = getattr(self, "_pending_lesson_recovery", None), None
+        agent = getattr(self, "agent", None)
+        if not pending or agent is None:
+            return _cp(_dim_line("Nothing picked: run /refine --from first."))
+        checks, snapshot, batch = build_recovery(self._session_db, pending[0], **scope)
+        for line in format_preview(checks):
+            _cp(line)
+        if not snapshot:
+            return _cp(_dim_line("No picked session is available any more; nothing was reviewed."))
+        focus = RECOVERY_FOCUS + (f"\n\nUser focus: {pending[1]}" if pending[1] else "")
+        try:
+            agent._spawn_background_review(
+                messages_snapshot=snapshot, review_memory=True,
+                review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()),
+                focus=focus, explicit=True, stage_batch=batch)
+        except (RuntimeError, OSError, ValueError) as exc:
+            return _cp(f"  {_t('refine.failed', error=exc)}")
+        _cp(f"  Reviewing {sum(c.excluded is None for c in checks)} sessions; proposals arrive in "
+            f"/memory pending and /skills pending (batch {batch}).")
 
     def _handle_review_command(self, cmd: str) -> None:
         """Dispatch /review — snapshot the last N messages (+ argument text as instructions) and

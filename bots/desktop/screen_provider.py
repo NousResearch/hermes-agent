@@ -26,8 +26,9 @@ shown (or sent to) a screen other than the one named (``start`` / ``stop`` pass 
 through, as core's own failures do, because those messages explain a refusal to the user).
 
 The frames contract is plain RFB (RFC 6143) 3.8 with ``SecurityTypes None``-equivalent semantics:
-core has already authenticated the viewer, so the provider offers no security type. RFB 3.3 is
-accepted for older clients. Providers that cannot expose a Unix socket (a screen inside another
+core has already authenticated the viewer, so the provider offers no security type. A password-protected
+target must be signed in to by the plugin, which hands core an already-open stream. Providers that
+cannot expose a Unix socket (a screen inside another
 process, a remote host) override :meth:`BotScreenProvider.open_rfb` instead of
 :meth:`BotScreenProvider.socket_path`.
 """
@@ -56,6 +57,10 @@ class BotScreenProvider(ProviderBase):
     read that profile's config and state directly. Nothing here may raise for a profile it does not
     serve: :meth:`serves` is the one place that decides, and it must not raise either (a raising
     ``serves`` is treated as ``False`` and logged, unless this provider already serves the profile).
+
+    ``screen_id(profile_key)`` identifies the physical/logical screen, not the profile: ``None`` keeps
+    it private, ``"host"`` names the machine Hermes runs on, and any other id is namespaced as
+    ``"<provider name>:<id>"``. Profiles returning the same screen share one control lease.
     """
 
     @abc.abstractmethod

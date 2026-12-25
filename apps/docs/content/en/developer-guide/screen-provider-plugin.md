@@ -65,8 +65,27 @@ def register(ctx):
 There is no config key to select a provider *by name* (unlike `browser.cloud_provider`): a provider
 claims a profile by answering `serves(profile_key)`, which is asked on every `display.*` call and
 before every bridge, with that profile's `HERMES_HOME` bound. `profile_key` is the served profile's home
-path. Several providers may be loaded at once; the first in name order that claims the profile wins, so
-a profile it does not claim keeps byte-identical core behaviour.
+path. Several providers may be loaded at once; the first in name order that claims the profile wins.
+After a profile is bound, its owner is asked first: while it still serves the profile, a new provider
+cannot take it. When the owner answers `False`, core releases that binding; another eligible provider
+may then claim the profile. A raising `serves()` from a provider that does not own the profile is logged
+and skipped; a raising `serves()` from the owner is an error for that profile.
+
+`screen_id(profile_key)` names the screen, not the profile. `None` means a private screen for that
+profile. The exact string `"host"` means the machine Hermes runs on. Every other non-empty string is
+namespaced by core as `"<provider name>:<id>"`. Profiles that resolve to the same screen name share
+one takeover and one lease, including across Hermes processes.
+
+| Profile | `screen_id` | Effective screen | Effect of Take Over |
+|---|---|---|---|
+| `vm-east-a` | `"east"` | `host-screen:east` | Pauses every profile bound to `host-screen:east`. |
+| `vm-east-b` | `"east"` | `host-screen:east` | Shares the same takeover with `vm-east-a`. |
+| `vm-west` | `"west"` | `host-screen:west` | Independent; work on this screen continues. |
+
+There is no provider fallback for a profile it serves or owns. If `screen_id`, `status`, `start`,
+`stop`, `socket_path`, `thumbnail`, or `open_rfb` fails, that profile gets the provider's error (or
+unavailable status); core never shows or drives its own or another screen instead. A provider that
+raises from `serves()` without owning the profile is different: the registry logs and skips it.
 
 ## The contract
 
@@ -85,7 +104,10 @@ lowercase id) plus the methods below. Everything is optional to *support*, never
   `placement` stays `"gateway"`.
 - **`start(*, wait_seconds)`** — bring the screen up and return (or raise `RuntimeError` with a
   user-facing reason, which the pane shows verbatim). Idempotent.
-- **`stop() -> bool`** — take it down; `True` when something was running and is now stopped.
+- **`stop() -> bool`** — stop or detach this provider's screen; `True` when something was running and
+  is now stopped. An explicit Stop in Hermes stops a shared screen for every profile on it, and core
+  refuses Stop while a human holds that screen. If other profiles may still need the machine, detach
+  this profile rather than stopping the shared machine.
 - **Targets the provider does not own** (a browser in another container, a mirrored phone, a machine
   behind an IP KVM): `start` attaches and `stop` detaches. Neither launches, closes or resets the
   target, so a human can sign in, close the viewer, and the agent carries on in the same session.
@@ -102,13 +124,14 @@ lowercase id) plus the methods below. Everything is optional to *support*, never
 
 ### Frames: RFB, and what core does with it
 
-The stream must speak RFB (RFC 6143) 3.8 with no security type — core has already authenticated the
-viewer with the ticket, so the provider offers `None`. RFB 3.3 is accepted for older clients. Core
-pumps the bytes between the viewer's WebSocket and your stream and runs the client→server direction
-through `bots.desktop.rfb_filter.RfbClientFilter`, which forwards only non-input messages from a viewer
-that does not hold the lease. That is why Take Over works for a provider with no extra code: keyboard,
-pointer, clipboard and `SetDesktopSize` reach the screen only while the profile's lease names the
-viewer.
+The stream must speak RFB (RFC 6143) 3.8 with no security type: core has already authenticated the
+viewer with its ticket, so the provider offers no RFB security type. If the target requires a password,
+the plugin must sign in to that target and hand core an already-open RFB stream; core does not pass a
+password through or negotiate the target's login. Core pumps bytes between the viewer's WebSocket and
+your stream, and runs the client→server direction through `bots.desktop.rfb_filter.RfbClientFilter`,
+which forwards only non-input messages from a viewer that does not hold the lease. That is why Take
+Over works for a provider with no extra code: keyboard, pointer and clipboard reach the screen only
+while the profile's lease names the viewer.
 
 ### What Take Over covers — and what it does not
 
@@ -129,28 +152,48 @@ display (core-launched, so fenced) instead of attaching it by override.
 
 Two more limits apply to a provider that serves a desktop core did not start:
 
-- **The lease belongs to a profile, not to a screen.** If one provider serves the same physical desktop to
-  several profiles, taking over from profile A does not pause profile B's agent on that desktop.
-- **An abandoned takeover is not timed out.** Closing the viewer hands control back, but a dropped
-  connection keeps the human's lease, in case they are mid-login. Core's idle stop
-  (`bot_desktop.idle_stop_minutes`) later clears such a lease only for screens core launched. On a
-  provider's screen the agent stays paused until someone hands control back.
+- **The lease belongs to the screen.** If a provider serves the same physical desktop to several profiles,
+  they share one takeover: taking over from profile A pauses every profile on that screen, while profiles
+  on other screens keep working. A single shared lease serializes control across Hermes processes too.
+- **An abandoned takeover is not timed out.** A clean hand-back returns control, but a dropped connection
+  keeps the human's lease in case they are mid-login. Core's idle stop never stops a provider screen or
+  releases its lease. On a provider's screen the agent stays paused until someone hands control back.
+
+### Stop, upgrades, and recovery
+
+An explicit Stop is refused while a human holds the screen, whichever profile took over. When it is
+allowed, it stops that screen for every profile sharing it; implement `stop()` as a detach when other
+profiles may still need the machine. This is separate from core's idle stop: idle cleanup only judges
+core's own launcher and never calls a provider or hands back a provider-screen takeover.
+
+When several profiles share a screen, stop every older Hermes process before starting the first new
+version. An older process records Take Over only in its own profile's private lease: that profile stays
+paused, but another profile on the same screen can be admitted until the new version binds the first
+profile and carries its lease to the shared record. An epoch-checked release does not clear that leftover
+private takeover. The watcher announces it only after it is carried; do not rely on mixed-version
+processes to coordinate the shared screen.
+
+If a process crashes during a carry and leaves an unused shared takeover, agents stay refused. From
+any profile on that screen, Take Over followed by Hand Back clears it.
+
+A provider's own start or stop performed outside Hermes is not announced to agents and does not update
+the Screen pane. Changes made through Hermes are the ones the gateway observes.
 
 ## Fallbacks, and what "no provider" means
 
-With nothing registered — the default — every hook is a registry lookup that returns `None`, and core
+For a profile a provider **does** serve or own, there is no fallback:
+
+- A provider failure is that profile's error. `status()` returns an unavailable status with a blocker;
+  errors from `start()` and `stop()` reach the caller; failures in `thumbnail()`, `socket_path()` or
+  `open_rfb()` do not make core show or drive another screen.
+- The owner is asked before other providers for a bound profile. While it still serves the profile, a
+  new provider cannot take that binding. If the owner answers `False`, core releases its binding (and
+  may select another provider that independently serves the profile).
+- A raising `serves()` from a provider that does not own the profile is logged and skipped. A raising
+  `serves()` from the owner is an error; core does not try another provider or its own screen.
+
+With nothing registered and no binding, every hook is a registry lookup that returns `None`, and core
 runs its own path with no behavioural difference.
-
-For a profile a provider **does** claim:
-
-- `status()` failing reports the failure as the status (`supported: false` with `blocker` naming the
-  error). It never merges the host's own desktop into a profile the provider owns.
-- `start()` raising `RuntimeError` is passed through to the caller, exactly like core's own refusals.
-- Any other exception (from `status`, `start`, `stop`, `thumbnail`, `open_rfb`) is a broken plugin:
-  it is logged as one warning and core's behaviour answers instead.
-
-`on_unload` and a force reload release the registration; the profile immediately answers from core
-again.
 
 ## Isolation
 

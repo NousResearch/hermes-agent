@@ -60,6 +60,8 @@ const COMPARED_FIELDS = [
   'interrupted',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
+  // Names who stopped it on the stopped mark.
+  'stopCause',
   // Starts a work-fold stretch, so the answer before it stays out of the fold.
   'afterHiddenPrompt',
   // Not painted, but the view's copy can seed session state again (resume
@@ -211,6 +213,8 @@ const displayDescriptorsDiffer = (a: ChatMessage, b: ChatMessage) =>
   // Safety-refused block: compare presence and notice.
   Boolean(a.contentRefused) !== Boolean(b.contentRefused) ||
   (a.contentRefused?.notice ?? null) !== (b.contentRefused?.notice ?? null) ||
+  // The stopped mark's wording.
+  (a.stopCause ?? null) !== (b.stopCause ?? null) ||
   // Quote header: hydration hydrates a fresh object per replay, so compare the
   // rendered fields structurally; a missing rowId matches a missing one.
   replyTargetsDiffer(a, b)

@@ -5450,6 +5450,8 @@ export const esOverrides = {
       dismissError: 'Descartar error',
       responseContinuing: 'Continuando…',
       responseStopped: 'Respuesta detenida',
+      responseStoppedByRestart: 'Detenida al reiniciarse Hermes',
+      responseStoppedByHermes: 'Detenida por Hermes, no por ti',
       ...esErrorCard,
       errorCodes: {
         ...esErrorCodes,

@@ -78,6 +78,8 @@ export const zhHantAssistant = {
       replyTargetAgent: 'Hermes',
       cancelReply: '取消回覆',
       dismissError: '關閉錯誤',
+      responseStoppedByRestart: 'Hermes 重新啟動時停止',
+      responseStoppedByHermes: '由 Hermes 停止，而非你',
       errorGenericProvider: 'AI 服務',
       errorAuthKinds: {
         api_key: {

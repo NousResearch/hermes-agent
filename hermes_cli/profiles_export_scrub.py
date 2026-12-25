@@ -4,8 +4,11 @@ Split out of :mod:`hermes_cli.profiles` (its facade over the clone/export paths)
 """
 from __future__ import annotations
 
+import codecs
 import json
+import os
 import re
+import stat
 from io import StringIO
 from pathlib import Path
 
@@ -133,7 +136,8 @@ def scrub_export_secrets(staged: Path) -> None:
         if not _should_redact_export_file(path):
             continue
         try:
-            text = path.read_text(encoding="utf-8-sig")
+            source = path.read_bytes()
+            text = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
         except (UnicodeDecodeError, OSError):
             continue
         masked = _mask_secret_envelopes(text)
@@ -142,6 +146,17 @@ def scrub_export_secrets(staged: Path) -> None:
         redacted = redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue
+        # Only the masked values may differ from the source: its BOM and CRLF line endings stay.
+        data = redacted.encode("utf-8")
+        if b"\r\n" in source:
+            data = data.replace(b"\n", b"\r\n")
+        if source.startswith(codecs.BOM_UTF8):
+            data = codecs.BOM_UTF8 + data
         if is_link:
             path.unlink()
-        path.write_text(redacted, encoding="utf-8")
+            path.write_bytes(data)
+            continue
+        mode = path.stat().st_mode  # copytree kept the source's mode: a read-only file stays one
+        os.chmod(path, mode | stat.S_IWUSR)
+        path.write_bytes(data)
+        os.chmod(path, mode)

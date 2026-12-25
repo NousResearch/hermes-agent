@@ -17,6 +17,7 @@ import json
 import os
 import time
 from agent.i18n import t
+from agent.interrupt_compat import _accepts_keyword
 from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
@@ -88,6 +89,14 @@ def _same_chat_key_slots(
         if tail is not None:
             return chat_type, tail
     return None
+
+
+def _platform_message_id_kwargs(method: Any, platform_message_id: Optional[str]) -> dict:
+    """The inbound id for a ``steer``/``redirect`` that takes it. A receiver exposing only
+    ``steer(text)`` (a third-party or older agent) is still steered: passing the keyword would
+    raise ``TypeError`` and silently degrade the busy steer to a queued turn (#176284)."""
+    return ({"platform_message_id": platform_message_id}
+            if platform_message_id and _accepts_keyword(method, "platform_message_id") else {})
 
 
 class GatewayBusySessionMixin:
@@ -676,7 +685,7 @@ class GatewayBusySessionMixin:
         """``running_agent.steer(text)`` plus fan-out to its active subagents (see
         :meth:`_steer_active_subagents`); True when the parent or any child queued it.
         ``platform_message_id`` rides the parent's buffered part only, never a subagent's (#176284)."""
-        accepted = bool(running_agent.steer(text, **({"platform_message_id": platform_message_id} if platform_message_id else {})))
+        accepted = bool(running_agent.steer(text, **_platform_message_id_kwargs(running_agent.steer, platform_message_id)))
         return bool(self._steer_active_subagents(running_agent, text)) or accepted
 
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
@@ -1030,7 +1039,8 @@ class GatewayBusySessionMixin:
             platform_message_id = inbound_platform_message_id(event)
             if verb == "steer":
                 return self._steer_running_agent(running_agent, call_text, platform_message_id=platform_message_id)
-            return bool(getattr(running_agent, verb)(call_text, **({"platform_message_id": platform_message_id} if platform_message_id else {})))
+            method = getattr(running_agent, verb)
+            return bool(method(call_text, **_platform_message_id_kwargs(method, platform_message_id)))
         except Exception as exc:
             logger.warning("Gateway %s failed for session %s: %s", verb, session_key, exc)
             return False

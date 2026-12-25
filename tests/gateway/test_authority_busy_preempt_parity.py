@@ -16,7 +16,7 @@ class _RunningAgent:
     def __init__(self):
         self.steers, self.interrupts = [], []
 
-    def steer(self, text):
+    def steer(self, text, *, platform_message_id=None):
         self.steers.append(text)
         return True
 

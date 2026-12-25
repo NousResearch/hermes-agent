@@ -61,6 +61,10 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   description?: string
   /** A batched schedule card's jobs; the answer's `include` names the ones kept (absent = all). */
   jobs?: ApprovalJob[]
+  /** The subagent that asked, as its task text (approval/requester.py); absent = the main agent. */
+  requested_by?: string
+  /** How many other askers this one answer covers. */
+  requested_by_more?: number
   smart_denied?: boolean
   /** Which policy asked and what the chat's and profile's saved choices already cover. */
   why?: string

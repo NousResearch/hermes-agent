@@ -327,17 +327,28 @@ def with_why(description: str, why: str) -> str:
     return f"{description}\n{why}" if why else description
 
 
+def reason_tails(description: str, why: str, asked_by: str = "") -> list[str]:
+    """The flagged reason with its optional lines (*asked_by*: which subagent asked; *why*: which policy
+    did), fullest first and bare last: a prompt takes the first one that costs it nothing."""
+    named = with_why(description, asked_by)
+    return list(dict.fromkeys((with_why(named, why), named, description)))
+
+
 def card_reason_with_why(adapter: Any, command: str, description: str, why: str, smart_denied: bool,
-                         audience: str = "") -> str:
+                         audience: str = "", asked_by: str = "") -> str:
     """The card's reason, carrying ``why`` only when the card still shows the whole command and the
     whole line. The explanation is budgeted last: it never costs command preview (a cut preview can
-    leave the card Deny-only), the flagged reason or the *audience* line. Adapters that render their
-    own card (no shared ``_EA_HEADER`` on the class) get the line as the reason's tail."""
-    full = with_why(description, why)
-    if not why or getattr(type(adapter), "_EA_HEADER", None) is None:
-        return full
-    _, truncated, fitted = _render_card(adapter, command, full, smart_denied, True, audience)
-    return full if not truncated and fitted == full else description
+    leave the card Deny-only), the flagged reason or the *audience* line. *asked_by* follows the same
+    rule and outlives ``why``. Adapters that render their own card (no shared ``_EA_HEADER`` on the
+    class) get the lines as the reason's tail."""
+    *fuller, bare = reason_tails(description, why, asked_by)
+    if fuller and getattr(type(adapter), "_EA_HEADER", None) is None:
+        return fuller[0]
+    for full in fuller:
+        _, truncated, fitted = _render_card(adapter, command, full, smart_denied, True, audience)
+        if not truncated and fitted == full:
+            return full
+    return bare
 
 
 def _render_schedule_approval(adapter: Any, body: str, smart_denied: bool,

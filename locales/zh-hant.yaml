@@ -715,6 +715,8 @@ gateway:
     deadline: "若你在 {window} 內未回應，指令將「不會」執行。"
     not_requester: "只有 {requester} 可以回應此核准請求。"
     not_requester_admins_only: "只有管理員或列出的核准者可以回應此核准請求。"
+    requested_by: "提出請求的子代理：{name}"
+    requested_by_more: "{name}（另有 {more} 個）"
     audience_requester: "可回應者：{requester}、列出的核准者或管理員。"
     audience_listed: "可回應者：列出的核准者或管理員。"
     audience_reviewer: "可核准者：列出的核准者或管理員。這裡的任何人都可以拒絕。"

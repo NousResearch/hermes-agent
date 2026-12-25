@@ -95,7 +95,7 @@ def _approval_request_event(run_id: str, approval_data: Optional[dict[str, Any]]
     from tools.connectors.effects import redact_effect
     event = dict(approval_data or {})  # consent prompts (MCP, vault) carry server/model text in the description
     event.update({k: (redact_effect if k == "effect" else _redact_approval_command)(event[k])
-                  for k in ("command", "description", "effect") if k in event})
+                  for k in ("command", "description", "effect", "requested_by") if k in event})
     event.update(_run_event(run_id, "approval.request", **fields, choices=_approval_event_choices(
         smart_denied=bool(event.get("smart_denied")), allow_session=event.get("allow_session") is not False,
         allow_permanent=event.get("allow_permanent") is not False)))

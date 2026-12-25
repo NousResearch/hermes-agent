@@ -66,6 +66,8 @@ export const ruApproval: Partial<ApprovalCopy> = {
     undone: 'Удалено',
     undoFailed: 'Не удалось удалить'
   },
+  requestedBy: name => `Запрашивает субагент: ${name}`,
+  requestedByMore: (name, more) => `${name} (+ещё ${more})`,
   runsOn: {
     device: 'Выполнится на вашем компьютере',
     deviceHint: 'Через это приложение, вне машины или песочницы агента. Разрешайте только то, что хотите сделать на этом компьютере.',

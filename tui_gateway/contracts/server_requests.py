@@ -249,6 +249,10 @@ class ApprovalRequestParams(ServerRequestParams):
     boundary: ApprovalBoundary | None = None
     # Command approvals: one line naming the policy that asked and what saved choices already cover.
     why: str | None = None
+    # The subagent that asked, as its task text (approval/requester.py); absent = the main agent.
+    # ``requested_by_more``: how many other askers this one answer covers. Display only.
+    requested_by: str | None = None
+    requested_by_more: int | None = None
     # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
     rule_proposal: RuleProposal | None = None
     effect: ApprovalEffect | None = None

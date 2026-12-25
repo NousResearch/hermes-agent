@@ -715,6 +715,8 @@ gateway:
     deadline: "{window} 以内に回答がない場合、実行されません。"
     not_requester: "この承認に応答できるのは {requester} だけです。"
     not_requester_admins_only: "この承認に応答できるのは管理者または登録済みの承認者だけです。"
+    requested_by: "依頼元のサブエージェント: {name}"
+    requested_by_more: "{name} (+{more} 件)"
     audience_requester: "応答できる人: {requester}、登録済みの承認者、または管理者。"
     audience_listed: "応答できる人: 登録済みの承認者または管理者。"
     audience_reviewer: "承認できる人: 登録済みの承認者または管理者。拒否はここにいる誰でもできます。"

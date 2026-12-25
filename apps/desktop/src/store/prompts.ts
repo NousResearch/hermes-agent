@@ -111,6 +111,10 @@ export interface ApprovalRequest extends KeyedPrompt {
   target?: ApprovalTarget
   /** Command cards: which policy asked and what saved choices already cover (`approval.why.*`). */
   why?: string
+  /** The subagent that asked, as its task text (`approval/requester.py`); absent for the main agent. */
+  requestedBy?: string
+  /** How many other askers this one answer covers. */
+  requestedByMore?: number
   /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
   effect?: ApprovalEffect
 }
@@ -160,7 +164,10 @@ export interface ApprovalJob {
   summary: string
 }
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'boundary' | 'effect' | 'jobs' | 'kind' | 'risk' | 'runsOn' | 'target'>
+type ApprovalKindFields = Pick<
+  ApprovalRequest,
+  'boundary' | 'effect' | 'jobs' | 'kind' | 'requestedBy' | 'requestedByMore' | 'risk' | 'runsOn' | 'target'
+>
 
 /** How the backend knows a fact (approval/boundary.py): checked live, read from config, or not at all. */
 export type ApprovalFactSource = 'verified' | 'configured' | 'unknown'
@@ -324,11 +331,19 @@ function commandFields(raw: Record<string, unknown> | null | undefined): Approva
   return { ...(runsOn ? { runsOn } : {}), ...(boundary ? { boundary } : {}) }
 }
 
+/** Who asked, on a turn's own card (a sandbox's folder or site card has no asker). */
+function requesterFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  const requestedBy = wireText(raw?.requested_by)
+  const more = Number(raw?.requested_by_more)
+
+  return requestedBy ? { requestedBy, ...(more > 0 ? { requestedByMore: more } : {}) } : {}
+}
+
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   const effect = approvalEffect(raw?.effect)
 
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
-    return { ...commandFields(raw), ...(effect ? { effect } : {}) }
+    return { ...commandFields(raw), ...requesterFields(raw), ...(effect ? { effect } : {}) }
   }
 
   const risk = wireText(raw.risk)
@@ -337,7 +352,7 @@ export function approvalKindFields(raw: Record<string, unknown> | null | undefin
   if (SCHEDULE_KINDS.has(raw.kind)) {
     const jobs = scheduleJobs(raw.jobs)
 
-    return jobs ? { ...fields, jobs } : fields
+    return { ...fields, ...requesterFields(raw), ...(jobs ? { jobs } : {}) }
   }
 
   if (raw.kind === 'access') {

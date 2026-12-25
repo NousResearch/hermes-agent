@@ -715,6 +715,8 @@ gateway:
     deadline: "{window} içinde yanıt vermezseniz komut çalıştırılMAYACAK."
     not_requester: "Bu onayı yalnızca {requester} yanıtlayabilir."
     not_requester_admins_only: "Bu onayı yalnızca bir yönetici veya listelenmiş bir onaylayıcı yanıtlayabilir."
+    requested_by: "İsteyen alt ajan: {name}"
+    requested_by_more: "{name} (+{more} daha)"
     audience_requester: "Yanıtlayabilecekler: {requester}, listelenmiş bir onaylayıcı veya bir yönetici."
     audience_listed: "Yanıtlayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici."
     audience_reviewer: "Onaylayabilecekler: listelenmiş bir onaylayıcı veya bir yönetici. Buradaki herkes reddedebilir."

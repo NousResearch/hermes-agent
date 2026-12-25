@@ -715,6 +715,8 @@ gateway:
     deadline: "As jy nie binne {window} antwoord nie, sal dit NIE uitgevoer word nie."
     not_requester: "Slegs {requester} kan hierdie goedkeuring beantwoord."
     not_requester_admins_only: "Slegs 'n admin of 'n gelyste goedkeurder kan hierdie goedkeuring beantwoord."
+    requested_by: "Gevra deur subagent: {name}"
+    requested_by_more: "{name} (+{more} meer)"
     audience_requester: "Wie kan antwoord: {requester}, 'n gelyste goedkeurder of 'n admin."
     audience_listed: "Wie kan antwoord: 'n gelyste goedkeurder of 'n admin."
     audience_reviewer: "Wie kan goedkeur: 'n gelyste goedkeurder of 'n admin. Enigiemand hier kan weier."

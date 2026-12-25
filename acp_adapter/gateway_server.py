@@ -15,6 +15,7 @@ from acp.schema import (
     SessionResumeCapabilities,
 )
 
+from approval.requester import requester_line
 from hermes_cli.gateway_client import GatewayClientError, connect_gateway
 from hermes_constants import get_hermes_home
 # Loaded with the client, not at first use: an editor's process outlives ``hermes update``, and a later import
@@ -1509,6 +1510,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                 tool_call = build_acp_edit_tool_call(EditProposal(**prompt['edit']))
             else:
                 tool_call = _build_permission_tool_call(prompt.get('command', ''), prompt.get('description', ''))
+            if asked_by := requester_line(prompt):  # its own entry: never the title, never the command's block
+                tool_call.content = [acp.tool_content(acp.text_block(asked_by)), *(tool_call.content or [])]
             response = await self._ask_card(self._editor_id(session_id), tool_call, options)
             # Transport loss/cancel is not a denial: the canonical waiter belongs
             # to the execution and may still be answered by another viewer.

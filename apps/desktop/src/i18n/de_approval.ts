@@ -71,6 +71,8 @@ export const deApproval: Partial<ApprovalCopy> = {
     undone: 'Entfernt',
     undoFailed: 'Entfernen fehlgeschlagen'
   },
+  requestedBy: name => `Angefragt von Subagent: ${name}`,
+  requestedByMore: (name, more) => `${name} (+${more} weitere)`,
   runsOn: {
     device: 'Läuft auf deinem Computer',
     deviceHint: 'Über diese App, außerhalb des Rechners oder der Sandbox des Agenten. Erlaube nur, was auf diesem Computer passieren soll.',

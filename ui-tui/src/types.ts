@@ -120,6 +120,10 @@ export interface ApprovalReq {
   smartDenied?: boolean
   /** Which policy asked and what saved choices already cover (gateway `why`). */
   why?: string
+  /** The subagent that asked, as its task text; absent = the main agent. */
+  requestedBy?: string
+  /** How many other askers this one answer covers. */
+  requestedByMore?: number
 }
 
 export interface ConfirmReq {

@@ -1,4 +1,4 @@
-import type { ApprovalJob } from '../types.js'
+import type { ApprovalJob, ApprovalReq } from '../types.js'
 
 /** The jobs of a batched schedule card from a wire payload; fewer than two is a plain one-job card. */
 export function approvalJobs(raw: unknown): ApprovalJob[] | undefined {
@@ -32,4 +32,17 @@ export function approvalInclude(
   choice: string
 ): number[] | undefined {
   return jobs && choice !== 'deny' ? jobs.map(j => j.index).filter(i => kept.has(i)) : undefined
+}
+
+/** Who asked, from an approval payload: one line of the subagent's task text (the gateway redacts and caps it). */
+export function approvalRequester(payload: object): Pick<ApprovalReq, 'requestedBy' | 'requestedByMore'> {
+  const raw = payload as { requested_by?: unknown; requested_by_more?: unknown }
+
+  if (typeof raw.requested_by !== 'string' || !raw.requested_by) {
+    return {}
+  }
+
+  const more = typeof raw.requested_by_more === 'number' ? raw.requested_by_more : 0
+
+  return { requestedBy: raw.requested_by, ...(more > 0 ? { requestedByMore: more } : {}) }
 }

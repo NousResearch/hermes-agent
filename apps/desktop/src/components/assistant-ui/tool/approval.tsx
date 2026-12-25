@@ -71,6 +71,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
 import { isApprovalActivity } from './approval-activity'
+import { ApprovalRequester } from './approval-requester'
 import { ApprovalRunsOn } from './approval-runs-on'
 import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
@@ -837,6 +838,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
           </span>
         )}
       </div>
+      <ApprovalRequester request={request} />
       <ApprovalRunsOn boundary={request.boundary} runsOn={request.runsOn} />
       {view.body.length > 0 &&
         (view.code ? (

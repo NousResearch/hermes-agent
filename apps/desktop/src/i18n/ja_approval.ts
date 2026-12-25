@@ -67,6 +67,8 @@ export const jaApproval: Partial<ApprovalCopy> = {
     undone: '削除しました',
     undoFailed: '削除できませんでした'
   },
+  requestedBy: name => `依頼元のサブエージェント: ${name}`,
+  requestedByMore: (name, more) => `${name} (+${more} 件)`,
   runsOn: {
     device: 'あなたのコンピューターで実行',
     deviceHint: 'このアプリ経由で、エージェントのマシンやサンドボックスの外で実行されます。このコンピューターで行ってよい操作だけを許可してください。',

@@ -54,6 +54,7 @@ from hermes_cli.backup_restore import (
     _safe_restore_db,
     _set_config_path_value,
     _validate_backup_zip,
+    restore_refusal,
 )
 
 logger = logging.getLogger(__name__)
@@ -926,10 +927,8 @@ def _import_members_exclusive(
 
         target = hermes_root.joinpath(*parts)
 
-        try:
-            target.resolve().relative_to(hermes_root.resolve())
-        except ValueError:
-            errors.append(f"  {rel}: path traversal blocked")
+        if refusal := restore_refusal(hermes_root, parts):
+            errors.append(f"  {rel}: {refusal}")
             continue
 
         try:

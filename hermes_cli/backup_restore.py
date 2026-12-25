@@ -33,7 +33,7 @@ drop_stale_root_modules()
 
 from agent.redact_approval_display import sanitize_command_for_display
 from hermes_cli.archive_safe import normalize_archive_parts
-from hermes_cli.home_data_layout import external_lands_on_proxy_token
+from hermes_cli.home_data_layout import external_lands_on_proxy_token, profile_root_entry
 from hermes_cli.import_record import protected_destination
 from hermes_constants import get_default_hermes_root, get_hermes_home, profile_name_for_home
 from persistence.core.admin import AdminUnsupported
@@ -684,6 +684,25 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
         except Exception as exc:  # one broken plugin must not block the rest of the restore
             logger.warning("backup_paths() of memory provider %r is not used: %s", name, exc, exc_info=True)
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
+
+
+def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
+    """Why the member at *parts* may not be written below *root*, or None.
+
+    Every destination has to resolve inside the home. The host folders of a terminal sandbox
+    (``sandboxes/``) are also its container's ``/workspace`` and ``/root``: the container can replace
+    any entry there with a link into the home, which still resolves inside it, and a restore through
+    that link would put the sandbox's files among Hermes' own. So nothing below ``sandboxes/`` is
+    restored through a link; elsewhere a link that stays inside the home is followed, as before.
+    The folder is matched case-folded: on a case-insensitive volume ``Sandboxes/`` IS that folder.
+    """
+    home, resolved = root.resolve(), root.joinpath(*parts).resolve()
+    if not resolved.is_relative_to(home):
+        return "path traversal blocked"
+    folded = tuple(part.casefold() for part in parts)
+    if profile_root_entry(folded) == "sandboxes" and resolved != home.joinpath(*parts):
+        return "not restored, a link has replaced part of this sandbox path"
+    return None
 
 
 def _default_new_file_mode() -> Optional[int]:

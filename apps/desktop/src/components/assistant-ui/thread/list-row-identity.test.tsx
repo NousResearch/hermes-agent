@@ -205,6 +205,34 @@ const turnRows = (container: HTMLElement) => [
 ]
 
 describe('transcript row identity', () => {
+  it('clears every answer in a fresh chat after stored and live rows overlap', async () => {
+    const answer = (id: string, text: string, rowId?: number): ThreadMessage => ({
+      id,
+      role: 'assistant',
+      content: [{ type: 'text', text }],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: assistantMeta({ rowId })
+    })
+    const live = answer('live', 'Build complete')
+    const { container, rerender } = render(<Harness messages={[live]} />)
+    await waitFor(() => expect(container.textContent).toContain('Build complete'))
+
+    // The stored answer inherits the live key through row 42 while a new
+    // bubble has that same renderer id. Replacing the page forces React to
+    // reconcile by key, which used to strand the first answer in the DOM.
+    rerender(<Harness messages={[answer('live', 'Build complete', 42)]} />)
+    rerender(<Harness messages={[answer('stored', 'Build complete', 42), answer('live', 'Next task')]} />)
+    await waitFor(() => expect(turnRows(container)).toHaveLength(2))
+
+    rerender(<Harness messages={storedTurns(0, 1)} />)
+    await waitFor(() => expect(container.textContent).toContain('prompt 0'))
+    rerender(<Harness messages={[]} />)
+    await waitFor(() => expect(container.textContent).not.toContain('prompt 0'))
+    expect(container.textContent).not.toContain('Build complete')
+    expect(turnRows(container)).toHaveLength(0)
+  })
+
   it('keeps every stored turn mounted when a slid newest page re-reads it under new renderer ids', async () => {
     // A remounted row is a new element with no remembered size: off screen it
     // drops to the contain-intrinsic-size placeholder, the transcript height

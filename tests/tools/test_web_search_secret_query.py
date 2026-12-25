@@ -67,9 +67,10 @@ def test_a_held_key_spelled_as_words_is_refused(provider, monkeypatch):
 
     provider.queries.clear()
     monkeypatch.setenv("OPENAI_API_KEY", key)
-    result = json.loads(registry.dispatch("web_search", {"query": query + " today"}))
-    assert result["success"] is False
+    raw = registry.dispatch("web_search", {"query": query + " today"})
     assert provider.queries == []
+    assert "API key or token" in json.loads(raw)["error"]
+    assert key not in raw
 
 
 @pytest.mark.parametrize("query", [

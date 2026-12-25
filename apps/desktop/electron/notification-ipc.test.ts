@@ -236,11 +236,12 @@ it('gives an MSIX toast a protocol launch that opens its chat', async () => {
     sessionId: 'runtime-1',
     focusSessionId: 'stored 1',
     title: 'A & B',
-    body: '<done>'
+    // A whole emoji followed by half of one, as a length-capped body can end.
+    body: '<done> \u{1F389}\uD83C'
   })
 
   const xml = (host.shown[0] as unknown as { options: { toastXml?: string } }).options.toastXml
 
   expect(xml).toContain('activationType="protocol" launch="hermes://open/stored%201"')
-  expect(xml).toContain('<text>A &amp; B</text><text>&lt;done&gt;</text>')
+  expect(xml).toContain('<text>A &amp; B</text><text>&lt;done&gt; \u{1F389}</text>')
 })

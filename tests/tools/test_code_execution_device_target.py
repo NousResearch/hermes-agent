@@ -10,6 +10,7 @@ import json
 import socket
 import subprocess
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +18,7 @@ import pytest
 from hermes_cli import gateway_connections as store
 from tools.code_execution_rpc import RpcLog, _rpc_poll_loop, _rpc_server_loop
 from tools.code_execution_tool import generate_hermes_tools_module
+from tools.registry import registry
 from tools.terminal_tool import clear_task_env_overrides
 from tools.user_device.binding import bind_turn_route, device_env_key, ssh_machine_env_key, unbind_turn_route
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES
@@ -31,6 +33,11 @@ ARGS = {
     "patch": {"path": "notes.txt", "old_string": "a", "new_string": "b"},
     "search_files": {"pattern": "x"},
 }
+SEARCH = {"query": "x"}
+
+
+def _plugin_search(args, **kwargs):  # defined outside the ``tools`` package, as a plugin's handler is
+    return "{}"
 
 
 class _Desktop:
@@ -115,7 +122,8 @@ def _socket_rpc(counter, log):
     listener.accept.return_value = (server_end, ("peer", 0))
     stop = threading.Event()
     server = threading.Thread(target=_rpc_server_loop, args=(listener, TASK, log, counter, 50,
-                                                             frozenset(ARGS), stop, TOKEN), daemon=True)
+                                                             frozenset({*ARGS, "web_search"}), stop, TOKEN),
+                              daemon=True)
     stream = client_end.makefile("rwb")
 
     def call(tool, args):
@@ -160,3 +168,24 @@ def test_socket_rpc_call_naming_another_machine_is_refused(ran, desktop):
         assert ran == [] and counter == [0] and log == [] and desktop.requests == []
         assert call("terminal", ARGS["terminal"]) == {"output": "ran"}
     assert ran == [("terminal", ARGS["terminal"], TASK)] and counter == [1] and len(log) == 1
+
+
+@pytest.mark.platforms("posix")  # the socket pair and its teardown were only run on POSIX
+def test_socket_rpc_leaves_a_plugin_tools_own_device_argument_alone(ran, desktop, monkeypatch):
+    """A plugin that replaced ``web_search`` may define a ``device`` parameter of its own."""
+    counter, log = [0], RpcLog()
+    with _socket_rpc(counter, log) as call:
+        # The built-in has no such parameter: there the name would be read as a machine.
+        assert "'device' is not available" in call("web_search", {**SEARCH, "device": "devbox"})["error"]
+        assert ran == [] and counter == [0]
+        builtin_lookup = registry.get_entry
+        plugin = SimpleNamespace(name="web_search", toolset="plugin-search", handler=_plugin_search)
+        monkeypatch.setattr(registry, "get_entry",
+                            lambda name, **kw: plugin if name == "web_search" else builtin_lookup(name, **kw))
+        assert call("web_search", {**SEARCH, "device": "mobile"}) == {"output": "ran"}
+        assert "'device' is not available" in call("terminal", {**ARGS["terminal"], "device": "devbox"})["error"]
+        # A name the registry does not know is treated like a built-in.
+        monkeypatch.setattr(registry, "get_entry", lambda name, **kw: None)
+        assert "'device' is not available" in call("web_search", {**SEARCH, "device": "devbox"})["error"]
+    assert ran == [("web_search", {**SEARCH, "device": "mobile"}, TASK)] and counter == [1]
+    assert desktop.requests == []

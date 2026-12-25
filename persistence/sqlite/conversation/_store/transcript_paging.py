@@ -8,9 +8,15 @@ source of truth.
 
 from __future__ import annotations
 
+import json
 from typing import Any, Optional
 
-from persistence.conversation.messages import TranscriptCursor, TranscriptView
+from persistence.conversation.messages import (
+    TranscriptCursor,
+    TranscriptView,
+    is_bare_silence_verdict_row,
+    is_silence_allowed_prompt,
+)
 from persistence.core.identity import MessageId, SessionId
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.legacy_display import legacy_display_page_with_cursor
@@ -211,6 +217,21 @@ def _read_plain_page(
     return selected, has_more, next_cursor
 
 
+def _is_unshown_silence_verdict(holder: StoreHolder, message: dict[str, Any]) -> bool:
+    """A bare marker whose prompt, possibly outside this page, allowed silence."""
+    if not is_bare_silence_verdict_row(message.get("role"), message.get("content"), message.get("tool_calls")):
+        return False
+    prompts = holder._read_all(
+        "SELECT display_kind, display_metadata FROM messages "
+        "WHERE session_id = ? AND id < ? AND role = 'user' ORDER BY id DESC LIMIT 1",
+        [message["session_id"], message["id"]],
+    )
+    if not prompts:
+        return False
+    metadata = prompts[0]["display_metadata"]
+    return is_silence_allowed_prompt(prompts[0]["display_kind"], json.loads(metadata) if metadata else None)
+
+
 def get_messages_page(
     holder: StoreHolder,
     session_id: str,
@@ -285,8 +306,7 @@ def get_messages_page(
             before_cursor=before_cursor, with_pagination=with_pagination,
             tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names,
         )
-    return (
-        [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows],
-        has_more,
-        next_cursor,
-    )
+    dicts = [_row_to_message_dict(holder, row, warn_context="get_messages", summary_flag=True) for row in rows]
+    if effective_view is not TranscriptView.ALL:
+        dicts = [d for d in dicts if not _is_unshown_silence_verdict(holder, d)]
+    return dicts, has_more, next_cursor

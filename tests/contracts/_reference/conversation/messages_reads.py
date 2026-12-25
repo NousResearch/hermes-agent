@@ -176,6 +176,20 @@ class MessageReadsMixin(MessageBase):
                 )
 
         rows = tuple(row.as_transcript_row(sid) for sid, row in page)
+        if request.view is not TranscriptView.ALL:
+            from persistence.conversation.messages import is_bare_silence_verdict_row, is_silence_allowed_prompt
+
+            def unshown(r: TranscriptRow) -> bool:
+                if not is_bare_silence_verdict_row(r.role, r.content, r.tool_calls):
+                    return False
+                prompt = max(
+                    (p for sid, p in pairs if sid == r.session_id and p.id < r.id and p.message.role == "user"),
+                    key=lambda p: p.id, default=None,
+                )
+                return prompt is not None and is_silence_allowed_prompt(
+                    prompt.message.display_kind, prompt.message.display_metadata)
+
+            rows = tuple(r for r in rows if not unshown(r))
         if request.tool_preview_chars is not None:
             rows = _apply_preview_to_transcript_rows(
                 rows,

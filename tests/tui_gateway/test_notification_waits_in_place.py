@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import sqlite3
 import threading
 
 import pytest
@@ -236,4 +237,102 @@ def test_routing_reads_a_failed_lineage_again_before_parking_a_live_burst(monkey
         assert not notification_park.parked()
     finally:
         notification_park.clear()
+        close_all_stores()
+
+
+@pytest.mark.parametrize("failure", ["open raises", "read is locked"])
+def test_an_unreadable_store_still_routes_the_burst_to_the_tab_that_compressed_away_from_its_key(
+        monkeypatch, tmp_path, failure):
+    """The tip compressed ``parent`` -> ``tip`` in this process while a stale tab stayed on ``parent``; an unrelated
+    chat shares the profile. While that store cannot be read (a locked read fails below ``resolve_resume_target``,
+    which answers with the key itself), the tip still takes the whole burst keyed on ``parent``, from the shared queue
+    and through routing, and the stale tab none; nothing waits for the bounded park, and the unrelated chat keeps
+    taking its own result."""
+    from persistence.sqlite._holder import StoreHolder
+
+    with open_persistence(profile_scope(home=tmp_path / "work")) as db:
+        db.sessions.create(NewSession(session_id="parent", source="tui", model="m"))
+        db.sessions.end("parent", "compression")
+        db.sessions.create(NewSession(session_id="tip", source="tui", model="m", parent_session_id="parent"))
+        db.sessions.create(NewSession(session_id="other", source="tui", model="m"))
+    session_db, read_ctx = server._session_db, StoreHolder._read_ctx
+
+    def flaky_db(session):
+        if failure == "open raises":
+            raise OSError("store unavailable")
+        return session_db(session)
+
+    class Locked:  # the connection is handed out; its statements fail, as under another writer's lock
+        def execute(self, *_args):
+            raise sqlite3.OperationalError("database is locked")
+
+    @contextlib.contextmanager
+    def flaky_read(holder, *args, **kwargs):
+        if failure == "read is locked":
+            yield Locked()
+            return
+        with read_ctx(holder, *args, **kwargs) as conn:
+            yield conn
+
+    def live(key):
+        return {"profile_home": str(tmp_path / "work"), "session_key": key, "history_lock": threading.RLock()}
+
+    tabs = {"stale": live("parent"), "owner": live("parent"), "chat": live("other")}
+    server._adopt_continuation_key(tabs["owner"], "tip")
+    monkeypatch.setattr(server, "_sessions", tabs)
+    monkeypatch.setattr(server, "_background_notifications_off", lambda session: False)
+    monkeypatch.setattr(server, "_session_db", flaky_db)
+    monkeypatch.setattr(StoreHolder, "_read_ctx", flaky_read)
+    burst = [{"type": "completion", "session_id": f"proc_outage_{i}", "session_key": "parent"}
+             for i in range(notification_park.MAX_PARKED_PER_KEY + 2)]
+    chat = {"type": "completion", "session_id": "proc_chat", "session_key": "other"}
+    events = [*burst, chat]
+    emitted = {server._notification_event_dedup_key(evt) for evt in events}
+    turns, handed_back = collections.defaultdict(list), []
+
+    def select(sid):
+        return server._notif_select_queued(sid, tabs[sid], events, notification_park.Passed(),
+                                           notification_park.Passed())
+
+    def route(sid, batch):
+        server._notif_handle_ready(sid, tabs[sid], batch, emitted, process_registry, lambda evt: "done", handed_back,
+                                   dispatch=lambda s, _ss, run, *_: turns[s].extend(evt for evt, _t in run))
+
+    try:
+        assert (select("stale"), select("owner"), select("chat")) == ([], burst, [chat])
+        route("stale", list(burst))  # a pass that took them before the store failed hands them back
+        delivered = lambda: {sid: run for sid, run in turns.items() if run}
+        assert (delivered(), handed_back) == ({}, burst)
+        route("owner", burst)
+        route("chat", [chat])
+        assert delivered() == {"owner": burst, "chat": [chat]}
+        assert notification_park.parked() == []
+    finally:
+        notification_park.clear()
+        close_all_stores()
+
+
+def test_the_stale_parent_never_folds_the_tips_result_into_its_queued_prompt(monkeypatch, tmp_path):
+    """The queued-prompt drain gates on ownership alone: the raw parent key is not the stale tab's while the tip is
+    live, even with a healthy store."""
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        db.sessions.create(NewSession(session_id="parent", source="tui", model="m"))
+        db.sessions.end("parent", "compression")
+        db.sessions.create(NewSession(session_id="tip", source="tui", model="m", parent_session_id="parent"))
+    stale = {"profile_home": str(tmp_path), "session_key": "parent", "history_lock": threading.RLock()}
+    owner = {"profile_home": str(tmp_path), "session_key": "tip", "history_lock": threading.RLock()}
+    monkeypatch.setattr(server, "_sessions", {"stale": stale, "owner": owner})
+    monkeypatch.setattr(server, "_background_notifications_off", lambda session: False)
+    evt = {"type": "completion", "session_id": "proc_fold", "session_key": "parent", "command": "make",
+           "exit_code": 0, "output": "RESULT"}
+    queue = process_registry.completion_queue
+    queue.put(evt)
+    try:
+        text, _settle = server._notif_take_for_turn("stale", stale)
+        assert text is None
+        assert list(queue.queue) == [evt]
+        assert server._session_owns_notification_event("owner", owner, evt)
+    finally:
+        while not queue.empty():
+            queue.get_nowait()
         close_all_stores()

@@ -8,6 +8,8 @@ inside each method (``from cli import ...``) — never at module load time (impo
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import os
 import shutil
 import sys
@@ -29,6 +31,30 @@ def _user_turn_indices(history: list) -> list[int]:
     return [
         i for i, m in enumerate(history)
         if not _is_ephemeral_scaffolding(m) and user_originated_turn_view(m) is not None]
+
+
+def _tolerate_lost_stdout(print_summary):
+    """Exit summaries print last, and a closed terminal (EIO after SIGHUP) or a reader that left
+    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the summary and point
+    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
+    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
+
+    @functools.wraps(print_summary)
+    def wrapper(*args, **kwargs):
+        try:
+            print_summary(*args, **kwargs)
+            sys.stdout.flush()  # a pipe buffers the summary: its loss must surface here, not at shutdown
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.EPIPE):
+                raise
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
+    return wrapper
 
 
 def _timestamp_or(value, default):
@@ -1186,6 +1212,7 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
+    @_tolerate_lost_stdout
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.

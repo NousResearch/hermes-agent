@@ -475,7 +475,7 @@ _TURN_STATE: dict[str, Any] = {
     "_last_activity_provenance": ActivityProvenance.UNKNOWN,
     "_session_activity_last_persist_mono": 0.0,  # rate-limits durable SessionDB stamps
     "_current_tool": None,
-    "_api_call_count": 0,
+    "_api_call_count": 0, "_ephemeral_max_output_tokens": None,  # the latter: one-shot output cap for the next request
     # Opt-out for the between-turns MCP refresh; set on forks that need byte-identical tools[].
     "_skip_mcp_refresh": False,
     # Registry generation of the tool snapshot (set in _load_tools): a late refresh rejects
@@ -521,7 +521,7 @@ _SESSION_STATE: dict[str, Any] = {
     "_session_persist_lock": threading.RLock,
     # CLI's just-accepted user dict, reused by turn setup so its durable marker survives a
     # close-persistence race.
-    "_pending_cli_user_message": None, "_issued_turn_user_uid": None, "_current_turn_message_uid": None, "_current_turn_staged": None, "_current_turn_uids": set, "_pre_turn_history": None, "_request_context_row": None,
+    "_pending_cli_user_message": None, "_issued_turn_user_uid": None, "_current_turn_message_uid": None, "_current_turn_staged": None, "_current_turn_uids": set, "_pre_turn_history": None, "_request_context_row": None, "_input_saved_for_compaction": None, "_compaction_put_off": False, "_unsettled_input": None,
     "_last_flushed_db_idx": 0,  # DB-write cursor (prevents duplicate writes)
     "_session_db_created": False,  # DB row deferred to run_conversation()
     # False on helper agents (compression / hygiene / review forks) that hand the session to

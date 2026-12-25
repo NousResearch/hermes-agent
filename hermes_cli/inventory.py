@@ -603,7 +603,7 @@ def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
 
 
 def build_aux_picker_rows(
-    *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    *, current_provider: str = "", current_model: str = "", current_base_url: str | None = "",
     max_models: int | None = None,
 ) -> list[dict]:
     """Provider rows for any auxiliary-task picker (vision, compression, …). Honours
@@ -617,10 +617,15 @@ def build_aux_picker_rows(
     with an exhausted credential pool were hidden). Both were per-site kwarg patches, so the next aux picker
     would have reintroduced the same gap. Routing through one function makes the correct behaviour the
     default that a new caller cannot forget:
+
+    An empty ``current_base_url`` keeps ``model.base_url``. None says ``current_provider`` is not the main
+    route and its URL is unknown, so the main provider's endpoint is not called with that provider's key.
     """
     ctx = load_picker_context().with_overrides(
         current_provider=current_provider, current_model=current_model, current_base_url=current_base_url,
     )
+    if current_base_url is None:
+        ctx = replace(ctx, current_base_url="")
     rows = build_models_payload(
         ctx, for_picker=True, probe_custom_providers=False, probe_current_custom_provider=True,
         max_models=max_models,

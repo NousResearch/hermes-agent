@@ -155,6 +155,8 @@ class _Turn:
         self.session_id, self.admission = session_id, None
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
+        self.unshown = []  # the segment's deltas no consumer took (``display.streaming: false``)
+        self.shown_before_card = ""  # what of them a job card's reply box printed (``_reply_before_card``)
         self.seen, self.answered, self.gapped = set(), set(), False
         # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
         self.reasoned = False
@@ -169,7 +171,7 @@ class _Turn:
 
     def close_segment(self):
         self.seen |= {self.shown.strip(), self.spoken.strip()}
-        self._shown, self._spoken = [], []
+        self._shown, self._spoken, self.unshown = [], [], []
         self.reasoned = False
 
 
@@ -236,6 +238,9 @@ class GatewayAgent:
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
+        # Set by the CLI: puts the reply so far on screen before a job card opens, and when a streamed
+        # reply's ``message.complete`` arrives (``_reply_before_card``).
+        self.reply_before_card_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -1015,6 +1020,7 @@ class GatewayAgent:
             if self._owns(turn):
                 self._generation_done()
         if isinstance(outcome, Exception) and self._owns(turn):
+            self._flush_streamed_reply()
             return self._failed(history, user_message, str(outcome) or DISCONNECTED,
                                 failure_reason="gateway_connection")
         result = self._result(history, user_message, outcome, turn) if self._owns(turn) else None
@@ -1022,7 +1028,17 @@ class GatewayAgent:
             return self._failed(history, user_message, "A later turn took over this terminal.")
         if turn.gapped:
             self._paint_owed(turn, result, outcome, stream_callback)
+        self._flush_streamed_reply()
         return result
+
+    def _flush_streamed_reply(self) -> None:
+        """Flush a streamed reply's buffered tail; a paint error must never discard the turn result."""
+        if self.stream_delta_callback is None:
+            return
+        try:
+            self._reply_before_card()
+        except Exception:
+            logger.debug("reply flush at turn end failed", exc_info=True)
 
     def _drain_stale(self):
         """Frames left from an earlier turn of this viewer (a late settlement) are not this turn's. A
@@ -1124,6 +1140,11 @@ class GatewayAgent:
                 self._generation = params["execution_generation"]
                 self._state().execution_generation = params["execution_generation"]
             if kind == "message.complete":
+                if not turn.gapped:
+                    # No delta follows the completion: the streamed reply's unfinished last line prints
+                    # now, not after the receipt read and this thread's teardown. A gapped turn still
+                    # owes text (``_paint_owed``), so its line waits for the end-of-turn flush.
+                    self._flush_streamed_reply()
                 return payload
             if kind == "session.replay_gap":
                 outcome = self._recover(turn)
@@ -1175,6 +1196,8 @@ class GatewayAgent:
     # event handlers (agent thread) ------------------------------------------------------------
     def _on_delta(self, payload, stream_callback, starts):
         text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return
         if not isinstance(text, str):
             return self._close_segment(starts, separator=True)
         if turn.gapped:
@@ -1185,6 +1208,8 @@ class GatewayAgent:
         if stream_callback is not None:
             stream_callback(text)
             turn._spoken.append(text)
+        elif self.stream_delta_callback is None:
+            turn.unshown.append(text)
 
     def _close_segment(self, starts, separator=False):
         """A segment boundary: the ``text: None`` separator, or a later boundary when it fell in a gap."""
@@ -1372,26 +1397,48 @@ class GatewayAgent:
             return
         (self._print_fn or print)(text)
 
+    def _reply_before_card(self):
+        """A job card opens at the turn's end, after its reply but before ``message.complete``: the reply
+        goes on screen first, whole. Streamed text prints its unfinished last line; text this terminal
+        does not stream prints as its reply box, which ``_result`` then keeps from printing again."""
+        turn = self._turn
+        if turn is None or self.reply_before_card_callback is None:
+            return
+        text, turn.unshown = "".join(turn.unshown).strip(), []
+        self.reply_before_card_callback(text)
+        turn.shown_before_card = text or turn.shown_before_card
+
     def _on_approval(self, payload, stream_callback, starts):
+        if str(payload.get("approval_kind") or "").startswith("schedule"):
+            self._reply_before_card()
         from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
         choice = "deny"
         if callback is not None:
+            # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
+            kind = payload.get("approval_kind")
+            extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
+                extra["jobs"] = payload["jobs"]
+            if payload.get("why") and callback_accepts(callback, "why"):
+                extra["why"] = payload["why"]
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False,
-                                  **({"why": payload["why"]}
-                                     if payload.get("why") and callback_accepts(callback, "why") else {}))
+                                  smart_denied=False, **extra)
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
+        # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
+        include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
+            if payload.get("jobs") else None
         if choice not in choices:
             choice = "deny"
         self.connection.call("approval.respond", session_id=self.session_id,
                              execution_generation=payload.get("execution_generation", self._generation),
-                             prompt_id=payload.get("prompt_id"), choice=choice)
+                             prompt_id=payload.get("prompt_id"), choice=str(choice),
+                             **({"include": list(include)} if include and choice != "deny" else {}))
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""
@@ -1596,6 +1643,8 @@ class GatewayAgent:
             out["steer_notice"] = steer_evidence_notice(receipt.get("steer_evidence"))
         elif status in {"error", "failed"} and not stored:
             out.update(failed=True, completed=False)
+        streamed = out.get("pre_transform_response") if out.get("response_transformed") else out.get("final_response")
+        out["shown_before_card"] = bool(turn.shown_before_card) and turn.shown_before_card == str(streamed or "").strip()
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None
         if suffix is not None and stored.get("_compressed"):
             out["messages"] = list(suffix)

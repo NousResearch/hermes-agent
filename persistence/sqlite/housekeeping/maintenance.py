@@ -184,6 +184,7 @@ def _prune_progress(removed_ids: list[str]):
 
 _GHOST_PREDICATE = (
     "source = 'tui' AND title IS NULL AND ended_at IS NOT NULL AND started_at < ? "
+    f"AND {_not_pinned_sql('sessions')} "
     "AND NOT EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)"
 )
 

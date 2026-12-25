@@ -12,7 +12,7 @@ import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gatewa
 import { useDisconnectAccount } from '../data/mutations'
 import type { AccountRow } from '../types'
 
-import { AccountWatchRow, WatchStatusLine } from './account-watch'
+import { AccountWatchRow, LostWatches, WatchStatusLine } from './account-watch'
 
 const account = (id: string, status: AccountRow['status'] = 'active'): AccountRow => ({
   active: true,
@@ -82,7 +82,7 @@ function backend(options: { missing?: boolean; refusal?: string; set?: (params: 
   setPrimaryGateway({ request } as never)
   setPrimaryGatewayConnectionId('connection-1')
 
-  return { request, writes }
+  return { request, status, writes }
 }
 
 const mount = (...accounts: AccountRow[]) =>
@@ -197,6 +197,51 @@ it('stops counting an account as soon as it is removed', async () => {
   const { result } = renderHook(() => useDisconnectAccount('default'))
   await act(async () => void (await result.current.disconnect('ca_first')))
   await waitFor(() => expect(screen.queryByText(/Watching/)).toBeNull())
+})
+
+it('shows a watched account that a reconnect replaced, and can stop it', async () => {
+  const { status, writes } = backend()
+
+  status.accounts = [
+    { app: 'gmail', connection_id: 'ca_old', key: 'gmail/Work@ca_old', label: 'gmail/Work', paused: false },
+    { app: 'slack', connection_id: 'ca_slack', key: 'slack@ca_slack', label: 'slack', paused: false }
+  ]
+
+  render(
+    <I18nProvider>
+      <LostWatches accounts={[FIRST]} app="gmail" loaded profile="default" />
+      <AccountWatchRow account={FIRST} disabled={false} name="Work" profile="default" />
+    </I18nProvider>
+  )
+
+  await screen.findByText(/no longer connected/)
+  const all = await switches()
+  expect(all.map(checked)).toEqual([true, false])
+
+  fireEvent.click(all[0])
+  await waitFor(() => expect(screen.queryByText(/no longer connected/)).toBeNull())
+  expect(writes).toEqual([{ account: 'gmail/Work@ca_old', on: false }])
+})
+
+it('asks for a new sign-in in its own words, not with a terminal command', async () => {
+  const { status } = backend()
+  const error = 'Run `hermes connectors connect gmail --reconnect` to sign in to gmail.'
+
+  status.accounts = [
+    {
+      app: 'gmail',
+      connection_id: 'ca_first',
+      error,
+      key: 'gmail@ca_first',
+      label: 'gmail',
+      paused: false,
+      sign_in: true
+    }
+  ]
+
+  mount(FIRST)
+  await screen.findByText('This account needs signing in again before Hermes can check it.')
+  expect(screen.queryByText(/hermes connectors/)).toBeNull()
 })
 
 it('shows nothing on a backend that does not know the feature', async () => {

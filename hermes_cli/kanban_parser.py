@@ -52,6 +52,22 @@ def _nonnegative_int(value: str) -> int:
     return parsed
 
 
+def _evidence_policy_args():
+    """Swarm evidence policy flags (``hermes_cli.swarm_board.evidence``)."""
+    return (
+        _arg("--evidence-policy", choices=("demo", "strict"),
+             help="Verification depth preset: demo = libraries may be reused, a fresh final "
+                  "check is required; strict = no reuse, an independent test per worker, fresh final check"),
+        _arg("--allow-reuse", metavar="KINDS",
+             help="Reuse the verifier may rely on: comma list of libraries, prior_results, "
+                  "worker_evidence, or none (replaces the preset's list)"),
+        _arg("--independent-tests", action="store_true",
+             help="Require the verifier's own test for every worker card"),
+        _arg("--fresh-check", action="store_true",
+             help="Require the verifier to re-run the final check in its own run"),
+    )
+
+
 def _run_state_args(type_help: str):
     return (
         _arg("--state-type", choices=("status", "outcome"), help=f"With --state-name: {type_help}"),
@@ -227,8 +243,19 @@ _SPECS = [
         _PRIORITY,
         _arg("--created-by", help="Creator/anchor profile"),
         _arg("--idempotency-key", help="Dedup key for the root card"),
+        *_evidence_policy_args(),
+        _arg("--preview", action="store_true",
+             help="Print the evidence policy's review checks and cost; create nothing"),
         _json_flag(help="Emit JSON output"),
     ], help="Create a Kanban Swarm v1 graph (parallel workers → verifier → synthesizer)"),
+    _cmd("swarm-policy", [
+        _arg("root_id", help="Swarm root card id"),
+        *_evidence_policy_args(),
+        _arg("--clear", action="store_true", help="Remove the evidence policy"),
+        _arg("--preview", action="store_true", help="Show the checks, cost and effect; change nothing"),
+        _arg("--approved-by", help="Approver recorded on the policy (default: current profile)"),
+    ], help="Show, preview, approve or clear a swarm's evidence policy (approving a change "
+            "reopens a review approved under the old rules)"),
     _cmd("list", [
         _arg("--mine", action="store_true", help="Filter by $HERMES_PROFILE as assignee"),
         _arg("--assignee"),

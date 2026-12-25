@@ -2607,7 +2607,8 @@ def complete_task(
     Completions from non-review statuses need evidence: a stripped ``result``
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
-    auditable event. Approving a card out of ``review`` stays exempt.
+    auditable event. Approving a card out of ``review`` stays exempt. A card with an
+    approved evidence policy also needs matching ``evidence`` metadata (``swarm_board.evidence``).
     """
     now = int(time.time())
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
@@ -2619,6 +2620,8 @@ def complete_task(
     metadata = _merge_completion_prose_artifacts(
         conn, task_id, metadata, summary=summary, result=result,
     )
+    from hermes_cli.swarm_board.evidence import gate_completion  # late: it imports this module
+    gate_completion(conn, task_id, metadata)
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
     if acceptance is False:
@@ -2724,11 +2727,7 @@ def _substantive_text(value: Optional[str]) -> bool:
 
 
 def _gate_empty_completion(
-    conn: sqlite3.Connection,
-    task_id: str,
-    *,
-    result: Optional[str],
-    summary: Optional[str],
+    conn: sqlite3.Connection, task_id: str, *, result: Optional[str], summary: Optional[str],
 ) -> None:
     """Refuse a completion that would leave the card with no evidence.
 

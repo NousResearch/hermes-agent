@@ -401,11 +401,23 @@ def test_long_ordinary_text_arrives_whole_and_nobody_is_asked(sink, person, text
     assert sink.seen() == text.encode() and someone.asked == []
 
 
+def test_long_text_the_check_can_read_is_judged_whole(sink, approvals):
+    """Cut into windows, the first part of this text would end inside the quoted word, and a part
+    that ends there is refused as malformed whatever the approval settings."""
+    approvals(mode="off")
+    text = f"echo {'x' * (2 * MAX_KEPT_CHARS - 14)}\ngrep 'needle' file\n"
+    assert text.index("needle") < 2 * MAX_KEPT_CHARS < text.index("' file")
+
+    assert sink.call("write", text)["status"] == "ok"
+
+    sink.wait_seen(text.encode())
+
+
 def test_flagged_text_anywhere_in_long_text_is_found(sink, person):
-    """Long text is judged in overlapping parts; here the flagged command starts three characters
-    before the end of the first one."""
+    """Text too long for the check to read is judged in overlapping windows; here the flagged
+    command starts three characters before the end of the first one."""
     someone = person("deny")
-    text = f"{'w ' * 2045} ; {FLAGGED} ; {'w ' * 600}"
+    text = f"{'w ' * 2045}   {FLAGGED} {'w ' * 600}"
     assert text.index(FLAGGED) == 2 * MAX_KEPT_CHARS - 3
 
     refused = sink.call("submit", text)

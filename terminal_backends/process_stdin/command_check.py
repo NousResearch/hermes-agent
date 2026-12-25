@@ -22,9 +22,9 @@ on reading the same line after each.
 
 At most ``MAX_KEPT_CHARS`` of an unfinished line are kept. Text that would pass that is judged as
 if the line ended there and its last half stays as the start of the next judgment, so a longer
-line is judged in overlapping parts. Text longer than one judgment may be (``_WINDOW_CHARS``) is
-judged in overlapping windows, all of them before anything is written, so that input is never
-refused for its length alone.
+line is judged in overlapping parts. Text too long for the command check to read (it refuses
+such text unread) is judged in overlapping windows of ``_WINDOW_CHARS``, all of them before
+anything is written, so that input is never refused for its length alone.
 
 Not modelled: what a terminal or a line editor makes of control characters and editing keys, state
 a program keeps from one line to the next, and input a program acts on before a line ends.
@@ -38,9 +38,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-# The longest text the command check reads when it holds no command separator: a longer judgment
-# would be refused for its length. Kept text is at most half of it, so kept text plus an ordinary
-# call still fits one judgment.
+# The longest text the command check reads whatever it holds (longer text needs a command
+# separator). Kept text is at most half of it, so kept text plus an ordinary call fits one judgment.
 _WINDOW_CHARS = 4096
 MAX_KEPT_CHARS = _WINDOW_CHARS // 2
 _EOF = "\x04"  # Ctrl-D: a terminal in canonical mode hands the typed text to the reader, as close does
@@ -120,12 +119,17 @@ def _refusal(text: str, cr_is_enter: bool) -> dict | None:
         return None
     # health: allow PLC0415 -- measured: approval.gate adds 0.1-0.2 s to an import of the process registry, which most processes load without ever checking a command
     from approval.gate import check_dangerous_command
+    # health: allow PLC0415 -- loaded with approval.gate, see above
+    from approval.detection.patterns import _command_parser_limit_exceeded
 
-    # Overlapping windows: whatever fits half a window is whole in one of them.
-    step = _WINDOW_CHARS // 2
-    for at in range(0, max(len(command) - step, 1), step):
+    # All of the text when the check can read it. Text it would refuse unread goes in overlapping
+    # windows instead: whatever fits half a window is whole in one of them.
+    half = _WINDOW_CHARS // 2
+    windows = ((command[at:at + _WINDOW_CHARS] for at in range(0, max(len(command) - half, 1), half))
+               if _command_parser_limit_exceeded(command) else [command])
+    for window in windows:
         # A stdin sink is a host PTY or pipe: only ``spawn_local`` / ``adopt_local`` sessions have one.
-        approval = check_dangerous_command(command[at:at + _WINDOW_CHARS], "local")
+        approval = check_dangerous_command(window, "local")
         if not approval.get("approved"):
             break
     else:

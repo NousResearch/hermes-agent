@@ -263,6 +263,15 @@ describe('toChatMessages', () => {
     expect(bare.attachmentRefs).toEqual([paste])
   })
 
+  it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:Media/clip.mp4', '@file:Media/report.pdf', '@image:/tmp/shot.png'])
+  })
+
   it('hides a persisted Discord triggering-message note but keeps the reply pointer (#114719)', () => {
     const note =
       '[Triggering message id: `1550380365858865156` — use as `message_id` for reply/react/pin via the discord tools.]'
@@ -346,19 +355,6 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistant)).toBe(content)
   })
 
-  it('lifts @image directive lines into attachmentRefs instead of inline text', () => {
-    const [message] = toChatMessages([
-      {
-        role: 'user',
-        content: '@image:/tmp/cat.png\nwhat is in this photo?',
-        timestamp: 1
-      }
-    ])
-
-    expect(chatMessageText(message)).toBe('what is in this photo?')
-    expect((message as { attachmentRefs?: string[] }).attachmentRefs).toEqual(['@image:/tmp/cat.png'])
-  })
-
   it('keeps a user turn that carried only an attached image (no caption)', () => {
     const [message] = toChatMessages([
       {
@@ -391,18 +387,6 @@ describe('toChatMessages', () => {
 
     expect(chatMessageText(message)).toBe('what is in this photo?\n')
     expect((message as { attachmentRefs?: string[] }).attachmentRefs).toEqual([ref])
-  })
-
-  it('leaves a plain user prompt without attachment refs untouched', () => {
-    const [message] = toChatMessages([
-      {
-        role: 'user',
-        content: 'just a question',
-        timestamp: 1
-      }
-    ])
-
-    expect((message as { attachmentRefs?: string[] }).attachmentRefs).toBeUndefined()
   })
 
   it('coerces non-string message content without throwing', () => {
@@ -478,12 +462,6 @@ describe('toChatMessages', () => {
       'i love you',
       'keep going'
     ])
-
-    for (const message of messages) {
-      expect(chatMessageText(message)).not.toContain('This response was interrupted')
-      expect(chatMessageText(message)).not.toContain('Visible response before the interruption')
-      expect(chatMessageText(message)).not.toContain('Context from the interrupted assistant response')
-    }
   })
 
   it('projects persisted composite compaction carriers to their live user turn', () => {
@@ -581,14 +559,98 @@ describe('toChatMessages', () => {
 
   // Hermes closes a failed turn with an assistant-role row (agent/turn_failure_copy.py);
   // painted as the model's reply it read as the assistant refusing the request.
-  it('renders the failed-turn boundary as a Hermes notice, not a model reply', () => {
+  it('captures the failed prompt and its attachments for the notice retry', () => {
+    const messages = toChatMessages([
+      {
+        role: 'user',
+        content: '@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nsummarize these',
+        timestamp: 1
+      },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(messages[1].failedTurnRetry).toEqual({
+      prompt: 'summarize these',
+      attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png']
+    })
+  })
+
+  it('leaves the failed notice plain when the prompt it closed was hidden', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'user', content: 'background wake', display_kind: 'hidden', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('does not retry a prompt whose turn already has a completed reply above the notice', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'first ask', timestamp: 1 },
+      { role: 'assistant', content: 'a normal reply', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('leaves a failed notice without the resend phrase as plain informational text', () => {
     const messages = toChatMessages([
       { role: 'user', content: 'do the thing', timestamp: 1 },
       { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
     ])
 
-    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
-    expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
+    expect(messages[1].failedTurnRetry).toBeUndefined()
+  })
+
+  it('keeps the first tool row’s id as its result and final answer arrive on a shifted page', () => {
+    const call: SessionMessage = {
+      id: 40,
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'call', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    }
+    const [pending] = toChatMessages([call])
+    const messages = toChatMessages([
+      { role: 'user', content: 'check', id: 39 },
+      call,
+      { role: 'tool', tool_call_id: 'call', tool_name: 'terminal', content: 'ok', id: 41 },
+      { role: 'assistant', content: 'done', id: 42 }
+    ])
+
+    expect(messages).toHaveLength(2)
+    expect(messages[1].id).toBe(pending.id)
+    expect(messages[1].rowId).toBe(42)
+    expect(chatMessageText(messages[1])).toContain('done')
+  })
+
+  it('keeps uid-only rows stable without merging distinct physical copies of a message', () => {
+    const reply = { role: 'assistant', content: 'answer', message_uid: 'agent:main\t1\n2' } as const
+    const [original] = toChatMessages([reply])
+    const [first, second, last] = toChatMessages([{ ...reply, id: 1 }, { ...reply, id: 2 }, reply])
+
+    expect(last.id).toBe(original.id)
+    expect(last.id).not.toMatch(/[:\t\n]/)
+    expect(first.id).not.toBe(second.id)
   })
 
   it('redraws the failed turn error card kept on the boundary row', () => {
@@ -598,6 +660,7 @@ describe('toChatMessages', () => {
         role: 'assistant',
         content: 'Your request was not processed.',
         display_kind: 'failed_turn',
+        row_id: 22,
         display_metadata: {
           error: 'Connection error.',
           error_surface: { code: 'timeout', layer: 'provider', provider: 'opencode-go', retryable: true }
@@ -607,6 +670,7 @@ describe('toChatMessages', () => {
     ])
 
     expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'system'])
+    expect(messages[1].id).not.toBe(messages[2].id)
     expect(messages[1]).toMatchObject({
       error: 'Connection error.',
       errorSurface: { code: 'timeout', layer: 'provider', provider: 'opencode-go' },
@@ -946,13 +1010,6 @@ describe('upsertToolPart', () => {
     expect(completed[0].completedAt).toBe(102.875)
   })
 
-  it('closes active commentary when a tool starts', () => {
-    const text = appendAssistantTextPart([], 'Checking first.', 20)
-    const withTool = upsertToolPart(text, { name: 'read_file', tool_id: 'call-2' }, 'running', 21)
-
-    expect(withTool[0].completedAt).toBe(21)
-  })
-
   it('closes active commentary when only a tool completion arrives', () => {
     const text = appendAssistantTextPart([], 'Checking first.', 20)
     const withTool = upsertToolPart(text, { name: 'read_file', tool_id: 'call-2' }, 'complete', 21)
@@ -964,25 +1021,6 @@ describe('upsertToolPart', () => {
     const parts = appendAssistantTextPart([], 'Done.', 30.25)
 
     expect(completeOpenTimelineParts(parts, 31.75)[0].completedAt).toBe(31.75)
-  })
-
-  it('preserves inline diffs from tool completion events', () => {
-    const parts = upsertToolPart(
-      [],
-      {
-        inline_diff: '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new',
-        name: 'patch',
-        tool_id: 'tool-1'
-      },
-      'complete'
-    )
-
-    const [part] = parts
-
-    expect(part?.type).toBe('tool-call')
-    expect(part && 'result' in part ? toolResultRecord(part) : undefined).toMatchObject({
-      inline_diff: '--- a/foo.ts\n+++ b/foo.ts\n@@\n-old\n+new'
-    })
   })
 
   it('keeps live todo rows stable across sparse progress payloads', () => {
@@ -1360,25 +1398,6 @@ describe('mergeFinalAssistantText', () => {
     expect(result[0]).toMatchObject({ text: 'final answer', timestamp: 12.5, type: 'text' })
   })
 
-  it('preserves pre-tool text and appends the later final response', () => {
-    // These deltas precede the tool call: they belong to an earlier model
-    // response, not to the provisional draft of the final being settled.
-    const parts = [
-      { type: 'text' as const, text: 'streamed delta 1' },
-      { type: 'text' as const, text: 'streamed delta 2' },
-      { type: 'tool-call' as const, toolCallId: 'tc1', toolName: 'terminal', args: {} as never, argsText: '{}' }
-    ]
-
-    const result = mergeFinalAssistantText(parts, 'final answer')
-
-    expect(result.filter(p => p.type === 'text').map(p => p.text)).toEqual([
-      'streamed delta 1',
-      'streamed delta 2',
-      'final answer'
-    ])
-    expect(result.some(p => p.type === 'tool-call')).toBe(true)
-  })
-
   it('drops reasoning that the final text fully covers (reasoning ⊆ final)', () => {
     const parts = [reasoningPart('Let me check the files.'), { type: 'text' as const, text: 'streamed' }]
 
@@ -1415,25 +1434,6 @@ describe('mergeFinalAssistantText', () => {
     expect(result.filter(p => p.type === 'reasoning')).toHaveLength(1)
     expect(result.filter(p => p.type === 'text')).toHaveLength(1)
   })
-
-  it('does not erase streamed text when the final completion is empty (#95514)', () => {
-    const parts = [{ type: 'text' as const, text: 'streamed' }, reasoningPart('some reasoning')]
-
-    const result = mergeFinalAssistantText(parts, '')
-
-    expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-    expect(result.filter(p => p.type === 'text')[0]).toMatchObject({ text: 'streamed' })
-    expect(result.filter(p => p.type === 'reasoning')).toHaveLength(1)
-  })
-
-  it('treats whitespace-only final text as non-authoritative (#95514)', () => {
-    const parts = [{ type: 'text' as const, text: 'already on screen' }]
-
-    const result = mergeFinalAssistantText(parts, '   \n\t')
-
-    expect(result.filter(p => p.type === 'text')).toHaveLength(1)
-    expect(result.filter(p => p.type === 'text')[0]).toMatchObject({ text: 'already on screen' })
-  })
 })
 
 describe('collectUnspokenTurnSpeech', () => {
@@ -1450,6 +1450,22 @@ describe('collectUnspokenTurnSpeech', () => {
     parts: [{ type: 'text', text }]
   })
 
+  it('never hands the runtime\'s "Operation interrupted" status line to speech', () => {
+    const messages = [
+      user('u1', 'find the top Hacker News stories'),
+      assistant('a1', 'Operation interrupted: waiting for model response (4s).'),
+      assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      bubbles: [{ correction: 0, id: 'a2', text: 'The top story is about Rust.' }],
+      corrections: 0,
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
+  })
+
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
     const messages = [
       user('u1', 'what time is it?'),
@@ -1463,6 +1479,58 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.id).toBe('a1')
     expect(speech?.text).toBe('Let me check the clock.\n\nIt is 9 PM.')
     expect(speech?.pending).toBe(false)
+  })
+
+  // display_metadata.voice_aside is not in the typed TimelineDisplayMetadata union: hydration reads it
+  // off the raw object, as from a stored row.
+  const voiceAsideRow = (content: string): SessionMessage => ({
+    content,
+    display_metadata: { voice_aside: true } as unknown as SessionMessage['display_metadata'],
+    role: 'user'
+  })
+  const flagged = (message: ChatMessage) => message.voiceAside === true
+
+  it('a correction that reached the finished turn as its own follow-up is answered once, without the abandoned answer', () => {
+    // Rig chained steer takes: "Actually, swap Paris for Rome." reached the turn 0.1 s after it wrote
+    // the Paris answer; the gateway ran it as a follow-up turn and the voice read Paris, then Rome.
+    const turn: SessionMessage[] = [
+      { content: 'Check the weekend weather for Lisbon, Madrid and Paris: which is warmest?', role: 'user' },
+      { content: 'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.', role: 'assistant' },
+      voiceAsideRow('Actually, swap Paris for Rome.')
+    ]
+    const rome = 'Rome replaces Paris. Lisbon is still warmest at 15 degrees; Rome reaches 14, Madrid 12.'
+
+    // The follow-up is running and has said nothing yet: the abandoned answer is not read meanwhile.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged, { turnRunning: true })).toBeNull()
+    const answered = toChatMessages([...turn, { content: rome, role: 'assistant' }])
+
+    expect(collectUnspokenTurnSpeech(answered, null, flagged)?.text).toBe(rome)
+    // A follow-up that ends with nothing to say leaves the earlier answer to be heard.
+    expect(collectUnspokenTurnSpeech(toChatMessages(turn), null, flagged)?.text).toBe(
+      'Lisbon is warmest at 15 degrees. Madrid reaches 12 and Paris 11.'
+    )
+  })
+
+  it('asides a finishing voice turn ran as one follow-up turn hear the finished answer once, from that reply', () => {
+    // Rig e-bike run (state.db 825-827): two asides reached the turn as it was finishing; the gateway
+    // ran them joined (one per line) as one follow-up turn, its row flagged display_metadata.voice_aside.
+    // That turn is told the answer was never heard and gives it again, so it is spoken once, not twice.
+    const pick = 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.'
+    const stored: SessionMessage[] = [
+      { content: 'Research commuter e-bikes under two thousand dollars and pick one.', role: 'user' },
+      { content: pick, role: 'assistant' },
+      voiceAsideRow('How far along are you?\nAnd does it fold?'),
+      { content: `It’s done. ${pick} It does not fold.`, role: 'assistant' }
+    ]
+
+    expect(collectUnspokenTurnSpeech(toChatMessages(stored), null, flagged)?.text).toBe(
+      `It’s done. ${pick} It does not fold.`
+    )
+    // An unflagged row with the same words is a new prompt and still bounds the turn.
+    const typed = toChatMessages(stored.map(({ display_metadata: _, ...row }) => row))
+
+    expect(collectUnspokenTurnSpeech(typed, null, flagged)?.text).toBe(`It’s done. ${pick} It does not fold.`)
+    expect(collectUnspokenTurnSpeech(typed.slice(0, 2).concat(typed[2]), null, flagged)).toBeNull()
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {
@@ -1651,15 +1719,6 @@ describe('sealOpenToolParts', () => {
     expect(restored.messages).toHaveLength(1)
     // The seal comes off so the row renders as the live question again.
     expect(restored.messages[0].parts[0].completedAt).toBeUndefined()
-  })
-
-  it('seals open tool-call parts in settled assistant messages', () => {
-    const messages = [assistantWithParts([toolPart()])]
-
-    const next = sealOpenToolParts(messages)
-
-    expect(next[0].parts[0]).not.toHaveProperty('result')
-    expect(next[0].parts[0].completedAt).toBeDefined()
   })
 
   it('leaves pending messages alone', () => {

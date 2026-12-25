@@ -11,10 +11,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools import async_delegation as ad
-from tools import delegate_tool as delegate
-from tools import delegate_tool_results as results
-from tools.process_registry import process_registry
+from agent.subagents import background as ad
+from agent.subagents import spawn as delegate
+from agent.subagents import results
+from terminal_backends.process_registry import process_registry
 from tests.tools.test_delegate_output_schema import _StubChild, _StubParent
 from persistence_assembly import store_location
 
@@ -51,7 +51,7 @@ def test_child_result_events_memory_hooks_and_spill_use_redacted_output(
 
     hooks = Mock()
     monkeypatch.setattr(hermes_cli.plugins, "invoke_hook", hooks)
-    monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_summary_chars": 2000})
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_summary_chars": 2000})
     events = []
     summary = text + "\n" + "ordinary explanation\n" * 180
     child = _StubChild([summary])
@@ -145,8 +145,8 @@ def test_redacted_schema_verdict_describes_delivered_summary_without_rerunning_c
 def test_structured_summary_is_redacted_per_value_and_stays_valid_json(wrap):
     """A text pass over JSON lets ``KEY=***`` swallow the closing quote and comma; every
     wrapper the schema validator accepts must survive redaction the same way."""
-    from tools.delegation_output_schema import extract_json_candidate
-    from tools.delegation_redaction import redact_child_result
+    from agent.subagents.output_schema import extract_json_candidate
+    from agent.subagents.redaction import redact_child_result
 
     answer = {"env": "OPENAI_API_KEY=sk-proj-" + "a" * 40, "n": 2}
     entry = redact_child_result(
@@ -196,7 +196,7 @@ def test_parent_copy_honours_opt_out_while_persisted_copies_stay_forced(
     monkeypatch.setattr("agent.redact._redact_enabled", lambda: False)
     hooks = Mock()
     monkeypatch.setattr(hermes_cli.plugins, "invoke_hook", hooks)
-    monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_summary_chars": 2000})
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_summary_chars": 2000})
     summary = SECRET + "\n" + "ordinary explanation\n" * 180
     parent = _Parent()
 
@@ -224,7 +224,7 @@ def test_forced_copies_are_projected_from_complete_output_before_the_parent_budg
     """Opt-out + budget: the trimmed parent tail can start after a PEM BEGIN marker; the
     memory/durable copies must still hide the key body, and the spill must stay valid JSON."""
     monkeypatch.setattr("agent.redact._redact_enabled", lambda: False)
-    monkeypatch.setattr("tools.delegate_tool_config._load_config", lambda: {"max_summary_chars": 2000})
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_summary_chars": 2000})
     body = "\n".join("MC4CAQAwBQYDK2VwBCIEI" + chr(65 + i) * 43 for i in range(4))
     pem = "-----BEGIN PRIVATE KEY-----\n" + body + "\n-----END PRIVATE KEY-----\n"
     tail = pem[pem.index("KEY-----\n") :] + "ordinary ending\n" * 10

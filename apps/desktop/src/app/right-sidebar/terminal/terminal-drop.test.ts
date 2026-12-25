@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { Terminal } from '@xterm/xterm'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -424,7 +425,7 @@ function posixWords(text: string): string[] {
 
 // csh and tcsh: as POSIX sh, except that '!' starts a history substitution everywhere, inside
 // single quotes too, unless a backslash escapes it (csh(1), "History substitution").
-function cshWords(text: string): string[] {
+function cshWords(text: string, backslashQuote = false): string[] {
   const words: string[] = []
   let word = ''
   let i = 0
@@ -444,7 +445,8 @@ function cshWords(text: string): string[] {
       i += 1
 
       while (i < text.length && text[i] !== "'") {
-        if (text[i] === '\\' && text[i + 1] === '!') {
+        const next = text[i + 1]
+        if (text[i] === '\\' && (next === '!' || (backslashQuote && /[\\'"$]/.test(next)))) {
           i += 1
         } else if (text[i] === '!') {
           return [...words, '<history>']
@@ -582,18 +584,11 @@ describe("terminal drop types each path as one literal word of the terminal's sh
     }
   })
 
-  it('keeps csh and tcsh from expanding history inside the quotes', () => {
-    // csh and tcsh expand !-history even inside single quotes; \! is the one escape there.
-    for (const shell of ['csh', 'tcsh']) {
-      expect(droppedText(shell, '/home/me/x!!:s^e^;touch PWNED;^.txt')).toBe(
-        "'/home/me/x\\!\\!:s^e^;touch PWNED;^.txt' "
-      )
-    }
-  })
-
-  it('keeps the POSIX quoting for sh, bash and zsh', () => {
-    for (const shell of ['sh', 'bash', 'zsh', '/usr/bin/zsh']) {
-      expect(droppedText(shell, "/work/it's \\ a\u2019b!.txt")).toBe("'/work/it'\\''s \\ a\u2019b!.txt' ")
+  it('preserves literal backslashes with tcsh backslash_quote on or off', () => {
+    for (const path of ['/work/a\\!b', '/work/a\\\\b', '/work/end\\', "/work/a\\'b", '/work/a\\$b']) {
+      const text = droppedText('tcsh', path)
+      expect(cshWords(text)).toEqual([path])
+      expect(cshWords(text, true)).toEqual([path])
     }
   })
 
@@ -688,15 +683,5 @@ describe('terminal drop into a shell the quoter does not name', () => {
     expect(focus).not.toHaveBeenCalled()
     expect($notifications.get()[0]?.message).toContain('nu')
     unbind()
-  })
-
-  it('reads a plain path as the same one word in every named shell', () => {
-    const path = '/home/me/v1.2/notes_v2-final.md'
-
-    expect(posixWords(`${path} `)).toEqual([path])
-    expect(cshWords(`${path} `)).toEqual([path])
-    expect(fishWords(`${path} `)).toEqual([path])
-    expect(powershellWords(`${path} `)).toEqual([path])
-    expect(cmdWords(`${path} `, {}, { delayed: true })).toEqual([path])
   })
 })

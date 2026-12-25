@@ -295,7 +295,7 @@ class SessionEntry:
     # Exact session-context/channel inputs from the last human turn. Append-only dataclass field so
     # older positional construction of transport_profile keeps its meaning.
     prompt_pin: Optional[dict[str, Any]] = None
-    # Gateway ``/yolo`` bypass for this lane, mirrored from ``tools.approval``'s in-memory set so a restart
+    # Gateway ``/yolo`` bypass for this lane, mirrored from ``approval.gate``'s in-memory set so a restart
     # keeps it. Tri-state: True/False is an explicit toggle (an OFF stays off, even over a ``--yolo`` launch);
     # None means nobody toggled it (new, branched, reset, migrated, cron entries, and every conversation
     # boundary, ``_clear_session_boundary_security_state``), so the session's launch policy applies.

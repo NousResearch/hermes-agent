@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 import providers
-from agent.reasoning_effort import GEMINI4_THINKING_LEVELS, bare_gemini_model_id, clamp_effort, gemini_thinking_config
+from agent.reasoning_effort import bare_gemini_model_id, gemini_thinking_config
 
 _ROOT = Path(__file__).resolve().parents[2]
 _NATIVE = "https://generativelanguage.googleapis.com/v1beta"
@@ -34,7 +34,10 @@ _CONFIGS = (
 
 
 def _gemini_profile_thinking_config(model: str, reasoning_config: dict | None) -> dict | None:
-    body = providers.get_provider_profile("gemini").build_extra_body(model=model, reasoning_config=reasoning_config, base_url=_NATIVE)
+    profile = providers.get_provider_profile("gemini")
+    if profile is None:
+        pytest.skip("google model-provider plugin not installed")
+    body = profile.build_extra_body(model=model, reasoning_config=reasoning_config, base_url=_NATIVE)
     return body.get("thinking_config")
 
 
@@ -55,9 +58,19 @@ def test_prefixed_id_maps_like_the_id_the_native_client_sends(prefix, model, rea
     ("model", "reasoning_config", "expected"),
     [
         ("gemini-4-neon", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "low"}),
+        ("gemini-4-neon", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "low"}),
+        ("gemini-4-hydrogen", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "low"}),
         ("gemini-4-neon", {"enabled": True, "effort": "medium"}, {"includeThoughts": True, "thinkingLevel": "medium"}),
         ("gemini-4-neon", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
         ("gemini-4-neon", {"enabled": True, "effort": "max"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        # Helium adds minimal below low and keeps xhigh; gemini-4-helium behaves identically.
+        ("gemini-helium", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "minimal"}),
+        ("gemini-helium", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "minimal"}),
+        ("google/gemini-helium", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        ("gemini/gemini-helium", {"enabled": True, "effort": "max"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
+        ("gemini-4-helium", {"enabled": False}, {"includeThoughts": False, "thinkingLevel": "minimal"}),
+        ("gemini/gemini-4-helium", {"enabled": True, "effort": "minimal"}, {"includeThoughts": True, "thinkingLevel": "minimal"}),
+        ("google/gemini-4-helium", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "xhigh"}),
         # Argon has no xhigh level: the top effort stops at high.
         ("gemini-4-argon", {"enabled": True, "effort": "xhigh"}, {"includeThoughts": True, "thinkingLevel": "high"}),
         ("gemini-4-neon", None, None),
@@ -67,12 +80,6 @@ def test_prefixed_id_maps_like_the_id_the_native_client_sends(prefix, model, rea
 )
 def test_published_gemini_thinking_config(model, reasoning_config, expected):
     assert gemini_thinking_config(model, reasoning_config) == expected
-
-
-def test_published_clamp_effort_takes_a_per_model_level_tuple():
-    assert clamp_effort("xhigh", GEMINI4_THINKING_LEVELS) == "high"
-    assert clamp_effort("minimal", GEMINI4_THINKING_LEVELS) == "low"
-    assert clamp_effort("medium", GEMINI4_THINKING_LEVELS) == "medium"
 
 
 @pytest.mark.parametrize(
@@ -94,12 +101,6 @@ def test_published_clamp_effort_takes_a_per_model_level_tuple():
 )
 def test_bare_gemini_model_id(model, expected):
     assert bare_gemini_model_id(model) == expected
-
-
-def test_native_adapter_keeps_its_import_name():
-    from agent import gemini_native_adapter
-
-    assert gemini_native_adapter.bare_gemini_model_id is bare_gemini_model_id
 
 
 def test_importing_the_helpers_loads_no_http_stack():

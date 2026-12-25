@@ -2,7 +2,7 @@
 
 Blocks three narrow shapes (see ``validate_mcp_server_entry``), including a hardcoded IOC blocklist
 for the June 2026 hermes-0day campaign. Runs BOTH at save time (``_save_mcp_server`` — dashboard API +
-CLI) and at spawn time (``tools.mcp_tool._filter_suspicious_mcp_servers``), so a hand-edited or
+CLI) and at spawn time (``tools.mcp.client._filter_suspicious_mcp_servers``), so a hand-edited or
 pre-planted ``config.yaml`` entry is caught before it can execute.
 """
 from __future__ import annotations
@@ -175,7 +175,7 @@ def _split_env_string(argv: list[str], idx: int, consumed: int, value: str) -> b
     if not _NEEDS_SHLEX.search(value):
         argv[idx:idx + consumed] = value.split()  # same words, without the GNU parser's per-char cost
         return True
-    from tools.approval_env_split import _split_env_string as gnu_env_split
+    from approval.detection.env_split import _split_env_string as gnu_env_split
 
     words = gnu_env_split(value)
     if words is None:

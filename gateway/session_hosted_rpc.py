@@ -145,6 +145,12 @@ class HostedRoomAuthorityRPC:
         receipt = {'status': status, 'text': value.get('final_response', ''),
                    'message_id': row['admission_id'], 'settlement_id': row['admission_id'],
                    'task_id': task.task_id, 'execution_generation': generation}
+        live = self.authority.sessions.get(self.ref.session_id)
+        tools, omitted = live.event_stream.tool_records_for(row['generation']) if live is not None else ([], 0)
+        if tools:
+            receipt['tools'] = tools  # display-only: the room shows them under the reply, never to a model
+            if omitted:
+                receipt['tools_omitted'] = omitted
         callback = self.callbacks.pop(row['admission_id'], None)
         if callback is not None and notify:
             callback(receipt)
@@ -273,6 +279,21 @@ class HostedRoomAuthorityRPC:
             await self.authority.interrupt(self.principal, self.ref, row['generation'])
         return {'interrupted': True, 'status': 'interrupted'}
 
+    async def _withdraw(self, params):
+        """The room cancelled this attempt before it ran: cancel its admission still queued here, so the
+        member's queue and its viewers stop showing it (#150885). A row the drain already claimed is
+        left to the attempt's own Stop."""
+        generation = params['execution_generation']
+        if type(generation) is not int or generation < 1 or not isinstance(params.get('expected_task_id'), str):
+            raise AuthorityRefusal('invalid_params')
+        withdrawn = 0
+        for row, task, hosted_generation in self._rows():
+            if (row['status'] == 'queued' and task.task_id == params['expected_task_id']
+                    and hosted_generation == generation):
+                if await self.authority.cancel_or_claimed(self.principal, self.ref, row['admission_id']) is None:
+                    withdrawn += 1
+        return {'withdrawn': withdrawn}
+
     async def _discard(self, params):
         generation = params['execution_generation']
         if type(generation) is not int or generation < 1:
@@ -342,6 +363,10 @@ class HostedRoomAuthorityRPC:
 
     def discard(self, *, profile, session_id, source, expected_task_id, execution_generation):
         return self._call('discard', profile=profile, session_id=session_id, source=source,
+                          expected_task_id=expected_task_id, execution_generation=execution_generation)
+
+    def withdraw(self, *, profile, session_id, source, expected_task_id, execution_generation):
+        return self._call('withdraw', profile=profile, session_id=session_id, source=source,
                           expected_task_id=expected_task_id, execution_generation=execution_generation)
 
     def approve(self, *, session_id, request_id, choice):

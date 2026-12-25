@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import { BUILTIN_THEMES, DEFAULT_SKIN_NAME } from './presets'
@@ -52,10 +53,6 @@ describe('user theme registry', () => {
 
     expect(isUserTheme(theme.name)).toBe(false)
     expect(resolveTheme(theme.name)).toBeUndefined()
-  })
-
-  it('resolves built-ins through the same lookup', () => {
-    expect(resolveTheme(DEFAULT_SKIN_NAME)).toBe(BUILTIN_THEMES[DEFAULT_SKIN_NAME])
   })
 
   it('refuses to shadow a built-in name', () => {

@@ -80,7 +80,9 @@ async def test_an_announced_connection_stamps_its_turn_and_an_unannounced_one_co
     authority = await _authority(tmp_path / 'home', monkeypatch, _recorder(seen))
     plain, desktop = _Client(authority), _Client(authority)
     try:
-        assert (await desktop.call('client.capabilities', client=DESKTOP))['result']['client_activity'] is True
+        capabilities = (await desktop.call('client.capabilities', client=DESKTOP))['result']
+        assert capabilities['client_activity'] is True
+        assert capabilities['client_activity_connection'] is True
         for client, request_id in ((plain, 'typed'), (desktop, 'stamped')):
             await client.call('session.resume', session_id='s')
             reply = await client.call('prompt.submit', session_id='s', submission_id=request_id, text='same words')

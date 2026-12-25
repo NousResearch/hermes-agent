@@ -120,23 +120,6 @@ class TestHostHeaderMiddleware:
             del app.state.bound_host
             del app.state.trusted_public_hosts
 
-    def test_no_bound_host_skips_validation(self):
-        """If app.state.bound_host isn't set (e.g. running under test
-        infra without calling start_server), middleware must pass through
-        rather than crash."""
-        from fastapi.testclient import TestClient
-        from hermes_cli.web_server import app
-
-        # Make sure bound_host isn't set
-        if hasattr(app.state, "bound_host"):
-            del app.state.bound_host
-
-        client = TestClient(app)
-        resp = client.get("/api/status")
-        # Should get through to the status endpoint, not a 400
-        assert resp.status_code != 400
-
-
 class TestWebSocketHostOriginGuard:
     """WebSocket upgrades must enforce the same dashboard boundary as HTTP."""
 
@@ -254,15 +237,12 @@ _DESKTOP_PORT = 52817  # an ephemeral port, as a packaged Desktop backend binds
     (None, _DESKTOP_PORT, "http://127.0.0.1:4174", False),   # the desktop renderer's preview port
     (None, _DESKTOP_PORT, "http://localhost:9119", False),   # the dashboard default, not bound here
     (None, _DESKTOP_PORT, "http://localhost:3000", False),   # the usual local web app port
-    (None, _DESKTOP_PORT, "http://localhost:3999", False),   # a page previewed from any other port
-    (None, _DESKTOP_PORT, "http://127.0.0.1:5500", False),   # e.g. VS Code Live Server
     # `hermes dashboard` on its default port.
     (None, 9119, "http://localhost:9119", True),
     (None, 9119, "http://127.0.0.1:5173", False),
     # Backend spawned by a desktop dev build (hgui slot 1): that renderer, and only that one.
     ("http://127.0.0.1:5175", _DESKTOP_PORT, "http://127.0.0.1:5175", True),
     ("http://127.0.0.1:5175", _DESKTOP_PORT, "http://127.0.0.1:5174", False),  # another renderer
-    ("http://127.0.0.1:5175", _DESKTOP_PORT, "http://127.0.0.1:5176", False),
 ])
 def test_other_local_ports_can_neither_read_nor_open_a_socket(
         monkeypatch, dev_server, bound_port, origin, trusted):

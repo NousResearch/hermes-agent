@@ -122,7 +122,7 @@ def _tls_context(verify: bool, host: str) -> ssl.SSLContext:
         return ssl.create_default_context()
     if host not in ("127.0.0.1", "::1", "localhost"):
         logger.warning("TLS verification disabled for non-loopback host %s", host)
-    return ssl._create_unverified_context()
+    return ssl._create_unverified_context()  # noqa: S323 -- explicit per-account verify opt-out (self-signed local bridges); non-loopback use is warned above
 
 
 def _close_imap(imap: imaplib.IMAP4) -> None:
@@ -470,6 +470,12 @@ class EmailAdapter(BasePlatformAdapter):
     # adapter per retry; without this connect(is_reconnect=True) would re-mark the mailbox seen and skip
     # mail that arrived during the outage. Keyed by address (multiplex runs several accounts); same-process only.
     _seen_uids_snapshot: dict[str, set] = {}
+    # SMTP auth failures since the last successful SMTP login, per address. A 535 is ambiguous —
+    # a wrong password and a transient provider-side block look identical (Zoho answers 535 while
+    # throttling auth right after a failed IMAP burst) — so the first few are retryable and only a
+    # sustained run demotes the platform to fatal (see _probe_smtp, #161791).
+    _smtp_auth_streak: dict[str, int] = {}
+    _SMTP_AUTH_RETRY_LIMIT = 5
     # Accounts already warned about a missing authserv_id pin. Per address, not per first connect: an account whose
     # first connect fails is brought up by the reconnect watcher (is_reconnect=True) and must still warn once.
     _missing_pin_warned: set = set()
@@ -602,15 +608,35 @@ class EmailAdapter(BasePlatformAdapter):
             smtp = self._connect_smtp()
             try:
                 smtp.login(self._address, self._password)
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
             finally:
-                smtp.quit()
+                try:
+                    smtp.quit()
+                except Exception:  # health: allow BLE001 -- preserve login() result; QUIT teardown error must not mask auth verdict
+                    logger.debug("[Email] SMTP QUIT after probe failed", exc_info=True)
             logger.info("[Email] SMTP connection test passed.")
             return True
         except smtplib.SMTPAuthenticationError as e:
-            # Typed auth failure (535 & friends) can never self-heal, so drop out of the reconnect queue — unambiguous, unlike IMAP4.error.
+            # 535 is ambiguous (wrong password vs transient throttling after IMAP burst, #161791),
+            # so retry up to _SMTP_AUTH_RETRY_LIMIT 5xx replies since last login; 4xx/malformed never spend budget.
+            permanent_5xx = 500 <= (e.smtp_code or 0) < 600
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (1 if permanent_5xx else 0)
+            retryable = (not permanent_5xx) or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            if retryable:
+                EmailAdapter._smtp_auth_streak[self._address] = streak
+            else:
+                # Clear exhausted streak on terminal demotion so a later /platforms resume or password
+                # fix starts with a fresh retry budget rather than failing on its first transient 535.
+                EmailAdapter._smtp_auth_streak.pop(self._address, None)
+            suffix = (
+                f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT})"
+                if permanent_5xx
+                else "(temporary 4xx rejection; will retry)"
+            )
+            detail = (f"SMTP authentication failed for {self._address}: {e} {suffix}. Check "
+                      "EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, not the account password).")
             return self._fail("[Email] SMTP authentication failed: %s", e, "email_auth_error",
-                              f"SMTP authentication failed for {self._address}: {e}. Check EMAIL_PASSWORD (for Gmail/Outlook "
-                              "this must be an app password, not the account password).", retryable=False)
+                              detail, retryable=retryable)
         except Exception as e:
             return self._fail("[Email] SMTP connection failed: %s", e, "email_smtp_connect_error",
                               f"SMTP connection to {self._smtp_host} failed: {e}", retryable=True)

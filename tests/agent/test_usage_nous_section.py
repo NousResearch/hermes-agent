@@ -45,7 +45,7 @@ def test_another_providers_session_gets_the_labelled_nous_balance_without_topup_
     seen, state = portal
     lines = nous_usage_lines(nous_route=False)
     assert lines[0] == NOUS_OTHER_ROUTE_HEADING and "Top-up credits: $7.75" in lines
-    assert not any("/topup" in line or line.startswith("Top up:") for line in lines), lines
+    assert not any("/billing topup" in line or line.startswith("Top up:") for line in lines), lines
     assert seen == {"tokens": [state["access_token"]], "refreshed": 0}  # the stored token, never refreshed
-    assert "(or run /topup)" in nous_usage_lines(nous_route=True)
+    assert "(or run /billing topup)" in nous_usage_lines(nous_route=True)
 

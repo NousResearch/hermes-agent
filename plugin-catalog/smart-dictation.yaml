@@ -1,19 +1,20 @@
 name: smart-dictation
 title: Smart Dictation
 repo: https://github.com/metamindedu/hermes-smart-dictation
-sha: c9e9fafcb6cc30c2535d6ec7e1c25607fc6baafe
-version: "0.5.2"
+sha: 875fdb995283bfc10953800cc396d6ed5c81d074
+version: "0.5.3"
 description: Local dictation with opt-in proofreading, contextual review, and read-only profile registration checks.
 maintainer: metamindedu
 tier: community
 category: desktop
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.0.4"
 screenshots:
-  - https://raw.githubusercontent.com/metamindedu/hermes-smart-dictation/c9e9fafcb6cc30c2535d6ec7e1c25607fc6baafe/docs/images/smart-dictation.png
+  - https://raw.githubusercontent.com/metamindedu/hermes-smart-dictation/875fdb995283bfc10953800cc396d6ed5c81d074/docs/images/smart-dictation.png
 readme: true
 platforms: [linux, macos, windows]
 onboarding: false
 known_issues:
+  - On supported decoder platforms v0.5.3 pins PyAV 18.1.1 instead of the withdrawn 18.1.0. Existing processes need to load the updated dependency before using the new decoder.
   - Requires configured local faster-whisper and cached model weights. No automatic model download or cloud-STT fallback.
   - Common Contextual mode is a UI preference, not backend activation. Registration checks are read-only and may connect to selected local backends; unsupported or unavailable backends remain unverified. Package activation and STT provider selection are per profile. No automatic enrollment; the copy-only guide never activates or sends anything.
   - Native correction is profile-wide. A default ON preference cannot authorize execution without recorded consent; explicit OFF is preserved. Text may go to the configured auxiliary model under Hermes' normal cost, recovery and logging policies. The registration check does not test inference or prove tool-free execution.

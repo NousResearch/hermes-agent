@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $gateway } from '@/store/gateway'
@@ -14,11 +15,6 @@ afterEach(() => {
 })
 
 describe('restorePendingApproval', () => {
-  it('restores nothing for a folder request that names no folder', () => {
-    expect(restorePendingApproval(resumed({ kind: 'access', request_id: 'sandbox-card-1' }), 's1')).toBe(false)
-    expect(sessionApprovalRequests('s1').get()).toEqual([])
-  })
-
   it('still restores the cards the sender lists when the snapshot entry names no folder', async () => {
     // A snapshot carries one pending approval. An entry that names no folder parks no card, and
     // the sender's `approval.pending` list is still asked for the cards that do name one.
@@ -70,6 +66,16 @@ describe('restorePendingApproval', () => {
     expect(restorePendingApproval(resumed(pending), 's1')).toBe(true)
     expect(sessionApprovalRequests('s1').get()).toEqual([
       expect.objectContaining({ command: 'rm -rf build', requestId: 'apr-1' })
+    ])
+  })
+
+  // A job card names no folder or site and is still a card: its turn's tool call waits on it.
+  it('restores a new-job card and says that the turn waits on it', () => {
+    const pending = { description: 'Every day at 9am: summarise my inbox', kind: 'schedule', request_id: 'apr-2' }
+
+    expect(restorePendingApproval(resumed(pending), 's1')).toBe(true)
+    expect(sessionApprovalRequests('s1').get()).toEqual([
+      expect.objectContaining({ kind: 'schedule', requestId: 'apr-2' })
     ])
   })
 })

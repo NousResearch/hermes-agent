@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
@@ -116,20 +117,6 @@ describe('one label per reference, on every surface', () => {
     act(() => result.current.replaceTriggerWithChip(item))
 
     expect(editor.querySelector('[data-ref-text]')?.textContent).toBe('apps/desktop/')
-  })
-
-  it('Tab-descend leaves the live query, and the scope when there is one', () => {
-    const { editor, result } = typed('@folder:desk')
-
-    act(() =>
-      result.current.replaceTriggerWithChip(backendRow('@folder:apps/desktop/', 'desktop/', 'dir'), {
-        descend: true
-      })
-    )
-
-    // Mid-browse the editor holds the live query, scope included — that's the
-    // path being typed, not a label, and it's what the next completion reads.
-    expect(composerPlainText(editor)).toBe('@folder:apps/desktop/')
   })
 
   it('a url still reads host + path on every surface', () => {

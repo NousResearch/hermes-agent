@@ -59,7 +59,7 @@ def main() -> int:
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     origin = f"http://127.0.0.1:{srv.server_address[1]}"
 
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.supervisor import SUPERVISOR_REGISTRY
     try:
         # browser_exec opens its own tabs; the login page is deliberately NOT the first one.
         _exec("new_tab('about:blank')")
@@ -74,7 +74,7 @@ def main() -> int:
         from tools.browser_cdp_tool import _redact_cdp_output
         from agent.vault_store import get_vault_store
         from agent import redact
-        import tools.approval_prompt as ap
+        import approval.prompt as ap
 
         store = get_vault_store()
         login = store.add_item("login", "site", {"identifier_type": "email", "identifier": "a@b.c", "password": "pw-E2E-8842"}, origin=origin)
@@ -133,7 +133,7 @@ def main() -> int:
         return 0
     finally:
         SUPERVISOR_REGISTRY.stop_all()
-        from tools.browser_session_lifecycle import cleanup_all_browsers
+        from browser.session_lifecycle import cleanup_all_browsers
         cleanup_all_browsers()
         srv.shutdown()
 

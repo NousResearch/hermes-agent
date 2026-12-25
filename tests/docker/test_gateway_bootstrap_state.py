@@ -101,7 +101,7 @@ def test_non_running_value_ignored(
             f"bogus value {bogus!r} should not seed a state file: {r.stdout}"
         )
         subprocess.run(
-            ["docker", "rm", "-f", name],
+            ["docker", "rm", "-f", "-v", name],
             capture_output=True, timeout=10,
             check=False,
         )
@@ -129,7 +129,7 @@ def _cleanup_bind_mount(built_image: str, container_name: str, host_dir: Path) -
     before the temp dir is cleaned up.
     """
     subprocess.run(
-        ["docker", "rm", "-f", container_name],
+        ["docker", "rm", "-f", "-v", container_name],
         capture_output=True, timeout=10,
         check=False,
     )

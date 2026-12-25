@@ -123,7 +123,7 @@ def seams(monkeypatch):
     class _Proc:
         pid = 4242
 
-    def _spawn(argv, name):
+    def _spawn(argv, name, **_kwargs):
         record["spawn"].append((name, list(argv)))
         return _Proc()
 

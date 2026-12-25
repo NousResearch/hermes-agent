@@ -26,6 +26,10 @@ export const jaNotifications = {
       label: 'バックグラウンドタスク完了',
       description: 'バックグラウンドのターミナルコマンドが完了しました。'
     },
+    inbox: {
+      label: 'スケジュール済みジョブの結果',
+      description: 'スケジュール済みジョブが完了し、結果が受信トレイに届きました。'
+    },
     credits: {
       label: 'クレジット通知',
       description: 'クレジットの利用が停止または復旧しました。'
@@ -66,5 +70,7 @@ export const jaNotifications = {
     '完了・ウェイクワード・思考中の自動通知音、触覚フィードバック、OS 通知の音を無効にします。サウンドのプレビューと音声による応答は引き続き再生されます。',
   completionSoundTitle: '完了サウンド',
   completionSoundDesc: 'エージェントのターン終了時に再生されます。プリセットを選んでここで試聴できます。',
-  completionSoundPreview: '試聴'
+  completionSoundPreview: '試聴',
+  completionSoundVolumeTitle: '完了サウンドの音量',
+  completionSoundVolumeDesc: 'ターン終了時に再生される完了サウンドの音量を調整します。'
 }

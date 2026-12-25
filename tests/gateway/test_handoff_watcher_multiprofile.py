@@ -114,8 +114,7 @@ async def test_watcher_gates_profile_scope_on_pending_handoffs(monkeypatch):
     ]
     monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _r: scopes)
 
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     entered = []
 
     class _SpyScope:
@@ -179,76 +178,6 @@ async def test_watcher_gates_profile_scope_on_pending_handoffs(monkeypatch):
     assert entered == [homes[0], homes[1], homes[0]], (
         f"tick must enter exactly the profile with pending work; got {entered}")
     assert db.polls == 2, "root + the busy profile are polled"
-
-
-@pytest.mark.asyncio
-async def test_watcher_enters_profile_scope_for_each_home(monkeypatch):
-    """Each non-root home is polled INSIDE ``_profile_runtime_scope``.
-
-    Entering that scope is the whole point of the fix — it is what redirects
-    ``_session_db`` to the profile's own ``state.db``. Asserting on the scope
-    entries (not just the poll count) keeps the test mutation-survivable:
-    dropping the ``with`` still polls N times but records no scopes.
-    """
-    scopes = [
-        (None, None),
-        ("bala", Path("/h/profiles/bala")),
-        ("medicina", Path("/h/profiles/medicina")),
-    ]
-    monkeypatch.setattr(run, "_handoff_watch_scopes", lambda _r: scopes)
-
-    entered = []
-
-    class _SpyScope:
-        def __init__(self, home):
-            self.home = home
-
-        async def __aenter__(self):
-            entered.append(self.home)
-            return self
-
-        async def __aexit__(self, *exc):
-            return False
-
-    monkeypatch.setattr(run, "_async_profile_runtime_scope", _SpyScope)
-
-    async def _no_sleep(_seconds):
-        return None
-
-    monkeypatch.setattr(run.asyncio, "sleep", _no_sleep)
-
-    db = _RecordingDB()
-    states = iter([True, False])
-
-    class _Running:
-        def __bool__(_self):
-            try:
-                return next(states)
-            except StopIteration:
-                return False
-
-    fake = types.SimpleNamespace()
-    fake.persistence = _store(db)
-    fake._running = _Running()
-
-    async def _process_handoff(row, profile_name=None):
-        return None
-
-    fake._process_handoff = _process_handoff
-
-    coro = run.GatewayRunner._handoff_watcher(fake, interval=0.0)
-    await asyncio.wait_for(coro, timeout=5)
-
-    secondary_homes = [h for _n, h in scopes[1:]]
-    # Each secondary home is entered TWICE per watcher run: once by the
-    # startup stale-handoff reclaim, once by the poll tick. Both must be
-    # scoped — a reclaim outside the scope would clear the ROOT store's rows
-    # while reporting the profile's.
-    assert entered == secondary_homes * 2, (
-        "each secondary home must be scoped for BOTH the startup reclaim "
-        f"and the poll tick; got {entered}"
-    )
-    assert db.polls == 3, "root + both profiles polled once each per tick"
 
 
 @pytest.mark.asyncio

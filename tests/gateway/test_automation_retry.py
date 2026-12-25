@@ -14,7 +14,7 @@ async def test_coalesced_siblings_survive_lost_ack_and_owner_restart(tmp_path, m
     from gateway.session_ingress_context import native_callback
     from tests.gateway.test_completion_admission import pending
     from plugins.platforms.discord.adapter import DiscordAdapter
-    from tools import async_delegation as delegation
+    from agent.subagents import background as delegation
 
     # Fault boundary: stop after the actual SQLite commit but before execution.
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
@@ -37,8 +37,8 @@ async def test_coalesced_siblings_survive_lost_ack_and_owner_restart(tmp_path, m
     assert len(rows) == 2 and all(e['delegation_id'] in rows[-1].payload['text'] for e in events)
     # Simulate lost ACK of the committed producer handoff, then real new epoch.
     for event in events:
-        delegation._persist_dispatch(event)
-        delegation._persist_completion(event, {'status': 'completed', 'summary': event['summary']})
+        reopened = authority.persistence.coordination.reopen_admitted_completion(delegation_id=event['delegation_id'])
+        assert reopened is not None and reopened.delegation_id == event['delegation_id']
     runner._completion_deliveries_delivered.clear()
     authority = await initialize_session_authority(runner, profile_id='default', instance_id='after')
     duplicate = deepcopy(events[1])
@@ -66,7 +66,7 @@ async def test_unowned_completion_refunds_every_sibling_without_consuming_budget
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.test_completion_admission import pending
     from plugins.platforms.discord.adapter import DiscordAdapter
-    from tools import async_delegation as delegation
+    from agent.subagents import background as delegation
 
     monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
     monkeypatch.setenv('DISCORD_ALLOWED_USERS', '42')

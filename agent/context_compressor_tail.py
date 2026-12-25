@@ -28,26 +28,31 @@ def lean_tail_budget(context_length: int, threshold_tokens: int) -> int:
     :data:`TAIL_MAX_THRESHOLD_FRACTION` of the trigger. At or below ``_MIN_SUMMARY_TOKENS`` the summary alone fills
     the trigger, so no tail leaves room under it and only the floor is held: trimming the recency window there
     would lose context without ending the loop."""
-    from agent.context_compressor import _MIN_SUMMARY_TOKENS, LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
+    from agent.context_compressor import LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS
     floor, window_term = LEAN_TAIL_FLOOR_TOKENS, min(LEAN_TAIL_CAP_TOKENS, int(context_length * 0.025))
-    if threshold_tokens > 0:
-        share = int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION)
-        floor = min(floor, share)
-        if threshold_tokens > _MIN_SUMMARY_TOKENS:
-            window_term = min(window_term, share)
-    return max(floor, window_term)
+    return max(lean_trigger_limit(floor, threshold_tokens, floor=True), lean_trigger_limit(window_term, threshold_tokens))
+
+
+def lean_trigger_limit(tokens: int, threshold_tokens: int, *, floor: bool = False) -> int:
+    """Apply the same trigger share to the nominal budget and the optional whole-row allowance."""
+    from agent.context_compressor import _MIN_SUMMARY_TOKENS
+    if threshold_tokens <= 0 or (not floor and threshold_tokens <= _MIN_SUMMARY_TOKENS):
+        return tokens
+    return min(tokens, int(threshold_tokens * TAIL_MAX_THRESHOLD_FRACTION))
 
 
 def is_demoted_stub(content: str) -> bool:
     """True for a tail tool result already replaced by ``_lean_recovery_stub`` (plus an optional reload marker),
     or for a prune stub naming its archived original (re-summarizing it would drop the only pointer back)."""
-    from tools.tool_result_storage import has_archive_pointer
+    from tools.results import has_archive_pointer
     return len(content) < 1_000 and _DEMOTED_STUB_RE.match(content) is not None or has_archive_pointer(content)
 
 
 def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> str:
     """One-line replacement for a demoted tail tool result."""
-    hint = f" Recover with session_search(query=..., session_id='{session_id}')" if session_id else ""
+    # Search defaults to user/assistant rows, so demoted tool output needs an explicit tool filter.
+    hint = (f" Recover with session_search(query=..., session_id='{session_id}', role_filter='tool', detail='full')"
+            if session_id else "")
     return (
         f"[{tool_name or 'tool'} output demoted at compaction — {content_len:,} "
         f"chars preserved in session history.{hint}]"
@@ -108,7 +113,7 @@ def demote_stale_tail_tools(
         result[i] = _rewritten(msg, stub)
         demoted += 1
     if demoted:  # the demoted originals are saved and named like the window's prune stubs
-        from tools.tool_result_storage import archive_compaction_drops
+        from tools.results import archive_compaction_drops
 
         result, _, kept = archive_compaction_drops(messages, result, session_id)
         demoted -= kept

@@ -6,16 +6,17 @@ re-issues the unanswered call → endless "thinking"/reboot loop. These pure hel
 
 from __future__ import annotations
 
-import json
 import logging
 import math
-import re
 import time
 from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
-from agent.tool_result_classification import tool_may_have_side_effect
+from tools.results import tool_may_have_side_effect
+from session_rules.recovery import DANGLING_NOTICES
+from session_rules.tool_outcomes import is_interrupted_tool_result
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.voice_transcripts import without_voice_transcript
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -25,38 +26,6 @@ _INTERRUPTED_NOTICES = (
     "[Orphan recovery: interrupted side-effecting tool may have executed; its effect is UNKNOWN. Inspect state before retrying.]",
     "[Orphan recovery: interrupted read-only tool did not complete.]",
 )
-_DANGLING_NOTICES = (
-    "[Orphan recovery: this tool may have executed before Hermes stopped; its effect is UNKNOWN. Inspect current state before retrying.]",
-    "[Orphan recovery: this read-only tool did not complete and had no effect.]",
-)
-
-
-# Every executor ends the killed run's ``output`` with a bracketed marker line: "[Command
-# interrupted]" (tools/environments/, exit 130), "[Command interrupted - Modal ...]"
-# (managed_modal.py, exit 130), "[execution interrupted ...]" (code_execution_tool.py, exit -1).
-_INTERRUPT_MARKER_LINE = re.compile(r"^\[(?:command|execution) interrupted\b[^\n]*\]\s*$", re.IGNORECASE)
-
-
-def is_interrupted_tool_result(content: Any) -> bool:
-    """True only when the result has the executor's interrupt SHAPE: the marker is the last
-    line of the output (JSON envelope with a non-zero exit code, or a bare text result). A
-    marker quoted inside successful output — a grep hit, a doc example — is ordinary data;
-    this runs on every live request, so a false positive rewrites real tool output."""
-    if not isinstance(content, str):
-        return False
-    output = content
-    if content.lstrip().startswith("{"):
-        try:
-            envelope = json.loads(content)
-        except ValueError:
-            return False
-        if not isinstance(envelope, dict) or envelope.get("exit_code") in (0, None):
-            return False
-        output = envelope.get("output")
-        if not isinstance(output, str):
-            return False
-    last_line = output.rstrip().rsplit("\n", 1)[-1]
-    return _INTERRUPT_MARKER_LINE.match(last_line) is not None
 
 
 def _call_name(call: dict[str, Any]) -> str:
@@ -136,8 +105,10 @@ def strip_dangling_tool_call_tail(agent_history: list[dict[str, Any]]) -> list[d
         recovered = list(agent_history)
         for call in tool_calls:
             name = _call_name(call) or "unknown"
-            disposition, content = _orphan_recovery(name, _DANGLING_NOTICES)
-            recovered.append(make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition))
+            disposition, content = _orphan_recovery(name, DANGLING_NOTICES)
+            notice = make_tool_result_message(name, content, _call_id(call), effect_disposition=disposition)
+            notice["_projected_orphan"] = True
+            recovered.append(notice)
         logger.warning("Recovered dangling side-effecting tool call(s) as UNKNOWN instead of erasing them")
         return recovered
     logger.debug("Stripping dangling unanswered read-only assistant(tool_calls) tail (%d call(s))", len(tool_calls))
@@ -237,7 +208,7 @@ def strip_stale_dangerous_confirmations(
             "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
             age, expiry_seconds, (msg.get("content") or "")[:80],
         )
-        redacted = dict(msg)
+        redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
         redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)

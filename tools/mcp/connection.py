@@ -294,7 +294,7 @@ class MCPServerTask:
                 if session is None:
                     logger.debug("MCP server '%s': skipping dynamic tool refresh; session not connected", self.name)
                     return
-                new_mcp_tools = await _paginate_full_list(session.list_tools, "tools", self.name)
+                new_mcp_tools = await self._list_all_tools(session)
             if self.session is not session or getattr(self, "_generation", 0) != gen:
                 logger.debug("MCP server '%s': dropping stale tool refresh after session change", self.name)
                 return
@@ -1333,6 +1333,17 @@ class MCPServerTask:
                     f"(Streamable HTTP: {http_detail}; SSE: {_unwrap_exception_group(sse_exc)})."
                 ) from sse_exc
 
+    async def _list_all_tools(self, session, cache_meta_out: Optional[dict] = None) -> list:
+        """``tools/list`` under ``connect_timeout``. Callers hold ``_rpc_lock``, and a refresh or a reconnect
+        has nobody waiting on it, so an unanswered list would block every later call to this server for good."""
+        timeout = float((self._config or {}).get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+        try:
+            return await asyncio.wait_for(
+                _paginate_full_list(session.list_tools, "tools", self.name, cache_meta_out=cache_meta_out),
+                timeout=timeout)
+        except TimeoutError:
+            raise TimeoutError(f"tools/list did not answer within {timeout:g}s") from None
+
     async def _discover_tools(self):
         self._ping_unsupported = False
         if self.session is None:
@@ -1343,8 +1354,7 @@ class MCPServerTask:
         else:
             async with self._rpc_lock:
                 self._list_cache_meta = {}
-                self._tools = await _paginate_full_list(
-                    self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+                self._tools = await self._list_all_tools(self.session, self._list_cache_meta)
         self._register_discovered_tools_if_needed()
 
     def _register_discovered_tools_if_needed(self) -> None:

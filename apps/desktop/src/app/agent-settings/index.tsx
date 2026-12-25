@@ -32,7 +32,7 @@ import type { SettingsPageProps } from '../settings/types'
 
 import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
-import { type ConnectedApps, ConnectedAppsPage, useConnectedApps } from './connected-apps'
+import { ConnectedAppsPage, useConnectedApps } from './connected-apps'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { LeaveInstructionsDialog } from './instructions-dialog'
@@ -157,7 +157,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
   return (
     <SettingsOwnerContext.Provider value={owner}>
-      <AgentSettingsRoute
+      <AgentSettingsContent
         {...props}
         // The composer shows the ACTIVE agent's model: another agent's model change must not repaint it.
         onMainModelChanged={ownerActive ? props.onMainModelChanged : undefined}
@@ -168,20 +168,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 }
 
 type ContentProps = AgentSettingsViewProps & { onProfileRenamed: (name: string) => Promise<void> }
-function AgentSettingsRoute(props: ContentProps) {
-  const { search } = useLocation()
-  const route = agentSettingsPage(new URLSearchParams(search))
-  return window.hermesDesktop?.portalAgentAccess && (route.kind === 'overview' || route.kind === 'connections') ? (
-    <WithConnectedApps {...props} />
-  ) : (
-    <AgentSettingsContent {...props} />
-  )
-}
-function WithConnectedApps(props: ContentProps) {
-  const view = useConnectedApps(props.owner)
-  return <AgentSettingsContent {...props} apps={view} />
-}
-function AgentSettingsContent({ owner, apps, ...props }: ContentProps & { apps?: ConnectedApps }) {
+function AgentSettingsContent({ owner, ...props }: ContentProps) {
   const { t } = useI18n()
   const c = useAgentSettingsCopy()
   const copy = useAgentOverviewCopy()
@@ -191,10 +178,15 @@ function AgentSettingsContent({ owner, apps, ...props }: ContentProps & { apps?:
   const { search } = useLocation()
   const location = useLocation()
   const params = new URLSearchParams(search)
+  const initialRoute = agentSettingsPage(params)
+  const appsEnabled = Boolean(
+    window.hermesDesktop?.portalAgentAccess && (initialRoute.kind === 'overview' || initialRoute.kind === 'connections')
+  )
+  const apps = useConnectedApps(owner, appsEnabled)
   const profiles = useStore($profiles)
   const profile = profiles.find(item => item.name === owner.profile)
   const roster = useStore($fleetRoster)
-  const route = agentSettingsPage(params, apps?.showPage)
+  const route = agentSettingsPage(params, appsEnabled ? apps.showPage : undefined)
   const requestedPlugin = requestedPluginKey(route, params)
   const pluginTitle = useAgentPluginTitle(owner, requestedPlugin)
   const pageKey = agentPageKey(route, requestedPlugin)

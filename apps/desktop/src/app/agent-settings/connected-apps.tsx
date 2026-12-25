@@ -1,6 +1,8 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { useState } from 'react'
 import { Link } from 'react-router'
 
+import { Button } from '@/components/ui/button'
 import { ConnectorLogo } from '@/components/ui/connector-logo'
 import { useI18n } from '@/i18n'
 import { connectorSubject } from '@/lib/connector-tools'
@@ -17,8 +19,8 @@ import { PageCard } from '../redesign/page-section'
 import type { AgentRouteOwner } from './data'
 import { agentConnectionsHref } from './settings-routes'
 
-export function useConnectedApps(owner: AgentRouteOwner) {
-  const access = useAgentAccess('agent')
+export function useConnectedApps(owner: AgentRouteOwner, enabled = true) {
+  const access = useAgentAccess('agent', enabled)
   const profile = agentBackendProfile(owner)
   const agent = access.agents.find(row => row.connectionId === owner.connectionId && row.profile === profile)
   const accounts = useAccounts(access)
@@ -34,7 +36,9 @@ export function useConnectedApps(owner: AgentRouteOwner) {
     agent,
     apps,
     choices: accounts.filter(available),
-    showPage: Boolean(agent || access.loading || (access.deviceFailed && owner.connectionId === LOCAL_CONNECTION_ID)),
+    showPage:
+      enabled &&
+      Boolean(agent || access.loading || (access.deviceFailed && owner.connectionId === LOCAL_CONNECTION_ID)),
     count: agent ? apps.size : undefined
   }
 }
@@ -72,6 +76,7 @@ function AppGroup({
 export function ConnectedAppsPage({ owner, view }: { owner: AgentRouteOwner; view?: ConnectedApps }) {
   const { t } = useI18n()
   const copy = t.connectors.access
+  const [confirmingOff, setConfirmingOff] = useState(false)
   useAccessOpened('agent', view?.agent ? [view.agent] : [], view?.access.accounts ?? [], Boolean(view?.agent))
   if (!view) {
     return null
@@ -83,6 +88,13 @@ export function ConnectedAppsPage({ owner, view }: { owner: AgentRouteOwner; vie
         <AccessNotice access={access} />
       </div>
     )
+  }
+  const switchOff = async () => {
+    try {
+      await access.revokeAgent(agent.agentId)
+    } finally {
+      setConfirmingOff(false)
+    }
   }
   return (
     <PageCard className="min-w-0 space-y-4 py-4">
@@ -139,6 +151,40 @@ export function ConnectedAppsPage({ owner, view }: { owner: AgentRouteOwner; vie
           </button>
         )}
       </div>
+      {access.canRevoke && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-(--portal-stroke-control) pt-3">
+          {confirmingOff ? (
+            <>
+              <p className="min-w-0 flex-1 text-(length:--portal-type-meta-size) text-(--portal-text-secondary)">
+                {copy.switchOffConfirm(agent.machine)}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button disabled={access.revoking} onClick={() => setConfirmingOff(false)} size="xs" type="button" variant="text">
+                  {t.common.cancel}
+                </Button>
+                <Button
+                  disabled={access.revoking}
+                  loading={access.revoking}
+                  onClick={() => void switchOff()}
+                  size="xs"
+                  type="button"
+                  variant="destructive"
+                >
+                  {copy.switchOff}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <button
+              className="text-(length:--portal-type-ui-size) text-(--portal-text-danger) hover:underline"
+              onClick={() => setConfirmingOff(true)}
+              type="button"
+            >
+              {copy.switchOff}
+            </button>
+          )}
+        </div>
+      )}
     </PageCard>
   )
 }

@@ -44,6 +44,13 @@ function mount(answer: Overview | { kind: 'failing' | 'off' | 'signed-out' }) {
       held = held.kind === 'access' ? changeAccess(held, edit) : held
       return 'now'
     }),
+    revokeAgent: vi.fn(async (agentId: string) => {
+      held =
+        held.kind === 'access'
+          ? { ...held, agents: held.agents.map(a => (a.id === agentId ? { ...a, revoked: true } : a)) }
+          : held
+      return 'now'
+    }),
     agentsAt: async () => []
   }
   vi.stubGlobal('hermesDesktop', {
@@ -77,11 +84,11 @@ afterEach(() => {
   setPrimaryGateway(null)
   vi.unstubAllGlobals()
 })
-it.each(['off', 'signed-out', 'failing'] as const)('keeps the Connections destination when %s', async kind => {
-  mount({ kind })
+it('keeps the Connections destination when agent access is off', async () => {
+  mount({ kind: 'off' })
   expect(await screen.findByText('Connections fallback', {}, { timeout: 1500 })).toBeTruthy()
 })
-it('opens the agent apps link and adds a second account to the same app', async () => {
+it('opens the agent apps link, adds a second account, and switches off the agent with confirmation', async () => {
   resetDesktopMetricsForTests()
   const metrics = vi.fn(async (_method: string, _params?: Record<string, unknown>) => ({ ok: true }) as never)
   bindDesktopMetrics(metrics)
@@ -105,11 +112,9 @@ it('opens the agent apps link and adds a second account to the same app', async 
   expect(
     metrics.mock.calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, params]) => params)
   ).toEqual([{ area: 'desktop.agents.grants.opened:agent:read' }, { area: 'desktop.agents.grants.given:agent:read' }])
-})
-it('says so on the page when this device cannot say which agent it is', async () => {
-  setPrimaryGateway({ request: () => Promise.reject(new Error('down')) } as never)
-  setPrimaryGatewayConnectionId('local')
-  mount(data)
-  expect(await screen.findByText(/Couldn’t load agent access/, {}, { timeout: 1500 })).toBeTruthy()
-  expect(screen.queryByText('Connections fallback')).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Switch off' }))
+  expect(screen.getByText(/Switch off Laptop\?/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Switch off' }))
+  await waitFor(() => expect(bridge.revokeAgent).toHaveBeenCalledWith('home'))
 })

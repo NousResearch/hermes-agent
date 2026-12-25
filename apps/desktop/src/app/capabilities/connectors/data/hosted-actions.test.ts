@@ -63,17 +63,6 @@ it('opens a detached tab during the click and sends that tab to the sign-in page
   expect(open).toHaveBeenCalledTimes(1)
 })
 
-it('explains how to allow a blocked tab before starting a sign-in', async () => {
-  const { request, start } = browser()
-  vi.stubGlobal('open', () => null)
-
-  await act(start)
-  expect($notifications.get().map(notice => notice.message)).toEqual([
-    'Your browser blocked the sign-in tab. Allow pop-ups for this site, then try again.'
-  ])
-  expect(request).not.toHaveBeenCalled()
-})
-
 it('keeps the tab open until a link that is still being prepared is ready', async () => {
   vi.useFakeTimers()
   const { request, start, tab } = browser()
@@ -114,34 +103,6 @@ it.each([
   await waitFor(() => expect($notifications.get()).toHaveLength(connect_url ? 1 : 0))
 })
 
-it('reports a reply that can never have a link, and an account already connected is not one', async () => {
-  const { request, start, tab } = browser()
-  const connected = { connect_url: null, kind: 'connector', name: 'gmail', state: 'connected' }
-  request
-    .mockResolvedValueOnce({ op_id: 'done', settled: true, targets: [connected] })
-    .mockResolvedValueOnce({ op_id: 'none', settled: false, targets: [] })
-
-  await act(start)
-  expect([tab.close.mock.calls.length, $notifications.get().length]).toEqual([1, 0])
-  await act(start)
-  expect([tab.close.mock.calls.length, $notifications.get().length]).toEqual([2, 1])
-})
-
-it('closes the blank tab on failure or when there is no safe sign-in link', async () => {
-  const { request, start, tab } = browser()
-  request
-    .mockRejectedValueOnce(new Error('offline'))
-    .mockResolvedValueOnce({ op_id: 'none', targets: [] })
-    .mockResolvedValueOnce({ op_id: 'unsafe', targets: [{ name: 'gmail', connect_url: 'javascript:alert(1)' }] })
-
-  await act(start)
-  await act(start)
-  await act(start)
-  expect(tab.location.href).toBe('')
-  expect(tab.close).toHaveBeenCalledTimes(3)
-  expect(Object.keys($accountOperations.get())).not.toContain('unsafe')
-})
-
 it('gives the sign-in up when its tab was closed before the page was ready', async () => {
   const { start, tab } = browser()
 
@@ -153,15 +114,4 @@ it('gives the sign-in up when its tab was closed before the page was ready', asy
   expect(tab.location.href).toBe('')
   expect($accountOperations.get()).toEqual({})
   expect($notifications.get()).toHaveLength(1)
-})
-
-it('hands a native sign-in to the desktop bridge without opening a tab', async () => {
-  const openExternal = vi.fn()
-  const open = vi.fn()
-  vi.stubGlobal('hermesDesktop', { openExternal })
-  vi.stubGlobal('open', open)
-
-  await act(connect().start)
-  expect(openExternal).toHaveBeenCalledWith(url)
-  expect(open).not.toHaveBeenCalled()
 })

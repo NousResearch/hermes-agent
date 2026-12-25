@@ -203,22 +203,44 @@ def _connector_agent(token: str | None) -> dict[str, str] | None:
     return {"id": agent_id, "access_page": f"{resolve_nous_portal_base_url()}/agent-access/{agent_id}"}
 
 
-def _profile_agents() -> dict[str, str | None]:
-    """The agent each profile here signs in as. A profile without its own Nous login uses the default one's.
-    Reads the login files only: no refresh, no network, and no profile is loaded into this process."""
+_PROFILE_AGENT_CACHE: dict[str, tuple[int, int, str | None]] = {}
+
+
+def _read_profile_agent(auth_path) -> tuple[bool, str | None]:
     from hermes_cli.anon_auth import held_connectors_token
     from hermes_cli.auth import _load_auth_store, _provider_state_in
+
+    key = str(auth_path)
+    try:
+        st = auth_path.stat()
+    except OSError:
+        _PROFILE_AGENT_CACHE.pop(key, None)
+        return False, None
+    cached = _PROFILE_AGENT_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+        return True, cached[2]
+    login = _provider_state_in(_load_auth_store(auth_path), "nous")
+    if login is None:
+        _PROFILE_AGENT_CACHE.pop(key, None)
+        return False, None
+    agent_id = _agent_id(held_connectors_token(login))
+    _PROFILE_AGENT_CACHE[key] = (st.st_mtime_ns, st.st_size, agent_id)
+    return True, agent_id
+
+
+def _profile_agents() -> dict[str, str | None]:
+    """The agent each profile here signs in as. Reads login files only (no refresh, no network)."""
     from hermes_cli.profiles import profiles_to_serve
 
     agents: dict[str, str | None] = {}
     for name, home in profiles_to_serve(
             True, include_standalone=True, include_parked=True, include_run_elsewhere=True):
         try:
-            login = _provider_state_in(_load_auth_store(home / "auth.json"), "nous")
+            has_login, agent_id = _read_profile_agent(home / "auth.json")
         except OSError:
             agents[name] = None
             continue
-        agents[name] = agents.get("default") if login is None else _agent_id(held_connectors_token(login))
+        agents[name] = agent_id if has_login else agents.get("default")
     return agents
 
 

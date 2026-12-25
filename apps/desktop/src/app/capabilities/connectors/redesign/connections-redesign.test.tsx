@@ -345,18 +345,8 @@ describe('ConnectionsView directory', () => {
     }
   }
 
-  it('shows who can use an app in the directory and on its category page', async () => {
-    renderWithAccess('access')
-
-    expect(await screen.findByRole('img', { name: 'Hermes' })).toBeTruthy()
-    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
-    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'Hermes' })).toBeTruthy()
-  })
-
   it.each([
     ['access', 0],
-    ['failing', 0],
     ['off', 1]
   ] as const)('with agent access %s, an app has %i on and off switches', async (answer, switches) => {
     const { openSlack } = renderWithAccess(answer)

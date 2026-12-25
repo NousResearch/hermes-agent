@@ -1474,6 +1474,8 @@
     "connectors.access.readOnly",
     "connectors.access.readWrite",
     "connectors.access.same",
+    "connectors.access.switchOff",
+    "connectors.access.switchOffConfirm",
     "connectors.access.turnedOff",
     "connectors.access.watch",
     "connectors.access.write",

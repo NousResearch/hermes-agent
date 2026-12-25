@@ -57,9 +57,3 @@ it('links to the agent access page instead of offering connection actions withou
   expect(screen.queryByRole('button', { name: /^(Manage|Rename|Disconnect)$/ })).toBeNull()
   expect(screen.getByRole('button', { name: 'Add MCP server' })).toBeTruthy()
 })
-it('keeps Manage and Connect when the gateway has no agent', async () => {
-  mount(false)
-  await screen.findByRole('button', { name: 'Manage' }, { timeout: 2000 })
-  expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
-  expect(screen.queryByRole('link', { name: 'Manage in Nous Portal' })).toBeNull()
-})

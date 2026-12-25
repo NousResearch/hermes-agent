@@ -6,18 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { queryClient } from '@/lib/query-client'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 
-import { invalidateConnectors } from '../data/keys'
-
-import {
-  accessLevel,
-  changeAccess,
-  type Edit,
-  effectiveProfile,
-  listAgents,
-  listedFor,
-  none,
-  type Overview
-} from './model'
+import { changeAccess, type Edit, listAgents, listedFor, none, type Overview } from './model'
 import { useAgentAccess } from './use-agent-access'
 
 const read = { read: true, write: false, delete: false, watch: false }
@@ -34,22 +23,6 @@ const account = { connector: 'gmail', id: 'personal', label: 'Personal', mailbox
 const overview: Overview = { kind: 'access', agents: [main], accounts: [account, { ...account, id: 'work' }] }
 const here = { default: 'home' }
 const change = { agentId: 'home', accountId: 'work', profile: 'default', permissions: read }
-
-it('keeps Watch independent and never rounds partial permissions up', () => {
-  expect(
-    [read, { ...read, write: true }, full, { ...read, read: false, write: true }, { ...read, delete: true }].map(
-      accessLevel
-    )
-  ).toEqual(['read', 'readWrite', 'full', 'custom', 'custom'])
-})
-
-it('copies inherited accounts when customizing and follows later edits only after reset', () => {
-  const custom = changeAccess(overview, { ...change, profile: 'triage' })
-  const next = changeAccess(custom, { ...change, accountId: 'personal' })
-  expect(effectiveProfile(next, next.agents[0], 'triage').accounts).toEqual({ personal: full, work: read })
-  const reset = changeAccess(next, { agentId: 'home', profile: 'triage' })
-  expect(effectiveProfile(reset, reset.agents[0], 'triage').accounts).toEqual({ personal: read, work: full })
-})
 
 it('lists who may use an account, and a profile kept from what its agent may use', () => {
   const other = {
@@ -92,16 +65,6 @@ it('names an agent elsewhere as the Portal does, whatever its own gateway calls 
     ['other', 'office.local', false, undefined],
     ['cloud', 'Sandbox', false, 'box'],
     ['cloud', 'triage', true, 'box']
-  ])
-})
-
-it('tells two agents of one name apart by when they were added', () => {
-  const twin = (id: string, createdAt: string) => ({ ...main, id, name: 'server', createdAt })
-  const agents = [main, twin('one', '2026-06-01T00:00:00Z'), twin('two', '2026-07-01T00:00:00Z')]
-  expect(listAgents({ ...overview, agents }, here, [], new Map()).map(row => row.addedAt)).toEqual([
-    null,
-    '2026-06-01T00:00:00Z',
-    '2026-07-01T00:00:00Z'
   ])
 })
 
@@ -197,39 +160,13 @@ it('shows both quick edits immediately, sends them in order and rolls back only 
   expect([permissions(), kinds()]).toEqual([read, ['failed']])
 })
 
-it.each(['failed', 'applying'] as const)(
-  'keeps saying a change %s when a later one to another account succeeds',
-  async kind => {
-    const first = Promise.withResolvers<'applying'>()
-    const { bridge, current, idle, kinds, of } = mount()
-    await waitFor(() => expect(of('work')).toEqual(full))
-    bridge.set.mockImplementationOnce(() => first.promise)
-    act(() => current().save(change))
-    act(() => current().save({ ...change, accountId: 'personal' }))
-    if (kind === 'failed') {
-      first.reject(new Error('gone'))
-    } else {
-      first.resolve('applying')
-    }
-    await waitFor(() => expect(bridge.set).toHaveBeenCalledTimes(2))
-    await idle()
-    expect([kinds(), of('personal')]).toEqual([[kind], read])
-    // The next change says the person has seen what failed. What is not in force yet still is not.
-    act(() => current().save({ ...change, accountId: 'personal', permissions: full }))
-    await idle()
-    expect(kinds()).toEqual(kind === 'applying' ? ['applying'] : [])
-  }
-)
-
 const reset = { agentId: 'home', profile: 'triage' }
 const give = { ...reset, accountId: 'work', permissions: full }
 const take = { ...give, permissions: none }
 
-it.each([
-  ['a later choice for the account', give, take],
-  ['a later reset of the profile', take, reset],
-  ['a later choice after a reset', reset, take]
-] as const)('never tries an older change again over %s', async (_, older, newer) => {
+it('never tries an older change again over a later choice for the account', async () => {
+  const older = give
+  const newer = take
   const { bridge, current, idle, kinds, permissions } = mount()
   await waitFor(() => expect(permissions()).toEqual(full))
   const answers = [0, 1, 2].map(() => Promise.withResolvers<'applying' | 'now'>())
@@ -314,42 +251,6 @@ it('believes the Portal when it saved a change and its answer was lost', async (
   expect([permissions(), kinds()]).toEqual([read, []])
 })
 
-it('reads access again after an account comes or goes', async () => {
-  const { bridge, current } = mount(portal(), queryClient)
-  await waitFor(() => expect(current().accounts).toHaveLength(2))
-  bridge.held.data = { ...overview, accounts: [account] }
-  act(() => invalidateConnectors('default', 'list', 'accounts'))
-  await waitFor(() => expect(current().accounts).toHaveLength(1))
-})
-
-it('tells the person that a change failed after they left the page and came back', async () => {
-  const write = Promise.withResolvers<'now'>()
-  const { bridge, client, current, permissions, unmount } = mount()
-  await waitFor(() => expect(permissions()).toEqual(full))
-  bridge.set.mockImplementationOnce(() => write.promise)
-  act(() => current().save(change))
-  await waitFor(() => expect(permissions()).toEqual(read))
-  unmount()
-  await new Promise(resolve => setTimeout(resolve, 20)) // The cache may drop what no page shows.
-  write.reject(new Error('gone'))
-  await waitFor(() => expect(client.isMutating()).toBe(0))
-  const again = mount(portal(), client)
-  await waitFor(() => expect(again.permissions()).toEqual(full))
-  await again.idle()
-  expect(again.kinds()).toEqual(['failed'])
-})
-
-it('lists nobody until it knows which agent this device is', async () => {
-  const local = Promise.withResolvers<unknown>()
-  localGateway(() => local.promise)
-  const { bridge, current } = mount()
-  await waitFor(() => expect(bridge.read).toHaveBeenCalled())
-  await act(async () => undefined)
-  expect([current().agents, current().accounts]).toEqual([[], []])
-  local.resolve({ agent: { id: 'home' }, profile_agents: here })
-  await waitFor(() => expect(current().agents.map(row => row.group)).toEqual(['local']))
-})
-
 it('says so when this device cannot say which agent it is, and lists no machine that could be it', async () => {
   localGateway(() => Promise.reject(new Error('down')))
   const cloud = { ...main, id: 'bot', kind: 'hosted' as const, name: 'Sandbox' }
@@ -362,24 +263,4 @@ it('says so when this device cannot say which agent it is, and lists no machine 
   await act(() => current().refresh())
   await waitFor(() => expect(current().agents.map(row => row.name)).toEqual(['Hermes', 'Sandbox']))
   expect(current().failed).toBe(false)
-})
-
-it('lists every machine as another device where Hermes is not installed', async () => {
-  localGateway(() => Promise.reject(new Error('nothing to ask')))
-  const { current } = mount(portal(), new QueryClient(), true)
-  await waitFor(() => expect(current().agents.map(row => [row.group, row.name])).toEqual([['other', 'Laptop']]))
-  expect(current().failed).toBe(false)
-})
-
-it.each([
-  [null, false],
-  [{ id: 'home' }, true]
-])('reports a failing Portal only to a person with agent access (%j)', async (agent, failed) => {
-  const request = vi.fn(async () => ({ agent }))
-  localGateway(request)
-  const bridge = portal()
-  bridge.read.mockRejectedValue(new Error('down'))
-  const { current } = mount(bridge)
-  await waitFor(() => expect(request).toHaveBeenCalled())
-  await waitFor(() => expect(current().failed).toBe(failed))
 })

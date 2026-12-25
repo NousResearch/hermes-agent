@@ -63,13 +63,11 @@ export function changeAccess(data: Overview, edit: Edit): Overview {
 const ownProfile = (data: Overview, { agentId, profile }: Edit) =>
   data.agents.find(agent => agent.id === agentId)?.profiles.find(row => row.profile === profile)
 
-/** Whether saving `later` leaves nothing of `earlier`: a reset and a change to any account replace each other. */
 export const covers = (later: Edit, earlier: Edit) =>
   later.agentId === earlier.agentId &&
   later.profile === earlier.profile &&
   (!('accountId' in later) || !('accountId' in earlier) || later.accountId === earlier.accountId)
 
-/** Whether the Portal already holds what an edit asked for. */
 export function inForce(data: Overview, edit: Edit) {
   const own = ownProfile(data, edit)
   return 'permissions' in edit
@@ -83,14 +81,7 @@ export type Agent = ReturnType<typeof listAgents>[number]
 const groupOf = (agent: PortalAccessAgent, here: boolean) =>
   here ? ('local' as const) : agent.kind === 'hosted' ? ('cloud' as const) : ('other' as const)
 
-/**
- * Every profile of every agent, this device first. An agent elsewhere goes by the name the Portal has for it, and its
- * profiles by their ids: what its own gateway calls them could be another agent's name.
- *
- * @param logins the agent each profile on this device signs in as; null when this device could not say, and then no
- *   machine is listed, since any of them could be this one.
- * @param connections each Cloud agent's connection in this app, by the agent this app's Portal login found there.
- */
+// Agents elsewhere go by their Portal name (their own gateway name could collide with another agent's).
 export function listAgents(
   data: Overview,
   logins: Readonly<Record<string, string | null>> | null,

@@ -654,6 +654,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     read: () => ipcRenderer.invoke('hermes:portal-agent-access:read'),
     set: change => ipcRenderer.invoke('hermes:portal-agent-access:set', change),
     followDefault: (agentId, profile) => ipcRenderer.invoke('hermes:portal-agent-access:follow-default', agentId, profile),
+    revokeAgent: agentId => ipcRenderer.invoke('hermes:portal-agent-access:revoke-agent', agentId),
     agentsAt: urls => ipcRenderer.invoke('hermes:portal-agent-access:agents-at', urls)
   } satisfies PortalAgentAccessBridge,
   portalGrants: {

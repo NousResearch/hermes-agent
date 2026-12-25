@@ -73,6 +73,9 @@ export const enConnectorCard: Translations['connectors'] = {
     loadFailed: 'Couldn’t load agent access.',
     none: 'No access',
     turnedOff: 'This app is turned off for this agent.',
+    switchOff: 'Switch off',
+    switchOffConfirm: name =>
+      `Switch off ${name}? It will lose access to all connected accounts until it signs in again.`,
     account: name => `Account ${name}`
   },
   grantCard: {

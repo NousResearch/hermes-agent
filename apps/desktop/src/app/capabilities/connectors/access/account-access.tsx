@@ -2,6 +2,8 @@ import { useId } from 'react'
 
 import { useI18n } from '@/i18n'
 
+import { useSharedAgentAccess } from '../redesign/agent-cluster'
+
 import { useAccessOpened } from './access-metrics'
 import { AccessAvatar, AccessRow, addedOn } from './access-row'
 import { AddAccess } from './add-access'
@@ -12,19 +14,22 @@ export function AccessNotice({ access }: { access: AgentAccess }) {
   const { t } = useI18n()
   const copy = t.connectors.access
   const applying = access.notices.filter(notice => notice.kind === 'applying')
-  const failed = access.notices.some(notice => notice.kind === 'failed')
+  const failed = access.notices.filter(notice => notice.kind === 'failed')
+  const customFailure = failed.find(notice => notice.message)?.message
   if (!access.notices.length && !access.failed) {
     return null
   }
   return (
     <div className="flex flex-wrap items-center gap-3 text-(length:--portal-type-ui-size)" role="alert">
       {access.failed ? copy.loadFailed : null}
-      {failed ? t.connectors.grantCard.failed : null}
+      {failed.length > 0 ? (customFailure ?? t.connectors.grantCard.failed) : null}
       {applying.length > 0 ? copy.applying : null}
       {access.failed || applying.length > 0 ? (
         <button
           className="text-(--portal-text-brand) hover:underline"
-          onClick={() => (access.failed ? void access.refresh() : applying.forEach(({ edit }) => access.save(edit)))}
+          onClick={() =>
+            access.failed ? void access.refresh() : applying.forEach(({ edit }) => edit && access.save(edit))
+          }
           type="button"
         >
           {t.connectors.retry}
@@ -65,8 +70,17 @@ function AccountCard({ account, access }: { account: Account; access: AgentAcces
   const copy = t.connectors.access
   const heading = useId()
   const listed = listedFor(access.agents, account.id)
-  const available = access.agents.filter(agent => !listed.includes(agent))
-  const groups = new Map(listed.map(({ group }) => [group, listed.filter(row => row.group === group)]))
+  const listedSet = new Set(listed)
+  const available = access.agents.filter(agent => !listedSet.has(agent))
+  const groups = new Map<Agent['group'], Agent[]>()
+  for (const row of listed) {
+    const bucket = groups.get(row.group)
+    if (bucket) {
+      bucket.push(row)
+    } else {
+      groups.set(row.group, [row])
+    }
+  }
   return (
     <section aria-labelledby={heading} className="conn-card min-w-0 max-sm:!px-4" role="group">
       <h3
@@ -109,7 +123,9 @@ function AccountCard({ account, access }: { account: Account; access: AgentAcces
 }
 
 export function AccountAccess({ connector }: { connector: string }) {
-  const access = useAgentAccess('sheet')
+  const shared = useSharedAgentAccess()
+  const local = useAgentAccess('sheet', !shared)
+  const access = shared ?? local
   const accounts = useAccounts(access).filter(account => account.connector === connector)
   useAccessOpened('sheet', access.agents, accounts, !access.loading && accounts.length > 0)
   return (

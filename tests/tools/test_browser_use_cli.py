@@ -583,6 +583,7 @@ class TestOwnTabPreamble:
         # and composes with model code
         ast.parse(bu_cli._OWN_TAB_PREAMBLE + "print('x')")
 
+    @pytest.mark.platforms("any")  # the file-name rule it guards is Windows'
     def test_pin_once_per_daemon_even_when_pid_is_reused(self, tmp_path, monkeypatch):
         pid_path = tmp_path / "daemon.pid"
         ipc = SimpleNamespace(pid_path=lambda name: pid_path)

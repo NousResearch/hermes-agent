@@ -204,6 +204,17 @@ def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, 
     return sandbox_invocation(["cua-driver", "mcp", "--no-overlay"], interactive=True)
 
 
+def refuse_manifest_in_sandbox(daemon: Optional[_EmbeddedCuaDaemon]) -> None:
+    """Raise when the driver is about to run inside the terminal backend while ``daemon`` carries a capability
+    manifest that applies: the manifest is a host file that driver cannot read, and dropping it could widen
+    the session."""
+    if daemon is not None and daemon.manifest_applies:
+        raise RuntimeError(
+            "computer_use.capability_manifest cannot be applied to the cua-driver inside the terminal backend's "
+            "sandbox (the manifest is a file on the gateway host). Remove the manifest (and permission_mode: "
+            "bounded), or set bot_desktop.placement: gateway to run the driver on the gateway host.")
+
+
 def sanitized_cua_driver_env() -> dict[str, str]:
     """``cua_driver_child_env()`` with Hermes provider secrets stripped — cua-driver is a third-party binary and must
     never inherit API keys. Falls back to the unsanitized telemetry env if the sanitizer can't import."""
@@ -407,11 +418,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         daemon = self._embedded_daemon
         if daemon is None:
             return
-        if daemon.manifest_applies:
-            raise RuntimeError(
-                "computer_use.capability_manifest cannot be applied to the cua-driver inside the terminal backend's "
-                "sandbox (the manifest is a file on the gateway host). Remove the manifest (and permission_mode: "
-                "bounded), or set bot_desktop.placement: gateway to run the driver on the gateway host.")
+        refuse_manifest_in_sandbox(daemon)
         logger.warning("computer_use: the screen is inside the terminal backend's sandbox, so cua-driver runs there "
                        "in standard mode; the private %s daemon is a gateway-host process and is not started.",
                        daemon.permission_mode)

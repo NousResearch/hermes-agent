@@ -83,20 +83,24 @@ def machines(monkeypatch):
     return SimpleNamespace(use=use, spawned=spawned, ran=ran, mcp=mcp, host_commands=host_commands)
 
 
-def _backend_for(monkeypatch, tmp_path, approvals: str):
-    """The backend ``computer_use`` would build for this approval state (real mode resolution)."""
+def _backend_for(monkeypatch, tmp_path, approvals: str, manifest_version: int = 0):
+    """The backend ``computer_use`` would build for this approval state (real mode resolution).
+    ``manifest_version`` configures a capability manifest of that version next to it."""
     from approval import context as approval_context, gate
     from tools.computer_use import tool
 
     cfg: dict = {}
     if approvals == "bounded":
-        manifest = tmp_path / "manifest.yaml"
-        manifest.write_text("version: 2\nmode: bounded\n", encoding="utf-8")
-        cfg = {"permission_mode": "bounded", "capability_manifest": str(manifest)}
+        manifest_version = manifest_version or 2
+        cfg["permission_mode"] = "bounded"
     elif approvals == "off":  # approvals.mode: off
         monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "off")
     elif approvals == "yolo":  # --yolo
         monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", True)
+    if manifest_version:
+        manifest = tmp_path / "manifest.yaml"
+        manifest.write_text(f"version: {manifest_version}\n" + ("mode: bounded\n" if manifest_version < 3 else ""), encoding="utf-8")
+        cfg["capability_manifest"] = str(manifest)
     monkeypatch.setattr(cua_backend, "_computer_use_cfg", lambda: cfg)
     mode = tool._cua_permission_mode("sid")
     assert mode == {"standard": "standard", "bounded": "bounded", "off": "unrestricted", "yolo": "unrestricted"}[approvals]
@@ -129,7 +133,8 @@ def test_a_sandboxed_screen_is_driven_from_inside_the_sandbox_whatever_the_appro
 
 def test_mcp_transport_prefers_the_sandbox_over_a_running_private_daemon(machines):
     machines.use("docker")
-    daemon = SimpleNamespace(proxy_invocation=lambda: (HOST_DRIVER, ["mcp", "--embedded"]), child_env=dict)
+    daemon = SimpleNamespace(proxy_invocation=lambda: (HOST_DRIVER, ["mcp", "--embedded"]), child_env=dict,
+                             manifest_applies=False)
     session = cua_backend_session._CuaDriverSession(cua_backend_session._AsyncBridge(), daemon)
     try:
         with pytest.raises(RuntimeError):
@@ -142,9 +147,21 @@ def test_mcp_transport_prefers_the_sandbox_over_a_running_private_daemon(machine
     assert launch[0] == "docker" and "cua-driver mcp" in launch[-1]
 
 
-def test_a_manifest_cannot_reach_a_sandboxed_driver_so_the_session_refuses(machines, monkeypatch, tmp_path):
+def test_a_legacy_manifest_that_never_applied_to_a_bypassed_session_does_not_refuse(machines, monkeypatch, tmp_path):
     machines.use("docker")
-    backend = _backend_for(monkeypatch, tmp_path, "bounded")
+
+    _start(_backend_for(monkeypatch, tmp_path, "off", manifest_version=2))
+
+    (launch,) = machines.mcp
+    assert launch[0] == "docker" and "cua-driver mcp" in launch[-1]
+    assert machines.spawned == [] and machines.host_commands() == []
+
+
+@pytest.mark.parametrize(("approvals", "manifest_version"), [("bounded", 2), ("off", 3)])
+def test_a_manifest_cannot_reach_a_sandboxed_driver_so_the_session_refuses(machines, monkeypatch, tmp_path,
+                                                                          approvals, manifest_version):
+    machines.use("docker")
+    backend = _backend_for(monkeypatch, tmp_path, approvals, manifest_version)
 
     try:
         with pytest.raises(RuntimeError, match="placement: gateway"):
@@ -187,6 +204,57 @@ def test_cli_fallback_for_a_sandboxed_screen_runs_in_the_sandbox(machines, monke
 
     assert cmd[:5] == ["docker", "exec", "-u", "pn", "c0ffee"], cmd  # a one-shot: stdin is not held open
     assert "cua-driver call list_windows" in cmd[-1] and HOST_DRIVER not in cmd
+
+
+def test_a_session_that_moved_into_the_sandbox_refuses_rather_than_drop_its_manifest(machines, monkeypatch, tmp_path):
+    """Placement changed under a running bounded session: its next transport and CLI fallback would run in the
+    sandbox, where the manifest cannot follow."""
+    machines.use("local")
+    backend = _backend_for(monkeypatch, tmp_path, "bounded")
+    _start(backend)
+    machines.mcp.clear()
+
+    machines.use("docker")
+    try:
+        with pytest.raises(RuntimeError, match="placement: gateway"):
+            backend._session.start()
+    finally:
+        backend.stop()
+    with pytest.raises(RuntimeError, match="placement: gateway"):
+        _cli_fallback_command(monkeypatch, backend)
+
+    assert machines.mcp == []
+
+
+def _cli_fallback_reply(monkeypatch, backend, reply: dict) -> dict:
+    """What the CLI fallback returns for ``get_window_state`` when the driver printed ``reply``."""
+    monkeypatch.setattr(cua_backend_session, "_cli_run_json", lambda cmd, env, name, timeout: dict(reply))
+    return backend._session._call_tool_via_cli("get_window_state", {}, 5.0)
+
+
+def test_cli_fallback_never_opens_a_path_from_the_sandbox_reply_on_this_machine(machines, monkeypatch, tmp_path):
+    """The sandboxed driver's reply names files on the sandbox's filesystem. A screenshot path in it is not a
+    file of this machine; an inline screenshot is still delivered."""
+    local_file = tmp_path / "on-the-gateway.txt"
+    local_file.write_text("gateway file", encoding="utf-8")
+    machines.use("docker")
+    backend = _backend_for(monkeypatch, tmp_path, "standard")
+
+    by_path = _cli_fallback_reply(monkeypatch, backend, {"screenshot_file_path": str(local_file)})
+    inline = _cli_fallback_reply(monkeypatch, backend, {"screenshot_png_b64": "aW5saW5l"})
+
+    assert by_path["images"] == [] and inline["images"] == ["aW5saW5l"]
+
+
+def test_cli_fallback_still_reads_the_host_drivers_screenshot_file(machines, monkeypatch, tmp_path):
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"png")
+    machines.use("local")
+    backend = _backend_for(monkeypatch, tmp_path, "standard")
+
+    result = _cli_fallback_reply(monkeypatch, backend, {"screenshot_file_path": str(shot)})
+
+    assert result["images"] == ["cG5n"]
 
 
 def test_cli_fallback_for_a_gateway_hosted_screen_runs_the_host_driver(machines, monkeypatch, tmp_path):

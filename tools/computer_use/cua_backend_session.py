@@ -246,6 +246,7 @@ class _CuaDriverSession:
             self._startup_phase = "manifest-discovery"
             daemon, start_failure = self._embedded_daemon, ""
             if sandbox_inv is not None:  # placement outranks the permission mode: never a host daemon for a sandbox
+                _cb.refuse_manifest_in_sandbox(daemon)  # also when placement moved under a running session
                 (command, args), child_env = sandbox_inv
             elif daemon is not None:
                 (command, args), child_env = daemon.proxy_invocation(), daemon.child_env()
@@ -522,6 +523,7 @@ class _CuaDriverSession:
         # there, never a bare host driver (whose screenshot temp file the sandboxed driver could not see either).
         placed = _cb.sandbox_invocation(["cua-driver", "call", name, json.dumps(call_args)], interactive=False)
         if placed is not None:
+            _cb.refuse_manifest_in_sandbox(getattr(self, "_embedded_daemon", None))
             (command, cli_args), child_env = placed
             cmd = [command, *cli_args]
         else:
@@ -539,7 +541,11 @@ class _CuaDriverSession:
                 socket_args = ["--socket", daemon.socket_path]
             cmd = [driver_command, "call", name, json.dumps(call_args), *socket_args]
         try:
-            return _cli_result(_cli_run_json(cmd, _sanitize_subprocess_env(child_env), name, timeout), shot_file)
+            parsed = _cli_run_json(cmd, _sanitize_subprocess_env(child_env), name, timeout)
+            if placed is not None and isinstance(parsed, dict):
+                # A path in the sandbox's reply names a file on the sandbox's filesystem: never one to open here.
+                parsed.pop("screenshot_file_path", None)
+            return _cli_result(parsed, shot_file)
         finally:
             if shot_file and os.path.exists(shot_file):
                 with contextlib.suppress(OSError):

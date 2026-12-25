@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 import threading
 import time
@@ -21,7 +22,7 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
-from tools.results import GUARDRAIL_REFUSAL_KEY
+from tools.results import GUARDRAIL_REFUSAL_KEY, get_max_line_length
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
@@ -128,6 +129,88 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
 
 # Above this size, a wide read (limit > 200) gets a hint toward targeted reads.
 _LARGE_FILE_HINT_BYTES = 512_000
+
+def _clipped_line_hint(content: str, path: str, python: str = "python3") -> "str | None":
+    """Where the rest of a clamped long line is, or None when no line was clamped.
+
+    Without it the model only sees ``... [truncated]`` and re-reads the same page (offset pages by
+    LINE, so it never reaches past the clamp) or gives up on minified/JSONL files. Inspired by Muse
+    Code 1.4.15 ("Read long text lines in full when they fit the output limit, with byte-range
+    guidance for larger lines").
+
+    *content* must be the text exactly as ``_add_line_numbers`` produced it (never redacted or
+    budget-trimmed): a clamped line is then exactly ``max_line_length`` characters plus the marker,
+    and nothing else has that shape. The one command form streams from that line (``tail -n +N``),
+    keeps at most ``8 * width`` bytes (enough for ``2 * width`` characters of 4-byte UTF-8; ``head``
+    closing the pipe stops ``tail``), and slices decoded characters of the first line, so it is right
+    for any text and stays bounded on a multi-GB single line. A BOM is stripped only on line 1, as
+    read_file does. *python* is the backend's interpreter (``_python_interpreter_cmd``: the agent's
+    own on local, which dodges the Windows Store ``python3`` stub). *path* is the path the backend
+    read; a leading ``~/`` stays unquoted so the backend's shell expands it."""
+    width = get_max_line_length()
+    clipped = [int(n) for n in re.findall(
+        r'^(\d+)\|.{' + str(width) + r'}\.\.\. \[truncated\]$', content or "", re.MULTILINE)]
+    if not clipped:
+        return None
+    shown = ", ".join(map(str, clipped[:5])) + (f" (+{len(clipped) - 5} more)" if len(clipped) > 5 else "")
+    quoted = "~/" + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
+    codec = "utf-8-sig" if clipped[0] == 1 else "utf-8"
+    decode = (f"import sys; print(sys.stdin.buffer.read().decode('{codec}', 'replace')"
+              f".split(chr(10), 1)[0][{width}:{2 * width}])")
+    command = f"tail -n +{clipped[0]} {quoted} | head -c {8 * width} | {python} -c \"{decode}\""
+    return (f"Line(s) {shown} were cut at {width:,} characters. read_file pages by line, so offset cannot "
+            f"reach the rest; read the next part of a line with the terminal: {command}")
+
+
+# Text needed past a cut to recognise a credential that crosses it.
+_SECRET_LOOKAHEAD_CHARS = 256
+
+
+def _cut_splits_secret(lines: list[str]) -> bool:
+    """Whether a slice of a cut line would start or end inside text that redaction masks on the whole line:
+    the terminal recognises a token by its prefix, so it would print the rest in cleartext. Also True when
+    that cannot be told: no line text at all (a transcoded file), or too little of it past the cut (a page
+    keeps ``4 * width + 1`` bytes of a line)."""
+    width = get_max_line_length()
+
+    def masked(text: str) -> str:
+        return redact_sensitive_text(text, file_read=True)
+
+    for line in lines:
+        if len(line) - width < _SECRET_LOOKAHEAD_CHARS and len(line.encode("utf-8", "replace")) >= 4 * width - 8:
+            return True
+        cuts = [cut for cut in (width, 2 * width) if cut < len(line)]
+        if any(masked(line[:cut]) + masked(line[cut:]) != masked(line) for cut in cuts):
+            return True
+    return not lines
+
+
+def _safe_clip_hint(result, path: str, resolved: str, file_ops) -> "str | None":
+    """``_clipped_line_hint`` for this read, or None where its command could print a secret read_file masks:
+    a slice of a secret file's line has lost the key name that its value is recognised by."""
+    if not result.truncated_lines or _is_secret_file_arg(resolved) or _cut_splits_secret(result._cut_lines):
+        return None
+    return _clipped_line_hint(result.content, result._variant_path or path, _hint_python(file_ops))
+
+
+def _hint_python(file_ops) -> str:
+    """The interpreter a terminal command on this backend should name (``python3`` if unknown)."""
+    pick = getattr(file_ops, "_python_interpreter_cmd", None)
+    return pick() if callable(pick) else "python3"
+
+
+def _add_read_size_hint(result_dict: dict, clip_hint: "str | None", file_size: int, limit: int) -> None:
+    """At most one ``_hint`` about size (an earlier hint, e.g. merge conflicts, wins): a wide page of a
+    large file, else *clip_hint* (``_clipped_line_hint`` of the unredacted page)."""
+    if (file_size and file_size > _LARGE_FILE_HINT_BYTES
+            and limit > 200 and result_dict.get("truncated")):
+        result_dict.setdefault("_hint", (
+            f"This file is large ({file_size:,} bytes). "
+            "Consider reading only the section you need with offset and limit "
+            "to keep context usage efficient."))
+    elif clip_hint:
+        result_dict.setdefault("_hint", clip_hint)
+
 
 def _current_version_for_ops(
     resolved: str | None,
@@ -475,7 +558,6 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     from tools.builtin.files.extract import (
         ANYDOC_EXTENSIONS, EXTRACTABLE_EXTENSIONS, MAX_DOCUMENT_BYTES, ExtractionError,
         extract_document_bytes, is_extractable_document)
-    from tools.results import get_max_line_length
     from tools.results import is_pruned_archive, pageable_archive_text
     if hosted_scope() is not None:
         return None  # extraction parses the bytes in host temp files and host tools; the binary guard answers
@@ -774,6 +856,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if _err or result_dict.get("is_binary"):
             return json.dumps(result_dict, ensure_ascii=False)
 
+        read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path  # what _read_page read
+        # Clamp facts come from the clamp's own output: budget trim and redaction both change it.
+        clip_hint = _safe_clip_hint(result, read_path, resolved_str, file_ops)
         # Char budget on the FORMATTED content (what enters context), BEFORE
         # redaction (skip the regex pass on huge content); truncate gracefully
         # with a next_offset instead of rejecting.
@@ -802,12 +887,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                     f"{conflicts} unresolved git merge-conflict block(s) (<<<<<<< / ======= / >>>>>>>) in this "
                     "range. Resolve them (keep one side or combine, delete the markers) before editing around them.")
 
-        if (file_size and file_size > _LARGE_FILE_HINT_BYTES
-                and limit > 200 and result_dict.get("truncated")):
-            result_dict.setdefault("_hint", (
-                f"This file is large ({file_size:,} bytes). "
-                "Consider reading only the section you need with offset and limit "
-                "to keep context usage efficient."))
+        _add_read_size_hint(result_dict, clip_hint, file_size, limit)
 
         total_lines = result_dict.get("total_lines")
         if result_dict.get("truncated_by") == "bytes":

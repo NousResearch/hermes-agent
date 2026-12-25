@@ -1311,6 +1311,7 @@ class ShellFileOperations(FileOperations):
                 "encoding difference: NFC/NFD or special space/quote "
                 "characters).")
             result.hint = f"{note} {result.hint}" if result.hint else note
+            result._variant_path = variant
             return result
         return self._suggest_similar_files(path)
 
@@ -1417,10 +1418,12 @@ class ShellFileOperations(FileOperations):
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
         numbered, truncated_lines = self._numbered_page(read_output, offset)
+        width = _results.get_max_line_length()
+        cut_lines = [line for line in read_output.split('\n') if len(line) > width][:5] if truncated_lines else []
         return ReadResult(
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
-            truncated_lines=True if truncated_lines else None)
+            truncated_lines=True if truncated_lines else None, _cut_lines=cut_lines)
 
     def _unicode_variant_match(self, path: str) -> Optional[str]:
         """On-disk spelling of a file whose name is unicode-equivalent to ``path``

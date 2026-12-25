@@ -20,11 +20,24 @@ import { $subagentsBySession } from '@/store/subagents'
 import { makeCwdSession } from '@/test/session-info'
 
 import type { PortalWorktreeTags } from './portal/portal-project-worktree-tags'
-import { closeSubagentPopover, PortalSubagentPopoverHost } from './portal/portal-subagent-popover'
+import {
+  $subagentPopoverTarget,
+  closeSubagentPopover,
+  PortalSubagentPopoverHost
+} from './portal/portal-subagent-popover'
 import { clearTypeTransitions } from './portal/portal-type-label'
 import { SimplifiedSessionList } from './simplified-session-list'
 
 const noop = () => {}
+const platform = vi.hoisted(() => ({ browserHosted: false }))
+
+vi.mock('@/lib/platform', async (importOriginal): Promise<object> => ({
+  ...(await importOriginal<object>()),
+  isBrowserHostedDesktop: (): boolean => platform.browserHosted
+}))
+
+const hoverIn = (target: Element) => fireEvent.pointerOver(target, { pointerType: 'mouse' })
+const hoverOut = (target: Element) => fireEvent.pointerOut(target, { pointerType: 'mouse' })
 
 // A real picker value (the row menu's Appearance submenu writes PROFILE_SWATCHES).
 const SWATCH = PROFILE_SWATCHES[0]
@@ -73,6 +86,7 @@ beforeEach(() => {
   $liveWorkRoster.set({})
   clearTypeTransitions()
   closeSubagentPopover()
+  fireEvent.keyDown(window.document.body, { key: 'Tab' })
   setInterfaceMode('simple')
   $subagentsBySession.set({})
   $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
@@ -435,7 +449,7 @@ describe('active running indicators (HADESK-284)', () => {
       const plainRow = rows.find(r => r.textContent?.includes('Plain working chat'))!
 
       // Plain working chat with 0 subagents never opens a popover.
-      fireEvent.mouseEnter(plainRow)
+      hoverIn(plainRow)
       act(() => vi.advanceTimersByTime(400))
       expect(screen.queryByRole('tooltip')).toBeNull()
 
@@ -445,7 +459,7 @@ describe('active running indicators (HADESK-284)', () => {
       Object.defineProperty(delegatedTitle, 'clientWidth', { configurable: true, value: 120 })
 
       // Delegated working chat opens after the ~280ms hover delay in Simple mode.
-      fireEvent.mouseEnter(delegatedRow)
+      hoverIn(delegatedRow)
       act(() => vi.advanceTimersByTime(100))
       expect(screen.queryByRole('tooltip')).toBeNull()
       act(() => vi.advanceTimersByTime(220))
@@ -463,8 +477,8 @@ describe('active running indicators (HADESK-284)', () => {
       expect(popover.textContent).toContain('contrast-audit')
 
       // Moving the pointer onto the popover keeps it open (WCAG 1.4.13).
-      fireEvent.mouseLeave(delegatedRow)
-      fireEvent.mouseEnter(popover)
+      hoverOut(delegatedRow)
+      hoverIn(popover)
       act(() => vi.advanceTimersByTime(300))
       expect(screen.getByRole('tooltip')).toBeTruthy()
 
@@ -473,8 +487,9 @@ describe('active running indicators (HADESK-284)', () => {
       expect(screen.queryByRole('tooltip')).toBeNull()
 
       // Keyboard focus opens with zero delay and sets aria-describedby.
+      fireEvent.keyDown(window.document.body, { key: 'Tab' })
       const rowButton = within(delegatedRow).getByRole('button', { name: 'Refactor auth middleware, 1 subagent' })
-      fireEvent.focus(rowButton)
+      act(() => rowButton.focus())
       const focusedPopover = screen.getByRole('tooltip')
       expect(rowButton.getAttribute('aria-describedby')).toBe(focusedPopover.id)
     } finally {
@@ -499,7 +514,8 @@ describe('active running indicators (HADESK-284)', () => {
 
     /** Delegating rows beside the popover host. The list can drop rows (as a collapsing group does)
      *  and the host's pane can be covered, each without re-rendering the other. */
-    function mountDelegatedRows(ids: readonly string[]) {
+    function mountDelegatedRows(ids: readonly string[], busy = true) {
+      const onResumeSession = vi.fn()
       const sessions = ids.map(id =>
         makeCwdSession('/www/app', { connection_id: 'local', id, profile: 'default', title: `Chat ${id}` })
       )
@@ -507,9 +523,8 @@ describe('active running indicators (HADESK-284)', () => {
       $sessions.set(sessions)
 
       for (const id of ids) {
-        publishSessionState(`rt-${id}`, { ...createClientSessionState(id), busy: true })
+        publishSessionState(`rt-${id}`, { ...createClientSessionState(id), busy })
       }
-
       $subagentsBySession.set(Object.fromEntries(ids.map(id => [`rt-${id}`, [delegatedTask(id)]])))
 
       const controls = {
@@ -531,7 +546,7 @@ describe('active running indicators (HADESK-284)', () => {
             onArchiveSession={noop}
             onBranchSession={noop}
             onDeleteSession={noop}
-            onResumeSession={noop}
+            onResumeSession={onResumeSession}
             onUpdate={noop}
             pinnedIds={new Set()}
             sessions={sessions.filter(session => shownIds.includes(session.id))}
@@ -569,12 +584,115 @@ describe('active running indicators (HADESK-284)', () => {
         return { row, rowButton: within(row).getByRole('button', { name: new RegExp(`^Chat ${id}, \\d+ running$`) }) }
       }
 
-      return { controls, rowOf }
+      return { controls, onResumeSession, rowOf }
     }
 
     function mountDelegatedRow() {
       return mountDelegatedRows(['hold-1']).rowOf('hold-1')
     }
+
+    function tap(target: HTMLElement, focus?: HTMLElement) {
+      fireEvent.pointerOver(target, { pointerType: 'touch' })
+      fireEvent.pointerDown(target, { pointerType: 'touch' })
+      fireEvent.pointerUp(target, { pointerType: 'touch' })
+      fireEvent.pointerOut(target, { pointerType: 'touch' })
+      // Touch can synthesize mouse hover and focus before dispatching the click.
+      fireEvent.mouseOver(target)
+      act(() => focus?.focus())
+      fireEvent(target, new PointerEvent('click', { bubbles: true, detail: 1, pointerType: 'touch' }))
+    }
+
+    it('resumes a chat on the first touch tap on its title without opening its details', () => {
+      vi.useFakeTimers()
+      try {
+        const { onResumeSession, rowOf } = mountDelegatedRows(['touch-title'], false)
+        const { rowButton } = rowOf('touch-title')
+
+        tap(rowButton, rowButton)
+
+        expect(onResumeSession).toHaveBeenCalledExactlyOnceWith(
+          'touch-title',
+          expect.objectContaining({ id: 'touch-title' })
+        )
+        expect($subagentPopoverTarget.get()).toBeNull()
+        act(() => {
+          vi.advanceTimersByTime(400)
+        })
+        expect($subagentPopoverTarget.get()).toBeNull()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('shows details on keyboard focus or a touch tap on the running label without resuming the chat', () => {
+      vi.useFakeTimers()
+      platform.browserHosted = true
+      try {
+        const { onResumeSession, rowOf } = mountDelegatedRows(['touch-status'], false)
+        const { row, rowButton } = rowOf('touch-status')
+        const label = within(row).getByText('1 running')
+        // On mobile the row spans the viewport, so a side-placed popover would overlap it.
+        const rowRect = new DOMRect(0, 120, window.innerWidth, 32)
+        vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(rowRect)
+
+        fireEvent.keyDown(window.document.body, { key: 'Tab' })
+        act(() => rowButton.focus())
+        expect(screen.getByRole('tooltip').textContent).toContain('Audit touch-status')
+        fireEvent.keyDown(rowButton, { key: 'Escape' })
+        expect(screen.queryByRole('tooltip')).toBeNull()
+
+        tap(label)
+        expect($subagentPopoverTarget.get()?.sessionId).toBe('touch-status')
+        expect(within(row).getByRole('button', { name: '1 running' }).tabIndex).toBe(-1)
+        expect(onResumeSession).not.toHaveBeenCalled()
+        act(() => rowButton.blur())
+        act(() => {
+          vi.advanceTimersByTime(400)
+        })
+        const popover = screen.getByRole('tooltip')
+        expect(popover.textContent).toContain('Audit touch-status')
+        expect(Number.parseFloat(popover.style.top)).toBeGreaterThanOrEqual(rowRect.bottom)
+        tap(popover)
+        expect(screen.getByRole('tooltip')).toBe(popover)
+
+        tap(label)
+        expect(screen.queryByRole('tooltip')).toBeNull()
+        tap(label)
+        tap(window.document.body)
+        expect(screen.queryByRole('tooltip')).toBeNull()
+        tap(label)
+        fireEvent.keyDown(window.document.body, { key: 'Escape' })
+        expect(screen.queryByRole('tooltip')).toBeNull()
+        expect(onResumeSession).not.toHaveBeenCalled()
+        fireEvent.click(label, { detail: 1 })
+        expect(onResumeSession).toHaveBeenCalledTimes(1)
+      } finally {
+        platform.browserHosted = false
+        vi.useRealTimers()
+      }
+    })
+
+    it('treats a touch tap on the running label that arrives without a pointer type as a touch tap', () => {
+      platform.browserHosted = true
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        addEventListener: noop,
+        matches: query.includes('pointer: coarse'),
+        media: query,
+        removeEventListener: noop
+      }))
+
+      try {
+        const { onResumeSession, rowOf } = mountDelegatedRows(['touch-click'], false)
+        const { row } = rowOf('touch-click')
+
+        fireEvent.click(within(row).getByText('1 running'), { detail: 1 })
+        expect($subagentPopoverTarget.get()?.sessionId).toBe('touch-click')
+        expect(onResumeSession).not.toHaveBeenCalled()
+      } finally {
+        platform.browserHosted = false
+        vi.unstubAllGlobals()
+      }
+    })
 
     it('keeps it open after the pointer passes over a focused row', () => {
       vi.useFakeTimers()
@@ -585,8 +703,8 @@ describe('active running indicators (HADESK-284)', () => {
         act(() => rowButton.focus())
         expect(screen.getByRole('tooltip')).toBeTruthy()
 
-        fireEvent.mouseEnter(row)
-        fireEvent.mouseLeave(row)
+        hoverIn(row)
+        hoverOut(row)
         act(() => vi.advanceTimersByTime(400))
         expect(screen.getByRole('tooltip')).toBeTruthy()
 
@@ -604,7 +722,7 @@ describe('active running indicators (HADESK-284)', () => {
       try {
         const { row, rowButton } = mountDelegatedRow()
 
-        fireEvent.mouseEnter(row)
+        hoverIn(row)
         act(() => rowButton.focus())
         expect(screen.getByRole('tooltip')).toBeTruthy()
 
@@ -612,7 +730,7 @@ describe('active running indicators (HADESK-284)', () => {
         act(() => vi.advanceTimersByTime(400))
         expect(screen.getByRole('tooltip')).toBeTruthy()
 
-        fireEvent.mouseLeave(row)
+        hoverOut(row)
         act(() => vi.advanceTimersByTime(400))
         expect(screen.queryByRole('tooltip')).toBeNull()
       } finally {
@@ -628,13 +746,13 @@ describe('active running indicators (HADESK-284)', () => {
 
         act(() => rowButton.focus())
         const popover = screen.getByRole('tooltip')
-        fireEvent.mouseEnter(popover)
+        hoverIn(popover)
 
         act(() => rowButton.blur())
         act(() => vi.advanceTimersByTime(400))
         expect(screen.getByRole('tooltip')).toBeTruthy()
 
-        fireEvent.mouseLeave(popover)
+        hoverOut(popover)
         act(() => vi.advanceTimersByTime(400))
         expect(screen.queryByRole('tooltip')).toBeNull()
       } finally {
@@ -651,7 +769,7 @@ describe('active running indicators (HADESK-284)', () => {
         act(() => rowOf('hold-a').rowButton.focus())
         expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-a')
 
-        fireEvent.mouseEnter(rowOf('hold-b').row)
+        hoverIn(rowOf('hold-b').row)
         act(() => rowOf('hold-a').rowButton.blur())
         act(() => vi.advanceTimersByTime(400))
 
@@ -667,9 +785,9 @@ describe('active running indicators (HADESK-284)', () => {
       try {
         const { row } = mountDelegatedRow()
 
-        fireEvent.mouseEnter(row)
+        hoverIn(row)
         act(() => vi.advanceTimersByTime(100))
-        fireEvent.mouseLeave(row)
+        hoverOut(row)
         act(() => vi.advanceTimersByTime(400))
 
         expect(screen.queryByRole('tooltip')).toBeNull()
@@ -706,7 +824,7 @@ describe('active running indicators (HADESK-284)', () => {
     it('closes when a page or overlay covers the sidebar', () => {
       const { controls, rowOf } = mountDelegatedRows(['hold-a'])
 
-      fireEvent.mouseEnter(rowOf('hold-a').row)
+      hoverIn(rowOf('hold-a').row)
       act(() => rowOf('hold-a').rowButton.focus())
       expect(screen.getByRole('tooltip')).toBeTruthy()
 
@@ -722,7 +840,7 @@ describe('active running indicators (HADESK-284)', () => {
         const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
 
         act(() => rowOf('hold-a').rowButton.focus())
-        fireEvent.mouseEnter(rowOf('hold-b').row)
+        hoverIn(rowOf('hold-b').row)
         act(() => $subagentsBySession.set({ ...$subagentsBySession.get(), 'rt-hold-b': [] }))
         act(() => vi.advanceTimersByTime(400))
 
@@ -738,12 +856,12 @@ describe('active running indicators (HADESK-284)', () => {
       try {
         const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
 
-        fireEvent.mouseEnter(rowOf('hold-a').row)
+        hoverIn(rowOf('hold-a').row)
         act(() => vi.advanceTimersByTime(400))
         expect(screen.getByRole('tooltip').textContent).toContain('Audit hold-a')
 
-        fireEvent.mouseLeave(rowOf('hold-a').row)
-        fireEvent.mouseEnter(rowOf('hold-b').row)
+        hoverOut(rowOf('hold-a').row)
+        hoverIn(rowOf('hold-b').row)
         act(() => $subagentsBySession.set({ ...$subagentsBySession.get(), 'rt-hold-b': [] }))
         act(() => vi.advanceTimersByTime(400))
 
@@ -760,7 +878,7 @@ describe('active running indicators (HADESK-284)', () => {
         const { rowOf } = mountDelegatedRows(['hold-a', 'hold-b'])
 
         act(() => rowOf('hold-a').rowButton.focus())
-        fireEvent.mouseEnter(rowOf('hold-b').row)
+        hoverIn(rowOf('hold-b').row)
         act(() => $subagentsBySession.set({ ...$subagentsBySession.get(), 'rt-hold-a': [] }))
         act(() => vi.advanceTimersByTime(400))
 

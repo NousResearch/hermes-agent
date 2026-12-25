@@ -92,6 +92,20 @@ async def _linked(url, inbox):
         await asyncio.gather(link, return_exceptions=True)
 
 
+@asynccontextmanager
+async def _refusing(error):
+    """A service that answers the upgrade with 403 *error*, or without one accepts it and then closes with 4403."""
+    async def revoke(socket):
+        await socket.recv()
+        await socket.close(4403, "revoked")
+
+    def refuse(connection, _request):
+        return connection.respond(403, json.dumps({"error": error})) if error else None
+
+    async with websockets.serve(revoke, "127.0.0.1", 0, process_request=refuse) as server:
+        yield f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+
+
 def _titles(inbox):
     return [json.loads(row["payload"])["title"] for row in inbox._read("SELECT payload FROM event_inbox ORDER BY rowid")]
 
@@ -158,14 +172,55 @@ async def test_a_service_restart_in_the_middle_of_a_burst_delivers_every_event_o
 
 
 @pytest.mark.asyncio
-async def test_an_agent_that_is_switched_off_stops_dialling(tmp_path):
-    async def switched_off(socket):
-        await socket.recv()
-        await socket.close(4403, "revoked")
+@pytest.mark.parametrize("refusal", [None, "revoked"], ids=["while connected", "when it dials"])
+async def test_a_revoked_agent_stops_dialling_and_its_watches_end_here_too(tmp_path, refusal):
+    inbox = EventInbox(tmp_path / "event_inbox.db")
+    other = dataclasses.replace(_watch(), subscription_id="sub-3", agent_id="inst_2")
+    for watch in (_watch(), dataclasses.replace(_watch(), subscription_id="sub-2"), other):
+        inbox.add_watch(watch)
+    inbox.save("inst_1", INCARNATION, 2, [AppEvent(f"d-{n}", f"sub-{n}", "i", None, False, "{}") for n in (1, 2)])
+    assert len(inbox.due(["default"])) == 1, "one wake holds the events of both watches"
+    async with _refusing(refusal) as url:
+        await asyncio.wait_for(_link(url, inbox).run(), 10)
+    assert inbox.watches() == [other]
+    assert inbox.due(["default"]) == [], "what it left waiting wakes nobody"
 
-    async with websockets.serve(switched_off, "127.0.0.1", 0) as server:
-        link = _link(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", EventInbox(tmp_path / "event_inbox.db"))
-        assert await link._connection() == 3600, "an ordinary redial waits at most 0.01 seconds here"
+
+@pytest.mark.asyncio
+async def test_a_login_that_names_no_agent_ends_no_watch(tmp_path):
+    inbox = EventInbox(tmp_path / "event_inbox.db")
+    inbox.add_watch(_watch())
+    async with _refusing("not_an_agent") as url:
+        assert await _link(url, inbox)._connection() == 3600, "an ordinary redial waits at most 0.01 seconds here"
+    assert inbox.watches() == [_watch()]
+
+
+@pytest.mark.asyncio
+async def test_another_gateway_may_connect_only_after_this_connection_is_closed(tmp_path, monkeypatch):
+    happened, closing, may_close = [], asyncio.Event(), asyncio.Event()
+
+    async def slow_to_close(_self):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            closing.set()
+            await may_close.wait()
+            happened.append("closed")
+
+    monkeypatch.setattr("gateway.events_client.EventsLink.run", slow_to_close)
+    monkeypatch.setattr("gateway.status_scoped_locks.release_scoped_lock", lambda *_lock: happened.append("lock free"))
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    inbox = EventInbox(tmp_path / "event_inbox.db")
+    inbox.add_watch(_watch())
+    links = _Links(lambda: None)
+    await links.keep(inbox, {"default": None})
+    inbox.end_watch("sub-1")
+    stopping = asyncio.create_task(links.keep(inbox, {"default": None}))
+    await asyncio.wait_for(closing.wait(), 10)
+    await asyncio.wait({stopping}, timeout=0.2)
+    may_close.set()
+    await asyncio.wait_for(stopping, 10)
+    assert happened == ["closed", "lock free"]
 
 
 @pytest.mark.asyncio

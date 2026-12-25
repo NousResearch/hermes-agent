@@ -39,8 +39,8 @@ _NOBODY_TO_ASK = ("Nobody can press a card here, and a watch starts only from a 
                   "Desktop, in a terminal chat or in a messaging app.")
 _NO_CONVERSATION = "There is no conversation here that an event could wake."
 _SIGN_IN_AGAIN = "This Nous Portal login does not name an agent yet. Ask the user to sign in to Nous Portal again."
-_NOT_WITHOUT_A_PERSON = ("No person started this turn. A watch can be ended, or left without a rule, only when the user asks "
-                         "for it. Tell them, or give a rule.")
+_NOT_WITHOUT_A_PERSON = ("No person started this turn. A watch can be started, changed or ended only when the user asks for "
+                         "it. If one should change, suggest it to them in your reply.")
 _DO_NOT_ASK_AGAIN = "Do not ask again unless the user brings it up."
 
 _ENDINGS = {
@@ -146,6 +146,8 @@ class _Start:
         self._app = app_title(target.name)
 
     def run(self) -> dict[str, Any]:
+        if _nobody_present():
+            raise _Refused(tool_error(_NOT_WITHOUT_A_PERSON))
         agent_id = agent_id_of(self._using.portal.authorization_token())
         if agent_id is None:
             raise _Refused(tool_error(_SIGN_IN_AGAIN))
@@ -155,8 +157,6 @@ class _Start:
         mine = next((watch for watch in same if watch.agent.is_you and watch.profile == self._profile), None)
         if mine is not None:
             # The person agreed to this watch before. Its rule and its conversation can change without a new press.
-            if self._ask.rule is None and _nobody_present():
-                raise _Refused(tool_error(_NOT_WITHOUT_A_PERSON))
             return self._create(is_new=False)
         # One of this Hermes's own profiles first: that watch can move.
         return self._ask_person(min(same, key=lambda watch: not watch.agent.is_you, default=None))
@@ -299,8 +299,8 @@ def _list(using: Services) -> dict[str, Any]:
 
 
 def _nobody_present() -> bool:
-    """An event's text comes from outside and starts turns by itself. Such a turn may still change a rule, which is how
-    an agent tunes its watch, but not end the watch or drop the rule."""
+    """An event's text comes from outside and starts turns by itself. If such a turn could change a watch, that text could
+    silence it, move it to another conversation, or write the line that every later wake shows as the user's own."""
     return _is_unattended_turn_approval_context() or _no_user_can_answer()
 
 

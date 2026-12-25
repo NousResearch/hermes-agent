@@ -38,10 +38,10 @@ WakeHandler = Callable[["GatewayRunner", Wake, Path | None], Awaitable[bool]]
 
 _TICK_SECONDS = 5.0
 _READY_SECONDS = 10.0
-# The person switched this agent off. Asked again once an hour, so that switching it on again needs no restart here.
+# The login names no agent. Asked again once an hour, because the next login may.
 _REFUSED_WAIT_SECONDS = 3600.0
-# 4409: another connection of this agent took over. 4403: the agent was switched off while connected.
-_WAIT_AFTER_CLOSE = {4409: 60.0, 4403: _REFUSED_WAIT_SECONDS}
+_REPLACED_CLOSE_CODE, _REPLACED_WAIT_SECONDS = 4409, 60.0
+_REVOKED_CLOSE_CODE = 4403
 # 20 events of 32 KiB each, escaped twice.
 _MAX_FRAME_BYTES = 8 * 1024 * 1024
 # The service closes a connection that has not acknowledged for 30 seconds.
@@ -59,11 +59,14 @@ class EventsLink:
         self._backoff = backoff or RedialBackoff()
 
     async def run(self) -> None:
-        while True:
-            await asyncio.sleep(await self._connection())
+        """Until the agent's access is revoked. The service never takes that agent back, so its watches end here too."""
+        while (wait := await self._connection()) is not None:
+            await asyncio.sleep(wait)
+        logger.warning("this agent's access was revoked; its app watches have ended")
+        await asyncio.to_thread(self._inbox.end_agent, self._agent_id)
 
-    async def _connection(self) -> float:
-        """Hold one connection until it ends. Returns how long to wait before the next."""
+    async def _connection(self) -> float | None:
+        """Hold one connection until it ends. Returns how long to wait before the next, or None when there is none."""
         token = await self._read_token()
         if token is None:
             return self._backoff.next_delay()
@@ -80,17 +83,19 @@ class EventsLink:
             if status == 401:
                 await asyncio.to_thread(_refuse_token, token)
             if status == 403:
-                return _REFUSED_WAIT_SECONDS
+                return None if _says_revoked(exc.response.body) else _REFUSED_WAIT_SECONDS
         except ConnectionClosed as exc:
             close_code = exc.rcvd.code if exc.rcvd else None
             logger.info("events connection closed (%s)", close_code or "lost")
+            if close_code == _REVOKED_CLOSE_CODE:
+                return None
         except (OSError, TimeoutError, websockets.WebSocketException) as exc:
             logger.info("events connection failed: %s", type(exc).__name__)
         except (sqlite3.Error, KeyError, TypeError, ValueError):
             # Not acknowledged, so the service sends the same events again.
             logger.exception("events could not be read or saved")
         self._backoff.connection_down(connection, close_code)
-        return _WAIT_AFTER_CLOSE.get(close_code) or self._backoff.next_delay()
+        return _REPLACED_WAIT_SECONDS if close_code == _REPLACED_CLOSE_CODE else self._backoff.next_delay()
 
     async def _receive(self, socket: Any, ready: Callable[[], None]) -> None:
         incarnation, saved_through = await asyncio.to_thread(self._inbox.cursor, self._agent_id)
@@ -111,6 +116,13 @@ class EventsLink:
             await asyncio.to_thread(self._inbox.save, self._agent_id, incarnation, frame["to"], events)
             await socket.send(json.dumps({"type": "event.ack", "to": frame["to"]}))
             self._on_saved()
+
+
+def _says_revoked(body: bytes | None) -> bool:
+    try:
+        return json.loads(body or b"{}").get("error") == "revoked"
+    except (AttributeError, ValueError):  # a proxy's page, say, which tells nothing about the agent
+        return False
 
 
 def _events_of(frame: dict[str, Any]) -> list[AppEvent]:
@@ -213,9 +225,7 @@ class _Links:
         served = dict.fromkeys((watch.agent_id, watch.profile) for watch in watches if watch.profile in homes)
         self._homes = {agent_id: [homes[profile] for agent, profile in served if agent == agent_id]
                        for agent_id, _profile in served}
-        for agent_id in self._running.keys() - self._homes.keys():
-            self._running.pop(agent_id).cancel()
-            await asyncio.to_thread(_release, [agent_id])
+        await self._stop(self._running.keys() - self._homes.keys())
         for agent_id in self._homes:
             if (link := self._running.get(agent_id)) is not None and not link.done():
                 continue
@@ -240,13 +250,20 @@ class _Links:
         return None
 
     async def close(self) -> None:
-        for link in self._running.values():
+        await self._stop(set(self._running))
+
+    async def _stop(self, agent_ids: set[str]) -> None:
+        links = [self._running[agent_id] for agent_id in agent_ids]
+        for link in links:
             link.cancel()
-        await asyncio.gather(*self._running.values(), return_exceptions=True)
-        await asyncio.to_thread(_release, list(self._running))
+        # The lock last: whoever takes it connects at once, and two connections of one agent replace each other.
+        await asyncio.gather(*links, return_exceptions=True)
+        await asyncio.to_thread(_release, agent_ids)
+        for agent_id in agent_ids:
+            del self._running[agent_id]
 
 
-def _release(agent_ids: list[str]) -> None:
+def _release(agent_ids: set[str]) -> None:
     from gateway.status_scoped_locks import release_scoped_lock
     for agent_id in agent_ids:
         release_scoped_lock(_LOCK_SCOPE, agent_id)

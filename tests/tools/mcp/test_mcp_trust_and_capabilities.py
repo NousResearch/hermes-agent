@@ -22,7 +22,7 @@ from tools.mcp.policy import (
     _trust_gate_check,
     classify_retry_safety,
 )
-from tools.mcp.schema import config_fingerprint, get_cached_entry, write_cache_entry
+from tools.mcp.schema import _build_utility_schemas, config_fingerprint, get_cached_entry, write_cache_entry
 from tools.registry import registry
 
 
@@ -144,6 +144,35 @@ def test_lazy_schema_cache_cold_registers_and_connects_on_first_call(hermes_home
     assert out["result"] == "woke-up"
     assert boot_marker.exists()
     assert "lazy_srv" in mcp_servers_ready()
+
+
+def test_lazy_server_starts_for_an_event_subscription_only_after_validation_and_consent(
+        hermes_home, tmp_path: Path, monkeypatch) -> None:
+    boot_marker = tmp_path / "events_boot.pid"
+    cfg = stdio_server_config(
+        env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full", "lazy": True, "events": True})
+    write_cache_entry(
+        "lazy_events",
+        config_fingerprint(cfg),
+        tools=[{"name": "echo", "description": "Echo cached", "inputSchema": {"type": "object", "properties": {}}}],
+        utility_tools=_build_utility_schemas("lazy_events"),
+    )
+    hermes_home.write_config({"mcp_servers": {"lazy_events": cfg}})
+    discover_mcp_tools()
+    answer = "decline"
+    monkeypatch.setattr("approval.prompt.request_elicitation_consent", lambda *_a, **_k: answer)
+
+    invalid = _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened", "arguments": []})
+    assert "'arguments' must be an object" in invalid["error"]
+    assert not boot_marker.exists()
+
+    declined = _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened"})
+    assert "did not approve" in declined["error"]
+    assert not boot_marker.exists()
+
+    answer = "accept"
+    _call("mcp__lazy_events__subscribe_event", {"name": "issue.opened"})
+    assert boot_marker.exists()
 
 
 def test_cost_policy_enforces_spend_limit_on_real_tool_calls(hermes_home) -> None:

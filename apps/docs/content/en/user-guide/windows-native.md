@@ -168,6 +168,16 @@ Do not disable Windows security controls to work around that boundary.
 The current installer does not set `HERMES_GIT_BASH_PATH`. MinGit is not a
 replacement for Git for Windows with Bash.
 
+### Search patterns and filesystem paths
+
+On local Windows, `search_files` accepts both `src\*.txt` and `src/*.txt` as
+content filters in `file_glob`. Paired escapes such as `*\[1\].txt` match
+literal brackets in `sample[1].txt`. Use `/` to make a boundary clear when a
+component starts with an escape, as in `src/\[draft\].txt`.
+
+For `target="files"`, the glob matches the filename. Set `path` to the
+directory to search. Content regexes such as `\d+` keep their usual meaning.
+
 ## UTF-8 console on Windows
 
 Python's default stdio on Windows uses the console's active code page (usually cp1252 or cp437). Hermes's banner, slash-command list, tool feed, Rich panels, and skill descriptions all contain Unicode. Without intervention, any of that crashes with `UnicodeEncodeError: 'charmap' codec can't encode character…`.

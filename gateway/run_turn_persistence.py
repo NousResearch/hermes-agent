@@ -961,7 +961,9 @@ class GatewayTurnPersistenceMixin:
                 status_hint = t("gateway.errors.hint_usage_limit")
         elif status_code == 400:
             status_hint = t("gateway.errors.hint_rejected")
+        from agent.auxiliary_unavailable import ProviderNotConfiguredError
         from gateway.session_results import record_unexecuted_failure
+        from hermes_cli.anon_challenge import pending_challenge
         if not automatic_notices_allowed(source):
             # The failure is recorded for the operator; the bot peer gets no apology to answer (#137027).
             record_unexecuted_failure(t("gateway.errors.generic_failed"))
@@ -970,6 +972,9 @@ class GatewayTurnPersistenceMixin:
             # The session's own route key is gone or changed: /retry repeats it, /new is the way out.
             from agent.turn_failure_copy import launch_credentials_copy
             return record_unexecuted_failure(launch_credentials_copy(e), 'launch_credentials_unavailable')
+        if source.platform != Platform.LOCAL and isinstance(e, ProviderNotConfiguredError) and pending_challenge():
+            # "auto" fell past the free tier to a route with no key. Only Desktop can finish the check.
+            return record_unexecuted_failure(t("gateway.errors.free_tier_check_pending"))
         # A local client (CLI, TUI, Desktop) is the operator at this host: its result carries the
         # real cause, so its details line is not the chat apology with the log pointer cut off.
         local_error = f"{error_type_name(e)}: {e}"[:500] if source.platform == Platform.LOCAL else None

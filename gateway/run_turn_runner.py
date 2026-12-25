@@ -231,6 +231,7 @@ def _resolution_failure_identity(exc: Exception, policy, runner) -> dict[str, st
 def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, str, bool]:
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
+    from hermes_cli.anon_auth import ANON_CHALLENGE_REQUIRED
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
     from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
@@ -286,6 +287,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         code = "overloaded" if raw_code in ("", "temporarily_unavailable", "upstream_blocked") else raw_code
         if platform == Platform.LOCAL:
             return f"⚠️ {exc}", code, True
+        if code == ANON_CHALLENGE_REQUIRED:
+            return t("gateway.errors.free_tier_check_pending"), code, True
         from gateway.run import _gateway_provider_error_reply
         return _gateway_provider_error_reply(str(exc)), code, True
     if platform == Platform.LOCAL:

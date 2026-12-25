@@ -497,7 +497,7 @@ export const en: ConnectionsCopy = {
     alertsToday: count => (count === 0 ? 'No alerts today.' : `${count} ${count === 1 ? 'alert' : 'alerts'} today.`),
     description: 'Hermes checks it about every 5 minutes and tells you when something matters.',
     failed: 'That could not be saved. Try again.',
-    firstCheck: 'The first check starts in a moment.',
+    firstCheck: 'Not checked yet. The first check can take up to 5 minutes.',
     joiner: ' ',
     lastChecked: time => `Last checked: ${time}`,
     paused: 'Checks are paused. Turn this off and on again to restart them.',

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import math
+import sys
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -165,7 +166,14 @@ class CompressionClock:
 
 
 # The protected provider daemon inherits the caller's copied context.
-_fence_clock: ContextVar[CompressionClock | None] = ContextVar("compression_clock", default=None)
+# A process started before ``hermes update`` already loaded the old module path; reuse its
+# ContextVar key so a prepared worker loaded afterward stays on the waiting host's clock.
+_prior_deadline = sys.modules.get("agent.conversation_compression_deadline")
+_prior_clock = _prior_deadline.__dict__.get("_fence_clock") if _prior_deadline is not None else None
+_fence_clock: ContextVar[CompressionClock | None] = (
+    _prior_clock if isinstance(_prior_clock, ContextVar)
+    else ContextVar("compression_clock", default=None)
+)
 
 
 @contextlib.contextmanager

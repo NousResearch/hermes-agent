@@ -660,7 +660,14 @@ def window_plan_default(model_ids: list[str]) -> str:
 def annotate_window_plan_rows(provider_data: dict, model_ids: list) -> tuple[list, Optional[str]]:
     """``(labels, limit_line)`` for the /model picker's model stage. On a Nous usage-window plan rows carry
     the TUI's ``3×`` / ``Free`` chips, and with a full allowance ``limit_line`` (above the hint) says it
-    once, with what happens next. Every other account: the bare ids and None. Display only."""
+    once, with what happens next. Every other account: the bare ids and None. Any provider's row whose
+    model has a published retirement date ends with it. Display only."""
+    from hermes_cli.catalog_retirement import tag_retiring_rows
+    labels, limit_line = _window_plan_rows(provider_data, model_ids)
+    return tag_retiring_rows(provider_data, model_ids, labels), limit_line
+
+
+def _window_plan_rows(provider_data: dict, model_ids: list) -> tuple[list, Optional[str]]:
     if str((provider_data or {}).get("slug") or "").lower() != "nous":
         return list(model_ids), None
     try:

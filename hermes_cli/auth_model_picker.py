@@ -66,10 +66,14 @@ class _ModelPickerRows:
         current_model: str, sale_chrome: bool, usage=None,
         notes: Optional[dict[str, str]] = None,
     ) -> None:
+        from hermes_cli.catalog_retirement import retirement_day, retirement_line
         from hermes_cli.models_pricing import _format_price_per_mtok, compute_sale_discount
         self.current_model = current_model
         # Per-model dim annotation (e.g. "usage credits"); the row stays selectable.
         self.notes = notes or {}
+        # Published retirement days, dim like a note, on every account type.
+        self.retiring = {m: line for m in all_models
+                         if (line := retirement_line(retirement_day((pricing or {}).get(m)), "en"))}
         self.window_mode = usage is not None
         if self.window_mode:
             # Free rows (never dimmed by a full allowance) come from the catalog.
@@ -148,8 +152,10 @@ class _ModelPickerRows:
         """Build a rich radiolist row: yellow ★/% , dim was, plain prices — or usage gauges on the window."""
         current = [(_CURRENT_SUFFIX, None)] if mid == self.current_model else []
         note = [(f"  · {self.notes[mid]}", "dim")] if self.notes.get(mid) else []
+        retiring = [(f"  · {self.retiring[mid]}", "dim")] if mid in self.retiring else []
         if self.window_mode:
-            return self._cost_segments(mid) + current
+            return self._cost_segments(mid) + retiring + current
+        note += retiring
         if not self.has_pricing:
             return [(mid, None), *note, *current]
 

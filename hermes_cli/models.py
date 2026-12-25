@@ -2347,9 +2347,9 @@ def probe_api_models(
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
         from hermes_cli.chat_catalog import note_catalog_item
-
-        probed = [item.get("id", "") for item in data.get("data", [])
-                  if not (isinstance(item, dict) and note_catalog_item(item))]
+        from hermes_cli.catalog_retirement import note_catalog
+        note_catalog(url, data.get("data"))
+        probed = [item.get("id", "") for item in data.get("data", []) if not (isinstance(item, dict) and note_catalog_item(item))]
         return _probe_result(
             probed, url, candidate_base.rstrip("/"),
             alternate_base if alternate_base != candidate_base else normalized, is_fallback)

@@ -20,8 +20,8 @@ it. Every ``device.*`` request goes to the declaring transport ALONE and only it
 (``gateway.session_server_requests.ask_transport``): a Webapp viewer of the same chat never sees one.
 
 Routes are keyed by ``(profile id, session id)``: one process serves many profiles. The setting is
-per agent: a declaration's ``off_profiles`` names the profiles it is Off for, and for their sessions the
-declaration counts as Off (the Desktop still refuses every request for them on its own). That Off is the
+per agent: a profile in ``off_profiles`` or omitted from an explicit ``on_profiles`` takes the
+declaration as Off (the Desktop still refuses every request for it on its own). That Off is the
 declaring saved connection's alone (``connection_id``): two saved connections to this backend share the
 device id but each keeps its own per-agent settings. Every request names the session's profile
 (``profile``), which is the agent the app judges.
@@ -90,7 +90,7 @@ class SessionDeviceRoute:
             raise DeviceRequestError(code if isinstance(code, int) else 0, str(error.get("message") or "refused"))
         if not isinstance(result, dict):
             raise DeviceRequestError(0, "the Hermes Desktop app did not answer" if self.connected()
-                                     else "the Hermes Desktop app is not connected")
+                                     else "the Hermes Desktop app is not connected", outcome_unknown=True)
         return result
 
 
@@ -134,7 +134,7 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
     transport.user_device = dict(device) if device else None
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
-    device_off = not device or device.get("mode") == "off"
+    device_off = not device or _whole_device_off(device)
     with _lock:
         for key, route in list(_routes.items()):
             mine = route.transport is transport
@@ -166,6 +166,10 @@ def declare(transport, device: Optional[Mapping[str, Any]]) -> None:
                 _routes[key] = type(route)(route.authority, route.session_id, device, transport)
 
 
+def _whole_device_off(device: Mapping[str, Any]) -> bool:
+    return device.get("mode") == "off" and not device.get("connection_id")
+
+
 def _is_local_source(source) -> bool:
     return source is not None and source.platform == Platform.LOCAL
 
@@ -188,11 +192,25 @@ def release_if_not_local(authority, session_id, source) -> None:
         release_session_devices(authority, [session_id])
 
 
+def _narrow_declaration(own: Mapping[str, Any], device: Mapping[str, Any]) -> dict:
+    """While draining, a later declaration can only remove profiles from this socket."""
+    if device.get("mode") == "off":
+        return dict(device)
+    narrowed = dict(own)
+    before = list(own.get("off_profiles") or ())
+    narrowed["off_profiles"] = before + [name for name in device.get("off_profiles") or () if name not in before]
+    allowed = device.get("on_profiles")
+    if allowed is not None:
+        previous = own.get("on_profiles")
+        narrowed["on_profiles"] = [name for name in allowed if previous is None or name in previous]
+    return narrowed
+
+
 def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
     """A draining owner's view of ``client.capabilities {device}``: withdraw the matching EXISTING routes
     and nothing else. Never declares, re-homes or installs a device (the socket keeps none), never
     reactivates a route: the owner is about to exit, and the next one gets the full declaration."""
-    device_off = not device or device.get("mode") == "off"
+    device_off = not device or _whole_device_off(device)
     device_id = device.get("device_id") if device else None
     connection_id = device.get("connection_id", "") if device else None
     own = getattr(transport, "user_device", None)
@@ -200,11 +218,9 @@ def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
         # The socket's own declaration only loses access too, so nothing stale is left to re-declare.
         if device_off:
             transport.user_device = dict(device) if device else None
-        elif own.get("device_id") == device_id and own.get("mode") != "off":
-            before = list(own.get("off_profiles") or ())
-            added = [name for name in device.get("off_profiles") or () if name not in before]
-            if added:
-                transport.user_device = {**own, "off_profiles": before + added}
+        elif (own.get("device_id") == device_id and own.get("connection_id", "") == connection_id
+              and own.get("mode") != "off"):
+            transport.user_device = _narrow_declaration(own, device)
     with _lock:
         for route in _routes.values():
             mine = route.transport is transport
@@ -218,9 +234,10 @@ def withdraw_only(transport, device: Optional[Mapping[str, Any]]) -> None:
 
 
 def _is_off(device: Mapping[str, Any], authority) -> bool:
-    """The declaration is Off for *authority*'s agent (``mode: "off"``, or its profile is in
-    ``off_profiles``): it withdraws, never grants."""
-    return device.get("mode") == "off" or _profile_label(authority.profile_id) in (device.get("off_profiles") or ())
+    profile = _profile_label(authority.profile_id)
+    allowed = device.get("on_profiles")
+    return (device.get("mode") == "off" or profile in (device.get("off_profiles") or ())
+            or (allowed is not None and profile not in allowed))
 
 
 def note_connection(authority, session_id, transport, *, route_type: type[SessionDeviceRoute] = SessionDeviceRoute) -> None:
@@ -232,13 +249,14 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
         return
     key = _key(authority, session_id)
     if _draining(authority):
-        # Draining: an attach never installs, re-homes or reactivates; a socket whose setting is Off for
-        # this chat still withdraws it.
+        # A draining attach cannot take ownership, so a scoped Off only reaches its own connection.
         with _lock:
             route = _routes.get(key)
+            whole_device = _whole_device_off(device)
             if (route is not None and not route.withdrawn and _is_off(device, authority)
-                    and route.descriptor.get("device_id") == device.get("device_id")):
-                route.withdraw(device_off=device.get("mode") == "off")
+                    and route.descriptor.get("device_id") == device.get("device_id")
+                    and (whole_device or route.descriptor.get("connection_id", "") == device.get("connection_id", ""))):
+                route.withdraw(device_off=whole_device)
         return
     with _lock:
         route = _routes.get(key)
@@ -248,7 +266,7 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
                 # Off declaration carries none.
                 route.transport = transport
                 route.descriptor = {**route.descriptor, "connection_id": device.get("connection_id", "")}
-                route.withdraw(device_off=device.get("mode") == "off")
+                route.withdraw(device_off=_whole_device_off(device))
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)
             return

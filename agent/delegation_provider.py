@@ -45,7 +45,8 @@ never beside the core ``delegation`` keys.
 from __future__ import annotations
 
 import abc
-from typing import Any, Mapping
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional
 
 from agent.provider_base import ProviderBase
 
@@ -53,7 +54,7 @@ from agent.provider_base import ProviderBase
 #: refused at schema-build time: plugins add parameters, they never redefine core ones, and the
 #: raw route fields (``provider``/``model``/``base_url``/``api_key``) never become model-facing.
 RESERVED_TASK_PARAMETERS = frozenset({
-    "goal", "context", "index", "output_schema", "images", "group", "role", "toolsets",
+    "goal", "context", "index", "output_schema", "images", "group", "key", "role", "toolsets",
     "acp_command", "acp_args", "provider", "model", "base_url", "api_key", "api_mode",
 })
 
@@ -67,6 +68,20 @@ ROUTE_KEYS = frozenset({
 class DelegationRouteError(ValueError):
     """Raised by :meth:`DelegationProvider.route_task` to refuse a task; the message becomes the
     ``delegate_task`` tool error the model reads, so phrase it as an instruction."""
+
+
+@dataclass(frozen=True, slots=True)
+class RouteContext:
+    """The delegating turn as Hermes sees it where the turn runs, also for a provider in the plugin host.
+
+    ``source`` is the session source (``cli``, ``tui``, ``desktop``, ``telegram``, ``cron``, ...).
+    ``owner_chat`` is the gateway's verdict that the turn serves the owner's own chat: ``None`` when
+    nothing judged it (classic CLI, the TUI backend, cron). ``cron`` is True for a scheduled run.
+    """
+
+    source: str
+    owner_chat: Optional[bool] = None
+    cron: bool = False
 
 
 class DelegationProvider(ProviderBase):
@@ -123,5 +138,7 @@ class DelegationProvider(ProviderBase):
 
         ``task`` carries ``goal``, ``context``, ``index`` and the values the model supplied for
         this provider's :meth:`task_parameters` (absent when omitted). Raise
-        :class:`DelegationRouteError` to refuse the task.
+        :class:`DelegationRouteError` to refuse the task. An override that adds a
+        ``context: RouteContext | None = None`` parameter receives the delegating turn's
+        :class:`RouteContext` there.
         """

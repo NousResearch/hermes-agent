@@ -1,7 +1,15 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
+import type {
+  ConnectionRequestPayload,
+  FreeTierChallengePayload,
+  FreeTierNotice,
+  PromptCacheMiss,
+  ToolLabel
+} from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
+
+import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
@@ -798,6 +806,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // Who the row's producer says it is from (session_rules/display_kinds.py::PRESENTATION_KEY): a delivered
+  // result (`notice`) or a person's words (`user`). Rows stored before the declaration existed carry none.
+  | { presentation: 'notice' | 'user'; display_text?: string }
   // The prompt this user turn replies to (HADESK-838); optional, older
   // backends/clients simply carry no quote.
   | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
@@ -856,6 +867,7 @@ export interface SessionMessage {
     | 'model_switch'
     | 'personality_switch'
     | 'process_complete'
+    | 'internal_notification'
     | 'steer'
     | string
   /**
@@ -1032,6 +1044,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** Why the latest prompt-cache miss happened (`agent/prompt_cache_lifecycle/miss.py`); absent until a reply. */
+  cache_miss?: PromptCacheMiss
   /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
   cache_warm_until?: number
   calls: number
@@ -1288,7 +1302,8 @@ export interface ProfilesResponse {
   unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
-export interface SkillInfo {
+export interface SkillInfo extends Partial<CatalogManagedInstallation> {
+  provider?: CatalogProvider
   category: string
   description: string
   enabled: boolean
@@ -1297,9 +1312,11 @@ export interface SkillInfo {
   usage?: number
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
-  provenance?: 'agent' | 'bundled' | 'external' | 'hub'
+  provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
+  /** Set when the installed skill is on the revocation list and cannot load. */
+  revoked?: string
 }
 
 /** One entry of the built-in optional-skills catalog (optional-skills/ in the
@@ -1567,8 +1584,8 @@ export interface StatusResponse {
    *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
   real_browser_profile?: boolean
   /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
-   *  launched and so has no profile to copy yet. Absent when it is true. */
-  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
+   *  launched and so has no profile to copy yet, or a browser engine that can't load one. Absent when it is true. */
+  real_browser_profile_blocker?: 'engine' | 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

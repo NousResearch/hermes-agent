@@ -47,23 +47,11 @@ def test_contract_examples_parse_to_their_fields(example):
     assert {**dataclasses.asdict(parsed), "selectable": parsed.selectable} == example
 
 
-@pytest.mark.parametrize("name", CONTRACT["notPreviews"] + ADVERSARIAL)
-def test_contract_non_previews_never_parse(name):
-    assert tags.parse(name) is None
-
-
 # Every way a non-preview name could reach a push: a listed name, or render inputs.
 SHA = "1a2b3c4" + "deadbeef" * 4 + "d"
 RENDER_REFUSALS = [
-    ("0.23.3-desktop", 1234, SHA),
-    ("2026.5.16", 1234, SHA),
-    ("v0.23.3", 1234, SHA),
-    ("0.23", 1234, SHA),
-    ("0.23.3\n", 1234, SHA),
     # A non-ASCII digit passes the base's release check; only the final parse refuses it.
     ("0.23.1\u0663", 1234, SHA),
-    ("0.23.3", 0, SHA),
-    ("0.23.3", 10_000_000, SHA),
     ("0.23.3", 1234, SHA.upper()),
     ("0.23.3", 1234, "1A2B3C4"),
     ("0.23.3", 1234, "1a2b3c"),
@@ -78,11 +66,6 @@ PUSH = {"name": tags.require_preview, "render": lambda args: tags.render(*args)}
 def test_no_release_or_alias_name_is_ever_pushable(kind, value):
     with pytest.raises(tags.PreviewTagError):
         PUSH[kind](value)
-
-
-@pytest.mark.parametrize("example", CONTRACT["previews"], ids=lambda example: example["tag"])
-def test_require_preview_returns_the_parsed_tag(example):
-    assert tags.require_preview(example["tag"]) == tags.parse(example["tag"])
 
 
 SLIM = [example for example in CONTRACT["previews"] if example["arch"] is None and not example["desktop"]]

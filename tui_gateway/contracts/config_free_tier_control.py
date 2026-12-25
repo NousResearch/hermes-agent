@@ -698,7 +698,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -717,6 +718,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -921,9 +923,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """Goal edits compare the original title before applying text; subgoal indices are 1-based."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
 
     expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None

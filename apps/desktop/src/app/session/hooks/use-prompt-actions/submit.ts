@@ -938,6 +938,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
         attachmentRefs,
+        submissionId,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
         ...(options?.voiceAside && { voiceAside: true as const }),
         // The quote header paints immediately; the stored row carries the same metadata.

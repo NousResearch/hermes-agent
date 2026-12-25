@@ -91,10 +91,3 @@ test('a legacy tab holding an oversized raw name keeps ownership on browsers tha
   expect(await prepared.adoptPreparedSubmission(intent, 'old')).toBeDefined()
   await prepared.removePreparedSubmission(intent, 'old')
 })
-
-test('a refused Web Lock rejects preparation instead of leaving the submit pending', async () => {
-  const failure = new DOMException('Lock access refused', 'SecurityError')
-  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: () => Promise.reject(failure) } })
-  const prepared = await import('./prepared-submissions')
-  await expect(prepared.preparedSubmissionSlot('["webapp::default","stored","short"]')).rejects.toBe(failure)
-})

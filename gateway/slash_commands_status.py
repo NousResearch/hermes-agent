@@ -268,7 +268,8 @@ def _agents_delegation_lines(d: dict) -> list[str]:
             continue
         tool = child.get("current_tool")
         doing = f"`{tool}`" if tool else t("gateway.agents.between_turns")
-        part = t("gateway.agents.child_row", index=i + 1, calls=child.get("api_calls", "?"), doing=doing)
+        index = child["task_index"] + 1 if isinstance(child.get("task_index"), int) else i + 1
+        part = t("gateway.agents.child_row", index=index, calls=child.get("api_calls", "?"), doing=doing)
         idle = child.get("seconds_since_activity")
         lines.append(part + (t("gateway.agents.active_ago", seconds=f"{idle:.0f}") if idle is not None else ""))
     return lines

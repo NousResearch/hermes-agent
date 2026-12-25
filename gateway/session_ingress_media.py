@@ -361,6 +361,103 @@ def _open_regular(path):
     return os.fdopen(fd, 'rb')
 
 
+# Stable order: one common word per byte. A collision extends the name, never replaces a file.
+_FILE_WORDS = """
+air art ash back ball band bank bar base bat bay beach bean bear bell bike bird black blue board boat book
+boot box cake camp car card cat chain change check chip city class clear cloud club coal coat code cold color
+cook cool corn cup dark day deep desk dog door drive drop duck dust earth east edge egg end eye face fall fan
+farm fast field fine fire fish flag flat floor flower fly food forest fox free frog front game garden gate
+gift gold gray green ground group hand harbor head heart heat high hill home hope house ice iron jump key
+kind king kite lake lamp land leaf light lime line link lion long look love low mail map mark market match
+metal middle mind mint moon name new nice night note number ocean oil old open orange page pair paper park
+part path pear pen photo picture piece pine pinecone pink place plane play point pond pool port post power
+price print radio rain red rest rich ride right ring river road rock roll roof room root rope rose round run
+safe salt scale school sea seat shell shop short side sign silver sky small snow soft solid song space speed
+square stage star start state step stone store storm story sun sunbeam sunset table tea team time tool top
+touch town track tree trip type view wall watch water wave way week west wheel white wide wind window wing
+wise wood word work world yard year yellow zero zone
+""".split()
+
+
+def _short_names(path):
+    # Include the basename: the same bytes retained under different names have independent owners.
+    identity = hashlib.sha256(path.parent.name.encode('ascii') + os.fsencode(path.name)).digest()
+    suffix = path.suffix if re.fullmatch(r'\.[a-zA-Z0-9]{1,16}', path.suffix) else ''
+    words = [_FILE_WORDS[b] for b in identity[:8]]
+    for count in range(3, len(words) + 1):
+        yield '-'.join(words[:count]) + suffix, identity
+
+
+def _reserved(slot, identity):
+    # Never recycle a short name for different bytes: old tool calls can outlive the attachment.
+    # The small reservation contains no user filename or file contents.
+    try:
+        with slot.open('xb') as target:
+            target.write(identity)
+            target.flush()
+            os.fsync(target.fileno())
+    except FileExistsError:
+        if slot.is_symlink() or not slot.is_file():
+            return False
+        with _open_regular(slot) as source:
+            if source.read(len(identity) + 1) != identity:
+                return False
+            if os.name != 'nt':  # a concurrent publisher may not have synced the reservation yet
+                os.fsync(source.fileno())
+    fsync_directory(slot.parent)
+    fsync_directory(slot.parent.parent)
+    return True
+
+
+def _short_path(path, *, publish=False):
+    """Find a real second name for this retained file. Only a validated capture may create one.
+
+    Mounted caches and strict delivery already understand the document root. Keep the original
+    path in admission, history and replay; never open a file or create a link from prompt text.
+    """
+    from agent.file_safety import is_project_env_basename
+    if is_project_env_basename(path.name) or not _SHA256_NAME.fullmatch(path.parent.name):
+        return None
+    root = path.parent.parent
+    files = root.parent / 'files'
+    if files.resolve() != files or path.resolve() != path:
+        return None
+    if publish and not hasattr(os, 'link'):
+        return None
+    if publish and path.stat().st_nlink > 1 and (existing := _short_path(path)):
+        return existing  # a shorter, formerly occupied name may have become free
+    if publish:
+        from hermes_constants import get_hermes_home
+        store = native_inputs_store()
+        slots = get_hermes_home() / 'cache' / 'attachment-names'
+        if root != store.resolve() or slots.resolve() != get_hermes_home().resolve() / 'cache' / 'attachment-names':
+            return None
+        make_user_dir(store.parent / 'files', mode=0o700, exist_ok=True)
+        make_user_dir(slots, mode=0o700, parents=True, exist_ok=True)
+    source_id = _file_identity(path)
+    for name, identity in _short_names(path):
+        alias = files / name
+        if publish and _reserved(slots / name, identity):
+            try:
+                os.link(path, alias, follow_symlinks=False)
+            except FileExistsError:
+                pass
+        try:
+            if _file_identity(alias) == source_id:
+                return alias
+        except (FileNotFoundError, ValueError):
+            continue
+    return None
+
+
+def short_media_path(path, *, publish=False):
+    """Best effort: a filesystem without hard links keeps the full, working path."""
+    try:
+        return _short_path(path, publish=publish)
+    except (OSError, ValueError, RuntimeError, NotImplementedError):
+        return None
+
+
 def capture_native_media(paths):
     from gateway.platforms.base import get_inbound_media_max_bytes, validate_inbound_media_size
     references = []
@@ -392,6 +489,7 @@ def capture_native_media(paths):
                     os.utime(target)  # a fresh capture restarts the retention age (sweep_settled_media)
                 else:
                     os.replace(temporary, target)
+                short_media_path(target, publish=True)
             for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:
@@ -570,7 +668,7 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
             return 0
         for path in (root.glob('*/*') if root.is_dir() else ()):
             if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
-                    or _API_IMAGE_NAME.fullmatch(path.name)):
+                    or _API_IMAGE_NAME.fullmatch(path.name) or path.name == _KEPT_ENCODE_NAME):
                 continue
             try:
                 if path.stat(follow_symlinks=False).st_mtime < cutoff:
@@ -615,6 +713,16 @@ def _collectable(references, root):
             and Path(reference['path']).parent.name == reference['sha256'] and Path(reference['path']).exists()]
 
 
+_KEPT_ENCODE_NAME = '.sent.mp4'
+
+
+def kept_encode_path(path):
+    """Where the re-encoded copy sent for a retained video is kept: in the retained file's own directory, which
+    ``_unlink_unheld`` empties with it. *path* may be the short name; ``None`` for a file this store does not hold."""
+    folder = native_inputs_root() / _sha256(path.resolve())
+    return folder / _KEPT_ENCODE_NAME if folder.is_dir() and path.name != _KEPT_ENCODE_NAME else None
+
+
 def _unlink_unheld(references, held, identities, touched):
     """Unlink each reference outside *held* that no capture lease, *touched* path or held file
     identity keeps; the count."""
@@ -630,7 +738,10 @@ def _unlink_unheld(references, held, identities, touched):
                         or path.parent.resolve() != path.parent
                         or _file_identity(path) in identities):
                     continue
+                if alias := short_media_path(path):
+                    alias.unlink(missing_ok=True)
                 path.unlink()
+                path.with_name(_KEPT_ENCODE_NAME).unlink(missing_ok=True)
             released += 1
             path.parent.rmdir()
         except (OSError, ValueError):

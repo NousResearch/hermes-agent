@@ -336,19 +336,17 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
 
 
-def _profile_alias_lookup(target_home: str | os.PathLike | None = None) -> Callable[[str], Optional[str]]:
+def _profile_alias_lookup(home: str | os.PathLike | None = None) -> Callable[[str], Optional[str]]:
     """``name -> <NAME>`` when *name* is the bound profile's ``<NAME>_<PROFILE>`` spelling, which
     secret-source hydration also applies as ``<NAME>`` (``_profile_alias_target``), else ``None``.
     That spelling is the profile's own ``<NAME>`` credential, so a scrub that judges it by its own
     name alone leaves the credential in the child under the second name. Upper-folded like every
     strip-set match; always ``None`` on the default profile. Loops build it once per env.
-    *target_home* adds the profile a child is built for when its home is not the bound one."""
-    homes = (get_hermes_home(), *((Path(target_home),) if target_home else ()))
-    profiles = sorted({name for home in homes if (name := _active_profile_name(home))})
-    if not profiles:
+    *home* names the profile instead of the bound one: a child built for a home that is not bound."""
+    profile = _active_profile_name(Path(home) if home else get_hermes_home())
+    if not profile:
         return lambda name: None
-    return lambda name: next(
-        (alias for profile in profiles if (alias := _profile_alias_target(name.upper(), profile))), None)
+    return lambda name: _profile_alias_target(name.upper(), profile)
 
 
 def _profile_suffixed(names: Iterable[str]) -> frozenset[str]:

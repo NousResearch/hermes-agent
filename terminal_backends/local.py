@@ -456,7 +456,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
-    alias_of = _profile_alias_lookup(target_home)
+    lookups = (_profile_alias_lookup(), *((_profile_alias_lookup(target_home),) if target_home else ()))
 
     def withheld(key: str) -> bool:
         return (key.upper() in strip_folded or _is_op_vault_auth(key)
@@ -468,7 +468,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str
         # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential. A child Hermes runs
         # for itself keeps it: its own gateway or a ``key_cmd`` may be configured by that very name.
         if (withheld(key) or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
-                or (not inherit_credentials and (alias := alias_of(key)) is not None and withheld(alias))):
+                or (not inherit_credentials and any((alias := of(key)) is not None and withheld(alias) for of in lookups))):
             del env[key]
     return env
 

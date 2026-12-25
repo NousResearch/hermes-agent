@@ -215,3 +215,15 @@ def test_child_of_another_served_agent_gets_no_suffixed_name_from_the_process_en
     child = local.served_profile_child_env(target_home=work, inherit_credentials=inherit_credentials)
     assert observe_child(child, NAMES) == _expected()
 
+
+def test_bound_and_target_suffix_are_each_judged(isolated_home, monkeypatch):
+    """One agent's suffix can end with the other's (`work`, `key-work`); a name is withheld when
+    either reading of it is a withheld credential."""
+    target = isolated_home / "hermes" / "profiles" / "key-work"
+    target.mkdir(parents=True)
+    _serve_profile(isolated_home, monkeypatch)
+    names = ["HERMES_LANGFUSE_SECRET_KEY_WORK", "OPENAI_API_KEY_KEY_WORK", "MY_TOOL_TOKEN_KEY_WORK"]
+    _set(monkeypatch, names)
+    child = local.served_profile_child_env(target_home=target, inherit_credentials=True)
+    assert observe_child(child, names) == _expected(withheld=names[:2], kept=names[2:])
+

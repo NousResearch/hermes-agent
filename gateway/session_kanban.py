@@ -75,6 +75,16 @@ def kanban_launch_policy(task, cwd, config, private=None):
     for name, value in (('model', task.model_override), ('provider', task.provider_override), ('reasoning', task.reasoning_effort)):
         if value:
             params[name] = value
+    # Local standing patch (Mateo 2026-12-25): board-wide default worker model via
+    # ``kanban.model``/``kanban.provider`` in config — sits between the card's own
+    # override and the assignee profile's model block, so every card runs the pinned
+    # lane without per-card pins. Re-apply after upstream updates if shadowed.
+    kanban_cfg = config.get('kanban') if isinstance(config.get('kanban'), dict) else {}
+    for name in ('model', 'provider'):
+        if name not in params:
+            value = str(kanban_cfg.get(name) or '').strip()
+            if value:
+                params[name] = value
     policy = build_policy(params, config, private_secrets={} if private is None else private)
     if policy.model is None:
         model, unresolved = task_model(task, config)

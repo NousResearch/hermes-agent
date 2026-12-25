@@ -21,6 +21,13 @@ def task_model(task, config) -> tuple[str, bool]:
 
     if task.model_override:
         return task.model_override, False
+    # Local standing patch (Mateo 2026-12-25): mirror kanban_launch_policy's
+    # ``kanban.model`` knob so the dispatcher's pre-spawn refusal sees the same
+    # board-wide default worker model the launch will use.
+    kanban_cfg = config.get('kanban') if isinstance(config.get('kanban'), dict) else {}
+    kanban_model = str(kanban_cfg.get('model') or '').strip()
+    if kanban_model:
+        return kanban_model, False
     block = config.get('model')
     if isinstance(block, str) and block.strip():
         return block.strip(), False

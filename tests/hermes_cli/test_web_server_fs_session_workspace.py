@@ -3,7 +3,10 @@ Docker sandbox (#143655's mapping), and refuses a session it cannot see. A sessi
 per-workspace sandbox only with ``docker_mount_cwd_to_workspace`` on; without it every session
 shares the profile sandbox, and a ``*_ws_*`` copy an older build left behind is not its own."""
 
+import errno
+import os
 import shutil
+import stat
 from pathlib import Path
 
 import pytest
@@ -412,3 +415,90 @@ def test_save_refuses_a_file_outside_the_sessions_workspace(client, sandboxes, p
     assert response.status_code in (400, 403, 404), response.text
     assert (sandboxes["outside"] / "secret.txt").read_text(encoding="utf-8") == "outside note"
     assert (sandboxes["own"] / "escape.txt").is_symlink()
+
+
+# Part 5: a workspace that changes while a Save is on its way
+
+
+def _relink_before_the_write(monkeypatch, relink):
+    """Run *relink* once the route has checked the path and is about to write: a container that
+    shares the folder can rename and relink its entries at any moment."""
+    from hermes_cli.web_routers import files as file_routes
+
+    guard = file_routes._io_errors
+
+    def about_to_write(denied, failed):
+        if failed == "Could not write file":
+            relink()
+        return guard(denied, failed)
+
+    monkeypatch.setattr(file_routes, "_io_errors", about_to_write)
+
+
+@pytest.mark.platforms("posix")
+def test_save_replaces_a_link_the_file_became_after_the_checks(client, sandboxes, monkeypatch):
+    note, secret = sandboxes["shared"] / "note.txt", sandboxes["outside"] / "secret.txt"
+
+    def relink():
+        note.unlink()
+        note.symlink_to(secret)
+
+    _relink_before_the_write(monkeypatch, relink)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/note.txt", "content": "edited"})
+
+    assert saved.status_code == 200, saved.text
+    assert secret.read_text(encoding="utf-8") == "outside note"
+    assert not note.is_symlink() and note.read_text(encoding="utf-8") == "edited"
+
+
+@pytest.mark.platforms("posix")
+def test_save_refuses_a_folder_that_became_a_link_after_the_checks(client, sandboxes, monkeypatch):
+    shared, outside = sandboxes["shared"], sandboxes["outside"]
+    docs = shared / "docs"
+    docs.mkdir()
+    (docs / "secret.txt").write_text("workspace note", encoding="utf-8")
+
+    def relink():
+        docs.rename(shared / "aside")
+        docs.symlink_to(outside, target_is_directory=True)
+
+    _relink_before_the_write(monkeypatch, relink)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/docs/secret.txt", "content": "edited"})
+
+    assert saved.status_code == 500 and saved.json()["detail"].startswith("Could not write file"), saved.text
+    assert (outside / "secret.txt").read_text(encoding="utf-8") == "outside note"
+    assert sorted(entry.name for entry in outside.iterdir()) == ["secret.mp4", "secret.txt"]  # nothing staged there
+    assert (shared / "aside" / "secret.txt").read_text(encoding="utf-8") == "workspace note"
+
+
+@pytest.mark.platforms("posix")
+def test_save_keeps_a_files_mode_and_gives_a_new_file_the_default_one(client, sandboxes, tmp_path):
+    from utils.files import default_new_file_mode
+
+    note, fresh = sandboxes["shared"] / "note.txt", tmp_path / "fresh.txt"
+    note.chmod(0o640)
+    for path in ("/workspace/note.txt", str(fresh)):
+        saved = client.post("/api/fs/write-text", json={"path": path, "content": "edited"})
+        assert saved.status_code == 200, saved.text
+
+    assert (note.read_text(encoding="utf-8"), stat.S_IMODE(note.stat().st_mode)) == ("edited", 0o640)
+    assert (fresh.read_text(encoding="utf-8"), stat.S_IMODE(fresh.stat().st_mode)) == ("edited", default_new_file_mode())
+
+
+@pytest.mark.platforms("posix")
+def test_save_rewrites_a_file_that_cannot_be_renamed_over(client, sandboxes, monkeypatch):
+    """A file that is itself a mount point refuses the rename with EBUSY; the save still lands."""
+    shared = sandboxes["shared"]
+    replace = os.replace
+
+    def busy(src, dst, **options):
+        if os.path.basename(dst) == "note.txt":
+            raise OSError(errno.EBUSY, "Device or resource busy")
+        return replace(src, dst, **options)
+
+    monkeypatch.setattr(os, "replace", busy)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/note.txt", "content": "edited"})
+
+    assert saved.status_code == 200, saved.text
+    assert (shared / "note.txt").read_text(encoding="utf-8") == "edited"
+    assert sorted(entry.name for entry in shared.iterdir()) == ["clip.mp4", "note.txt"]  # no staged file left

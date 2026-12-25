@@ -21,7 +21,7 @@ from agent.message_sanitization import _sanitize_surrogates
 from agent.turn_context_compaction import _refund_api_call
 from agent.turn_interrupt_exit import interruptible_backoff_sleep
 from agent.usage_anchor import release_discarded_reply
-from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS, PRESENTATION_KEY, USER_PRESENTATION
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -42,12 +42,28 @@ def _latest_user_display_kind(messages: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def _is_machinery_user_row(msg: dict[str, Any]) -> bool:
+    """True for a persisted user row that is a notice, not a person's words.
+
+    An API caller's prompt is persisted as ``internal_notification`` but declares
+    ``display_metadata.presentation == "user"`` (gateway.session_ingress): it runs as an
+    internal event yet it is the caller's own prompt, so it must keep the empty-response
+    ladder instead of ending silently.
+    """
+    if msg.get("display_kind") not in MACHINERY_DISPLAY_KINDS:
+        return False
+    meta = msg.get("display_metadata")
+    return not (isinstance(meta, dict) and meta.get(PRESENTATION_KEY) == USER_PRESENTATION)
+
+
 def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> bool:
     """True when the latest user row is a machinery turn no tool has followed.
 
     Scans back to the turn's user row: a ``tool`` row first means the model already
     acted on the notice (mid-task, keeps the full empty-response ladder), and any
     other user row (a steer, a recovery nudge) is the message the model is answering.
+    A machinery display kind with a declared user presentation is a person's prompt,
+    not a notice.
     """
     for msg in reversed(messages):
         if not isinstance(msg, dict):
@@ -55,7 +71,7 @@ def _notification_turn_without_tool_round(messages: list[dict[str, Any]]) -> boo
         if msg.get("role") == "tool":
             return False
         if msg.get("role") == "user":
-            return msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
+            return _is_machinery_user_row(msg)
     return False
 
 

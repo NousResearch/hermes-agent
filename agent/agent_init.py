@@ -34,7 +34,7 @@ from agent.memory_context import StreamingContextScrubber
 from agent.memory_provider import is_core_memory_provider
 from agent.session_activity import ActivityProvenance
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, fetch_model_metadata
-from agent.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
+from agent.compaction.native_compaction import native_compaction_settings, resolve_native_compaction_capabilities
 from agent.process_transport import is_local_server
 from agent.agent_init_ollama import _clamp_compressor_to_ollama_num_ctx, _configure_ollama_num_ctx
 from agent.compaction.agent_init_compression_notice import _emit_compression_summary

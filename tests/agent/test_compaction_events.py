@@ -5,7 +5,7 @@ the ``compaction`` vs ``compaction.attempt`` name rule, and that publishing can 
 compaction returns.
 """
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import json
 import logging
 import os

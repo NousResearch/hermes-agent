@@ -173,7 +173,7 @@ def test_deterministic_fallback_keeps_independent_budget_after_short_hard_ceilin
 
 
 def test_hard_ceiling_still_enforced_when_idle_timeout_is_disabled(monkeypatch):
-    import agent.compression_facade as cf
+    import agent.compaction.compression_facade as cf
     import agent.conversation_compression as cc
     import agent.conversation_compression_deadline as ccd
     from types import SimpleNamespace

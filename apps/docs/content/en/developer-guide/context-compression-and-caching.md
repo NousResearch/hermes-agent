@@ -4,7 +4,7 @@ Hermes Agent uses a dual compression system and Anthropic prompt caching to
 manage context window usage efficiently across long conversations.
 
 Source files: `agent/context_engine.py` (ABC), `agent/context_compressor.py` (default engine),
-`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compression_facade.py` (search for `_compress_context`)
+`agent/prompt_caching.py`, `gateway/run_turn_hygiene.py` (session hygiene), `agent/compaction/compression_facade.py` (search for `_compress_context`)
 
 
 ## Bedrock context window cache
@@ -723,7 +723,7 @@ in memory, so a rebuilt agent starts unpaused (`agent/compaction/context_compres
 A turn can need more tool output visible at once than fits under the threshold, such as six
 8K-token files in a 64K window. Each summary then drops some of them, the model reads them again,
 and the refill triggers the next summary, so the turn never answers. Every summary clears plenty of
-room, so the rapid-refill pause does not see it. `agent/turn_compaction_guard.py` judges progress by
+room, so the rapid-refill pause does not see it. `agent/compaction/turn_compaction_guard.py` judges progress by
 tool output instead: it fingerprints each normalized line of tool output seen this turn (a bounded
 set), and an elective (pre-API or post-tool) compaction after a cycle whose output was almost all
 already-seen content is a strike. Re-reads with identical or slightly different arguments return the

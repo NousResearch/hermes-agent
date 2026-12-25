@@ -86,13 +86,20 @@ _IMPORT_FLOAT_COLS = ("ended_at", "estimated_cost_usd", "actual_cost_usd")
 # Flags a restore must keep: pinned/hidden/auto_archived drive the prune, listings and resume-unarchive.
 _IMPORT_FLAG_COLS = ("archived", "auto_archived", "pinned", "hidden")
 
-_EXPORT_COLUMNS = tuple(field.name for field in dataclasses.fields(SessionExportRow)[:-3])
+_EXPORT_FIELDS = dataclasses.fields(SessionExportRow)[:-3]
+_EXPORT_COLUMNS = tuple(field.name for field in _EXPORT_FIELDS)
+# A read-only open does not migrate, so a store from before a column has no key for it. These are the values the
+# migration would add: counters and flags default to 0, nullable columns to NULL. ``id``, ``source`` and
+# ``started_at`` have no default and stay required.
+_EXPORT_DEFAULTS: dict[str, Any] = {field.name: 0 if field.type == "int" else None for field in _EXPORT_FIELDS
+                                    if field.type == "int" or field.type.startswith("Optional[")}
 
 
 def _export_row(session: dict[str, Any]) -> SessionExportRow:
     """The contract record of one session row dict (the ``get_session`` / ``search_sessions`` shape)."""
+    stored: dict[str, Any] = {**_EXPORT_DEFAULTS, **session}
     return SessionExportRow(
-        **{column: session[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
+        **{column: stored[column] for column in _EXPORT_COLUMNS}, last_active=session.get("last_active"),
         reset_from=session.get("_reset_from"), branched_from=session.get("_branched_from"),
     )
 

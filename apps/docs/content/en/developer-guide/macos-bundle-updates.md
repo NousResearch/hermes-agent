@@ -1,7 +1,7 @@
 # macOS bundle updates
 
-Tagged macOS bundles use `electron-updater`. The bundled and Light stamps
-name that owner. Stable and canary are separate application identities; each
+Tagged macOS bundles use `electron-updater`. The bundled stamp and a Light
+canary's name that owner; any other Light build has no feed and names `external`. Stable and canary are separate application identities; each
 updates within its baked channel. Development and bootstrap installs keep
 checkout updates.
 

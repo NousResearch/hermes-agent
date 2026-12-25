@@ -401,8 +401,8 @@ The runtime does not infer Store ownership from Electron flags or carry a
 second Store boolean. A Light canary declares the same mechanism as full Desktop
 on each platform. Light has no Python, so on Windows it asks PowerShell for the
 registered source and reads that feed itself
-(`electron/updater/light-app-installer.ts`). Any other Windows or Linux Light
-build declares `external`, because only canaries publish a Light feed to check.
+(`electron/updater/light-app-installer.ts`). Any other Light build
+declares `external`, because only canaries publish a Light feed to check.
 
 Store builds use `Windows.Services.Store.StoreContext` to check, download,
 and request installation inside Hermes. The native consent UI attaches to the

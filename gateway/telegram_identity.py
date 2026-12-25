@@ -59,16 +59,25 @@ def known_chat_ids(platform: Any, chat_id: Optional[str]) -> tuple:
     return (current, *(old for old, new in moved.items() if str(new) == current))
 
 
+def _awaits_answer(session_key: str) -> bool:
+    """Whether a question, approval or confirmation of this conversation can still be answered by text."""
+    from approval import clarify_gateway, gate, slash_confirm
+    return bool(clarify_gateway.get_pending_for_session(session_key, include_choice_prompts=True)
+                or gate.has_blocking_approval(session_key) or slash_confirm.get_pending(session_key))
+
+
 def conversation_key(source: Any, routes: Container, build: Callable[[Any], str]) -> str:
     """Session key of *source*. A group that became a supergroup goes on in the conversation it had under
-    the old id, unless this very conversation already runs under the new one (*routes*). Only the key
-    follows the old id: *source* keeps the chat its message ids belong to."""
+    the old id, unless this very conversation already runs under the new one (*routes*) and the old one
+    is not waiting for an answer. Only the key follows the old id: *source* keeps the chat its message
+    ids belong to."""
     key = build(source)
     current, *old = known_chat_ids(source.platform, source.chat_id)
-    if not old or source.chat_id != current or key in routes:
+    if not old or source.chat_id != current:
         return key
     from gateway.session_identity import replace_source
-    return build(replace_source(source, chat_id=old[0]))
+    old_key = build(replace_source(source, chat_id=old[0]))
+    return key if key in routes and not _awaits_answer(old_key) else old_key
 
 
 class MovedMessageId(str):

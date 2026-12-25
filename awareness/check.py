@@ -51,8 +51,11 @@ def limits() -> Limits:
     config: Mapping[str, Any] = raw if isinstance(raw, dict) else {}
 
     def at(key: str, fallback: str) -> clock:
+        value = config.get(key)
         try:
-            return clock.fromisoformat(str(config.get(key) or fallback))
+            if isinstance(value, int):  # YAML reads an unquoted 22:00 as 1320, the minutes since midnight
+                return clock(*divmod(value, 60))
+            return clock.fromisoformat(str(value or fallback))
         except ValueError:
             return clock.fromisoformat(fallback)
 

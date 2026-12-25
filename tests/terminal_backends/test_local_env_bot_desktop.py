@@ -43,6 +43,38 @@ def test_stopped_bot_desktop_leaves_the_seat_env_alone(monkeypatch):
     assert "XAUTHORITY" not in env or env.get("XAUTHORITY") == ""
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_bot_desktop_start_keeps_terminal_xdg_paths(monkeypatch, configured):
+    user_xdg = {
+        "XDG_CONFIG_HOME": "/user/config",
+        "XDG_CACHE_HOME": "/user/cache",
+        "XDG_DATA_HOME": "/user/data",
+    }
+    for key, value in user_xdg.items():
+        if configured:
+            monkeypatch.setenv(key, value)
+        else:
+            monkeypatch.delenv(key, raising=False)
+
+    _publish(monkeypatch, {})
+    before = _make_run_env({})
+    _publish(
+        monkeypatch,
+        {
+            "DISPLAY": ":20",
+            "XDG_CONFIG_HOME": "/bot-desktop/xdg",
+            "XDG_CACHE_HOME": "/bot-desktop/xdg/.cache",
+            "XDG_DATA_HOME": "/bot-desktop/xdg/.local-share",
+        },
+    )
+    after = _make_run_env({})
+
+    expected = user_xdg if configured else {}
+    assert {key: before[key] for key in user_xdg if key in before} == expected
+    assert {key: after[key] for key in user_xdg if key in after} == expected
+    assert after["DISPLAY"] == ":20"
+
+
 def test_routing_does_not_stamp_bot_desktop_activity(monkeypatch):
     stamps = []
     _publish(monkeypatch, {"DISPLAY": ":20"})

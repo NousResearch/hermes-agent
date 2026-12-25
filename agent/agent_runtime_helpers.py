@@ -570,11 +570,9 @@ def recover_with_credential_pool(
     # The pool belongs to the PRIMARY provider: acting on fallback errors would corrupt its state
     # and reset base_url to the primary endpoint. Empty pool provider means unscoped; empty agent
     # provider is a mismatch (swap would leave provider="" model="").
-    # Defensive guard: if a fallback provider is active and its provider name doesn't match the pool's
-    # provider, the pool belongs to the PRIMARY provider. Mutating it based on fallback errors would corrupt
-    # the primary's credential state (see #33088) and, via _swap_credential, overwrite the agent's base_url
-    # back to the primary's endpoint — every subsequent request then goes to the wrong host and 404s (see
-    # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
+    # Mutating the primary's pool on fallback errors would corrupt its credential state (#33088) and, via
+    # _swap_credential, point the agent's base_url back at the primary's endpoint: every later request
+    # then goes to the wrong host and 404s (#33163).
     current_provider = (getattr(agent, "provider", "") or "").strip().lower()
     pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
     if pool_provider and not pool_matches_runtime(
@@ -594,7 +592,9 @@ def recover_with_credential_pool(
 
     def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""
-        rotate_status = status_code if status_code is not None else default_status
+        # A throttle behind a 401/403 is the 429 it stands for: the pool sizes and scopes a bench by status.
+        behind_auth = effective_reason == FailoverReason.rate_limit and status_code in {401, 403}
+        rotate_status = default_status if status_code is None or behind_auth else status_code
         kwargs = {
             "status_code": rotate_status,
             "error_context": error_context,

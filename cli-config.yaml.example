@@ -1989,6 +1989,8 @@ delegation:
   # max_iterations: null                      # Tool-calling turns per child (default: null = unlimited, like
                                               # agent.max_turns; same spellings). A positive int caps each child.
                                               # Stuck children are stopped by the inactivity guards instead.
+  # allowed_accounts:                        # Optional per-task selection. Grant pool IDs, never API keys.
+  #   openrouter: ["a12b34", "f00baa"]      # tasks[].account can then name one of these rows by name or ID.
   # max_concurrent_children: 10               # Max parallel child agents per batch (default: 10, floor: 1, no ceiling).
                                               # WARNING: values above 10 multiply API cost linearly.
   # max_spawn_depth: 1                        # Delegation tree depth cap (floor: 1, no ceiling, default: 1 = flat).

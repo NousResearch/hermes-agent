@@ -227,6 +227,9 @@ export interface OAuthPollResponse {
   retryable?: boolean | null
   session_id: string
   status: 'approved' | 'denied' | 'error' | 'expired' | 'pending'
+  /** Approved sign-ins only: a problem to show the user, such as a Codex login
+   *  that repeats an account already in the pool. */
+  warning?: null | string
 }
 
 /** The free tier's apps moving to the account that replaced it

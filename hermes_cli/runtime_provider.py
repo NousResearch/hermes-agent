@@ -932,13 +932,18 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
     pool = _optional_runtime_pool(provider) if should_use_pool else None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
+    from hermes_cli.named_accounts import AccountError, account_view, default_id
+    pin = default_id(provider) if should_use_pool else None
+    if pin:
+        pool = account_view(pool, pin)
     picked = choose_pool_key(pool, provider, model=target_model)
-    if picked is None:
-        return None
-    pool, entry = picked.pool, picked.entry
-    if credential_pool_matches_provider(pool, provider, base_url=_pool_entry_base_url(entry)):
-        return _resolve_runtime_from_pool_entry(provider=provider, entry=entry, requested_provider=requested_provider,
-                                                model_cfg=model_cfg, pool=pool, target_model=target_model)
+    if picked and credential_pool_matches_provider(picked.pool, provider, base_url=_pool_entry_base_url(picked.entry)):
+        runtime = _resolve_runtime_from_pool_entry(provider=provider, entry=picked.entry, requested_provider=requested_provider,
+                                                   model_cfg=model_cfg, pool=picked.pool, target_model=target_model)
+        if not pin or runtime.get("credential_pool") is picked.pool:
+            return runtime
+    if pin:
+        raise AccountError("Selected account is unavailable for this model or endpoint. Choose another account or Auto.")
     return None
 
 

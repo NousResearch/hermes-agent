@@ -1295,10 +1295,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "inherit_mcp_toolsets": True,
         # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
         "max_iterations": None,
-        # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
-        # summary is sized to the parent's remaining context headroom; trimmed text spills to
-        # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
-        # lost). 0 disables the ceiling; the dynamic budget still applies.
+        # Hard per-summary char ceiling on subagent results, on top of the dynamic budget (each summary is sized to
+        # the parent's remaining context headroom; trimmed text spills to ~/.hermes/cache/delegation/ with a
+        # head+tail window + read_file offset footer, nothing lost). 0 disables the ceiling, not the budget.
         "max_summary_chars": 24000,
         # Inactivity cap per child (seconds, floor 30) — time with NO progress, not total runtime. 0 = no cap:
         # children fail only from real errors (API, tools, iteration budget). A progressing child (including one
@@ -1311,6 +1310,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_tasks_per_call": 0,  # 0 = concurrency limit; raise to queue additional tasks
         "max_cost_usd_per_call": 0,  # 0 = no cost ceiling for queued starts
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
+        "allowed_accounts": {},  # provider -> pool row IDs selectable by delegate_task; empty disables overrides
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off

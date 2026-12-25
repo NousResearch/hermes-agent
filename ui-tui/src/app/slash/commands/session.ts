@@ -174,7 +174,7 @@ export const sessionCommands: SlashCommand[] = [
       }
 
       // `/model --runtime [auto|codex_app_server]`: the backend's /model handler runs it.
-      if (/^--runtime(\s|$)/i.test(arg.trim())) {
+      if (/^(?:--runtime|accounts)(\s|$)/i.test(arg.trim())) {
         return void ctx.gateway.gw
           .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
           .then(ctx.guarded<SlashExecResponse>(r => ctx.transcript.sys(r.output || '(no output)')))

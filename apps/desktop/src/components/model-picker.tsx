@@ -49,11 +49,20 @@ import type { HermesGateway } from '../hermes'
 import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
+import { ProviderAccounts } from './provider-accounts'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator
+} from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
@@ -99,6 +108,35 @@ function useCurrentRowHighlight(
   const row = findCatalogProvider(providers, current.provider)
 
   return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
+}
+
+function PickerAccounts({
+  open,
+  providers,
+  highlight,
+  current,
+  owner,
+  close
+}: {
+  open: boolean
+  providers: readonly ModelOptionProvider[]
+  highlight: string
+  current: string
+  owner: ReturnType<typeof modelSetupOwner>
+  close: () => void
+}) {
+  const provider = providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || current
+  const scope = owner.connectionId === undefined ? owner.profile : owner
+  if (!open || !provider) {
+    return null
+  }
+  const add = () => {
+    startManualProviderOAuth(provider, scope, 'new')
+    close()
+  }
+  return (
+    <ProviderAccounts addLogin={provider === 'openai-codex' ? add : undefined} profile={scope} provider={provider} />
+  )
 }
 
 export function ModelPickerDialog({
@@ -256,13 +294,16 @@ export function ModelPickerDialog({
             {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
+        <PickerAccounts
+          close={() => onOpenChange(false)}
+          current={currentProvider}
+          highlight={highlight}
+          open={open}
+          owner={modelSetupOwner(ownerConnectionId, profile, setupProfile)}
+          providers={providers}
+        />
 
-        <Command
-          className="rounded-none bg-card"
-          onValueChange={setHighlight}
-          shouldFilter={false}
-          value={highlight}
-        >
+        <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>
           <CommandInput
             autoFocus
             onValueChange={setSearch}
@@ -429,7 +470,9 @@ function ModelResults({
           <ExpiredProviderLabel provider={provider} />
         </CommandItem>
       ))}
-      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
+      {expired.length > 0 && (hasGroups || customProviders.length > 0) && (
+        <CommandSeparator alwaysRender className="mx-0 my-1" />
+      )}
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null

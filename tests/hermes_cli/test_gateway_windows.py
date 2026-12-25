@@ -806,7 +806,8 @@ def _arrange_uninstalled_start(monkeypatch):
     monkeypatch.setattr(gateway_windows, "is_startup_entry_installed", lambda: False)
     monkeypatch.setattr(gateway_windows, "install", lambda **kwargs: installs.append(kwargs))
     monkeypatch.setattr(gateway_windows, "_spawn_detached", lambda: spawns.append(1) or 4242)
-    monkeypatch.setattr(gateway_windows, "_report_gateway_start", lambda via: None)
+    monkeypatch.setattr(gateway_windows, "_wait_for_gateway_ready", lambda *a, **k: [4242])
+    monkeypatch.setattr(gateway_windows, "_report_gateway_start", lambda *a: None)
     monkeypatch.setattr(gateway_windows, "_stdin_console_mode_ok", lambda: True)
     monkeypatch.setattr(gateway_windows, "_stdout_isatty", lambda: True)
     return installs, spawns

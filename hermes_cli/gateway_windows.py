@@ -641,7 +641,7 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
     launcher_path = script_path.with_suffix(".vbs")   # the task launches the console-less .vbs
     xml_path = launcher_path.with_suffix(".task.xml")
     xml_path.write_text(_build_scheduled_task_xml(task_name, launcher_path, user), encoding="utf-16", newline="")
-    # Immediate manual starts use _spawn_detached(). See #45599.
+    # Explicit starts run this task when it is enabled (gateway_windows_launch), so the gateway is its child.
     # The XML alone carries the principal: adding /RU /NP on top of /XML makes schtasks register an
     # S4U logon that an elevated install runs at High integrity in session 0 (#152218).
     try:
@@ -940,15 +940,15 @@ def _report_already_running(running_pids: list[int]) -> None:
 
 
 def _start_or_report_running(running_pids: list[int] | None = None, start_now: bool = True) -> None:
-    """Spawn the gateway unless one is already running for this profile (*start_now* False: only report)."""
+    """Launch the gateway unless one is already running for this profile (*start_now* False: only report)."""
     if running_pids is None:
         running_pids = _gateway_pids()
     from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner  # the dashboard's: replace it
     if running_pids and not (start_now and retire_sessions_only_owner()):
         _report_already_running(running_pids)
     else:
-        _spawn_detached()
-        _report_gateway_start("direct spawn")
+        from hermes_cli.gateway_windows_launch import launch_and_report_gateway
+        launch_and_report_gateway()
 
 
 def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -> None:
@@ -1380,11 +1380,11 @@ def _print_start_attestation_warning() -> None:
         print(warning)
 
 
-def _report_gateway_start(via: str) -> None:
-    pids = _wait_for_gateway_ready()
+def _report_gateway_start(via: str, pids: list[int] | None = None) -> None:
+    pids = _wait_for_gateway_ready() if pids is None else pids  # ``pids``: already verified by the launch
     if pids:
         print(f"✓ Gateway started via {via} (PID: {', '.join(map(str, pids))})")
-        if _LAST_SPAWN_BREAKAWAY_FALLBACK.get("fallback"):
+        if via != "Scheduled Task" and _LAST_SPAWN_BREAKAWAY_FALLBACK.get("fallback"):
             print("⚠ The gateway could not break away from this shell's Job Object; it may be killed when this shell exits.")
             _print_task_run_hint("  If it dies, start it with: schtasks /Run /TN {}")
         _write_start_attestation(pids, via)
@@ -1454,6 +1454,14 @@ def uninstall() -> bool:
 def is_task_registered() -> bool:
     code, _out, _err = _exec_schtasks(["/Query", "/TN", get_task_name()])
     return code == 0
+
+
+def is_task_enabled() -> bool | None:
+    """``Settings/Enabled`` of the registered task (absent = enabled, #139013); ``None`` when it is
+    unregistered or its XML is unreadable (callers fail open: unknown is not evidence of a disable)."""
+    xml = _query_scheduled_task_xml(get_task_name())
+    leaves = _task_xml_leaf_values(xml) if xml else None
+    return None if leaves is None else leaves.get("Task/Settings/Enabled", "true").strip().lower() == "true"
 
 
 def is_startup_entry_installed() -> bool:
@@ -1810,10 +1818,8 @@ def start() -> None:
     elif is_task_registered():
         reconcile_scheduled_task(get_task_name())   # like systemd's regenerate-on-stale before a start
 
-    # Manual starts use the same console-less direct spawn as restart() and install --start-now;
-    # Scheduled Task / Startup entries are only login persistence.
-    _spawn_detached()
-    _report_gateway_start("direct spawn")
+    from hermes_cli.gateway_windows_launch import launch_and_report_gateway
+    launch_and_report_gateway()  # the enabled task when there is one, else the direct spawn (#173403)
 
 
 def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:

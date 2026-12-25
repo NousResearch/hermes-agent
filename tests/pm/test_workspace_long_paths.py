@@ -42,15 +42,15 @@ def test_core_snapshot_copies_deep_package_through_long_roots(tmp_path, monkeypa
         return rooted
 
     first_copy = []
-    real_copytree = shutil.copytree
+    real_copy_tree = workspace._copy_tree
 
     def observe_copytree(src, dst, *args, **kwargs):
         if not first_copy:
             first_copy.append((src, dst))
-        return real_copytree(src, dst, *args, **kwargs)
+        return real_copy_tree(src, dst, *args, **kwargs)
 
     monkeypatch.setattr(workspace, "long_root", record_long_root, raising=False)
-    monkeypatch.setattr(workspace.shutil, "copytree", observe_copytree)
+    monkeypatch.setattr(workspace, "_copy_tree", observe_copytree)
     try:
         workspace._copy_core_inputs(source, destination)
         assert filesystem.long_root(copied).read_bytes() == b'{"copied": true}\n'

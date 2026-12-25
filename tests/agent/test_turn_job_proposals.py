@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import pytest
 
+from approval import schedule_card
 from tests.agent.test_api_content_sidecar import _MockHandler, _tc_resp, _text_resp
 
 
@@ -467,7 +468,11 @@ def test_no_question_without_the_schedule_tool_and_no_card_after_stop(chat, monk
     assert agent.run_conversation("hi", conversation_history=[], task_id="t")["final_response"] == "Hello again."
 
 
-def test_an_unanswered_offer_is_not_a_refusal(chat, monkeypatch, tmp_path):
+@pytest.mark.parametrize("card, counts", [
+    ({"outcome": "timeout"}, ["shown"]),
+    ({"outcome": "cancelled", "message": schedule_card.INPUT_CAME_FIRST}, []),  # a queued message came first
+])
+def test_an_unanswered_offer_is_not_a_refusal(chat, monkeypatch, tmp_path, card, counts):
     from cron import suggestions
     from tools import cronjob_consent as consent
     agent, _cards, jobs = chat
@@ -475,9 +480,9 @@ def test_an_unanswered_offer_is_not_a_refusal(chat, monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_routine_offer",
                         lambda **row: counted.append(row["event"]))
     monkeypatch.setattr(consent.schedule_card, "ask_schedule_card",
-                        lambda **_: {"approved": False, "outcome": "timeout"})
+                        lambda **_: {"approved": False, **card})
     _finished_task(agent, monkeypatch, tmp_path, _REPEAT)
-    assert counted == ["shown"] and jobs.load_jobs() == [] and suggestions.load_suggestions() == []
+    assert counted == counts and jobs.load_jobs() == [] and suggestions.load_suggestions() == []
 
 
 def test_an_offered_job_gets_the_tools_its_task_used_in_scripts_and_no_others():

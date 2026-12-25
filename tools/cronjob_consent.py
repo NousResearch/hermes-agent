@@ -456,6 +456,10 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
         outcome = "dismissed"
         message = ("The user sent a new message instead of answering the schedule card, so it was dismissed and "
                    "nothing was saved. Do not retry it; offer it again only if they ask.")
+    elif outcome == "cancelled" and schedule_card.INPUT_CAME_FIRST in str(result.get("message") or ""):
+        # Not "dismissed": nobody saw it, so an offer is not counted or remembered as turned down.
+        message = ("The user's next message was already waiting when the schedule card opened, so it was withdrawn "
+                   "and nothing was saved. Do not retry it; offer it again only if they ask.")
     deny_reason = result.get("deny_reason")
     if deny_reason:  # ``/deny <reason>``: the user's own words, so the model can adapt instead of guessing
         message += f' Reason given by the user: "{deny_reason}".'

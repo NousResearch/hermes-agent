@@ -24,7 +24,9 @@ from pm.environments import install_state_dir, runtime_facts_path, selected_venv
 from pm import paths
 from pm.lock import Facts
 from pm.package import InstallError
-from tests.pm._fixtures import isolated_python
+from tests.pm._fixtures import (
+    isolated_python as isolated_python,  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
+)
 
 # Spawns children with a home it builds itself; the parent's must stay real.
 pytestmark = pytest.mark.real_machine_home
@@ -535,8 +537,22 @@ def test_recorded_extra_spelled_differently_from_its_declaration_survives(source
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("mode", ["script", "module", "command"])
+@pytest.mark.parametrize("mode", ["script", "module"])
 def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isolated_python, mode):
+    """The real bootstrap re-execs into the store Python before app imports, for every
+    genuine Hermes launch shape whose ``__main__`` names the install: an in-tree script
+    (``python launch_probe.py``) and an in-tree module (``python -m launch_probe``).
+
+    CONTRACT CHANGE (#173100, PR #173238): the former ``command`` parameterization
+    (``python -c "import launch_probe"`` on this NON-store interpreter) no longer
+    re-execs, by design. ``sys.orig_argv`` is all the relaunch guard sees, so an
+    anonymous ``-c`` is observationally identical to the #173100 foreign library import
+    (``-c "import gateway.run"``) and now runs as-is — the intended tradeoff, pinned
+    e2e by ``test_anonymous_command_on_non_store_runs_as_is`` below. The ``-c`` shapes
+    that ARE Hermes keep re-exec'ing and are covered there: the Desktop command
+    wrapper's (runs on the store Python) and the minted launcher's
+    (``_hermes_pin_default_home`` pin) — ``tests/test_bootstrap_relaunch_guard.py``.
+    """
     root, store_python, worker_command = source_launch
     repository = Path(__file__).resolve().parents[2]
     # Copy the real bootstrap so it owns this disposable source install. The
@@ -569,11 +585,7 @@ def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isol
         encoding="utf-8",
     )
     args = ["--profile", "name with spaces", "-c", "session"]
-    invocation = {
-        "script": [str(entry)],
-        "module": ["-m", "launch_probe"],
-        "command": ["-c", "import launch_probe"],
-    }[mode]
+    invocation = [str(entry)] if mode == "script" else ["-m", "launch_probe"]
     assert not runtime_facts_path(root).exists()
     activated_old = tmp_path / "activated-old-dependencies"
     if mode == "script":
@@ -623,6 +635,53 @@ def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isol
     assert json.loads(receipt.read_text(encoding="utf-8"))["outcome"] == "ok"
     assert not (root / ".update-incomplete").exists()
     assert not (root / ".lazy-refresh-incomplete").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_anonymous_command_on_non_store_runs_as_is(source_launch, tmp_path, isolated_python):
+    """The #173100 tradeoff, stated as a contract: an anonymous ``python -c`` on a
+    NON-store interpreter runs as-is, however stale the install looks.
+
+    The former ``[command]`` parameterization of
+    ``test_real_bootstrap_reexecs_before_app_imports`` launched exactly this shape and
+    expected a re-exec. The relaunch guard cannot tell it apart from the bug's own
+    foreign import (``-c "import gateway.run"`` from a plugin test venv), so it no
+    longer relaunches it — the stale install below proves the guard, not a current
+    dependency state, is what stops the exec. Genuine ``-c`` shapes (the Desktop
+    command wrapper on the store Python, the minted launcher's pin) still re-exec;
+    ``tests/test_bootstrap_relaunch_guard.py`` covers both sides.
+    """
+    root, store_python, _worker_command = source_launch
+    repository = Path(__file__).resolve().parents[2]
+    shutil.copy2(repository / "hermes_bootstrap.py", root / "hermes_bootstrap.py")
+    (root / "launch_test_tools.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"sys.path.insert(1, {str(repository)!r})\n",
+        encoding="utf-8",
+    )
+    entry_body = (
+        "import launch_test_tools\n"
+        "import hermes_bootstrap\n"
+        "import json, sys\n"
+        "print(json.dumps({'executable': sys.executable, 'args': sys.argv[1:],\n"
+        "    'relaunched': getattr(sys, '_hermes_relaunched', False)}))\n"
+    )
+    # Stale on purpose: the lock moved after the venv was built, so a guarded launch
+    # WOULD have a relaunch target. Only the guard's rejection keeps this process.
+    pm.sync_venv(["all"], explicit=True, project_root=root)
+    lock = root / "uv.lock"
+    lock.write_bytes(lock.read_bytes() + b"\n# stale after the venv was built\n")
+    result = subprocess.run(
+        [str(isolated_python), "-c", entry_body, *["--profile", "name with spaces", "-c", "session"]],
+        cwd=root, env=dict(os.environ), capture_output=True, text=True, timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout)
+    assert output["relaunched"] is False
+    assert output["executable"] != str(store_python), "the anonymous -c was re-exec'd into the store"
+    assert output["args"] == ["--profile", "name with spaces", "-c", "session"]
 
 
 def _bootstrap_entry(root, tmp_path, worker_command, setup=""):

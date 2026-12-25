@@ -99,18 +99,38 @@ def resolve_scope_for_commit(
     store: Path,
     ref_name_for_dir: Callable[[str], str],
     run_git: Callable[..., tuple[bool, str, str]],
-) -> tuple[str, Optional[str]]:
-    """Pick the owning ``(checkpoint_root, subdir_posix)`` scope for *commit_hash*."""
+) -> tuple[Optional[tuple[str, Optional[str]]], Optional[dict[str, Any]]]:
+    """Verify *commit_hash* exists and pick its owning ``(checkpoint_root, subdir_posix)`` scope.
+
+    When multiple scopes exist (e.g. a subfolder store plus an ancestor project store) and no
+    owning scope's ref contains *commit_hash* (for example after pruning), returns an error
+    dict instead of falling back to ``scopes[0]`` and checking out a parent tree into the
+    subfolder worktree.
+    """
+    primary_dir = scopes[0][0]
+    ok, _, err = run_git(["cat-file", "-t", commit_hash], store, primary_dir)
+    if not ok:
+        return None, {
+            "success": False,
+            "error": f"Checkpoint '{commit_hash}' not found",
+            "debug": err or None,
+        }
     if len(scopes) <= 1:
-        return scopes[0]
+        return scopes[0], None
     for root_dir, subdir in scopes:
-        ok, _, _ = run_git(
+        ok_anc, _, _ = run_git(
             ["merge-base", "--is-ancestor", commit_hash, ref_name_for_dir(root_dir)],
             store, root_dir, allowed_returncodes={1, 128},
         )
-        if ok:
-            return root_dir, subdir
-    return scopes[0]
+        if ok_anc:
+            return (root_dir, subdir), None
+    return None, {
+        "success": False,
+        "error": (
+            f"Checkpoint '{commit_hash[:8]}' is no longer in this folder's "
+            "checkpoint list; run /rollback again to see current checkpoints"
+        ),
+    }
 
 
 def commit_has_path(
@@ -170,6 +190,16 @@ def check_subfolder_full_restore(
     return None
 
 
+def _entry_ts(entry: dict) -> float:
+    raw = entry.get("ts")
+    if isinstance(raw, bool) or raw is None:
+        return 0.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def merge_scope_ledgers(
     store: Path,
     ledger_keys: Iterable[str],
@@ -186,7 +216,7 @@ def merge_scope_ledgers(
             if not isinstance(entry, dict):
                 continue
             prev = merged.get(path_str)
-            if prev is None or float(entry.get("ts") or 0) >= float(prev.get("ts") or 0):
+            if prev is None or _entry_ts(entry) >= _entry_ts(prev):
                 merged[path_str] = entry
     return merged
 

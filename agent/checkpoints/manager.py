@@ -249,7 +249,7 @@ def resolve_checkpoint_scopes(working_dir: str) -> list[tuple[str, Optional[str]
 
 def _resolve_scope_for_commit(
     working_dir: str, commit_hash: str, store: Path,
-) -> tuple[str, Optional[str]]:
+) -> tuple[Optional[tuple[str, Optional[str]]], Optional[dict]]:
     return resolve_scope_for_commit(
         resolve_checkpoint_scopes(working_dir), commit_hash, store,
         lambda root_dir: _ref_name(_project_hash(root_dir)), _run_git,
@@ -1310,13 +1310,10 @@ class CheckpointManager:
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
-        abs_dir, subdir = _resolve_scope_for_commit(working_dir, commit_hash, store)
-
-        ok, _, _err = _run_git(
-            ["cat-file", "-t", commit_hash], store, abs_dir,
-        )
-        if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found"}
+        scope, scope_err = _resolve_scope_for_commit(working_dir, commit_hash, store)
+        if scope_err is not None or scope is None:
+            return scope_err or {"success": False, "error": f"Checkpoint '{commit_hash}' not found"}
+        abs_dir, subdir = scope
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)
@@ -1446,14 +1443,10 @@ class CheckpointManager:
         if not (store / "HEAD").exists():
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
-        abs_dir, subdir = _resolve_scope_for_commit(working_dir, commit_hash, store)
-
-        ok, _, err = _run_git(
-            ["cat-file", "-t", commit_hash], store, abs_dir,
-        )
-        if not ok:
-            return {"success": False, "error": f"Checkpoint '{commit_hash}' not found",
-                    "debug": err or None}
+        scope, scope_err = _resolve_scope_for_commit(working_dir, commit_hash, store)
+        if scope_err is not None or scope is None:
+            return scope_err or {"success": False, "error": f"Checkpoint '{commit_hash}' not found"}
+        abs_dir, subdir = scope
 
         plain_file_path, git_target, rebase_err = self._restore_file_args(
             store, raw_dir, abs_dir, subdir, commit_hash, file_path,

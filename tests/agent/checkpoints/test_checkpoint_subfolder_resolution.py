@@ -760,4 +760,46 @@ def test_mixed_turn_subfolder_restore_reverts_sub_and_leaves_outside_edit_alone(
     assert (demo / "notes.txt").read_text(encoding="utf-8") == "root agent edit\n"
 
 
+def test_pruned_project_hash_refused_in_multi_scope_subfolder_never_writes_root_into_sub(
+    tmp_path, monkeypatch
+):
+    """V2/V3: when a subfolder has both its own store and an ancestor project store, a stale
+    commit hash pruned from the ancestor ref (or from an unrelated project) must be refused by
+    both restore() and diff() rather than falling back to sub as the worktree and writing
+    demo/'s files into demo/sub/."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    demo, sub = _make_project(tmp_path)
+    (demo / "memo.txt").write_text("ROOT MEMO\n", encoding="utf-8")
+    mgr = CheckpointManager(enabled=True, max_snapshots=2)
+
+    # Register both sub and demo stores, and capture the oldest demo checkpoint hash
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(sub), "terminal t0") is True
+    mgr.new_turn()
+    assert mgr.ensure_checkpoint(str(demo), "patch p0") is True
+    stale_hash = next(c["hash"] for c in mgr.list_checkpoints(str(sub)) if c["reason"] == "patch p0")
+
+    # Two newer demo checkpoints prune patch p0 from demo's ref (max_snapshots=2)
+    for i in range(1, 3):
+        mgr.new_turn()
+        (demo / "notes.txt").write_text(f"later {i}\n", encoding="utf-8")
+        assert mgr.ensure_checkpoint(str(demo), f"patch p{i}") is True
+
+    (sub / "memo.txt").write_text("current sub\n", encoding="utf-8")
+
+    # Plain, --all, file-scoped restore, and diff all refuse without corrupting sub/
+    for kwargs in ({"safe": True}, {"safe": False}, {"file_path": "memo.txt"}):
+        res = mgr.restore(str(sub), stale_hash, **kwargs)
+        assert res["success"] is False, (kwargs, res)
+        assert "no longer in this folder" in res["error"].lower()
+        assert (sub / "memo.txt").read_text(encoding="utf-8") == "current sub\n"
+        assert not (sub / "notes.txt").exists()
+        assert not (sub / "sub").exists()
+
+    diff_res = mgr.diff(str(sub), stale_hash)
+    assert diff_res["success"] is False
+    assert "no longer in this folder" in diff_res["error"].lower()
+
+
+
 

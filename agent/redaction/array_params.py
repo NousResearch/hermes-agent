@@ -1,14 +1,14 @@
 """Array-style query parameters (``token[]=v``) for the strict URL redaction pass.
 
 ``agent.redact``'s scalar pattern stops at a literal bracket, so these keys get a pass of their own.
-Only empty brackets after ``?``, ``#`` or ``&`` count: ``;token[]=0`` and ``token[0]===42`` are
-statements in program text.
+Only empty brackets after ``?``, ``#`` or ``&`` (also HTML-escaped, ``&amp;``) count: ``;token[]=0``
+and ``token[0]===42`` are statements in program text.
 """
 
 import re
 from collections.abc import Callable
 
-_KEY_RE = re.compile(r"[?#&]([A-Za-z0-9_.~+%\-]+(?:\[\])+)=")
+_KEY_RE = re.compile(r"(?:&(?:[Aa][Mm][Pp]|#0*38|#[Xx]0*26);|[?#&])([A-Za-z0-9_.~+%\-]+(?:\[\])+)=")
 # The scalar pattern's value rule: an apostrophe followed by a token character belongs to the value,
 # any other one closes a quoted URL.
 _VALUE_RE = re.compile(r"[^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*")

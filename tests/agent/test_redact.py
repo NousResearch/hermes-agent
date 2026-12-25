@@ -913,6 +913,13 @@ class TestStrictUrlCredentialRedaction:
     def test_array_value_follows_the_scalar_apostrophe_rule(self, text, expected):
         assert redact_sensitive_text(text, redact_url_credentials=True) == expected
 
+    @pytest.mark.parametrize("amp", ["&amp;", "&AMP;", "&#38;", "&#038;", "&#x26;", "&#X26;"])
+    def test_array_key_after_an_html_escaped_ampersand_is_masked(self, amp):
+        """HTML source writes the separator as an entity; a bare ``;`` stays a statement separator."""
+        text = f'<a href="https://x.test/cb?urls[]=/b?a=1{amp}token[]=SECRET{amp}view[]=public">;token[]=0;'
+        assert (redact_sensitive_text(text, redact_url_credentials=True)
+                == text.replace("SECRET", "***"))
+
     def test_long_chain_of_public_array_params_is_scanned_in_linear_time(self):
         chain = "/m" + "?a[]=b" * 40_000
         t0 = time.perf_counter()

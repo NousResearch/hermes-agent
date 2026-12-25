@@ -209,15 +209,34 @@ export function createMinimizeToTray(options: Options) {
     return status()
   }
 
+  const canHide = (win: BrowserWindow): boolean =>
+    !win.isDestroyed() && enabled && status().available && !quitting && !options.isQuittingForHandoff()
+
+  /**
+   * Keep a never-shown window in the tray (`--start-hidden`). False when the
+   * tray cannot bring it back, so the caller must show it instead.
+   */
+  function startHidden(win: BrowserWindow): boolean {
+    if (!canHide(win)) {
+      return false
+    }
+
+    hidden.add(win)
+
+    if (process.platform === 'win32') {
+      win.setSkipTaskbar(true)
+    }
+
+    syncDock()
+
+    return true
+  }
+
   function registerWindow(win: BrowserWindow, { closeToTray = false } = {}) {
     windows.add(win)
 
     const hide = () => {
-      if (win.isDestroyed()) {
-        return false
-      }
-
-      if (!enabled || !status().available || quitting || options.isQuittingForHandoff()) {
+      if (!canHide(win)) {
         return false
       }
 
@@ -344,6 +363,7 @@ export function createMinimizeToTray(options: Options) {
     status,
     setEnabled,
     registerWindow,
+    startHidden,
     restore,
     // Call only AFTER the active-work guard accepts the quit. Cancelling the
     // prompt must leave hiding and its recovery affordance intact.

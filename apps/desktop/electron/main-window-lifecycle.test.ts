@@ -232,3 +232,26 @@ test('a second launch opens no window behind the Applications move prompt, and o
   secondLaunch(['Hermes Agent'])
   assert.deepEqual(created, ['window'])
 })
+
+test('a login launch into a running app leaves the window alone; an ordinary one activates it', () => {
+  const focused = (argv: string[]) => {
+    let calls = 0
+
+    handleSecondInstance(argv, {
+      mainWindow: { isDestroyed: () => false },
+      launchGuard: null,
+      deepLinkSchemes: ['hermes'],
+      handleDeepLink: () => assert.fail('no deep link in argv'),
+      createWindow: () => assert.fail('live window must not be replaced'),
+      focusWindow: () => {
+        calls += 1
+      },
+      log: () => {}
+    })
+
+    return calls
+  }
+
+  assert.equal(focused(['Hermes.exe', '--start-hidden']), 0)
+  assert.equal(focused(['Hermes.exe']), 1)
+})

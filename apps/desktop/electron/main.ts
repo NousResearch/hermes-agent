@@ -645,6 +645,7 @@ import { connectPosixSshGateway, discardDeadSshState, releaseSshGatewayState, ss
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
+import { createStartHiddenLatch, withoutStartHiddenFlag } from './start-hidden'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { installSystemCaTrust } from './system-ca'
@@ -3198,6 +3199,11 @@ function readWindowState() {
 // on the next launch recognize the snapshot instead of guessing from geometry.
 function persistWindowState() {
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || isAppSized(mainWindow)) {
+    return
+  }
+
+  // Its saved maximized flag is not applied yet; persisting now would lose it.
+  if (maximizeOnFirstShow.has(mainWindow)) {
     return
   }
 
@@ -11193,6 +11199,10 @@ function installPreviewGuestPreload() {
 // builder live in session-windows.ts so they stay unit-testable.
 const sessionWindows = createSessionWindowRegistry()
 
+const claimStartHidden = createStartHiddenLatch(process.argv)
+// Windows booted into the tray that still owe their saved maximize.
+const maximizeOnFirstShow = new WeakSet<BrowserWindow>()
+
 const minimizeToTray = createMinimizeToTray({
   preferencesPath: path.join(app.getPath('userData'), 'minimize-to-tray.json'),
   getIconPath: getAppIconPath,
@@ -12576,11 +12586,27 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     }
   }
 
+  const startHidden = claimStartHidden() && minimizeToTray.status().available
+
   if (savedWindowState?.isMaximized) {
-    mainWindow.maximize()
+    if (startHidden) {
+      // maximize() also shows the window, so it waits for the first real show.
+      maximizeOnFirstShow.add(createdMainWindow)
+      createdMainWindow.once('show', () => {
+        maximizeOnFirstShow.delete(createdMainWindow)
+        createdMainWindow.maximize()
+      })
+    } else {
+      mainWindow.maximize()
+    }
   }
 
   const revealController = wireWindowReveal(createdMainWindow, {
+    show: () => {
+      if (!startHidden || !minimizeToTray.startHidden(createdMainWindow)) {
+        createdMainWindow.show()
+      }
+    },
     onRevealed: () => {
       revealedMainWindows.add(createdMainWindow)
       // Persist geometry as soon as the window is visible so a crash before the
@@ -16135,7 +16161,7 @@ ipcMain.handle('hermes:version', async (_event, scope?: { connectionId?: string;
 // The relaunch re-executes by path, so the fresh process loads the bundle now there.
 ipcMain.handle('hermes:app:relaunch', async () => {
   rememberLog('[updates] renderer requested an app relaunch (swapped bundle pending)')
-  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
+  relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(withoutStartHiddenFlag(process.argv.slice(1))) })
   void exitAfterBackendShutdown(0)
 })
 

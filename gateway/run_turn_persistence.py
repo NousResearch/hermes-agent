@@ -268,7 +268,8 @@ class GatewayTurnPersistenceMixin:
         """The rendered reasoning block for this turn's reply, or "" when none is shown."""
         _show_reasoning_effective = self._show_reasoning_for_source(source)
         last_reasoning = agent_result.get("last_reasoning")
-        if not (_show_reasoning_effective and response and not _intentional_silence and last_reasoning):
+        if not (_show_reasoning_effective and response and not _intentional_silence
+                and isinstance(last_reasoning, str) and last_reasoning.strip()):
             return ""
         from gateway.stream_consumer_fences import escape_code_fences_for_display
         # Collapse long reasoning to keep messages readable

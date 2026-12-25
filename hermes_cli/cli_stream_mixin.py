@@ -290,7 +290,13 @@ class CLIStreamMixin:
         an interrupt) would otherwise draw a reasoning box inside the response box.
         """
         from cli import _DIM, _RST, _cprint
-        if not text:
+        # Whitespace-only reasoning (some providers emit "\n\n") must not open a box: it would
+        # render as an empty "Reasoning" panel. Before the box is open, skip it so the box only
+        # appears for real text; once it is open, keep whitespace deltas because a lone "\n" is a
+        # line break in the streamed reasoning.
+        if not isinstance(text, str) or not text:
+            return
+        if not getattr(self, "_reasoning_box_opened", False) and not text.strip():
             return
         self._reasoning_shown_this_turn = True
         if getattr(self, "_stream_box_opened", False):

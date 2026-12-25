@@ -495,35 +495,54 @@ def _project_instead_of_summary(
     pressure carried beyond the rough rows (the provider-vs-rough gap of an anchored reading, request-only
     prefill/system/turn context, the assembled extras) is kept as one overhead, or the request-only part
     alone when the caller measured less (``request_context``: the turn's plugin/memory context the next
-    request adds), then floored at the last real reading as the next request assembly does. A MoA route is
-    never projected: its advisor guidance is request-only, absent from the anchor and unknown post-tool.
-    The rewrite holds the session compression lock (skipped while another holder has it) and releases it
-    before any fallback summary. Engines without explicit ``accept`` are not projected."""
+    request adds). Under a usage anchor that prices the rows, the projected request is read through the anchor
+    re-priced for the rewrite (the provider count less the removed rough size: the whole gap kept), which is
+    installed on commit, so the next request assembly reads the same anchored figure; it is never floored at
+    the pre-projection real reading, which priced the bodies being stubbed. Without such an anchor the next
+    assembly floors at the last real reading, so the fit does too. A MoA route is never projected: its advisor
+    guidance is request-only, absent from the anchor and unknown post-tool. The rewrite holds the session
+    compression lock (skipped while another holder has it) and releases it before any fallback summary.
+    Engines without explicit ``accept`` are not projected."""
     if _prune_hook(compressor, explicit_accept=True) is None or agent.provider == "moa":
         return messages
     from agent import turn_context as _tc
     from agent.conversation_loop import _pressure_with_real_floor
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
+    from agent.usage_anchor import anchored_context_tokens, repriced_usage_anchor, set_usage_anchor
 
+    pressure = int(current_pressure_tokens or 0)
     rough_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "", anchored=False)
-    overhead = max(int(current_pressure_tokens or 0) - rough_before, _request_only_tokens(agent, request_context))
+    request_only = _request_only_tokens(agent, request_context)
+    overhead = max(pressure - rough_before, request_only)
+    anchor = agent._usage_anchor
+    anchored_before = anchored_context_tokens(messages, anchor)
+    carried = max(pressure - anchored_before, 0) if anchored_before is not None else 0
     with _session_compression_lock(agent) as locked:
         if not locked:
             return messages
         detached = detach_undispatched_steer_rows(agent, messages)
-        result = messages
+        result, repriced = messages, None
         try:
-            def _fits(projected: list) -> bool:
+            def _projected_pressure(projected: list) -> int:
                 measured = [*projected, *detached] if detached else projected
                 rough = _tc._preflight_request_tokens(agent, measured, system_prompt or "", anchored=False)
-                return not compressor.should_compress(_pressure_with_real_floor(compressor, rough + overhead))
+                anchor_after = repriced_usage_anchor(anchor, messages, projected) if anchored_before is not None else None
+                reading = anchored_context_tokens(measured, anchor_after) if anchor_after is not None else None
+                if reading is None:
+                    return _pressure_with_real_floor(compressor, rough + overhead)
+                return max(reading + carried, rough + request_only)
 
             result = _proactive_tool_result_prune(
                 agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
-                cold_cache=True, account_as_cold=prompt_cache_is_cold(agent), accept=_fits)
+                cold_cache=True, account_as_cold=prompt_cache_is_cold(agent),
+                accept=lambda projected: not compressor.should_compress(_projected_pressure(projected)))
+            if result is not messages and anchored_before is not None:
+                repriced = repriced_usage_anchor(anchor, messages, result)
         finally:
             reattach_undispatched_steer_rows(result, detached)
+        if repriced is not None:
+            set_usage_anchor(agent, repriced, reading=False)
     return result
 
 

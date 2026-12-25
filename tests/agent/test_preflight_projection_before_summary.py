@@ -118,6 +118,7 @@ def _run_gate(
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
             prefill_messages=prefill_messages or [], ephemeral_system_prompt=None, _session_db=db, persistence=db,
+            _usage_anchor=None,
         )
         if anchor_prefix:
             from agent.usage_anchor import capture_usage_anchor
@@ -279,6 +280,75 @@ def test_projection_commits_under_an_anchored_gap_that_still_fits():
     assert _stubbed(v.messages) == 7 and len(_pruned_files()) == 7
 
 
+def _gap(anchor: dict | None, rows: list[dict]) -> int:
+    """Provider-vs-rough excess an anchored reading of ``rows`` carries."""
+    from agent.usage_anchor import anchored_context_tokens
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    reading = anchored_context_tokens(rows, anchor)
+    assert reading is not None, "the usage anchor must still price these rows"
+    return reading - estimate_messages_tokens_rough(rows)
+
+
+def _first_reading_gap(before: list[dict], prompt_tokens: int, priced: int) -> int:
+    from agent.usage_anchor import capture_usage_anchor
+
+    return _gap(capture_usage_anchor(prompt_tokens, 0, before[:priced]), before)
+
+
+def test_anchored_projection_commits_when_the_last_real_reading_is_above_threshold():
+    """The last real reading priced the old bodies, so it sits above the threshold; projecting them away
+    fits by the provider's own count. The fit must not floor the projected request at that stale reading
+    (joint NoWastedSummary), and the next request assembly must agree: the anchor is re-priced for the
+    rewritten rows, keeping the whole provider gap, so the re-entered gate neither summarizes nor floors."""
+    rows, priced = _two_turns(new_bodies=3)
+    rough_prefix = tc.estimate_request_tokens_rough(rows[:priced], system_prompt="sys")
+    provider_prefix = rough_prefix + 8_000
+    threshold = provider_prefix - 1_000
+    before, v, summaries, comp, agent, _skips = _run_gate(
+        "now these", rows=rows, anchor_prefix=priced, last_prompt_tokens=provider_prefix,
+        turn_start=priced - 1, threshold=threshold)
+
+    assert comp.last_real_prompt_tokens >= comp.threshold_tokens
+    assert v.action == "continue" and summaries == []
+    assert _stubbed(v.messages) == 7 and len(_pruned_files()) == 7
+    reentry = tc._preflight_request_tokens(agent, v.messages, "sys")
+    assert agent._request_pressure_anchored is True
+    assert not comp.should_compress(reentry)
+    assert _gap(agent._usage_anchor, v.messages) == _first_reading_gap(before, provider_prefix, priced)  # whole gap kept
+
+
+def test_anchor_reprice_credits_only_rows_the_reading_priced():
+    """The last reading priced only the first four old results; the other three were appended after it
+    and are measured rough by the anchor's delta walk. Stubbing all seven may credit only the four priced
+    bodies to the provider count: crediting the unpriced stubs too would forget real context."""
+    rows, _priced = _two_turns(new_bodies=3)
+    partial = 1 + 2 * 4
+    turn_user = next(i for i, m in enumerate(rows) if m.get("content") == "now these")
+    rough_partial = tc.estimate_request_tokens_rough(rows[:partial], system_prompt="sys")
+    before, v, summaries, _comp, agent, _skips = _run_gate(
+        "now these", rows=rows, anchor_prefix=partial, last_prompt_tokens=rough_partial + 6_000,
+        turn_start=turn_user, threshold=30_000)
+
+    assert v.action == "continue" and summaries == []
+    assert _stubbed(v.messages[partial:]) == 3, "precondition: the unpriced old results were stubbed"
+    assert _gap(agent._usage_anchor, v.messages) == _first_reading_gap(before, rough_partial + 6_000, partial)
+
+
+def test_anchored_projection_still_counts_request_only_context_the_reading_lacks():
+    """The re-priced anchor covers the transcript the provider priced; request-only context it never saw
+    (here a large prefill) must still keep the projected request over the threshold."""
+    rows, priced = _two_turns(new_bodies=3)
+    rough_prefix = tc.estimate_request_tokens_rough(rows[:priced], system_prompt="sys")
+    before, v, summaries, _comp, _agent, _skips = _run_gate(
+        "now these", rows=rows, anchor_prefix=priced, last_prompt_tokens=rough_prefix, turn_start=priced - 1,
+        threshold=25_000, prefill_messages=[{"role": "user", "content": "P" * 70_000}])
+
+    assert v.action == "continue" and len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    assert _pruned_files() == []
+
+
 def test_projection_skips_while_another_holder_has_the_compression_lock():
     """A projection is a durable history rewrite: it commits only under the session compression lock.
     With another holder in place it changes nothing (the summary path's own lock-skip applies)."""
@@ -355,7 +425,7 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,
             _safe_print=lambda *_a: None,
             _warn_context_overflow_blocked=lambda *_a, **_k: None, api_mode="chat_completions",
-            _current_turn_message_uid=None,
+            _current_turn_message_uid=None, _usage_anchor=None,
         )
         extra = {"plugin_user_context": plugin_user_context} if plugin_user_context else {}
         out = compress_after_tool_results(

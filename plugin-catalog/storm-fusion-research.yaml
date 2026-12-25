@@ -1,6 +1,6 @@
 name: storm-fusion-research
 repo: https://github.com/bmtrnavsky/storm-fusion-research-pipeline
-sha: 40c5a9fe2c108de49482682ca44baca01c65c54f
+sha: 35cba103b31b7cb45a2db9f861f750b1b6344c08
 description: "Run the same research question past independent AI analysts and get one decision brief that quotes every disagreement. Disclosure — every seat/judge call runs through Hermes's plugin LLM lane on your own credentials; with llm.allow_provider_override / allow_model_override enabled the agent picks provider and model per seat and spend follows that choice. The human gates are skill instructions to the agent, not enforced by the tool."
 maintainer: bmtrnavsky
 tier: community
@@ -8,7 +8,7 @@ category: tools
 version: "0.7.0"
 requires_hermes: ">=0.21.0"
 docs_url: https://github.com/bmtrnavsky/storm-fusion-research-pipeline#readme
-image: https://raw.githubusercontent.com/bmtrnavsky/storm-fusion-research-pipeline/40c5a9fe2c108de49482682ca44baca01c65c54f/docs/social-preview.png
+image: https://raw.githubusercontent.com/bmtrnavsky/storm-fusion-research-pipeline/35cba103b31b7cb45a2db9f861f750b1b6344c08/docs/social-preview.png
 capabilities:
   provides_tools: [storm_run_panel]
   provides_hooks: []

@@ -13,7 +13,10 @@ import { comboTokens } from '@/lib/keybinds/combo'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
 import { $commandPaletteOpen, closeCommandPalette } from '@/store/command-palette'
 import { $bindings, resetBinding, setBinding } from '@/store/keybinds'
+import { $sessions } from '@/store/session'
+import { onSwitcherTabDown, openOrAdvanceSwitcher, switcherActive } from '@/store/session-switcher'
 import { stubMenuDomApis } from '@/test/jsdom'
+import type { SessionInfo } from '@/types/hermes'
 
 import { keybindActionRows } from './keybind-actions'
 
@@ -90,9 +93,13 @@ const findRow = async (id: string) => {
 
 it('lists a Keyboard Shortcuts action when its name is typed and runs it when selected', async () => {
   const ran: string[] = []
+  const opener = document.body.appendChild(document.createElement('button'))
+  opener.focus()
   stopRunner = registerBuiltinActionRunner(id => {
-    // The palette is gone by the time the action runs, so it cannot take focus back.
+    // The palette is gone by the time the action runs, so it cannot take focus back, and actions
+    // that go by focus ("Close tab") see what was focused before it opened.
     expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).toBe(opener)
     ran.push(id)
 
     return id === 'session.archive'
@@ -109,7 +116,23 @@ it('lists a Keyboard Shortcuts action when its name is typed and runs it when se
   // jsdom plays no exit animation, so the palette retires on its 1 s fallback.
   await waitFor(() => expect(ran).toEqual(['session.archive']), { timeout: 5000 })
   expect($commandPaletteOpen.get()).toBe(false)
+  opener.remove()
   client.clear()
+})
+
+it('steps to the next session without leaving the session switcher waiting for a key-up', () => {
+  const next = allKeybindActions().find(action => action.id === 'session.next')!
+  $sessions.set([{ id: 'one' }, { id: 'two' }] as SessionInfo[])
+  stopRunner = registerBuiltinActionRunner(() => {
+    onSwitcherTabDown()
+    openOrAdvanceSwitcher(1)
+
+    return true
+  })
+
+  keybindActionRows([next], en, new Set())[0].run()
+  expect(switcherActive()).toBe(false)
+  $sessions.set([])
 })
 
 it('finds a row the palette already has by its Keyboard Shortcuts name, without a second row', async () => {

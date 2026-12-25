@@ -5,6 +5,7 @@ import type { Translations } from '@/i18n'
 import { type IconComponent, Keyboard } from '@/lib/icons'
 import { $offeredKeybindActions, contributedKeybindHandler, type KeybindActionMeta } from '@/lib/keybinds/actions'
 import { runBuiltinAction } from '@/lib/keybinds/plugin-actions'
+import { closeSwitcher, switcherActive } from '@/store/session-switcher'
 
 // Commands that mean nothing as a search result: the palette's own opener, the find bar's stepping
 // keys, the Agents page's own chord (Create agent does the same from anywhere), and the numbered
@@ -43,6 +44,11 @@ export function keybindActionRows(
       run: () => {
         if (!runBuiltinAction(action.id)) {
           contributedKeybindHandler(action.id)?.()
+        }
+
+        // No key is held here, so no key-up would ever dismiss the switcher a session step arms.
+        if (switcherActive()) {
+          closeSwitcher()
         }
       }
     }))

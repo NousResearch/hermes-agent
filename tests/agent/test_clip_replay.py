@@ -163,6 +163,18 @@ def test_a_clip_is_sent_and_dropped_without_touching_an_attachment_of_any_name(c
     assert Path(named).read_bytes() == b"clip"
 
 
+def test_an_encode_v1_1_1_left_beside_a_clip_goes_with_it_and_blocks_no_attachment(chat, encoder, tmp_path):
+    clip = chat.attach(".sent.mp4.mov")  # a transcript naming this one also contains the old encode's path
+    old = Path(clip).with_name(".sent.mp4")
+    old.write_bytes(b"encode")
+    encoder.drop("s", clip)
+    assert not old.parent.exists()
+    old.parent.mkdir()
+    old.write_bytes(b"encode")
+    (tmp_path / old.name).write_bytes(b"clip")
+    assert capture_native_media([tmp_path / old.name])[0]["path"] == str(old) and old.read_bytes() == b"clip"
+
+
 def test_video_read_serves_a_clip_the_rebuilt_request_carried(chat, monkeypatch):
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
     from agent.transports import video_read

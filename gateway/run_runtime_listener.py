@@ -1,4 +1,5 @@
-"""Runtime API listener startup, bounded Webapp address-wait retries, and private-listener fallback."""
+"""Runtime API listener startup, bounded Webapp address-wait retries, a background rebind after the
+private-listener fallback, and the fallback itself."""
 from __future__ import annotations
 
 import asyncio
@@ -20,6 +21,12 @@ logger = logging.getLogger("gateway.run_runtime")
 # still reports at once.
 WEBAPP_ADDRESS_WAIT_SECONDS = 20.0
 _WEBAPP_ADDRESS_POLL_SECONDS = 0.5
+
+# The Webapp fell back because the address was missing; keep this many seconds of background
+# rebind retries going while the private listener serves, so a VPN/tailnet address handed back
+# minutes into a long suspend still lands without a gateway restart (#159606).
+WEBAPP_ADDRESS_REBIND_SECONDS = 900.0
+_WEBAPP_ADDRESS_REBIND_POLL_SECONDS = 2.0
 
 
 async def _wait_for_address_retry(runner, delay: float) -> None:
@@ -43,6 +50,47 @@ async def _close_listener_if_stopping(run_api, runner, handle) -> bool:
     if callable(stop_api):
         await stop_api(handle)
     return True
+
+
+async def _rebind_webapp_after_fallback(run_api, runner, *, host, port, webapp, fallback, seconds):
+    """The Webapp fell back to the private listener because ``webapp.host`` was not assigned to any
+    interface: after a long suspend the VPN/tailnet address comes back minutes later, past the
+    bounded boot wait, and without a retry the Webapp would stay dark until the next gateway
+    restart (#159606). Keep retrying the bind while the private listener serves native clients; when
+    it starts working, close the private listener and publish the Webapp's own listener. A
+    loopback-companion refusal or a failure that is not the missing address ends the retries at
+    once (its reason is already in ``webapp_status``), as does the retry budget."""
+    deadline = time.monotonic() + seconds
+    while True:
+        from gateway.run_common import startup_should_abort
+        if startup_should_abort(runner):
+            return
+        try:
+            handle = await run_api.start_gateway_api(runner, host=host, port=port, webapp=webapp)
+        except run_api.ListenerAddressError:
+            return  # the loopback socket beside the specific address: its address does not appear later
+        except SystemExit:
+            return  # the auth gate refuses this bind; retrying cannot help
+        except OSError as exc:
+            if exc.errno != errno.EADDRNOTAVAIL or time.monotonic() >= deadline:
+                logger.warning("Webapp: staying off the specific address %s until a gateway restart (last bind error: %s)",
+                               host, exc)
+                return
+            await _wait_for_address_retry(runner, _WEBAPP_ADDRESS_REBIND_POLL_SECONDS)
+            continue
+        from gateway.webapp_listener import bind_origin, dial_origin
+        if await _close_listener_if_stopping(run_api, runner, handle):
+            return
+        stop_api = getattr(run_api, "stop_gateway_api", None)
+        if callable(stop_api):
+            await stop_api(fallback)
+        runner.session_api = handle
+        runner.webapp_status = {"state": "serving", "url": dial_origin(host, port), "reason": None}
+        if own := bind_origin(host, port):  # a specific address: the one a browser opens
+            runner.webapp_status["address"] = own
+        runner.session_runtime_descriptor["api_origin"] = runner.session_api.api_origin
+        logger.info("Webapp: %s appeared on an interface; the Webapp is serving again", host)
+        return
 
 
 class ApiPortError(ValueError):
@@ -201,6 +249,14 @@ async def start_gateway_runtime_api(runner, *, address_wait: float = WEBAPP_ADDR
             runner.session_api = None
             return
         runner.session_api = fallback
+        # An address that appears after the boot wait expired (a VPN/tailnet resume, a DHCP lease)
+        # would otherwise keep the Webapp dark until the next gateway restart (#159606): keep one
+        # background bind retry going while the private listener serves native clients.
+        if (isinstance(exc, OSError) and exc.errno == errno.EADDRNOTAVAIL
+                and not isinstance(exc, run_api.ListenerAddressError)):
+            asyncio.get_running_loop().create_task(_rebind_webapp_after_fallback(
+                run_api, runner, host=host, port=port, webapp=webapp, fallback=fallback,
+                seconds=WEBAPP_ADDRESS_REBIND_SECONDS))
     else:
         if handle is None:
             runner.session_api = None

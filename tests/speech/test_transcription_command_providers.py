@@ -94,6 +94,11 @@ def _python_copy_input_command(copy_dest: str) -> str:
     return f'"{interpreter}" -c "{payload}" {{input_path}} {{output_path}} {copy_dest}'
 
 
+def _python_probe_command(code: str, *placeholders: str) -> str:
+    """Portable command running *code* with the given placeholders as ``sys.argv[1:]``."""
+    return f'"{sys.executable}" -c "{code}" {" ".join(placeholders)}'
+
+
 # ---------------------------------------------------------------------------
 # _resolve_command_stt_provider_config / built-in precedence
 # ---------------------------------------------------------------------------
@@ -428,13 +433,50 @@ class TestCommandSTTInputName:
         assert result["success"] is True, result
         assert Path(result["transcript"]).name == "input"
 
-    def test_copies_when_the_host_refuses_links(self, tmp_path):
+    def test_command_receives_a_whole_regular_file(self, tmp_path):
+        """A command that packs its input or mounts the input's directory elsewhere needs the
+        audio itself there, not a pointer to a path outside that directory."""
         audio = _make_silent_wav(tmp_path / "voice note.wav")
-        with patch.object(Path, "symlink_to", side_effect=OSError("links unavailable")):
-            received, content = self._received(tmp_path, audio)
-        assert received.name == "input.wav"
-        assert content == audio.read_bytes()
-        assert audio.exists()
+        code = ("import os, stat, sys; st = os.lstat(sys.argv[1]); "
+                "open(sys.argv[2], 'w').write(str(stat.S_ISREG(st.st_mode)) + ' ' + str(st.st_size))")
+        cfg = {"type": "command", "command": _python_probe_command(code, "{input_path}", "{output_path}")}
+        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is True, result
+        assert result["transcript"] == f"True {audio.stat().st_size}"
+
+    def test_output_dir_starts_empty(self, tmp_path):
+        """The input is staged outside ``{output_dir}``: a name the command picks for its own
+        files there is free, whatever the recording is called."""
+        audio = _make_silent_wav(tmp_path / "voice note.wav")
+        code = "import os, sys; names = repr(os.listdir(sys.argv[1])); open(sys.argv[2], 'w').write(names)"
+        cfg = {"type": "command", "command": _python_probe_command(code, "{output_dir}", "{output_path}")}
+        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is True, result
+        assert result["transcript"] == "[]"
+
+    @pytest.mark.parametrize("where", ["{output_dir}", "{input_path}"])
+    @pytest.mark.parametrize("normalize", [False, True])
+    def test_scratch_file_named_like_the_input_leaves_the_recording_intact(self, tmp_path, where, normalize):
+        """Nothing the command writes in ``{output_dir}`` or beside ``{input_path}`` reaches the
+        received recording, not even a file called ``input.wav``."""
+        import speech.transcription.command as mod
+
+        audio = _make_silent_wav(tmp_path / "cache" / "voice note.wav")
+        original = audio.read_bytes()
+
+        def fake_transcode(file_path, work_dir):
+            converted = Path(work_dir) / "input-stt.m4a"
+            converted.write_bytes(b"fake m4a")
+            return str(converted), None
+
+        code = ("import os, sys; d = sys.argv[1] if os.path.isdir(sys.argv[1]) else os.path.dirname(sys.argv[1]); "
+                "open(os.path.join(d, 'input.wav'), 'wb').write(b'scratch'); open(sys.argv[2], 'w').write('ok')")
+        cfg = {"type": "command", "normalize": normalize,
+               "command": _python_probe_command(code, where, "{output_path}")}
+        with patch.object(mod, "_transcode_audio_for_stt", side_effect=fake_transcode):
+            result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is True, result
+        assert audio.read_bytes() == original
 
 
 _HAS_FFMPEG = bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe"))

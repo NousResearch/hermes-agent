@@ -613,6 +613,31 @@ def _profile_info(args):
     print()
 
 
+def _profile_register_bot(args):
+    """Register only after approving this named profile and title."""
+    import json
+
+    from hermes_cli.gateway_client import GatewayClientError
+    from hermes_cli.profile_bot_registration import BotRegistrationError, register_local_bot, validate_registration
+
+    try:
+        title = validate_registration(args.profile_name, args.title)
+        if not args.yes and (
+            not sys.stdin.isatty()
+            or not _confirm(f"Register {args.profile_name!r} as {title!r} in native Bot Mode? [y/N] ")
+        ):
+            _die("Bot registration not approved.", err=True)
+        sid, registered = register_local_bot(args.profile_name, title)
+    except BotRegistrationError as exc:
+        _die(str(exc), err=True)
+    except GatewayClientError:
+        _die("Gateway did not confirm registration. Inspect the roster before retrying.", err=True)
+    if args.json:
+        print(json.dumps({"profile": args.profile_name, "canonical_session_id": sid, "registered": registered}))
+    else:
+        print(f"{args.profile_name}: native Bot Chat verified ({sid}).")
+
+
 # Order mirrors the original if/elif chain; None = bare ``hermes profile``.
 PROFILE_ACTIONS = {
     None: _profile_status,
@@ -629,6 +654,7 @@ PROFILE_ACTIONS = {
     'export': _profile_export,
     'import': _profile_import,
     'install': _profile_install,
+    'register-bot': _profile_register_bot,
     'update': _profile_update,
     'info': _profile_info,
 }

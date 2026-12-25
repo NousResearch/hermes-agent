@@ -829,8 +829,11 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             if not shared:
                 return None
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
+            # The shared file is not this profile's own sign-in: its Portal URL passes the
+            # resolvers' gate before the forced refresh below POSTs the refresh token to it.
             state: dict[str, Any] = {
                 **_nous_shared_shape(shared), "agent_key": None, "agent_key_expires_at": None,
+                "portal_base_url": _nous_portal_base_url(shared),
                 "tls": {"insecure": False, "ca_bundle": None}}
             refreshed = refresh_nous_oauth_from_state(
                 state, timeout_seconds=timeout_seconds, force_refresh=True,
@@ -1108,8 +1111,7 @@ def refresh_nous_oauth_from_state(
     state: dict[str, Any] = {
         "access_token": src.get("access_token", ""), "refresh_token": src.get("refresh_token", ""),
         "client_id": src.get("client_id") or DEFAULT_NOUS_CLIENT_ID,
-        # src may be the cross-profile shared store: same gate as the resolvers before the POST below.
-        "portal_base_url": _nous_portal_base_url(src),
+        "portal_base_url": (src.get("portal_base_url") or DEFAULT_NOUS_PORTAL_URL).rstrip("/"),
         "inference_base_url": (
             src.get("inference_base_url") or DEFAULT_NOUS_INFERENCE_URL).rstrip("/"),
         "token_type": src.get("token_type") or "Bearer",

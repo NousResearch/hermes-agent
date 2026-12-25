@@ -1038,7 +1038,9 @@ def test_try_import_shared_rehydrates_on_success(shared_store_env, monkeypatch):
     from hermes_cli import auth as auth_mod
     from hermes_cli import auth_nous
 
-    auth_mod._write_shared_nous_state(_full_state_fixture(), renewal=False)
+    # A Portal the import accepts (the fixture's example host would heal to the default).
+    auth_mod._write_shared_nous_state(
+        {**_full_state_fixture(), "portal_base_url": "http://localhost:3000"}, renewal=False)
     fresh_jwt = _invoke_jwt(seconds=7200)
 
     def _fake_refresh(state, **kwargs):
@@ -1062,7 +1064,7 @@ def test_try_import_shared_rehydrates_on_success(shared_store_env, monkeypatch):
     assert result["refresh_token"] == "fresh-refresh-tok"
     assert result["agent_key"] == fresh_jwt
     # Preserved from shared state
-    assert result["portal_base_url"] == "https://portal.example.com"
+    assert result["portal_base_url"] == "http://localhost:3000"
     assert result["client_id"] == "hermes-cli"
 
 class TestStalePortalBaseUrlMigration:

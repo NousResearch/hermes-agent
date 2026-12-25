@@ -44,6 +44,12 @@ def test_other_switches_do_not_raise_the_encoded_command_rule(command):
     'pwsh -com "Get-Date" -ec x',
     'pwsh -cwa "Get-Date" -en x',
     'pwsh -CommandWithArgs "Get-Date" -en x',
+    'pwsh "-File" report.ps1 -en utf8',
+    "pwsh '-File' report.ps1 -ec value",
+    "pwsh -NoProfile -'fi' report.ps1 -en utf8",
+    'pwsh "-Command" "Get-Content notes.txt -En utf8"',
+    """pwsh '-c' 'Get-Content notes.txt -Encod utf8'""",
+    'pwsh -"cwa" "Get-Date" -en x',
 ])
 def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_text(command):
     """After -File or -Command the rest of the line belongs to the script: `-En` there is -Encoding."""
@@ -56,6 +62,9 @@ def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_te
     "pwsh -ec dABvAHUAYwBoAA== -File build.ps1",
     'pwsh -WorkingDirectory "C:/work dir" -en dABvAHUAYwBoAA==',
     "ssh build-host 'pwsh -ec dABvAHUAYwBoAA=='",
+    'pwsh "-NoProfile" -en dABvAHUAYwBoAA==',
+    'pwsh "-ec" dABvAHUAYwBoAA== "-File" build.ps1',
+    'pwsh "-File" build.ps1; pwsh -en dABvAHUAYwBoAA==',
 ])
 def test_a_spelling_among_the_programs_own_options_prompts(command):
     assert detect_dangerous_command(command)[2] == ENCODED
@@ -75,3 +84,19 @@ def test_unattended_job_refuses_a_short_spelling(monkeypatch, switch):
 
     assert not result["approved"]
     assert "BLOCKED" in result["message"]
+
+
+@pytest.mark.parametrize("command", [
+    'pwsh "-File" report.ps1 -en utf8',
+    """pwsh '-Command' "Get-Content notes.txt -En utf8\"""",
+])
+def test_unattended_job_keeps_its_saved_script_approval_for_a_quoted_option(monkeypatch, command):
+    """Through the command gate: the quotes are the shell's, so the approval key stays the script rule's."""
+    reset_session_vars()
+    monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+    for name in ("HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("approval.context._get_cron_approval_mode", lambda: "deny")
+    monkeypatch.setattr(approval_module, "_permanent_approved", {"script execution via -e/-c flag"})
+
+    assert check_all_command_guards(command, "local")["approved"] is True

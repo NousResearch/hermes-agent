@@ -510,10 +510,11 @@ _PS_DELETE_VERB = r"(?:remove-item|rmdir|erase|del|rd|ri|rm)"
 # name match anywhere after the program, as they always have. The other spellings count only among
 # PowerShell's own options: after -File, -Command or -CommandWithArgs (any prefix, or -cwa) the rest
 # of the line is the script's arguments or the command text, where `-En` is `Get-Content -Encoding`.
+# Those option words may carry quotes the shell strips (`"-File"`, `-'c'`).
 _PS_SCRIPT_FOLLOWS = "|".join(["cwa", *("file"[:n] for n in range(4, 0, -1)), *("commandwithargs"[:n] for n in range(15, 0, -1))])
 _PS_ENCODED_COMMAND_SWITCH = (
     r"(?:.*\s-(?:encodedcommand|enc|e)\b"
-    r"|(?:(?!\s-(?:" + _PS_SCRIPT_FOLLOWS + r")\s).)*\s-(?:ec|" + "|".join("encodedcommand"[:n] for n in range(14, 0, -1)) + r")\b)")
+    r"|(?:(?!\s[\"']?-[\"']?(?:" + _PS_SCRIPT_FOLLOWS + r")[\"']?\s).)*\s-(?:ec|" + "|".join("encodedcommand"[:n] for n in range(14, 0, -1)) + r")\b)")
 # powershell/pwsh as the program a command runs: line start, a shell separator, or a launcher
 # (sudo -u bob, env FOO=1, timeout 5, xargs, wsl, cmd /c, ssh -p 22 <host>; option tokens may carry
 # one value; ssh and cmd /c may quote the remote command), with an optional directory prefix (`C:\\...\\powershell.exe`). The prefix excludes

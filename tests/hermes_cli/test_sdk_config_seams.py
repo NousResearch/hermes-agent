@@ -275,6 +275,19 @@ def test_no_listed_host_setting_is_named_like_a_credential() -> None:
     assert not [key for key in HOST_SETTINGS if any(map(is_secret_field_name, key.split(".")))]
 
 
+def test_host_settings_exposes_only_the_delegation_limits(kit) -> None:
+    home, call = kit
+
+    def read(*keys: str) -> list:
+        return call(*(("host_settings.get", [key], {}) for key in keys), tool=True)
+
+    keys = ("delegation.max_concurrent_children", "delegation.max_spawn_depth")
+    assert read(*keys) == [10, 1]
+    _edit_config(home, lambda config: config["delegation"].update(max_concurrent_children=3, max_spawn_depth=2))
+    assert read(*keys) == [3, 2]
+    assert read("delegation", "delegation.api_key", "delegation.subagent_auto_approve") == ["ValueError"] * 3
+
+
 def _context(home: Path, name: str, **manifest) -> PluginContext:
     return PluginContext(plugins.PluginManifest(name=name, **manifest),
                          plugins.PluginManager(scope_key=str(home), owner_home=home))

@@ -214,6 +214,7 @@ class HostSettings(Protocol):
         - `web`: `backend`, `search_backend`, `extract_backend`, `extract_char_limit`,
           `keyless_fallback`, `keyless_rescue`, `cache_enabled`, `cache_ttl_minutes`
         - `gateway`: `trust_env`, `max_inbound_media_bytes`
+        - `delegation`: `max_concurrent_children`, `max_spawn_depth`
         - `voice`: `silence_threshold`, `voice_chat_mode`
         - `auxiliary.vision`: `provider`, `model`, `base_url` (without credentials), `timeout`,
           `temperature`

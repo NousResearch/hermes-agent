@@ -613,6 +613,65 @@ async def test_egress_grant_answers_status_with_the_egress_proxy_status_only(mon
     assert "⛔" in await runner._handle_message(_make_event("/model --runtime auto", src))
 
 
+def _approval_switch_runner(tmp_path, monkeypatch, section, extra):
+    """A runner whose real /memory and /skills handlers read and write ``tmp_path``'s config.yaml."""
+    from hermes_cli.config import read_user_config_raw
+    config = tmp_path / "config.yaml"
+    config.write_text(f"{section}:\n  write_approval: true\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("gateway.run._gateway_config_home", lambda: tmp_path)
+    runner = _make_runner(platform_extra=extra)
+    runner._evict_cached_agent = MagicMock()
+    return runner, lambda: read_user_config_raw(config)[section]["write_approval"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("word", ["approval", "MODE"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_review_grant_does_not_switch_write_approval_off(tmp_path, monkeypatch, section, word, busy):
+    runner, state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [section]})
+    src = _make_source(user_id="999")
+    if busy:
+        sk = build_session_key(src)
+        runner._running_agents[sk] = MagicMock()
+        runner._session_state(sk).turn.started_ts = 0
+
+    denial = await runner._handle_message(_make_event(f"/{section} {word} off", src))
+
+    assert f"/{section} approval is admin-only here" in denial
+    assert state() is True
+    runner._evict_cached_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [
+    {"allow_admin_from": ["999"]},
+    {"allow_admin_from": ["111"], "user_allowed_commands": ["{section} approval"]},
+    {},
+], ids=["admin", "granted", "no-admin-list"])
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_write_approval_switch_stays_open_to_who_may_use_it(tmp_path, monkeypatch, section, extra):
+    extra = {key: [v.format(section=section) for v in values] for key, values in extra.items()}
+    runner, state = _approval_switch_runner(tmp_path, monkeypatch, section, extra)
+
+    reply = await runner._handle_message(_make_event(f"/{section} approval off", _make_source(user_id="999")))
+
+    assert "write_approval set to 'off'" in reply
+    assert state() is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("section", ["memory", "skills"])
+async def test_review_grant_still_reviews_and_shows_the_write_approval_state(tmp_path, monkeypatch, section):
+    runner, _state = _approval_switch_runner(
+        tmp_path, monkeypatch, section, {"allow_admin_from": ["111"], "user_allowed_commands": [section]})
+    src = _make_source(user_id="999")
+    assert "write_approval = on" in await runner._handle_message(_make_event(f"/{section} approval", src))
+    assert f"No pending {section} writes" in await runner._handle_message(_make_event(f"/{section} pending", src))
+
+
 @pytest.mark.asyncio
 async def test_denial_and_whoami_name_folded_grants_by_their_invocation():
     runner = _gated(["subgoal", "codex-runtime"])

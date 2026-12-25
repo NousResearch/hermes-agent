@@ -26,8 +26,10 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _resolve_entry_for_task, _resolve_path_for_task, _ssh_path_escapes_home,
+    _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
+from tools.skill_lock import child_skill_root_refusal, path_refusal
 import itertools
 
 # Prefixes matched after realpath. macOS: /private/var mirrors /var — block the
@@ -161,8 +163,16 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     from tools.context import host_feature_enabled
     if not host_feature_enabled("skills"):
         return None
-    from tools.skill_lock import path_refusal
     if reason := path_refusal(candidates):
+        return f"Refusing to write to {filepath}: {reason}"
+    # A delegated child's skill guard also checks the directory entry anchored at the TASK's cwd: the
+    # resolved candidate already followed a link in the last component (POSIX resolve()), and the raw
+    # relative candidate would be anchored at the process cwd. Parents are unaffected (None outside a child).
+    try:
+        entry = str(_resolve_entry_for_task(filepath, task_id))
+    except (OSError, ValueError):
+        entry = None
+    if entry and (reason := child_skill_root_refusal([entry])):
         return f"Refusing to write to {filepath}: {reason}"
     return None
 

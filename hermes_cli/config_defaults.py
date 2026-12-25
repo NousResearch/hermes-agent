@@ -1274,9 +1274,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "fallback_providers": None,
         "base_url": "",  # direct OpenAI-compatible endpoint for subagents
         "api_key": "",  # key for delegation.base_url (empty = the parent's key, or the named provider's own)
-        # Wire protocol for delegation.base_url: "chat_completions" | "codex_responses" |
-        # "anthropic_messages". Empty = auto-detect from URL (e.g. /anthropic suffix); set
-        # explicitly for non-standard endpoints.
+        # Wire protocol for delegation.base_url: "chat_completions" | "codex_responses" | "anthropic_messages".
+        # Empty = auto-detect from URL (e.g. /anthropic suffix); set explicitly for non-standard endpoints.
         "api_mode": "",
         # Per-child request settings on every delegation call (all resolution branches). Top-level
         # keys = API kwargs (e.g. service_tier); "extra_body" sub-dict merges into extra_body, e.g.
@@ -1293,6 +1292,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compression_threshold_tokens": 0,
         # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
         "inherit_mcp_toolsets": True,
+        "skill_writes": "review",  # review (read, recommend) | approval (queue for human review) | inherit
         # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
         "max_iterations": None,
         # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each

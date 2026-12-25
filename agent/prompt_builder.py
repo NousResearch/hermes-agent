@@ -31,6 +31,7 @@ from agent.skill_utils import (
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
+from agent.subagents.skill_writes import skills_index_maintenance
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tools.skill_revocation import list_version, revoked_skills, split_revoked
@@ -1506,9 +1507,7 @@ def _render_skills_index(
         "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
         "code review, planning, and testing — load them even for tasks you already know how to do, because "
         "the skill defines how it should be done here.\n"
-        "If a skill has issues, fix it with skill_manage(action='patch').\n"
-        "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
-        "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
+        + skills_index_maintenance(available_tools) +
         "\n"
         "<available_skills>\n"
         + "\n".join(index_lines) + "\n"

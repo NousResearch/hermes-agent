@@ -133,6 +133,9 @@ def _validate_batch_ops(operations, default_name, tool_error, smt):
         # op[1] would first apply op[0] and then roll the whole batch back.
         if (shape_err := _op_shape_error(act, op)) is not None:
             return fail(i, f" ({act} on '{nm}'): {shape_err}")
+        # A subagent's bad input must fail before the batch can be queued; the parent keeps its per-op error.
+        if (child_err := smt._child_input_error(act, nm, op)) is not None:
+            return fail(i, f" ({act} on '{nm}'): {child_err}")
         # create's category is resolved to a target dir before the snapshot: reject a bad one here
         # so it returns a JSON error (not a TypeError) and never leaks the snapshot tempdir.
         if act == "create" and (cat_err := smt._validate_category(op.get("category"))) is not None:
@@ -355,7 +358,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         def _staging(wa):
             acts = ", ".join(op["action"] for op in operations)
             gist = f"batch({len(operations)} ops: {acts}) on {', '.join(sorted(set(names)))}"
-            return {"action": "batch", "operations": operations}, gist
+            # Replay has no top-level ``name``, so each op carries the name it resolved to.
+            return {"action": "batch", "operations": [{**op, "name": n} for op, n in zip(operations, names)]}, gist
         staged = _smt._run_write_gate(_staging)
         if staged is not None:
             return staged

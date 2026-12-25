@@ -378,7 +378,14 @@ def _skills_prompt(agent: Any) -> str:
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
     except Exception:
         _compact_cats = frozenset()
-    return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
+    # The index's maintenance lines follow EFFECTIVE skill_manage access: in tools[] or deferred behind tool_call
+    # within the session's scope. A copy, so agent.valid_tool_names is never mutated; the skills-prompt LRU is
+    # keyed by this set, so a deferred holder and a denied worker never share a cached variant.
+    from agent.subagents.skill_writes import agent_holds_skill_manage
+    effective_tools = set(agent.valid_tool_names)
+    if "skill_manage" not in effective_tools and agent_holds_skill_manage(agent):
+        effective_tools.add("skill_manage")
+    return _pb.build_skills_system_prompt(available_tools=effective_tools, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
                                          include_gateway_guides=gateway_guides_in_reach(agent))
 

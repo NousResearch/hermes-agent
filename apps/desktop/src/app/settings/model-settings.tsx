@@ -66,6 +66,7 @@ import {
   AuxTaskRouteSummary,
   useAuxTaskRows
 } from './aux-task-rows'
+import { AuxiliaryModelActions } from './auxiliary-model-actions'
 import { CONTROL_TEXT } from './constants'
 import { getNested, setNested } from './helpers'
 import { ModelSelect, withActive } from './model-select'
@@ -595,17 +596,19 @@ interface AuxiliaryModelsSectionProps {
   auxiliaryTaskLabel: (key: string) => string
   editingAuxTask: null | string
   endpointForProvider: (provider: string) => object
+  loading: boolean
   mainModel: { model: string; provider: string } | null
   onApplyDraft: (task: string) => void
   onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
   onBeginEdit: (task: string) => void
   onDismissStale: () => void
+  onRefresh: () => void
   onReset: () => void
   onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
   onSetEditing: (task: null | string) => void
   persistentStaleAux: readonly StaleAuxAssignment[]
-  providerOptions: readonly ModelOptionProvider[]
   providers: readonly ModelOptionProvider[]
+  refreshing: boolean
   showMain: boolean
   staleAuxDismissed: boolean
   subpage?: string
@@ -623,17 +626,19 @@ function AuxiliaryModelsSection({
   auxRows,
   editingAuxTask,
   endpointForProvider,
+  loading,
   mainModel,
   onApplyDraft,
   onAssign,
   onBeginEdit,
   onDismissStale,
+  onRefresh,
   onReset,
   onSetDraft,
   onSetEditing,
   persistentStaleAux,
-  providerOptions,
   providers,
+  refreshing,
   showMain,
   staleAuxDismissed,
   subpage,
@@ -642,16 +647,23 @@ function AuxiliaryModelsSection({
   const { t } = useI18n()
   const m = t.settings.model
   const portal = usePortalShell()
+  const providerOptions = providers.length ? providers : NO_PROVIDERS
+
+  const actions = (
+    <AuxiliaryModelActions
+      applying={applying}
+      canReset={!!mainModel}
+      loading={loading}
+      onRefresh={onRefresh}
+      onReset={onReset}
+      portal={portal}
+      refreshing={refreshing}
+    />
+  )
 
   return (
     <SettingsGroup
-      action={
-        portal ? (
-          <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="secondary">
-            {m.resetAllToMain}
-          </Button>
-        ) : undefined
-      }
+      action={portal ? actions : undefined}
       description={portal ? m.auxiliaryDesc : undefined}
       title={subpage === undefined ? m.auxiliaryTitle : undefined}
     >
@@ -659,9 +671,7 @@ function AuxiliaryModelsSection({
         <>
           <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
             {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
-            <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="textStrong">
-              {m.resetAllToMain}
-            </Button>
+            {actions}
           </div>
           <p className="mb-2 text-xs text-muted-foreground">{m.auxiliaryDesc}</p>
         </>
@@ -828,6 +838,7 @@ export function ModelSettings({
   const [restartingBackend, setRestartingBackend] = useState(false)
   const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
   const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
+  const [refreshingCatalog, setRefreshingCatalog] = useState(false)
   // Slugs typed into any picker ride along as rows of their provider, so a
   // model added from the composer is selectable here too.
   const customModels = useStore($customModels)
@@ -862,16 +873,9 @@ export function ModelSettings({
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [activating, setActivating] = useState(false)
 
-  // Every profile-scoped async here captures this and bails before writing back,
-  // so a request in flight when the user switches profiles can't paint profile
-  // A's models/providers into profile B (or fire onMainModelChanged for A).
+  // Every profile-scoped async here captures this and bails before writing back, so a request in flight across
+  // a profile switch can't paint profile A's models/providers into profile B (or fire onMainModelChanged for A).
   const profileEpoch = useRef(0)
-  useEffect(
-    () => () => {
-      profileEpoch.current += 1
-    },
-    []
-  )
 
   const setCaughtError = useCallback(
     (err: unknown, fallback: string) => {
@@ -969,8 +973,38 @@ export function ModelSettings({
     [m.loadFailed, scopeProfile, setCaughtError]
   )
 
+  const refreshCatalog = useCallback(async () => {
+    // The normal load probes only the current custom provider, so other endpoints can list stale models.
+    const epoch = profileEpoch.current
+    setRefreshingCatalog(true)
+    setError('')
+
+    try {
+      const options = await getGlobalModelOptions({ refresh: true }, scopeProfile)
+
+      if (profileEpoch.current === epoch) {
+        setCatalogProviders(options.providers || [])
+      }
+    } catch (err) {
+      if (profileEpoch.current === epoch) {
+        setCaughtError(err, m.loadFailed)
+      }
+    } finally {
+      if (profileEpoch.current === epoch) {
+        setRefreshingCatalog(false)
+      }
+    }
+  }, [m.loadFailed, scopeProfile, setCaughtError])
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- counts scopes to drop late responses, not an atom mirror
   useEffect(() => {
     void refresh()
+
+    // A pinned page changes scope without a gateway profile switch, so drop the old scope's requests here too.
+    return () => {
+      profileEpoch.current += 1
+      setRefreshingCatalog(false)
+    }
   }, [refresh])
 
   // A profile switch swaps the backend under the mounted panel — reload for the
@@ -983,6 +1017,7 @@ export function ModelSettings({
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
+    setRefreshingCatalog(false)
     void refresh({ replaceSelection: true })
     reloadMoaStatus()
   })
@@ -1582,17 +1617,19 @@ export function ModelSettings({
             auxRows={auxRows}
             editingAuxTask={editingAuxTask}
             endpointForProvider={endpointForProvider}
+            loading={loading}
             mainModel={mainModel}
             onApplyDraft={task => void applyAuxiliaryDraft(task)}
             onAssign={(task, route) => void assignAuxiliary(task, route)}
             onBeginEdit={beginAuxiliaryEdit}
             onDismissStale={dismissPersistentAux}
+            onRefresh={() => void refreshCatalog()}
             onReset={() => void resetAuxiliaryModels()}
             onSetDraft={setAuxDraft}
             onSetEditing={setEditingAuxTask}
             persistentStaleAux={persistentStaleAux}
-            providerOptions={providerOptions}
             providers={providers}
+            refreshing={refreshingCatalog}
             showMain={showMain}
             staleAuxDismissed={staleAuxDismissed}
             subpage={subpage}

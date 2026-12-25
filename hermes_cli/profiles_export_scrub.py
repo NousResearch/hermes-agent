@@ -16,7 +16,8 @@ GATEWAY_CONNECTION_STORES = ("gateway-connections.json", "gateway-connection-tok
 GATEWAY_CONNECTION_STORE_RE = re.compile(r"gateway-connections?(?:-tokens)?\.json(?:\..+)?")
 
 
-# Text/config suffixes secret-scrubbed on export; binary DBs, images etc. are left alone.
+# Text/config suffixes secret-scrubbed on export whatever their size; any other file is scrubbed
+# when it is small text (_is_small_text_file), so binary DBs, images etc. are left alone.
 _EXPORT_REDACT_SUFFIXES = frozenset({
     ".md", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".toml", ".ini", ".cfg", ".conf", ".py", ".sh",
     ".bash", ".zsh", ".js", ".ts", ".tsx", ".jsx", ".css", ".html", ".xml", ".csv",
@@ -24,6 +25,7 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 # ``Path(".cursorrules").suffix`` is "" — name-match; ``*.env.example`` uses endswith; a hand-named
 # config copy (``config.yaml.bak-my-note``) holds config.yaml's secrets under a suffix of its own.
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
+_UNLISTED_TEXT_MAX_BYTES = 1024 * 1024
 
 
 def _is_config_yaml(path: Path) -> bool:
@@ -37,7 +39,22 @@ def _should_redact_export_file(path: Path) -> bool:
         or name.lower().endswith(".env.example")
         or _is_config_yaml(path)
         or path.suffix.lower() in _EXPORT_REDACT_SUFFIXES
+        or _is_small_text_file(path)
     )
+
+
+def _is_small_text_file(path: Path) -> bool:
+    """A file outside the suffix list still holds text when it is a hand-named dotenv copy
+    (``.env.old``), a key file or an extensionless script. A NUL byte in the first block marks the
+    databases, images and archives that stay untouched; the size bound keeps rotated logs (already
+    redacted when written) from being re-read whole on every export."""
+    try:
+        if path.stat().st_size > _UNLISTED_TEXT_MAX_BYTES:
+            return False
+        with path.open("rb") as handle:
+            return b"\0" not in handle.read(8192)
+    except OSError:
+        return False
 
 
 def _masked_envelopes(node):

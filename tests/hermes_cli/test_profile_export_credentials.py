@@ -391,6 +391,40 @@ def test_export_masks_config_credentials_in_a_config_that_holds_a_url(tmp_path, 
     assert (profile_dir / "config.yaml").read_text(encoding="utf-8") == _CONFIG_WITH_URL
 
 
+def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatch):
+    """A dotenv copy, a key file and a credential file with no listed suffix are scrubbed like any
+    other text; a binary file and a large file outside the suffix list ship byte for byte."""
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    (profile_dir / "skills" / "s").mkdir(parents=True)
+    (profile_dir / "config.yaml").write_text("model: gpt-4\n", encoding="utf-8")
+    key_body = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU" * 4
+    text_files = {
+        ".env.old": f"PROVIDER_API_KEY={_OPAQUE}\nPORT=8080\n",
+        "skills/s/prod.env": f"PROVIDER_API_KEY={_OPAQUE}\n",
+        "skills/s/deploy_key": f"-----BEGIN OPENSSH PRIVATE KEY-----\n{key_body}\n-----END OPENSSH PRIVATE KEY-----\n",
+        "skills/s/.git-credentials": f"https://someone:{_OPAQUE}@git.example.test\n",
+        "skills/s/run": "#!/bin/sh\necho hello\n",
+    }
+    for rel, content in text_files.items():
+        (profile_dir / rel).write_text(content, encoding="utf-8")
+    binary = b"\x00\x01" + f"PROVIDER_API_KEY={_OPAQUE}\n".encode()
+    (profile_dir / "skills" / "s" / "cache.bin").write_bytes(binary)
+    large = f"PROVIDER_API_KEY={_OPAQUE}\n".encode() + b"x" * (1024 * 1024)
+    (profile_dir / "skills" / "s" / "trace.dump").write_bytes(large)
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files[".env.old"] == b"PROVIDER_API_KEY=***\nPORT=8080\n"
+    for rel in text_files:
+        assert _OPAQUE.encode() not in files[rel] and key_body.encode() not in files[rel], rel
+    assert files["skills/s/run"] == b"#!/bin/sh\necho hello\n"
+    assert files["skills/s/cache.bin"] == binary
+    assert files["skills/s/trace.dump"] == large
+    assert _OPAQUE in (profile_dir / ".env.old").read_text(encoding="utf-8")
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

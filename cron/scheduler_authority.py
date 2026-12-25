@@ -15,17 +15,20 @@ class CronExecutionUnknown(RuntimeError):
 
 
 class CronFireRefused(RuntimeError):
-    """A scheduled fire refused before anything was submitted (gateway draining or starting):
-    the firer holds it for a later tick, never books it as a run."""
+    """A scheduled fire a draining or starting gateway provably never admitted: the connect was
+    refused, or the owner refused the submit and holds no admission for it. The firer holds it for
+    a later tick, never books it as a run."""
 
 
 def settle_without_result(job, execution_id, fire_owner, exc) -> bool | None:
     """Book a fire that raised instead of returning a result: a refused one is held for a later tick
-    (True), an unverified admission pauses the job (False). ``None``: *exc* is an ordinary failure."""
+    (True), an unverified admission pauses the job (False). ``None``: *exc* is an ordinary failure,
+    a refused fire whose slot could not be given back included."""
     if isinstance(exc, CronFireRefused):
         from cron.scheduler_gateway_gate import hold_refused_fire
-        hold_refused_fire(job, execution_id, fire_owner, str(exc))
-        logger.warning("Cron %s held, nothing was submitted: %s", job["id"], exc)
+        if not hold_refused_fire(job, execution_id, fire_owner, str(exc)):
+            return None
+        logger.warning("Cron %s held, nothing was admitted: %s", job["id"], exc)
         return True
     if not isinstance(exc, CronExecutionUnknown):
         return None
@@ -166,6 +169,13 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 state = await call('recover', params)
                 if state['status'] == 'missing':
                     error = f'{error_type_name(exc)}: {exc}'
+                    # Proven never admitted, as if the connect had been refused: hold it, and leave no
+                    # journal for recovery to book beside the later fire. Not after a pre-run script:
+                    # it already ran and may have consumed its trigger, so it must not run again.
+                    if (str(exc) == 'runtime_draining' and job.get('_scheduled_instant')
+                            and (record.get('prepared') or {}).get('prerun_script') is None):
+                        await asyncio.to_thread(journal.unlink, missing_ok=True)
+                        raise CronFireRefused(error) from exc
                     result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
                     record['refusal'] = result
                     record['job'] = dict(job)
@@ -241,6 +251,8 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             return asyncio.run_coroutine_threadsafe(
                 observe(lambda op, data: operation(authority, op, data)), loop).result()
         return asyncio.run(remote())
+    except CronFireRefused:
+        raise
     except Exception as exc:
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc

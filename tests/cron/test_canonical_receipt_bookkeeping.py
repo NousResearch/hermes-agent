@@ -63,6 +63,24 @@ def test_definite_refusal_is_booked_and_journal_retired(tmp_path, monkeypatch):
         assert not scheduler_authority.journal_path(job['id'], execution['id']).exists()
 
 
+def test_drain_refusal_never_holds_an_admitted_fire(tmp_path, monkeypatch):
+    """A scheduled fire is held only when the owner has no admission for it: one that recovery finds is
+    observed to its result, or a later tick would run the job twice."""
+    with jobs.use_cron_store(tmp_path / 'cron'):
+        job = jobs.create_job(prompt='report', schedule='every 1h', deliver='local')
+        execution = executions.create_execution(job['id'], source='test')
+        def call(method, params):
+            if method == 'cron.submit':
+                raise gateway_client.GatewayRPCError('runtime_draining')
+            if method == 'cron.recover':
+                return {'status': 'queued', 'session_id': 's', 'admission_id': 'a'}
+            assert (method, params) == ('cron.status', {'session_id': 's', 'admission_id': 'a'})
+            return {'status': 'terminal', 'result': [True, 'document', 'answer', None]}
+        peer(monkeypatch, call)
+        scheduled = dict(job, _scheduled_instant=job['next_run_at'])
+        assert scheduler_authority.run_canonical_job(scheduled, execution_id=execution['id'])[2] == 'answer'
+
+
 def test_in_process_firer_keeps_its_row_journal_and_output(tmp_path, monkeypatch):
     """The in-gateway ticker fires on pool threads: a tick must not act for a firer still in flight
     in THIS process (770b5924a61's "never this process" fence), nor redo its side effects."""

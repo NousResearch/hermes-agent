@@ -170,6 +170,114 @@ def test_fire_refused_during_an_update_pause_is_held_not_failed(cron_home, sched
     assert [due["id"] for due in J.get_due_jobs()] == [job["id"]]
 
 
+def _draining_peer(monkeypatch, admitted, *, draining):
+    """A gateway that accepts the connection and refuses ``cron.submit`` while ``draining`` is non-empty."""
+    from contextlib import asynccontextmanager
+
+    from hermes_cli import gateway_client
+
+    class Peer:
+        async def rpc(self, method, **params):
+            if method == "cron.submit":
+                if draining:
+                    raise gateway_client.GatewayRPCError("runtime_draining")
+                admitted.append(params["request_id"])
+                return {"session_id": "s", "admission_id": params["request_id"]}
+            if method == "cron.recover":
+                assert params["request_id"] not in admitted
+                marker = scheduler_authority.journal_path(
+                    params["job_id"], params["request_id"]).with_suffix(".pregate")
+                nonce = {"consumes_prepared": marker.read_text(encoding="utf-8")} if marker.exists() else {}
+                return {"status": "missing", "result": None, **nonce}
+            assert method == "cron.status"
+            return {"status": "terminal", "result": [True, "doc", "answer", None]}
+
+    @asynccontextmanager
+    async def connected():
+        yield Peer()
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", connected)
+
+
+@pytest.mark.parametrize("schedule", ["every 1h", "30m"], ids=["recurring", "one_shot"])
+def test_submit_refused_by_a_drain_is_held_and_fires_once(cron_home, monkeypatch, schedule):
+    """The drain can begin between the connect and ``cron.submit``. The owner's refusal plus a
+    ``missing`` admission prove nothing was accepted, so the slot waits and is admitted once."""
+    from cron.executions import list_executions
+
+    admitted, draining = [], [True]
+    _draining_peer(monkeypatch, admitted, draining=draining)
+    job = J.create_job(prompt="summarise inbox", schedule=schedule, name="agent", deliver="local")
+    _make_due(job["id"])
+    before = J.get_job(job["id"])
+
+    for _still_draining_a_minute_later in range(2):
+        S.tick(verbose=False)
+        stored = J.get_job(job["id"])
+        assert stored["last_status"] is None, stored["last_error"]
+        assert stored["last_run_at"] is None and not stored.get("failure_streak")
+        assert stored["next_run_at"] == before["next_run_at"]
+        assert stored["repeat"] == before["repeat"]
+        assert stored["fire_claim"] is None
+        assert "runtime_draining" in stored["last_fire_error"]["detail"]
+        assert not list((cron_home / "cron" / "admissions").glob("*.json"))
+    assert {row["status"] for row in list_executions(job_id=job["id"])} == {"cancelled"}
+    assert admitted == []
+
+    draining.clear()
+    S.tick(verbose=False)
+    S.tick(verbose=False)
+    assert len(admitted) == 1
+    assert sorted(row["status"] for row in list_executions(job_id=job["id"])) == [
+        "cancelled", "cancelled", "completed"]
+
+
+def test_submit_refused_after_the_job_script_ran_is_not_fired_again(cron_home, monkeypatch):
+    """The pre-run script runs before the submit and may consume its trigger, so a later fire would
+    run it twice: that refusal stays a failed run."""
+    _draining_peer(monkeypatch, [], draining=[True])
+    runs = cron_home / "runs.txt"
+    script = cron_home / "scripts" / "collect.sh"
+    script.write_text(f"#!/bin/sh\necho ran >> {runs}\necho data\n", encoding="utf-8")
+    job = J.create_job(prompt="summarise", schedule="every 1h", name="agent", script="collect.sh", deliver="local")
+    _make_due(job["id"])
+
+    S.tick(verbose=False)
+    S.tick(verbose=False)
+
+    assert runs.read_text(encoding="utf-8").count("ran") == 1
+    stored = J.get_job(job["id"])
+    assert stored["last_status"] == "error" and "runtime_draining" in stored["last_error"]
+
+
+def test_refused_fire_that_cannot_give_its_slot_back_is_booked_failed(cron_home, monkeypatch):
+    """Without the fire fence the slot is not restored, so the attempt must not read as held."""
+    from contextlib import nullcontext
+
+    from cron.executions import list_executions
+    from hermes_cli import gateway_client
+
+    def refused():
+        raise gateway_client.GatewayUnavailableError("Gateway draining: update_paused", "draining", "update_paused")
+
+    monkeypatch.setattr(gateway_client, "connect_gateway", refused)
+    job = J.create_job(prompt="summarise inbox", schedule="every 1h", name="agent", deliver="local")
+    _make_due(job["id"])
+    real_settle = scheduler_authority.settle_without_result
+
+    def settle_without_the_fence(*args):
+        with monkeypatch.context() as patch:
+            patch.setattr(J, "_fire_job_lock", lambda _job_id: nullcontext(False))
+            return real_settle(*args)
+
+    monkeypatch.setattr(scheduler_authority, "settle_without_result", settle_without_the_fence)
+    S.tick(verbose=False)
+
+    assert [row["status"] for row in list_executions(job_id=job["id"])] == ["failed"]
+    stored = J.get_job(job["id"])
+    assert stored["last_status"] == "error" and stored["fire_claim"] is None
+
+
 def test_headless_receipt_recovery_never_connects_or_spawns(cron_home, monkeypatch):
     import json
     from hermes_cli import gateway_client

@@ -49,8 +49,10 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   spawn an unmanaged daemon. Same policy as approvals (headless/cron = refuse). The in-process
   ticker and `hermes cron run` are not headless.
 - **A dispatched scheduled fire refused as draining/starting is held, not failed.** When
-  `connect_gateway` refuses before the submit, `hold_refused_fire` gives the claimed slot back and
-  closes the attempt `cancelled`; any failure after the submit keeps its failed/unknown handling.
+  `connect_gateway` refuses, or the owner refuses `cron.submit` with `runtime_draining` and `recover`
+  finds no admission, `hold_refused_fire` gives the claimed slot back and closes the attempt
+  `cancelled`. Every other failure after the submit keeps its failed/unknown handling, and so does a
+  refused submit whose pre-run `script` already ran (a second fire would run it twice).
 - **The ticker binds each served profile's scope for the whole tick, including pre-loop code.**
   `scheduler_provider.py::_start_multiplex` is ONE ticker iterating `profiles_to_serve()`
   sequentially under `_profile_cron_scope(home)` (home + secret scope + terminal scope) — never N

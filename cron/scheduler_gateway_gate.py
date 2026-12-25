@@ -66,10 +66,11 @@ def _note_fire_refused(job_ids, detail: str) -> None:
         save_jobs(jobs)
 
 
-def hold_refused_fire(job: dict, execution_id: str, fire_owner: str | None, detail: str) -> None:
-    """The in-process twin of the headless gate: a claimed fire whose admission was refused before
-    anything was submitted gives its slot back, so a later tick fires it (or books it as missed
-    under the ordinary lateness rules). The attempt closes as ``cancelled``, not ``failed``."""
+def hold_refused_fire(job: dict, execution_id: str, fire_owner: str | None, detail: str) -> bool:
+    """The in-process twin of the headless gate: a claimed fire the gateway provably never admitted
+    gives its slot back, so a later tick fires it (or books it as missed under the ordinary
+    lateness rules). The attempt closes as ``cancelled``, not ``failed``. False, with nothing
+    booked, when the fire fence was unavailable and the slot is still consumed."""
     from cron.executions import finish_execution
     from cron.jobs import _hermes_now, _under_fire_fence, _with_job, save_jobs
 
@@ -90,8 +91,10 @@ def hold_refused_fire(job: dict, execution_id: str, fire_owner: str | None, deta
             stored.pop("pending_slot", None)
         save_jobs(jobs)
 
-    _under_fire_fence(job["id"], lambda: _with_job(job["id"], apply, None))
+    if _under_fire_fence(job["id"], lambda: _with_job(job["id"], apply, None)) is False:
+        return False
     finish_execution(execution_id, success=False, error=detail, cancelled=True)
+    return True
 
 
 def refuse_agent_jobs_without_gateway(due_jobs: list) -> list:

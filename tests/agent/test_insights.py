@@ -369,7 +369,7 @@ class TestInsightsPopulated:
         (web dashboard analytics). The engine must probe and fall back to the
         unpinned variants instead of crashing, returning identical rows."""
         engine_pinned = InsightsEngine(populated_db, persistence=populated_db)
-        tools_before = engine_pinned._get_tool_usage(0.0)
+        tools_before, skills_before = engine_pinned._get_tool_and_skill_usage(0.0)
 
         _sql(populated_db, f"DROP INDEX IF EXISTS {self._INDEX}")
 
@@ -379,10 +379,11 @@ class TestInsightsPopulated:
                 queries = _InsightQueries(conn)
             assert queries._has_assistant_calls_index is False
             assert "INDEXED BY" not in queries._GET_TOOL_CALLS_ALL
-            tools_after = engine._get_tool_usage(0.0)
+            tools_after, skills_after = engine._get_tool_and_skill_usage(0.0)
         assert sorted(t["tool_name"] for t in tools_after) == sorted(
             t["tool_name"] for t in tools_before
         )
+        assert engine._compute_skill_breakdown(skills_after) == engine._compute_skill_breakdown(skills_before)
         # And with the index present, the pin stays.
         assert "INDEXED BY" in _InsightQueries._GET_TOOL_CALLS_ALL
 
@@ -392,6 +393,39 @@ class TestInsightsPopulated:
         focused = engine.get_usage_breakdown(days=30)
         assert focused["skills"] == full["skills"]
         assert focused["tools"] == full["tools"]
+
+    @pytest.mark.parametrize("method", ["get_usage_breakdown", "generate"])
+    def test_usage_reads_assistant_payloads_once(self, populated_db, method):
+        """Tool and skill reports share one assistant-payload read (#176203)."""
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        # Preserve the raw-text skill prefilter: an escaped tool name still
+        # counts as a tool, but did not match the old SQL instr() skill filter.
+        seed_messages(populated_db, "s1", dict(role="assistant", content="escaped skill name",
+                      tool_calls=[{"function": {"name": "skill_view", "arguments": '{"name":"escaped"}'}}]))
+        _sql(populated_db, "UPDATE messages SET tool_calls = ? WHERE content = ?", (
+            r'[{"function":{"name":"skill_\u0076iew","arguments":{"name":"escaped"}}}]',
+            "escaped skill name",
+        ))
+        # A skill's last-used timestamp must come from its actual assistant row.
+        _sql(populated_db, "UPDATE messages SET timestamp = ? WHERE content = ?",
+             (1_750_000_000.0, "Let me load the PR workflow skill."))
+
+        with open_persistence_reader(store_location(populated_db.scope)) as reader:
+            analytics = MagicMock(wraps=reader.usage_analytics)
+            handle = SimpleNamespace(read_only=True, usage_analytics=analytics)
+            report = getattr(InsightsEngine(populated_db, persistence=handle), method)(days=30, source="cli")
+
+        tools = {tool["tool"]: tool["count"] for tool in report["tools"]}
+        assert tools["search_files"] == 2  # result/call pairs count once per session
+        assert tools["skill_view"] == 3  # includes the escaped name, unlike the skill report
+        skills = {skill["skill"]: skill for skill in report["skills"]["top_skills"]}
+        assert set(skills) == {"github-pr-workflow", "systematic-debugging"}
+        assert skills["github-pr-workflow"]["view_count"] == 1
+        assert skills["github-pr-workflow"]["last_used_at"] == 1_750_000_000.0
+        assert analytics.insight_tool_call_payloads.call_count == 1
+        assert analytics.insight_skill_call_payloads.call_count == 0
 
     def test_get_skill_breakdown_respects_source_filter(self, populated_db):
         engine = InsightsEngine(populated_db, persistence=populated_db)

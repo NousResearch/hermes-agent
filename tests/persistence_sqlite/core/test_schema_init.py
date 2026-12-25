@@ -368,7 +368,7 @@ class TestStateMeta:
 class TestInsightsToolCallIndex:
     """The Insights assistant tool-call scan has a predicate-aligned index.
 
-    ``InsightsEngine._get_tool_usage`` / ``_get_skill_usage`` filter messages by
+    ``InsightsEngine._get_tool_and_skill_usage`` filters messages by
     ``role = 'assistant' AND tool_calls IS NOT NULL``.  A partial index over that
     predicate keeps the scan off the full ``messages`` table on a large state.db.
     """

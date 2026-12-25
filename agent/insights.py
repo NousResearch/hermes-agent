@@ -108,8 +108,7 @@ class InsightsEngine:
         if callable(flush):
             flush()
         sessions = self._get_sessions(cutoff, source)
-        tool_usage = self._get_tool_usage(cutoff, source)
-        skill_usage = self._get_skill_usage(cutoff, source)
+        tool_usage, skill_usage = self._get_tool_and_skill_usage(cutoff, source)
         message_stats = self._get_message_stats(cutoff, source)
         if not sessions:
             return {"days": days, "source_filter": source, "empty": True, "overview": {}, "models": [], "platforms": [], "tools": [],
@@ -127,11 +126,11 @@ class InsightsEngine:
         }
 
     def get_usage_breakdown(self, days: int = 30, source: str | None = None) -> dict[str, Any]:
-        """Analytics-usage payload (tools + skills) without a full generate(); the
-        instr()-prefiltered skill query loads only skill_view/skill_manage messages."""
+        """Analytics-usage payload (tools + skills) without a full generate()."""
         cutoff = time.time() - (days * 86400)
-        return {"tools": self._compute_tool_breakdown(self._get_tool_usage(cutoff, source)),
-                "skills": self._compute_skill_breakdown(self._get_skill_usage(cutoff, source))}
+        tool_usage, skill_usage = self._get_tool_and_skill_usage(cutoff, source)
+        return {"tools": self._compute_tool_breakdown(tool_usage),
+                "skills": self._compute_skill_breakdown(skill_usage)}
 
     # ---------------------------------------------------------------- Reads
 
@@ -145,50 +144,52 @@ class InsightsEngine:
                 row[col] = coerce_epoch(row.get(col), session_id=row.get("id"), field=col)
         return rows
 
-    def _get_tool_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
-        """Tool call counts from two sources: ``tool_name`` on 'tool' rows (set
-        by the gateway) and ``tool_calls`` JSON on assistant rows (covers CLI,
-        where tool_name is not populated). The two views are reconciled PER
-        SESSION (max — they describe the same calls), then summed across
-        sessions: a global max dropped every call from a session that only
-        carried the other representation (#9814)."""
+    def _get_tool_and_skill_usage(self, cutoff: float, source: str | None = None) -> tuple[list[dict], list[dict]]:
+        """Count tools and skills from one read of assistant tool calls.
+
+        Gateway tool-result rows and CLI assistant ``tool_calls`` JSON describe
+        the same calls. Reconcile them per session (max), then sum across
+        sessions (#9814). Skills use the same decoded assistant payloads.
+        """
         with self._analytics() as analytics:
             tool_names = analytics.insight_tool_result_counts(started_since=cutoff, source=source)
-            tool_calls = analytics.insight_tool_call_payloads(started_since=cutoff, source=source)
+            tool_calls = analytics.insight_tool_call_payloads(started_since=cutoff, source=source, include_timestamp=True)
         by_session_tool = Counter()
         for row in tool_names:
             by_session_tool[(row["session_id"], row["tool_name"])] += row["count"]
         calls_by_session_tool = Counter()
+        skill_counts: dict[str, dict[str, Any]] = {}
         for row in tool_calls:
+            raw = row["tool_calls"]
+            calls = _parse_json(raw, list) or []
             try:
-                names = filter(None, (fn.get("name") for fn in _iter_functions(row["tool_calls"])))
+                names = filter(None, (fn.get("name") for fn in _iter_functions(calls)))
                 calls_by_session_tool.update((row["session_id"], name) for name in names)
             except (TypeError, AttributeError):
-                continue
+                # Keep the counts already accumulated before a malformed entry.
+                pass
+            # Keep the old text prefilter: an escaped name alone did not match.
+            if isinstance(raw, str) and any(name in raw for name in _SKILL_TOOLS):
+                self._record_skill_usage(skill_counts, calls, row["timestamp"])
         tool_counts = Counter()
         for key in set(by_session_tool) | set(calls_by_session_tool):
             tool_counts[key[1]] += max(by_session_tool.get(key, 0), calls_by_session_tool.get(key, 0))
-        return [{"tool_name": name, "count": count} for name, count in tool_counts.most_common()]
+        return ([{"tool_name": name, "count": count} for name, count in tool_counts.most_common()],
+                list(skill_counts.values()))
 
-    def _get_skill_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
-        """Extract per-skill usage from assistant tool calls."""
-        skill_counts: dict[str, dict[str, Any]] = {}
-        with self._analytics() as analytics:
-            rows = analytics.insight_skill_call_payloads(started_since=cutoff, source=source)
-        for row in rows:
-            timestamp = row["timestamp"]
-            for func in _iter_functions(row["tool_calls"]):
-                tool_name = func.get("name")
-                if tool_name not in _SKILL_TOOLS:
-                    continue
-                skill_name = (_parse_json(func.get("arguments"), dict) or {}).get("name")
-                if not isinstance(skill_name, str) or not skill_name.strip():
-                    continue
-                entry = skill_counts.setdefault(skill_name, {"skill": skill_name, "view_count": 0, "manage_count": 0, "last_used_at": None})
-                entry["view_count" if tool_name == "skill_view" else "manage_count"] += 1
-                if timestamp is not None and (entry["last_used_at"] is None or timestamp > entry["last_used_at"]):
-                    entry["last_used_at"] = timestamp
-        return list(skill_counts.values())
+    @staticmethod
+    def _record_skill_usage(skill_counts: dict[str, dict[str, Any]], calls: list, timestamp: Any) -> None:
+        for func in _iter_functions(calls):
+            tool_name = func.get("name")
+            if tool_name not in _SKILL_TOOLS:
+                continue
+            skill_name = (_parse_json(func.get("arguments"), dict) or {}).get("name")
+            if not isinstance(skill_name, str) or not skill_name.strip():
+                continue
+            entry = skill_counts.setdefault(skill_name, {"skill": skill_name, "view_count": 0, "manage_count": 0, "last_used_at": None})
+            entry["view_count" if tool_name == "skill_view" else "manage_count"] += 1
+            if timestamp is not None and (entry["last_used_at"] is None or timestamp > entry["last_used_at"]):
+                entry["last_used_at"] = timestamp
 
     def _get_message_stats(self, cutoff: float, source: str | None = None) -> dict:
         with self._analytics() as analytics:

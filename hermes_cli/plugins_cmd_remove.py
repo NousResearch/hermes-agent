@@ -169,35 +169,45 @@ def _goes_with(entry: tuple, path: Path) -> bool:
     return entry[3] != "entrypoint" and _deleted_with(Path(str(entry[4])), path)
 
 
-def _removed_native_plugin(manifest, path: Path, *, unlink: bool) -> bool:
-    """Match the loaded installation, including children of a category."""
-    if manifest.source != "user" or manifest.portable or not manifest.path:
-        return False
-    found = Path(manifest.path)
-    if not unlink:
-        return _deleted_with(found, path)
-    # A linked profile can give the same directory entry two spellings. Resolve
-    # its parent only, so removing an alias leaves the target installation live.
-    return any(part.name == path.name and part.parent.resolve() == path.parent.resolve()
-               for part in (found, *found.parents))
+def _native_removal_candidates(manager, path: Path, *, unlink: bool):
+    """Capture each matching installation and its target while links still resolve."""
+    for key, loaded in manager._plugins.items():
+        manifest = loaded.manifest
+        # A project scan can rediscover the user's own plugins when the two homes coincide.
+        if manifest.source not in {"user", "project"} or manifest.portable or not manifest.path:
+            continue
+        found = Path(manifest.path)
+        if (not unlink or found.is_dir()) and _deleted_with(found, path):
+            yield key, loaded, found, found.resolve()
 
 
 def _remove_and_unload(path: Path, *, unlink: bool = False) -> None:
     """Release registrations only after the filesystem operation succeeds."""
     from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_discovery import collect_directory_manifests, resolve_manifest_winners
 
     manager = get_plugin_manager()
     # Match before deletion while links still resolve. Keep discovery from
     # replacing an owner between the snapshot and the targeted unload.
     with manager._discovery_lock:
-        removed = [(key, loaded) for key, loaded in manager._plugins.items()
-                   if _removed_native_plugin(loaded.manifest, path, unlink=unlink)]
+        candidates = list(_native_removal_candidates(manager, path, unlink=unlink))
+        remaining = {}
         if unlink:
             path.unlink()
+            # Some candidates reach the same target without using the removed link.
+            if any(not found.is_dir() for _, _, found, _ in candidates):
+                remaining = resolve_manifest_winners(collect_directory_manifests())
         else:
             _remove_plugin_core(path)
-        for key, loaded in reversed(removed):
-            if manager._plugins.get(key) is loaded:
+        for key, loaded, found, target in reversed(candidates):
+            if manager._plugins.get(key) is not loaded or (unlink and found.is_dir()):
+                continue
+            survivor = remaining.get(key)
+            if survivor and survivor.path and Path(survivor.path).resolve() == target:
+                # Keep the instance and track the surviving path for its eventual removal.
+                loaded.manifest.path = survivor.path
+                loaded.manifest.source = survivor.source
+            else:
                 manager.unload(key)
 
 

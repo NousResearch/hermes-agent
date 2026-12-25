@@ -116,6 +116,37 @@ describe('focusComposerInput', () => {
     }
   })
 
+  it.each(['dialog', 'alertdialog', 'native dialog'])('keeps queued composer retries out of a newer %s', role => {
+    vi.useFakeTimers()
+
+    try {
+      const input = mountInput()
+      focusComposerInput(input)
+      expect(document.activeElement).toBe(input)
+
+      const native = role === 'native dialog'
+      const overlay = document.createElement(native ? 'dialog' : 'div')
+      if (native) {
+        overlay.setAttribute('open', '')
+      } else {
+        overlay.setAttribute('role', role)
+      }
+      const field = document.createElement('input')
+      overlay.append(field)
+      document.body.append(overlay)
+      field.focus()
+
+      vi.runAllTimers()
+      expect(document.activeElement).toBe(field)
+
+      focusComposerInput(input)
+      expect(document.activeElement).toBe(input)
+      vi.runAllTimers()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('puts the caret after a draft painted while the editor was detached (#140142)', () => {
     // A remounted composer paints its draft before the portal host is attached,
     // so the paint's caret placement is dropped.

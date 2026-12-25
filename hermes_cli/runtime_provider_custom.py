@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, normalize_provider
@@ -687,6 +688,40 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     if url:
         return _endpoint_identity(_clean(base_url)) or adapter
     return canonical_custom_identity(model=_clean(model) or None) or adapter
+
+
+def configured_provider_name(provider: Any, base_url: Any = None) -> Optional[str]:
+    """The ``name:`` of the configured endpoint *provider* means, for display; None when it means none.
+
+    Every ``providers:`` / ``custom_providers:`` entry runs on the ``custom`` adapter, so user-facing copy
+    built from the runtime's provider id read "custom rejected the request". Accepts the entry's key, its
+    ``custom:<key>`` slug, a built-in name whose ``providers:`` entry declares its own endpoint (#151775),
+    or bare ``custom``. A bare ``custom`` with the failing route's *base_url* off the live turn's endpoint
+    (a ``provider: custom`` fallback) is the entry owning that URL, else none: never the primary's. Else
+    it is the live turn's endpoint, else the configured one. A built-in's own name and an entry without a
+    ``name:`` keep their labels. Display only: never raises.
+    """
+    raw = _clean(provider).lower()
+    try:
+        if raw == "custom":
+            aux = sys.modules.get("agent.auxiliary_client")
+            live = aux._runtime_main_value if aux is not None else (lambda _field: "")
+            url = _route_key(base_url)
+            off_turn = bool(url) and url != _route_key(live("base_url"))
+            raw = (find_custom_provider_identity(url) if off_turn
+                   else session_provider_identity("custom", live("requested_provider"), live("base_url")))
+            raw = _clean(raw).lower()
+        if raw in ("", "custom", "auto"):
+            return None
+        # The lookup itself takes a built-in name only for a ``providers:`` entry under that key with
+        # its own endpoint; a tuning-only block keeps the built-in's label.
+        entry = _get_named_custom_provider(raw, resolve_credentials=False)
+    except Exception:  # health: allow BLE001 -- a label lookup must never break the error copy it feeds
+        logger.debug("configured provider name lookup failed for %r", raw, exc_info=True)
+        return None
+    name, key = _clean((entry or {}).get("name")), _clean((entry or {}).get("provider_key"))
+    # An unnamed ``providers:`` entry reports its config key as its name: no better label than its id.
+    return name if name and name != key else None
 
 
 def is_routable_provider(provider: Optional[str]) -> bool:

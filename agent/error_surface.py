@@ -94,7 +94,7 @@ def _looks_like_stream_drop(message: str) -> bool:
     return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
 
 
-def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
+def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "", base_url: str = "") -> dict:
     if code == CLAUDE_CODE_REFRESH_BLOCKED:
         provider = "anthropic"
     # Identity captured at classification time, so clients report the session
@@ -104,7 +104,7 @@ def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: 
     if provider:
         # Clients name the failing provider in the card copy ("OpenCode Go did
         # not answer…"), not by its config slug.
-        surface["provider_label"] = _provider_label(provider)
+        surface["provider_label"] = _provider_label(provider, base_url)
     if code == CLAUDE_CODE_REFRESH_BLOCKED:
         # Pre-request refusal: there is no sent bearer to infer the auth kind from.
         return {**surface, "auth_kind": "oauth", "message": CLAUDE_CODE_RENEWAL_MESSAGE, "retryable": False}
@@ -128,11 +128,11 @@ def _api_key_env(provider: str) -> str:
         return ""
 
 
-def _provider_label(provider: str) -> str:
+def _provider_label(provider: str, base_url: str = "") -> str:
     try:
         from hermes_cli.models import provider_label
 
-        return provider_label(provider)
+        return provider_label(provider, base_url or None)
     except Exception:  # pragma: no cover — advisory only
         return provider
 
@@ -201,7 +201,7 @@ def _apply_effect_evidence(surface: dict, result: dict) -> dict:
     return surface
 
 
-def _build_result_surface(result: dict, provider: str, model: str) -> Optional[dict]:
+def _build_result_surface(result: dict, provider: str, model: str, base_url: str = "") -> Optional[dict]:
     error_text = str(result.get("error") or "")
     reason = str(result.get("failure_reason") or "").strip()
     if not error_text and not reason:
@@ -209,25 +209,25 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
     # Disk-full wins outright: the fix (free space) is unrelated to the
     # provider stack; storage_errors owns the pattern list.
     if error_text and _disk_full(error_text):
-        return _surface(LAYER_DISK, "disk_full", False, provider, model)
+        return _surface(LAYER_DISK, "disk_full", False, provider, model, base_url)
     if result.get("billing_block") or reason in ("billing", "billing_unverified"):
         if window_message := str(result.get("usage_window_message") or ""):
             # A window plan's limit, not an empty account: the card shows the stop-line sentence.
             # Retry is the natural next click once Keep going / a top-up is on, and at the reset.
-            surface = _surface(LAYER_BILLING, "usage_window", True, provider, model)
+            surface = _surface(LAYER_BILLING, "usage_window", True, provider, model, base_url)
             surface["message"] = window_message
             if isinstance(limit := result.get("usage_limit"), dict):
                 # What ran out, the plan's recommended models that still work, and the credits
                 # option: the card's one-click buttons (agent/plan_limits.py).
                 surface["usage_limit"] = limit
             return _with_limit_details(surface, result)
-        return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
+        return _surface(LAYER_BILLING, reason or "billing", False, provider, model, base_url)
     # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
     # stamps ``free_tier``): its own code, so a client offers the free sign-in rather than an
     # OAuth re-login, and the chat sentence rides along as the card body.
     if isinstance(free_tier := result.get("free_tier"), dict) and free_tier.get("kind"):
         kind = str(free_tier["kind"])
-        surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model)
+        surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model, base_url)
         if message := str(free_tier.get("message") or ""):
             surface["message"] = message
         return surface
@@ -238,13 +238,13 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
         return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
     if not reason:  # failed result without a classified reason (legacy paths)
         drop = _looks_like_stream_drop(error_text)
-        return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
+        return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model, base_url)
     # Prefer the classifier's own verdict (``failure_retryable``); the
     # reason-set fallback covers older results.
     retryable = result.get("failure_retryable")
     if not isinstance(retryable, bool):
         retryable = reason not in _NON_RETRYABLE_REASONS
-    surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model)
+    surface = _surface(_result_layer(reason, error_text, provider), reason, retryable, provider, model, base_url)
     if reason == "data_policy_denied":
         from agent.turn_failure_copy import is_free_model
 
@@ -261,8 +261,11 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
     return _with_limit_details(surface, result)
 
 
-def build_error_surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
-    """Descriptor for a returned-error turn result (``failed=True`` dicts).
+def build_error_surface_from_result(
+    result: Any, provider: str = "", model: str = "", base_url: str = "",
+) -> Optional[dict]:
+    """Descriptor for a returned-error turn result (``failed=True`` dicts). *base_url* is the failing
+    route's endpoint, so the card names a ``provider: custom`` fallback by its own entry.
 
     Uses the stamped ``failure_reason`` plus error text. None when the result
     carries no failure signal.
@@ -270,7 +273,7 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
     try:
         if not isinstance(result, dict):
             return None
-        surface = _build_result_surface(result, provider, model)
+        surface = _build_result_surface(result, provider, model, base_url)
         return _apply_effect_evidence(surface, result) if surface is not None else None
     except Exception:  # pragma: no cover — never break the error path
         logger.debug("error_surface: result classification failed", exc_info=True)

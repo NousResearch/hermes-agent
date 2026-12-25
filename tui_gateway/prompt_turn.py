@@ -1124,7 +1124,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
             from agent.error_surface import build_error_surface_from_result
             _error_surface = build_error_surface_from_result(
                 result, provider=str(getattr(agent, "provider", "") or ""),
-                model=str(getattr(agent, "model", "") or ""))
+                model=str(getattr(agent, "model", "") or ""), base_url=str(getattr(agent, "base_url", "") or ""))
         except Exception:
             _error_surface = None
     raw, status, last_reasoning = _turn_outcome(result, _error_surface)

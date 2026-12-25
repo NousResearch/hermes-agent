@@ -575,6 +575,7 @@ class TestConfigFingerprintAdoption:
         "WHATSAPP_GROUP_ALLOWED_USERS", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_DEBUG",
         "WHATSAPP_FORWARD_OWNER_MESSAGES", "WHATSAPP_MAX_MESSAGE_LENGTH", "WHATSAPP_CHUNK_DELAY_MS",
         "WHATSAPP_SEND_TIMEOUT_MS", "HERMES_IMAGE_CACHE_DIR", "HERMES_AUDIO_CACHE_DIR", "HERMES_DOCUMENT_CACHE_DIR",
+        "HERMES_MAX_INBOUND_MEDIA_BYTES",
     ])
     def test_every_key_bridge_js_reads_at_startup_is_fingerprinted(self, key):
         from plugins.platforms.whatsapp.adapter import _bridge_config_fingerprint

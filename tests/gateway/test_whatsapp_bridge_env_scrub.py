@@ -36,3 +36,16 @@ def test_bridge_env_drops_operator_credentials_keeps_bridge_config(operator_env)
     assert env["WHATSAPP_REPLY_PREFIX"] == "Bot: "
     assert env["HERMES_IMAGE_CACHE_DIR"] and env["HERMES_DOCUMENT_CACHE_DIR"] and env["HERMES_AUDIO_CACHE_DIR"]
     assert env.get("PATH")
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(4096, "4096"), (0, "0"), (-1, "0")])
+def test_bridge_gets_the_profiles_inbound_media_cap(tmp_path, monkeypatch, configured, expected):
+    """The bridge writes attachments into the shared cache itself: it needs the configured cap."""
+    from plugins.platforms.whatsapp.adapter import WhatsAppAdapter
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(f"gateway:\n  max_inbound_media_bytes: {configured}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    env = WhatsAppAdapter(PlatformConfig(enabled=True))._bridge_env()
+    assert env["HERMES_MAX_INBOUND_MEDIA_BYTES"] == expected

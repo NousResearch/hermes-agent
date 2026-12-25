@@ -7,7 +7,7 @@
 
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getAggregateVotesInPollMessage } from '@whiskeysockets/baileys';
@@ -486,6 +486,39 @@ import {
   assert.equal(event.body, 'see attached\n[document could not be downloaded]');
   assert.equal(event.mediaUrls.length, 0);
   console.log('  ✓ captioned failed download keeps caption and appends note');
+}
+
+// -- inbound media size cap ----------------------------------------------
+{
+  // gateway.max_inbound_media_bytes also covers files the bridge writes itself:
+  // a declared oversize is refused before the download, an understated one before the write.
+  for (const [label, fileLength, size, cap, downloads, saved] of [
+    ['declared over the cap', '17', 17, 16, 0, 0],
+    ['size understated', '1', 17, 16, 1, 0],
+    ['at the cap', '16', 16, 16, 1, 1],
+    ['cap disabled', '17', 17, 0, 1, 1],
+  ]) {
+    const cacheDir = mkdtempSync(path.join(tmpdir(), 'wa-cap-'));
+    let calls = 0;
+    const event = await extractBridgeEvent({
+      msg: {
+        key: { id: 'doc-cap', remoteJid: '15551234567@s.whatsapp.net', fromMe: false },
+        messageTimestamp: 123,
+        message: { documentMessage: { caption: '', fileName: 'q.pdf', mimetype: 'application/pdf', fileLength } },
+      },
+      chatId: '15551234567@s.whatsapp.net',
+      senderId: '15551234567@s.whatsapp.net',
+      senderNumber: '15551234567',
+      downloadMedia: async () => { calls += 1; return Buffer.alloc(size); },
+      cacheDirs: { document: cacheDir },
+      maxMediaBytes: cap,
+    });
+    assert.equal(calls, downloads, label);
+    assert.equal(event.mediaUrls.length, saved, label);
+    assert.equal(readdirSync(cacheDir).length, saved, label);
+    if (!saved) assert.equal(event.body, '[document could not be downloaded]', label);
+  }
+  console.log('  ✓ inbound media over the configured cap is never written');
 }
 
 // -- quoted message envelopes --------------------------------------------

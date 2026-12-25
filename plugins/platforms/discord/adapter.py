@@ -97,8 +97,10 @@ _REQUIRED = object()
 # Text slots hold ``platform.discord.command.*`` / ``slash.*`` catalog keys; ``_native_slash_commands()``
 # resolves them for the active language (a language change re-syncs: the fingerprint carries it).
 _NATIVE_SLASH_COMMAND_SPECS: tuple = (
-    ("new", "platform.discord.command.new.description", (), "/reset", "platform.discord.command.new.followup"),
-    ("reset", "platform.discord.command.reset.description", (), "/reset", "platform.discord.command.reset.followup"),
+    # These commands are destructive and may open an asynchronous confirmation prompt.
+    # Do not emit an optimistic success follow-up before the user has confirmed it.
+    ("new", "platform.discord.command.new.description", (), "/reset", None),
+    ("reset", "platform.discord.command.reset.description", (), "/reset", None),
     ("model", "platform.discord.command.model.description",
      (("name", str, "", "platform.discord.command.model.arg_name", None),),
      "/model {name}", None),

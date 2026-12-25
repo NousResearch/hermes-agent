@@ -18,6 +18,7 @@ import { makeTerminalReader, registerTerminalReader } from './buffer'
 import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
+import { endTerminalProgramRun, trackTerminalProgramStatus } from './program-status'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
 import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
@@ -317,7 +318,12 @@ export function useTerminalSession({
     const session = createSessionAttemptController(id, {
       isDisposed: () => disposed,
       isReplayingHistory: () => history.isReplaying(),
-      onStarted: started => {
+      onStarted: (started, fresh) => {
+        // A new shell in this tab: nothing the previous one ran is still running.
+        if (fresh) {
+          endTerminalProgramRun(id)
+        }
+
         // Only a start that succeeded: a failed one leaves the harness to time out.
         if (boot && boot.ptyStarted === undefined) {
           boot.ptyStarted = performance.now()
@@ -362,6 +368,19 @@ export function useTerminalSession({
     })
 
     cleanup.push(cwdTracker.dispose)
+    // Replies go through session.input, which drops writes while history replays,
+    // so a stale `?` query in the replayed scrollback is never answered into the shell.
+    cleanup.push(
+      trackTerminalProgramStatus(id, term, {
+        isReplaying: session.isReplaying,
+        reply: data => session.input(data),
+        shellForeground: () => {
+          const sessionId = sessionIdRef.current
+
+          return sessionId && terminalApi.shellForeground ? terminalApi.shellForeground(sessionId) : Promise.resolve(null)
+        }
+      })
+    )
 
     const snapshots = createSnapshotPersister(id, {
       hasSessionActivity: () => hasSessionActivityRef.current,

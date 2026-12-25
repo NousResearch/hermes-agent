@@ -5235,6 +5235,11 @@ export const esOverrides = {
     terminalNew: 'Nueva terminal',
     terminalCloseOthers: 'Cerrar las demás',
     terminalCloseAll: 'Cerrar todo',
+    terminalStatusWorking: 'Trabajando',
+    terminalStatusBlocked: 'Esperándote',
+    terminalStatusPermission: 'Esperando permiso',
+    terminalStatusQuestion: 'Esperando una respuesta',
+    terminalStatusAuth: 'Esperando inicio de sesión',
     terminalNewOn: 'Nueva terminal en…',
     terminalGatewayRemoved: 'Gateway eliminado',
     terminalGatewayRemovedBody:

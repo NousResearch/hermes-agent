@@ -222,6 +222,16 @@ def _quote_bash_path(path: str) -> str:
     return shlex.quote(_bash_safe_path(path))
 
 
+def _escape_argv_backslashes(cmd_string: str) -> str:
+    r"""Double the backslashes Git Bash would fold while parsing its ``-c`` argument.
+
+    It reads ``\\`` in a quoted argument as one backslash, so ``'a\\b'`` ran as ``'a\b'``.
+    ``subprocess.list2cmdline`` already doubles a run before ``"`` or at the end of the argument;
+    every other run is doubled here. Only for text that travels in argv: bash reads a staged
+    command from its file as is."""
+    return re.sub(r'\\+(?!["\\]|\Z)', lambda run: run[0] * 2, cmd_string)
+
+
 _STAGED_COMMAND_VAR = "__hermes_staged_command"
 
 
@@ -1689,8 +1699,11 @@ class LocalEnvironment(HostEnvShell):
         try:
             # Git Bash can silently truncate -c at 8,186 Unicode code points.
             # Leave some headroom and count the complete script, including login init.
-            if _IS_WINDOWS and len(cmd_string) > 8_000:
-                command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
+            if _IS_WINDOWS:
+                if len(cmd_string) > 8_000:
+                    command_file, cmd_string = _stage_bash_command(cmd_string, self.get_temp_dir())
+                # Last, so a staged script stays literal and the limit counts folded text, as Git Bash does.
+                cmd_string = _escape_argv_backslashes(cmd_string)
             spawn_cwd = self._spawn_cwd()
             launch = HostLaunch(spawn_cwd, "login" if login else "command", secret_fd >= 0)
             args = [*agent_job_prefix(cmd_string), *self._launch_prefix(launch), bash, *(["-l"] if login else []), "-c", cmd_string]

@@ -430,14 +430,14 @@ class Shell:
         agree on the path form. No-op off Windows and for plain POSIX paths.
 
         ``translate_path=False`` skips that translation for non-path values
-        such as regex patterns. Backslash compensation applies only to the
-        local Windows argv transport. Serialized shell text stays literal.
+        such as regex patterns. The result is plain shell text on every backend:
+        what a transport does to backslashes is undone by that transport
+        (``terminal_backends.local._escape_argv_backslashes``), which alone knows
+        whether a command travels in argv or in a staged file.
         """
 
         if translate_path:
             arg = _bash_safe_path(arg)
-        elif _IS_WINDOWS and getattr(self.env, "is_local", False):
-            arg = arg.replace("\\", "\\\\")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 
     def quote_native(self, arg: str) -> str:

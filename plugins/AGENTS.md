@@ -189,7 +189,7 @@ old import paths alive for external plugins was removed after its 2026-09-14 win
 raises `ImportError`, surfaced as the plugin's load error in `hermes plugins list`. Plugins build on
 `ctx` and the documented ABCs. Never add re-export shims for an internal move; the exceptions are
 the names pinned catalog plugins import, listed in the plugin guide (§ Turn helpers kept and § Moved
-modules kept for pinned catalog plugins; removed no earlier than v0.27.0). `hermes_cli/plugin_compat.py`
+modules kept for pinned catalog plugins; removed no earlier than v1.3.0). `hermes_cli/plugin_compat.py`
 survives only as three inert stubs that already-running pre-removal updaters import.
 
 ## Tests

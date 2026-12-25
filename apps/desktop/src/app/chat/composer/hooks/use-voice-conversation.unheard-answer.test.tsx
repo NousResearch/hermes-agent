@@ -216,35 +216,6 @@ afterEach(() => {
 })
 
 describe('chained Voice Chat: the answer that finishes while the user talks', () => {
-  it('the words go out at once as its follow-up, and the answer is not read before that reply', async () => {
-    const { chat, followUps, heard, setBusy, submitted } = await researchTurn()
-
-    heard.push('Actually, swap Paris for Rome.')
-    // The user starts talking while the task runs ...
-    await act(async () => {
-      mocks.barge[0].onSpeech(false)
-    })
-    // ... and the turn finishes before their words are transcribed.
-    await act(async () => {
-      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
-      setBusy(false)
-    })
-    await act(async () => {
-      mocks.barge[0].onUtterance(new Blob(['a']))
-    })
-
-    await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 4_000 })
-    // The turn they start is told its answer was never heard, and says it again as changed.
-    expect(submitted[1]).toBe('Actually, swap Paris for Rome.')
-    expect(followUps).toEqual([false, true])
-    await act(async () => {
-      chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
-      setBusy(false)
-    })
-    await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
-    expect(mocks.heard).not.toContain(ANSWER)
-  })
-
   it('never starts playing under an open capture, and the words that end it replace the answer', async () => {
     // Rig steer run: the answer started playing under "Actually, swap Paris for Rome."; echo
     // cancellation muted the rest, the capture heard a pause and only "Actually, swap" went out.

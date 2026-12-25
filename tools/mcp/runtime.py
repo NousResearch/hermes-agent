@@ -17,7 +17,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from hermes_cli.process_identity import is_owner_death_supervisor, release_process_groups
+import psutil
+
+from hermes_cli.process_identity import release_process_groups
 from hermes_constants import get_hermes_home
 from tools.context import is_interrupted
 from tools.mcp.models import ServerSpec
@@ -42,13 +44,7 @@ _orphan_stdio_pid_servers: dict[int, str] = {}
 _stdio_pgids: dict[int, int] = {}
 _stdio_starttimes: dict[int, int] = {}
 
-_NON_MCP_CHILD_CMDLINE_MARKERS: tuple[str, ...] = (
-    "tui_gateway.slash_worker",
-    "tui_gateway.entry",
-    "-dorg.eclipse.equinox.launcher",
-    "eclipse.jdt.ls",
-    "org.eclipse.equinox.launcher_",
-)
+_STDIO_SPAWN_ID = "HERMES_MCP_SPAWN_ID"
 
 
 class _LockCookie:
@@ -358,7 +354,12 @@ def _ensure_mcp_loop():
         loop = _store.loop = asyncio.new_event_loop()
         loop.set_exception_handler(_mcp_loop_exception_handler)
         _store.thread = threading.Thread(target=loop.run_forever, name="mcp-event-loop", daemon=True)
+        # A second profile must not replace the loop between start() and
+        # run_forever(). The first callback needs no store lock.
+        ready = threading.Event()
+        loop.call_soon(ready.set)
         _store.thread.start()
+        ready.wait()
 
 
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
@@ -467,31 +468,34 @@ def _snapshot_child_pids() -> set[int]:
     except (FileNotFoundError, OSError, ValueError):
         pass
     try:
-        import psutil
-
         return {c.pid for c in psutil.Process(my_pid).children()}
     except Exception:
         return set()
 
 
-def _filter_mcp_children(pids: set[int]) -> set[int]:
-    if not pids:
-        return pids
-    try:
-        import psutil
-    except ImportError:
-        return pids
-    kept: set[int] = set()
-    for pid in pids:
-        try:
-            argv = psutil.Process(pid).cmdline()
-        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
-            continue
-        if is_owner_death_supervisor(argv):
-            continue
-        if not any(marker in arg for arg in argv[1:] for marker in _NON_MCP_CHILD_CMDLINE_MARKERS):
-            kept.add(pid)
-    return kept
+def _stdio_spawn_pids(before: set[int], spawn_id: str) -> set[int]:
+    """The SDK returns streams, not a PID. Only this transport received this spawn ID."""
+    pending = _snapshot_child_pids() - before
+    matched = set()
+    # Linux can expose an empty environment during exec. Share one retry budget
+    # across the original candidates; never widen the snapshot or infer ownership.
+    for delay in (0, 0.005, 0.02, 0.05):
+        if not pending:
+            break
+        if delay:
+            time.sleep(delay)
+        retry = set()
+        for pid in pending:
+            try:
+                env = psutil.Process(pid).environ()
+            except (psutil.Error, OSError, SystemError):
+                continue
+            if not env:
+                retry.add(pid)
+            elif env.get(_STDIO_SPAWN_ID) == spawn_id:
+                matched.add(pid)
+        pending = retry
+    return matched if len(matched) == 1 else set()
 
 
 def _clear_connect_cooldowns(keys=None) -> None:
@@ -668,10 +672,6 @@ def _signal_mcp_process(
 
 def _kill_windows_process_tree(pid: int, sig: int) -> None:
     try:
-        import psutil
-    except ImportError:
-        return
-    try:
         descendants = psutil.Process(pid).children(recursive=True)
     except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
         return
@@ -767,6 +767,13 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
     from tools.mcp import manager as _discovery  # health: allow PLC0415 -- avoid discovery<->runtime cycle
+    from tools.registry import current_session_tool_scope, session_tool_scope  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    if current_session_tool_scope() is not None:
+        # config.yaml lists the profile's servers. A session tool scope owns only the editor's
+        # servers, which are never in it: reconcile the profile, not the session (#143502).
+        with session_tool_scope(None):
+            return reconcile_mcp_servers_with_config()
 
     with _discovery._owner_secret_scope():
         servers = _config._load_mcp_config()
@@ -848,13 +855,6 @@ def refresh_live_mcp_server_tools() -> None:
         _run_on_mcp_loop(_refresh_all, timeout=30.0)
     except Exception:
         logger.debug("MCP live tool refresh skipped", exc_info=True)
-
-
-def discovery_pass_lease_seconds() -> float:
-    return float(
-        _models._MCP_DISCOVERY_PASS_MAX_SEC
-        + _models._MCP_DISCOVERY_LOCK_MAX_RETRIES * _models._MCP_DISCOVERY_LOCK_RETRY_DELAY_S
-    )
 
 
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:

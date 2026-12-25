@@ -14,7 +14,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, PromptCacheMiss, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
     GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
@@ -41,6 +41,8 @@ class AdmissionStatus(Result):
     outcome: str | None
     authority_epoch: int
     execution_generation: int | None
+    cancelled_input_ids: list[str] | None = None
+    terminal_input_ids: list[str] | None = None
 
 
 class PromptReceiptParams(Params):
@@ -51,10 +53,14 @@ class PromptReceiptParams(Params):
 
 class PromptReceiptResult(AdmissionStatus):
     """``result`` / ``usage``: the structured turn result committed at settlement, only with
-    ``include_result`` on a terminal admission that saved one."""
+    ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an
+    ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached
+    (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none
+    came back; ``unknown``: no evidence). It never re-runs; absent on every other admission."""
 
     result: JsonValue | None = None
     usage: dict[str, JsonValue] | None = None
+    steer_evidence: Literal["consumed", "needs_confirmation", "unknown"] | None = None
 
 
 canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptReceiptResult,
@@ -63,7 +69,10 @@ canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptRece
 
 class PromptCancelParams(Params):
     session_id: str
-    admission_id: str
+    admission_id: str | None = None
+    input_id: str | None = None
+    admission_ids: list[str] | None = None
+    input_ids: list[str] | None = None
 
 
 canonical_method("prompt.cancel", params=PromptCancelParams, result=AdmissionStatus,
@@ -79,6 +88,14 @@ class PromptResolveUnknownParams(Params):
 canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, result=AdmissionStatus,
                  doc="Acknowledge a turn lost across an owner restart; the FIFO behind it resumes. "
                      "Never requeues the lost input.")
+
+
+class PromptRecheckDetachedHoldResult(Result):
+    status: Literal['alive', 'dead', 'unverified']
+
+
+canonical_method("prompt.recheck_detached_hold", params=PromptResolveUnknownParams, result=PromptRecheckDetachedHoldResult,
+                 doc="Check a held execution after automatic checks end. Never discard or retry its input.")
 
 
 # ── session ───────────────────────────────────────────────────────────────────────────────────
@@ -293,6 +310,8 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # ``agent/prompt_cache_lifecycle/miss.py::miss_payload``; absent until a reply was observed.
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,
@@ -416,6 +435,9 @@ class SessionDetachParams(Params):
     session_id: str
     subscription_id: str
     end_reason: str | None = None
+    # Explicit /new only: the replacement this same connection already holds. The owner fires
+    # on_session_reset toward it when this close ends the row; switches and closes omit it.
+    reset_to_session_id: str | None = None
 
 
 class SessionDetachResult(Result):
@@ -516,6 +538,7 @@ class CronStatusResult(OpenModel):
     result: list[JsonValue] | None
     job_flags: dict[str, JsonValue] | None = None
     job: dict[str, JsonValue] | None = None
+    consumes_prepared: str | None = None  # recover of a never-admitted firing: echoes the firer's probe nonce (it reads that journal)
 
 
 canonical_method("cron.recover", params=CronRunParams, result=CronStatusResult,
@@ -647,9 +670,21 @@ class WorkerExecution(OpenModel):
     last_sequence: int
 
 
+class WorkerAdoption(WorkerExecution):
+    """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
+    ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
+    transcript. An owner predating any of them omits it."""
+
+    dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
+    compaction_prompt: bool = False
+
+
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,
                  doc="Register a compute worker execution on an idle session.")
-canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerExecution,
+canonical_method("worker.adopt", params=WorkerScopeParams, result=WorkerAdoption,
                  doc="Adopt a registered execution after verifying the live producer claim.")
 
 

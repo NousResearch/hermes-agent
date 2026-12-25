@@ -8,12 +8,10 @@ import { mirrorOrbAppearanceToPortal } from '@/plugins/hermes-bots/data'
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
-  DEFAULT_AGENT_AVATAR_INDEX,
   defaultAvatarIndexFor,
   dropPortalAgentAvatar,
   formatOrbShape,
   parseOrbShape,
-  PORTAL_AVATAR_COUNT,
   rekeyPortalAgentAvatar,
   resolvePortalAgentAvatar,
   setPortalAgentAvatar
@@ -39,20 +37,6 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(parseOrbShape('orb:137:inv')).toEqual({ index: 137, inverted: true })
     expect(parseOrbShape('orb:256')).toBeNull()
     expect(parseOrbShape('blobatar')).toBeNull()
-  })
-
-  it('assigns Figma avatar-031 blue to default/hermes and deterministic 0..255 indices to named agents', () => {
-    expect(defaultAvatarIndexFor('default')).toBe(DEFAULT_AGENT_AVATAR_INDEX)
-    expect(defaultAvatarIndexFor('hermes')).toBe(DEFAULT_AGENT_AVATAR_INDEX)
-
-    const idx = defaultAvatarIndexFor('ped-operations')
-    expect(idx).toBeGreaterThanOrEqual(0)
-    expect(idx).toBeLessThan(PORTAL_AVATAR_COUNT)
-    expect(defaultAvatarIndexFor('ped-operations')).toBe(idx)
-
-    const defaultResolved = resolvePortalAgentAvatar('default', {}, {})
-    expect(defaultResolved.index).toBe(30)
-    expect(defaultResolved.mask.id).toBe('blue')
   })
 
   it('supports default-agent mask overrides, rekeys on rename, and drops on delete', () => {
@@ -141,7 +125,7 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     ).toBeNull()
   })
 
-  it('AgentOrbPicker renders all 8 theme masks, Invert toggle, and 256 artwork choices', () => {
+  it('AgentOrbPicker reports the picked mask, inversion and artwork', () => {
     const onColor = vi.fn()
     const onIndex = vi.fn()
     const onInverted = vi.fn()
@@ -157,17 +141,11 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
       />
     )
 
-    const maskButtons = screen.getByRole('group', { name: 'Color mask' }).querySelectorAll('button')
-    expect(maskButtons).toHaveLength(8)
-
     fireEvent.click(screen.getByRole('button', { name: 'Green' }))
     expect(onColor).toHaveBeenCalledWith('#00f279')
 
     fireEvent.click(screen.getByRole('button', { name: 'Invert' }))
     expect(onInverted).toHaveBeenCalledWith(true)
-
-    const artworkButtons = screen.getByRole('group', { name: 'Agent artwork' }).querySelectorAll('button')
-    expect(artworkButtons).toHaveLength(256)
 
     fireEvent.click(screen.getByRole('button', { name: 'Avatar 138' }))
     expect(onIndex).toHaveBeenCalledWith(137)

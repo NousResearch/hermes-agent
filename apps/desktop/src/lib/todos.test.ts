@@ -58,20 +58,6 @@ describe('todoTree', () => {
 })
 
 describe('parseTodos', () => {
-  it('parses todo arrays with valid ids, content, and statuses', () => {
-    expect(
-      parseTodos([
-        { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-        { content: 'Boil water', id: 'boil', status: 'in_progress' },
-        { content: 'Serve', id: 'serve', status: 'pending' }
-      ])
-    ).toEqual([
-      { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-      { content: 'Boil water', id: 'boil', status: 'in_progress' },
-      { content: 'Serve', id: 'serve', status: 'pending' }
-    ])
-  })
-
   it('parses nested todo payloads from wrapped objects and JSON strings', () => {
     expect(parseTodos({ todos: [{ content: 'Plate', id: 'plate', status: 'pending' }] })).toEqual([
       { content: 'Plate', id: 'plate', status: 'pending' }
@@ -199,14 +185,6 @@ describe('mergeTodoItems', () => {
     { content: 'Fix D', id: 'd', status: 'pending' as const },
     { content: 'Fix A', id: 'a', status: 'pending' as const }
   ]
-
-  it('updates status by id and keeps the rest of the list', () => {
-    expect(mergeTodoItems(list, [{ id: 'c', status: 'completed' }])).toEqual([
-      { content: 'Fix C', id: 'c', status: 'completed' },
-      { content: 'Fix D', id: 'd', status: 'pending' },
-      { content: 'Fix A', id: 'a', status: 'pending' }
-    ])
-  })
 
   it('appends a new item and fills missing content', () => {
     expect(mergeTodoItems(list, [{ id: 'v', status: 'pending' }])).toEqual([

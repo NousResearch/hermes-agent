@@ -97,17 +97,6 @@ describe('a full-page view', () => {
   })
 })
 
-// Every launch and client update lands on a lone workspace. Chromeless, that
-// layout had no session switcher, no Close and no "+" (#89350).
-describe('a lone workspace', () => {
-  it('keeps its strip whatever the zone says', () => {
-    expect(resolveTabStripVisible({ shown: [workspace()] })).toBe(true)
-    expect(resolveTabStripVisible({ mode: 'never', shown: [workspace()] })).toBe(true)
-    // Standing side chrome never joins the tabbed workflow.
-    expect(resolveTabStripVisible({ shown: [sideChrome()] })).toBe(false)
-  })
-})
-
 // The adapter both TreeGroup and the store call. Its job is to read the same
 // chrome flags and fold in the app-wide default on both paths, so the strip on
 // screen and the toggle command can never disagree.

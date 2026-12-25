@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build
@@ -220,7 +221,7 @@ async def gateway_drain(request: Request):
     transition (the marker IS the control channel). Idempotent on both sides;
     ``POST /api/gateway/restart`` is the force-override that supersedes a drain.
     """
-    from gateway.drain_control import clear_drain_request, drain_requested, write_drain_request
+    from gateway.drain_control import cancel_drain, request_drain
 
     try:
         body = await request.json()
@@ -232,24 +233,21 @@ async def gateway_drain(request: Request):
     principal = getattr(getattr(request.state, "token_principal", None), "principal", None) or "dashboard"
 
     if action == "cancel":
-        existed = clear_drain_request()
-        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, existed)
-        return {"ok": True, "action": "cancel", "was_draining": existed}
+        result = cancel_drain()
+        _log.info("Gateway drain CANCEL requested by %s (existed=%s)", principal, result["was_draining"])
+        return result
     if action != "drain":
         raise HTTPException(status_code=400, detail=f"Unknown drain action {action!r}; expected 'drain' or 'cancel'")
 
-    payload = write_drain_request(
+    # Echo ``draining`` so a caller polling /api/status knows the marker is now set;
+    # the gateway watcher flips gateway_state -> draining within ~1s.
+    result = request_drain(
         principal=str(principal), suppress_notification=bool(body.get("suppress_notification", False)),
     )
     _log.info(
-        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, payload["suppress_notification"],
+        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, result["suppress_notification"],
     )
-    return {
-        "ok": True, "action": "drain", "requested_at": payload["requested_at"],
-        # Echo so a caller polling /api/status knows the marker is now set;
-        # the gateway watcher flips gateway_state -> draining within ~1s.
-        "draining": drain_requested(), "suppress_notification": payload["suppress_notification"],
-    }
+    return result
 
 
 def _update_refused(error: str, message: str, update_command: str) -> dict[str, Any]:
@@ -677,6 +675,13 @@ async def set_hermes_update_channel(request: Request, profile: Optional[str] = N
     return await _build_update_check_payload(force=True, profile=profile)
 
 
+def _action_result(name: str, log_dir: Path) -> Optional[dict[str, Any]]:
+    result = _ACTION_RESULTS.get(name)
+    if result is None and name == "gateway-restart":
+        return restart_successor_result(log_dir)
+    return result
+
+
 def _completed_exit_code(
     result: Optional[dict[str, Any]], durable_action_id: Optional[str], receipt: Optional[dict[str, Any]],
 ) -> Optional[int]:
@@ -801,8 +806,8 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
     proc = _ACTION_PROCS.get(name)
     observed_exit_action_id = None
     if proc is None:
-        result = _ACTION_RESULTS.get(name)
-        running = False
+        result = _action_result(name, log_dir)
+        running = bool(result and result.get("running"))
         pid = result.get("pid") if result else None
         exit_code = _completed_exit_code(result, durable_update_action_id, action_receipt_summary)
     else:

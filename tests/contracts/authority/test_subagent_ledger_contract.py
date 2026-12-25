@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId, JsonValue, SessionId, StorageProbe
+from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId, StorageProbe
 from persistence.authority.coordination import DelegationRecovery, DeliveryState, OwnerStamp
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED,
@@ -22,7 +22,6 @@ from persistence.authority.subagents import (
     SubagentRecovery,
     SubagentState,
     SubagentWrite,
-    parent_superseded_note,
 )
 from persistence.conversation.sessions import NewSession
 
@@ -150,16 +149,11 @@ def test_parent_supersession_follows_the_compression_tip(store):
     assert coord.subagent_parent_superseded(parent_session_id=SessionId("nobody")) == "its parent session no longer exists"
 
 
-def test_parent_superseded_note_wording():
-    assert parent_superseded_note(None, tip_exists=False) == "its parent session no longer exists"
-    assert parent_superseded_note("idle_timeout", tip_exists=True) is None
-    assert parent_superseded_note("deleted", tip_exists=True) == "its parent session ended (deleted)"
-
-
-def _dispatch(coord, did="u-1", *, parent="p-1", origin_session="sk", origin_ui="ui"):
+def _dispatch(coord, did="u-1", *, parent="p-1", origin_session="sk", origin_ui="ui", registration_id=None):
+    task = {"goal": "g", "task_indexes": [0]} | ({"registration_id": registration_id} if registration_id else {})
     coord.record_delegation_dispatch(delegation_id=DelegationId(did), origin_session=origin_session, origin_ui_session_id=origin_ui,
                                      parent_session_id=SessionId(parent) if parent else None, dispatched_at=T0, owner=OwnerStamp(pid=1, started_at=1),
-                                     task={"goal": "g", "task_indexes": [0]}, origin_session_id="os")
+                                     task=task, origin_session_id="os")
 
 
 def test_delegation_route_reads_the_unit_row(coord):
@@ -216,6 +210,17 @@ def test_limits_expire_delete_and_cap(coord):
 
 
 # ── continue ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("promised", [False, True, None])
+def test_claim_rejects_a_changed_promise_even_if_state_matches(coord, promised):
+    row = seed(coord, **({} if promised is None else {"auto_promised": promised}))
+    claim = dict(subagent_id="sa-1", expected_state=S.RESUMABLE, owner_pid=7, owner_started_at=8, now=T0 + 1)
+    # CONTRACT: a debt that changed since the caller read the row refuses the claim and leaves the row alone;
+    # a missing auto_promised counts as false.
+    assert not coord.claim_subagent(**claim, expected_promised=not promised)
+    assert coord.get_subagent(subagent_id="sa-1") == row
+    assert coord.claim_subagent(**claim, expected_promised=bool(promised))
 
 
 def test_claim_moves_an_expected_state_once_and_clears_the_debt(coord):
@@ -398,44 +403,126 @@ def test_auto_start_on_a_stopped_or_foreign_row(store):
 def test_settle_refusal(store, kind, expected):
     coord = store.coordination
     _auto_claimed(store)
-    coord.settle_auto_refusal(subagent_id="sa-1", kind=kind, attempts=0, note="automatic continue refused: busy", owner_pid=PID)
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=kind, attempts=0, note="automatic continue refused: busy", owner_pid=PID)
     row = coord.get_subagent(subagent_id="sa-1")
     # CONTRACT: the claim returns to resumable and the refusal's fields land; updated_at unchanged.
     assert (row.state, row.updated_at, "auto_claim" in row.document) == (S.RESUMABLE, T0 + 1, False)
     assert {k: row.document.get(k) for k in expected} == expected
 
 
+@pytest.mark.parametrize("state", [S.STOPPED, S.SUPERSEDED])
+def test_transient_refusal_after_dismissal_refunds_only_the_count(store, state):
+    coord = store.coordination
+    _auto_claimed(store)
+    assert coord.note_subagent(subagent_id="sa-1", note="dismissed", state=state, from_states=(),
+                               unstarted_claim=True, now=T0 + 2)
+    dismissed = coord.get_subagent(subagent_id="sa-1")
+    for _ in range(2):
+        coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.TRANSIENT,
+                                  attempts=0, note="pool full", owner_pid=PID)
+        row = coord.get_subagent(subagent_id="sa-1")
+        assert row.document == {**dismissed.document, "auto_attempts": 0}
+        assert (row.state, row.pinned, row.updated_at) == (state, dismissed.pinned, dismissed.updated_at)
+
+
+def test_stale_refusal_leaves_the_parents_new_manual_claim_intact(store):
+    coord = store.coordination
+    _auto_claimed(store)
+    assert coord.note_subagent(subagent_id="sa-1", note="dismissed", state=S.STOPPED, from_states=(),
+                               unstarted_claim=True, now=T0 + 2)
+    assert coord.claim_subagent(subagent_id="sa-1", expected_state=S.STOPPED, owner_pid=PID,
+                                owner_started_at=BIRTH, now=T0 + 3)
+    manual = coord.get_subagent(subagent_id="sa-1")
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=PID)
+    assert coord.get_subagent(subagent_id="sa-1") == manual
+
+
 def test_settle_refusal_leaves_another_owners_state(store):
     coord = store.coordination
     _auto_claimed(store)
-    coord.settle_auto_refusal(subagent_id="sa-1", kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=1)
+    coord.settle_auto_refusal(subagent_id="sa-1", claimed_at=T0 + 1, kind=AutoRefusal.CANCELLED, attempts=0, note="n", owner_pid=1)
     assert coord.get_subagent(subagent_id="sa-1").state is S.CLAIMED
+
+
+U1 = DelegationId("u-1")
 
 
 def _route_completion(coord, unit="u-1", sid="sa-1"):
     route = coord.get_delegation_route(delegation_id=DelegationId(unit))
     evt = {"type": "async_delegation", "delegation_id": f"{unit}:auto:{sid}", "session_key": "sk", "origin_ui_session_id": "ui",
            "parent_session_id": "p-1", "origin_session_id": "os", "goal": "g", "status": "failed", "dispatched_at": T0, "completed_at": T0 + 9}
-    return GaveUpCompletion(unit_id=DelegationId(unit), unit_updated_at=route.updated_at, event=evt, result={"status": "failed"}, owner_pid=5, owner_started_at=6)
+    return GaveUpCompletion(unit_updated_at=route.updated_at, event=evt, result={"status": "failed"}, owner_pid=5, owner_started_at=6)
 
 
 def test_give_up_records_one_failed_completion(coord):
     _dispatch(coord)
     seed(coord, state=S.RESUMABLE, now=T0, auto_promised=True, unit_id="u-1")
     completion = _route_completion(coord)
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="gave up: x", completion=completion, now=T0 + 10) is GiveUpOutcome.RECORDED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="gave up: x", unit_id=U1, completion=completion, now=T0 + 10) is GiveUpOutcome.RECORDED
     # CONTRACT: the record is marked and the failed completion is pending on its own row.
     row = coord.get_subagent(subagent_id="sa-1")
     assert (row.document["auto_gave_up"], row.document["auto_off"], row.document["auto_note"], row.owed) == ("gave up: x", "gave up: x", "gave up: x", False)
     failed = coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1"))
     assert (failed.state, failed.delivery_state, failed.origin_session, failed.completed_at) == ("failed", DeliveryState.PENDING, "sk", T0 + 9)
     # CONTRACT: no longer owed, a second give-up writes nothing.
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="again", completion=completion, now=T0 + 11) is GiveUpOutcome.NOT_OWED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="again", unit_id=U1, completion=completion, now=T0 + 11) is GiveUpOutcome.NOT_OWED
+
+
+@pytest.mark.parametrize("old_route", [False, True])
+def test_give_up_cannot_settle_a_later_units_promise(coord, old_route):
+    _dispatch(coord)
+    _dispatch(coord, "u-2")
+    stale = _route_completion(coord) if old_route else None
+    current = seed(coord, auto_promised=True, unit_id="u-2")
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="old", unit_id=U1, completion=stale)
+    assert outcome is GiveUpOutcome.NOT_OWED
+    assert coord.get_subagent(subagent_id="sa-1") == current
+    assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
+    fresh = _route_completion(coord, "u-2")
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="new", unit_id=DelegationId("u-2"), completion=fresh) is GiveUpOutcome.RECORDED
+
+
+def test_give_up_cannot_spend_the_promise_on_an_occupied_report_id(coord):
+    _dispatch(coord)
+    report = DelegationId("u-1:auto:sa-1")
+    _dispatch(coord, report, parent="other")
+    occupied = coord.get_delegation(delegation_id=report)
+    child = seed(coord, auto_promised=True, unit_id="u-1")
+    completion = _route_completion(coord)
+    with pytest.raises(AuthorityRefusal) as refused:
+        coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=completion)
+    assert refused.value.reason == "admission_conflict"
+    assert coord.get_delegation(delegation_id=report) == occupied
+    assert coord.get_subagent(subagent_id="sa-1") == child
+
+
+def test_give_up_retries_a_disappeared_route_before_marking_it_missing(coord):
+    _dispatch(coord, registration_id="r-1")
+    child = seed(coord, state=S.EXPIRED, auto_promised=True, unit_id="u-1")
+    completion = _route_completion(coord)
+    coord.delete_unscheduled_delegation(delegation_id=U1, registration_id="r-1")
+    assert coord.get_delegation(delegation_id=U1) is None
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=completion)
+    assert outcome is GiveUpOutcome.ROUTE_MOVED
+    assert coord.get_subagent(subagent_id="sa-1") == child
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="deadline", unit_id=U1, completion=None)
+    assert outcome is GiveUpOutcome.NO_ROUTE
+    assert not coord.get_subagent(subagent_id="sa-1").owed
+    assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
+
+
+def test_give_up_rechecks_a_missing_route_before_marking_the_child(coord):
+    child = seed(coord, auto_promised=True, unit_id=U1)
+    _dispatch(coord)
+    outcome = coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=None)
+    assert outcome is GiveUpOutcome.ROUTE_MOVED
+    assert coord.get_subagent(subagent_id="sa-1") == child
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=_route_completion(coord)) is GiveUpOutcome.RECORDED
 
 
 def test_give_up_without_a_route_marks_only(coord):
     seed(coord, state=S.EXPIRED, now=T0, auto_promised=True)
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=None, now=T0 + 1) is GiveUpOutcome.NO_ROUTE
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=None, completion=None, now=T0 + 1) is GiveUpOutcome.NO_ROUTE
     assert doc(coord)["auto_gave_up"] == "r"
 
 
@@ -447,7 +534,7 @@ def test_give_up_with_a_moved_route_writes_nothing(coord):
     if coord.get_delegation_route(delegation_id=DelegationId("u-1")).updated_at == completion.unit_updated_at:
         pytest.skip("the unit's updated_at did not advance within the clock's resolution")
     # CONTRACT: a unit row that changed since the read answers route_moved and leaves the record owed.
-    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", completion=completion, now=T0 + 1) is GiveUpOutcome.ROUTE_MOVED
+    assert coord.give_up_auto_resume(subagent_id="sa-1", reason="r", unit_id=U1, completion=completion, now=T0 + 1) is GiveUpOutcome.ROUTE_MOVED
     assert coord.get_subagent(subagent_id="sa-1").owed is True
     assert coord.get_delegation(delegation_id=DelegationId("u-1:auto:sa-1")) is None
 

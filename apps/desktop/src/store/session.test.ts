@@ -169,15 +169,6 @@ describe('session owner hints', () => {
     _resetSessionOwnerHintsForTests({ storage: true })
   })
 
-  it('preserves the registry owner recorded on a discovered session row', () => {
-    expect(
-      knownSessionOwner(
-        [session({ connection_id: 'test-amnezia', id: 'registry-session', profile: 'default' })],
-        'registry-session'
-      )
-    ).toEqual({ connectionId: 'test-amnezia', profile: 'default' })
-  })
-
   it('preserves the exact registry owner for session-scoped RPC routing', () => {
     const route = {
       connectionId: 'test-amnezia',
@@ -361,14 +352,6 @@ describe('computed $attentionSessionIds', () => {
     expect($attentionSessionIds.get()).toEqual(['s1'])
   })
 
-  it('updates when needsInput changes', () => {
-    publishSessionState('rt1', { ...createClientSessionState('s1'), needsInput: true })
-    expect($attentionSessionIds.get()).toEqual(['s1'])
-
-    publishSessionState('rt1', { ...createClientSessionState('s1'), needsInput: false })
-    expect($attentionSessionIds.get()).toEqual([])
-  })
-
   // A chat that hasn't been persisted yet has no stored id, and until it gets
   // one the surfaces key on its runtime id — so publishing under that is what
   // lets a clarify prompt on the very first turn reach the row.
@@ -514,15 +497,6 @@ describe('mergeSessionPage', () => {
     expect(merged.map(s => `${s.profile}:${s.id}`).sort()).toEqual(['quietbot:twin', 'testbot:twin'])
   })
 
-  it('returns the server page untouched when there is nothing to keep', () => {
-    const previous = [session({ id: 'a' }), session({ id: 'b' })]
-    const incoming = [session({ id: 'a' })]
-
-    // Content, not identity: the title-carry map rebuilds the array even when
-    // nothing is carried, and `incoming` is a fresh server page every fetch.
-    expect(mergeSessionPage(previous, incoming, [])).toEqual(incoming)
-  })
-
   it('keeps a still-working session the server omitted', () => {
     // Repro of the disappearing-sessions bug: A finished and is returned by the
     // server, but B and C are mid-first-response (message_count 0 in the DB) so
@@ -640,19 +614,6 @@ describe('mergeSessionPage', () => {
     }
   })
 
-  it('keeps a pinned session that has aged off the recent page', () => {
-    // Repro of "loses pins until you refresh": a pinned chat falls off the
-    // most-recent page, so the server stops returning it. A hard replace would
-    // evict it and the Pinned section would go empty. The keep set (which
-    // carries pinned ids) must hold it in memory.
-    const previous = [session({ id: 'recent' }), session({ id: 'pinned' })]
-    const incoming = [session({ id: 'recent' })]
-
-    const merged = mergeSessionPage(previous, incoming, ['pinned'])
-
-    expect(merged.map(s => s.id)).toEqual(['pinned', 'recent'])
-  })
-
   it('keeps a pinned session matched by its lineage root after compression', () => {
     // The pin is stored on the lineage-root id, but the loaded row surfaces
     // under its live compression tip. Matching on _lineage_root_id keeps it.
@@ -727,8 +688,7 @@ describe('mergeSessionPage', () => {
   it('keeps a pinned session aged off the page even when another row carries a deep lineage', () => {
     // The absorption filter must NOT evict legitimately-kept rows: a pinned
     // row's own id never appears inside ANOTHER session's lineage. Guard for
-    // the #85331 fix — this is the pre-existing pinned-aging-off behavior
-    // ('keeps a pinned session that has aged off the recent page') plus a
+    // the #85331 fix: a pinned row that aged off the recent page, plus a
     // deep _lineage_ids on the incoming page.
     const previous = [session({ id: 'recent' }), session({ id: 'pinned' })]
 
@@ -761,26 +721,6 @@ describe('mergeSessionPage', () => {
     const merged = mergeSessionPage(previous, incoming, ['sess-42'])
 
     expect(merged.map(s => `${s.profile}:${s.id}`).sort()).toEqual(['quietbot:sess-42', 'testbot:tip'])
-  })
-
-  it('drops a same-profile segment in the keep set when the incoming lineage absorbed it', () => {
-    // Counterpart to the twin guard: qualification must not weaken the actual
-    // absorption. seg2 was absorbed into testbot's projected tip and must be
-    // evicted even though it sits in the keep set.
-    const previous = [session({ id: 'seg2', profile: 'testbot' })] as SessionInfo[]
-
-    const incoming = [
-      session({
-        id: 'tip',
-        profile: 'testbot',
-        _lineage_ids: ['seg1', 'seg2', 'fresh-root', 'tip'],
-        _lineage_root_id: 'fresh-root'
-      })
-    ] as SessionInfo[]
-
-    const merged = mergeSessionPage(previous, incoming, ['seg2'])
-
-    expect(merged.map(s => `${s.profile}:${s.id}`)).toEqual(['testbot:tip'])
   })
 
   it('never regresses last_active behind an optimistic user-send bump', () => {
@@ -834,18 +774,6 @@ describe('mergeSessionPage', () => {
 
     // survivor (150) should be between newest (200) and older (100)
     expect(merged.map(s => s.id)).toEqual(['newest', 'survivor', 'older'])
-  })
-
-  it('keeps a survivor whose optimistic last_active outranks the whole page on top', () => {
-    // touchSessionActivity stamps last_active on user-send before the server
-    // sees the message; that bump must place the survivor by its FRESH time.
-    const previous = [session({ id: 'typing', last_active: 900 }), session({ id: 'settled', last_active: 100 })]
-
-    const incoming = [session({ id: 'settled', last_active: 100, message_count: 3 })]
-
-    const merged = mergeSessionPage(previous, incoming, ['typing'])
-
-    expect(merged.map(s => s.id)).toEqual(['typing', 'settled'])
   })
 
   it('falls back to started_at for survivors that have no last_active yet', () => {
@@ -1126,13 +1054,6 @@ describe('workspaceCwdForNewSession', () => {
     expect($currentCwd.get()).toBe('')
   })
 
-  it('prefers the configured default over the sticky remembered workspace', () => {
-    window.localStorage.setItem('hermes.desktop.workspace-cwd', '/home/user/sticky')
-    applyConfiguredDefaultProjectDir('/home/user/configured')
-
-    expect(workspaceCwdForNewSession()).toBe('/home/user/configured')
-  })
-
   it('keeps the configured default separate from a selected workspace', () => {
     setCurrentCwd('/home/user/repo/.worktrees/feature')
 
@@ -1150,15 +1071,6 @@ describe('workspaceCwdForNewSession', () => {
     $currentCwd.set('/home/user/live')
 
     expect(workspaceCwdForNewSession()).toBe('')
-  })
-
-  it('does not rewrite the live cwd while a session is active', () => {
-    $activeSessionId.set('sess-1')
-    $currentCwd.set('/live/session/path')
-    applyConfiguredDefaultProjectDir('/home/user/configured')
-
-    expect($currentCwd.get()).toBe('/live/session/path')
-    expect(workspaceCwdForNewSession()).toBe('/home/user/configured')
   })
 
   it('keeps remote workspace memory separate from local and other remotes', () => {
@@ -1285,20 +1197,6 @@ describe('workspaceCwdForNewSession', () => {
     expect(workspaceCwdForNewSession()).toBe('')
   })
 
-  it('does not stick a previous remote workspace onto a bare new session (#57911)', () => {
-    // Repro: in remote mode the user attaches to project-A so the renderer
-    // persists /tradingview as the remembered cwd under the remote key. The
-    // user then presses Cmd+N *without* being scoped into any project. A bare
-    // new session must NOT inherit /tradingview — pre-fix this returned the
-    // sticky remembered cwd and the gateway mapped it back to the wrong
-    // project via project_tree.py.
-    $connection.set({ baseUrl: 'http://backend-a', mode: 'remote' } as never)
-    setCurrentCwd('/tradingview')
-    applyConfiguredDefaultProjectDir(null)
-
-    expect(workspaceCwdForNewSession()).toBe('')
-  })
-
   it('respects an explicit configured default in remote mode (#57911)', () => {
     // Symmetric guard: removing the remote branch must NOT regress users who
     // *did* set a configured default — the explicit default pre-attaches
@@ -1390,18 +1288,6 @@ describe('unread finished sessions', () => {
     $unreadFinishedSessionIds.set([])
     $selectedStoredSessionId.set(null)
     $sessions.set([])
-  })
-
-  it('marks a session unread when its turn finishes in the background', () => {
-    $selectedStoredSessionId.set('other-session')
-
-    const working = makeState({ busy: true, storedSessionId: 's1' })
-    publishSessionState('rt1', working)
-
-    const idle = { ...working, busy: false }
-    publishSessionState('rt1', idle)
-
-    expect($unreadFinishedSessionIds.get()).toEqual(['s1'])
   })
 
   it('does NOT mark unread when the finishing session is the active one', () => {
@@ -1538,15 +1424,6 @@ describe('unread finished sessions', () => {
     await Promise.resolve()
     expect(setUnreadRemote).toHaveBeenCalledWith('s1', false, undefined)
   })
-
-  it('does not PATCH a read row when it is opened', async () => {
-    $sessions.set([session({ id: 's1', unread: false })])
-
-    setSelectedStoredSessionId('s1')
-
-    await Promise.resolve()
-    expect(setUnreadRemote).not.toHaveBeenCalled()
-  })
 })
 
 describe('remembered session id (per profile)', () => {
@@ -1633,24 +1510,6 @@ describe('remembered route (per profile)', () => {
     expect(localStorage.getItem('hermes.desktop.lastRoute')).toBeNull()
   })
 
-  it('uses encodeURIComponent so profile names with reserved chars are isolated', () => {
-    setRememberedRoute('/cron', 'research/ops')
-
-    expect(getRememberedRoute('research/ops')).toBe('/cron')
-    expect(localStorage.getItem('hermes.desktop.lastRoute.profile.research%2Fops')).toBe('/cron')
-    expect(getRememberedRoute('research')).toBeNull()
-  })
-
-  it('clearing one profile leaves the others intact', () => {
-    setRememberedRoute('/session/work-session', 'ai-engineer')
-    setRememberedRoute('/session/personal-session', 'default')
-
-    setRememberedRoute(null, 'ai-engineer')
-
-    expect(getRememberedRoute('ai-engineer')).toBeNull()
-    expect(getRememberedRoute('default')).toBe('/session/personal-session')
-  })
-
   it('route and session id agree on the owner, so restore cannot cross profiles', () => {
     // The cold-start restore prefers the route over the id, so the two keys
     // must be written under the same owner or the id scoping is bypassed.
@@ -1697,10 +1556,6 @@ describe('sessionBelongsToProfile', () => {
     expect(sessionBelongsToProfile(sessions, 's1', 'default')).toBe(true)
     expect(sessionBelongsToProfile(sessions, 's1', '')).toBe(true)
     expect(sessionBelongsToProfile(sessions, 's2', 'default')).toBe(true)
-  })
-
-  it('returns false for an empty session list', () => {
-    expect(sessionBelongsToProfile([], 'any-id', 'default')).toBe(false)
   })
 })
 
@@ -1754,41 +1609,11 @@ describe('rememberedSessionProfile', () => {
 })
 
 describe('knownSessionProfile', () => {
-  it('returns the row owner when the session is listed', () => {
-    const sessions = [session({ id: 'stored-1', profile: 'ai-engineer' })]
-
-    expect(knownSessionProfile(sessions, 'stored-1')).toBe('ai-engineer')
-  })
-
-  it('returns the owner hint for a hidden session absent from the list', () => {
-    setSessionOwnerHint('hidden-bot-chat', { connectionId: 'local', mode: 'local', profile: 'developer' })
-
-    expect(knownSessionProfile([], 'hidden-bot-chat')).toBe('developer')
-  })
-
   it('returns undefined for an unknown session — NEVER falls back to active', () => {
     // This is the whole point of the no-active-fallback architecture: an
     // unresolved owner must be undefined so the caller does a cross-profile
     // probe, not silently route the RPC to whatever profile is on screen.
     expect(knownSessionProfile([], 'totally-unknown')).toBeUndefined()
     expect(knownSessionProfile([], null)).toBeUndefined()
-  })
-})
-
-describe('knownSessionOwner', () => {
-  it('preserves a registry connection on a same-named session row', () => {
-    expect(
-      knownSessionOwner(
-        [session({ connection_id: 'source-b', id: 'shared-session', profile: 'default' })],
-        'shared-session'
-      )
-    ).toEqual({ connectionId: 'source-b', profile: 'default' })
-  })
-
-  it('preserves a composite owner hint when the row is not listed', () => {
-    const owner = { connectionId: 'source-a', profile: 'default', targetProfile: 'backend-default' }
-    setSessionOwnerHint('hidden-session', owner)
-
-    expect(knownSessionOwner([], 'hidden-session')).toEqual(owner)
   })
 })

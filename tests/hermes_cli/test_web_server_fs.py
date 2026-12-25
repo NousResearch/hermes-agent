@@ -930,6 +930,97 @@ def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, m
         assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
 
 
+def test_ssh_profile_retained_native_inputs_are_host_owned_at_exact_depth_only(client, monkeypatch):
+    """Retained native inputs (``<root>/<sha256>/<name>``) live on this host, so an SSH profile
+    reloads them here (#167310). Only that depth, under a sha256 directory, counts."""
+    import hashlib
+
+    from gateway.session_ingress_media import native_inputs_root
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    pasted = base64.b64decode("iVBORw0KGgo=")
+    root = native_inputs_root()
+    retained = root / hashlib.sha256(pasted).hexdigest() / "photo.png"
+    too_shallow = root / "photo.png"
+    too_deep = retained.parent / "more" / "photo.png"
+    not_a_digest = root / "notes" / "photo.png"
+    for stray in (retained, too_shallow, too_deep, not_a_digest):
+        stray.parent.mkdir(parents=True, exist_ok=True)
+        stray.write_bytes(pasted)
+
+    saved = client.get("/api/fs/download", params={"path": str(retained)})
+    assert (saved.status_code, saved.content) == (200, pasted)
+    for stray in (too_shallow, too_deep, not_a_digest):
+        assert client.get("/api/fs/download", params={"path": str(stray)}).status_code == 404, stray
+
+
+@pytest.mark.require_symlinks
+def test_ssh_profile_retained_native_input_symlink_escape_is_not_host_owned(client, monkeypatch):
+    """A symlink in the native inputs store is followed by the ownership check, so it resolves to
+    whatever it points at and stops counting as a retained input."""
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    import hashlib
+
+    from gateway.session_ingress_media import native_inputs_root
+
+    pasted = base64.b64decode("iVBORw0KGgo=")
+    folder = native_inputs_root() / hashlib.sha256(pasted).hexdigest()
+    folder.mkdir(parents=True, exist_ok=True)
+    elsewhere = native_inputs_root().parents[2] / "secret.txt"  # the profile home, outside every cache
+    elsewhere.write_bytes(b"secret")
+    link = folder / "photo.png"
+    link.symlink_to(elsewhere)
+    assert client.get("/api/fs/download", params={"path": str(link)}).status_code == 404
+
+
+def test_ssh_profile_retained_native_input_ownership_is_the_folder_shape(client, monkeypatch):
+    """Ownership is decided by the store's layout, not by re-hashing: the store commits each file
+    under the digest of its bytes and the download route must not read the file to decide whether
+    this host may serve it."""
+
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    from gateway.session_ingress_media import native_inputs_root
+
+    pasted = base64.b64decode("iVBORw0KGgo=")
+    folder = native_inputs_root() / ("0" * 64)  # content does not hash to this name
+    folder.mkdir(parents=True, exist_ok=True)
+    stray = folder / "photo.png"
+    stray.write_bytes(pasted)
+    saved = client.get("/api/fs/download", params={"path": str(stray)})
+    assert (saved.status_code, saved.content) == (200, pasted)
+
+
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
     """A paste in the host image cache is read on this host before anything dials the SSH machine,
     so it still sends while that machine is down. A path only the SSH machine has answers 503."""

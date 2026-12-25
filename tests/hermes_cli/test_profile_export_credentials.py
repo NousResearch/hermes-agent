@@ -320,6 +320,77 @@ class TestExportSecretScrub:
         assert link.is_symlink()
 
 
+# No vendor prefix: only the key name says these are credentials.
+_OPAQUE = "opaque" + "TESTvalue0123456789abcdef"
+_CONFIG_WITH_URL = f"""\
+# my notes on this agent
+model:
+  default: some-model
+  base_url: https://llm.example.test/v1
+providers:
+  custom:
+    api_key: {_OPAQUE}
+  local:
+    api_key: short12
+dashboard:
+  basic_auth:
+    username: admin
+    password_hash: scrypt$16384$8$1${_OPAQUE}
+    secret: {_OPAQUE}
+mcp_servers:
+  srv:
+    url: https://mcp.example.test/sse
+    headers:
+      Authorization: Bearer {_OPAQUE}
+    env:
+      SRV_API_KEY: {_OPAQUE}
+auxiliary:
+  vision:
+    api_key: ${{VISION_API_KEY}}
+voice:
+  record_key: ctrl+b
+desktop:
+  password_store: auto
+"""
+
+
+def _exported_files(archive) -> dict[str, bytes]:
+    with tarfile.open(archive, "r:gz") as tf:
+        return {m.name.split("/", 1)[1]: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+
+
+@pytest.mark.parametrize("name", ["scrubme", "default"])
+def test_export_masks_config_credentials_in_a_config_that_holds_a_url(tmp_path, monkeypatch, name):
+    """A config.yaml with a ``base_url`` (nearly all of them) ships no credential kept under a plain
+    key, in the file or in a hand-named copy of it; the exported file still parses, keeps its
+    comments and every setting that is not a credential, and the live file is untouched."""
+    import hermes_yaml
+
+    profiles_root = tmp_path / "profiles"
+    profile_dir = profiles_root / "scrubme"
+    profile_dir.mkdir(parents=True)
+    for config_name in ("config.yaml", "config.yaml.bak-my-note"):
+        (profile_dir / config_name).write_text(_CONFIG_WITH_URL, encoding="utf-8")
+    _patch_named_profile(monkeypatch, profiles_root, profile_dir)
+
+    files = _exported_files(export_profile(name, str(tmp_path / "out.tar.gz")))
+
+    # The default profile's root allow-list keeps config.yaml only.
+    for config_name in ("config.yaml",) if name == "default" else ("config.yaml", "config.yaml.bak-my-note"):
+        text = files[config_name].decode("utf-8")
+        assert _OPAQUE not in text and "short12" not in text
+        config = hermes_yaml.safe_load(text)
+        assert config["providers"] == {"custom": {"api_key": "***"}, "local": {"api_key": "***"}}
+        assert config["dashboard"]["basic_auth"] == {"username": "admin", "password_hash": "***", "secret": "***"}
+        assert config["mcp_servers"]["srv"] == {
+            "url": "https://mcp.example.test/sse", "headers": {"Authorization": "***"}, "env": {"SRV_API_KEY": "***"}}
+        assert config["model"] == {"default": "some-model", "base_url": "https://llm.example.test/v1"}
+        assert config["auxiliary"]["vision"]["api_key"] == "${VISION_API_KEY}"  # a reference, not a credential
+        assert config["voice"] == {"record_key": "ctrl+b"} and config["desktop"] == {"password_store": "auto"}
+        assert text.startswith("# my notes on this agent\n")
+    assert (profile_dir / "config.yaml").read_text(encoding="utf-8") == _CONFIG_WITH_URL
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

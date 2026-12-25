@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+from io import StringIO
 from pathlib import Path
 
 # The machine's saved-gateways list and its OAuth sign-ins (``hermes_cli.gateway_connections``), with
@@ -25,12 +26,16 @@ _EXPORT_REDACT_SUFFIXES = frozenset({
 _EXPORT_REDACT_NAMES = frozenset({".cursorrules"})
 
 
+def _is_config_yaml(path: Path) -> bool:
+    return path.name == "config.yaml" or path.name.lower().startswith("config.yaml.")
+
+
 def _should_redact_export_file(path: Path) -> bool:
     name = path.name
     return (
         name in _EXPORT_REDACT_NAMES
         or name.lower().endswith(".env.example")
-        or name.lower().startswith("config.yaml.")
+        or _is_config_yaml(path)
         or path.suffix.lower() in _EXPORT_REDACT_SUFFIXES
     )
 
@@ -57,6 +62,45 @@ def _mask_secret_envelopes(text: str) -> str:
     return text if masked == doc else json.dumps(masked, indent=2)
 
 
+def _mask_config_credentials(text: str) -> str:
+    """config.yaml keeps credentials under plain keys (``api_key``, ``password_hash``, ``secret``) that
+    only the redactor's key-name pass sees, and that pass skips any text holding a URL, where
+    ``token=`` may be a query param meant to pass through. A config nearly always holds one
+    (``base_url``), so each credential field is judged as a ``key: value`` line of its own, which
+    keeps the redactor's exemptions (``${VAR}``, env lookups, ``true``, placeholders). The
+    round-trip keeps comments and layout, and a masked value stays valid YAML. An unparseable
+    file is left to the text pass."""
+    import hermes_yaml
+    from agent.redact import is_secret_field_name, redact_sensitive_text
+
+    def names_credential(key: object) -> bool:  # a credential field, or the stored hash of one
+        return is_secret_field_name(key) or (
+            isinstance(key, str) and is_secret_field_name(key.removesuffix("_hash")))
+
+    def mask(node) -> bool:
+        changed = False
+        for key, value in list(node.items() if isinstance(node, dict) else enumerate(node)):
+            if isinstance(value, (dict, list)):
+                changed |= mask(value)
+            elif names_credential(key) and isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                line = f"{key}: {value}"
+                if redact_sensitive_text(line, force=True) != line:
+                    node[key] = "***"  # whole value: a second pass over a head/tail mask would differ
+                    changed = True
+        return changed
+
+    yaml = hermes_yaml.roundtrip_yaml()
+    try:
+        doc = yaml.load(text)
+    except hermes_yaml.YAMLError:
+        return text
+    if not isinstance(doc, (dict, list)) or not mask(doc):
+        return text
+    out = StringIO()
+    yaml.dump(doc, out)
+    return out.getvalue()
+
+
 def scrub_export_secrets(staged: Path) -> None:
     """Force-redact secret-shaped strings in a staged export tree (same pass as ``hermes
     sessions export --redact``). Runs on the staged copy only; symlinks to text files are
@@ -75,7 +119,10 @@ def scrub_export_secrets(staged: Path) -> None:
             text = path.read_text(encoding="utf-8-sig")
         except (UnicodeDecodeError, OSError):
             continue
-        redacted = redact_sensitive_text(_mask_secret_envelopes(text), force=True)
+        masked = _mask_secret_envelopes(text)
+        if _is_config_yaml(path):
+            masked = _mask_config_credentials(masked)
+        redacted = redact_sensitive_text(masked, force=True)
         if redacted == text:
             continue
         if is_link:

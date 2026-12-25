@@ -16,11 +16,11 @@ Extract cited obligations, deadlines, tasks from documents.
 |---|---|
 | Source | Bundled (installed by default) |
 | Path | `skills/productivity/document-to-action-items` |
-| Version | `0.1.0` |
+| Version | `0.2.0` |
 | Author | Ben Barclay (benbarclay), Hermes Agent |
 | License | MIT |
 | Platforms | linux, macos, windows |
-| Tags | `Documents`, `OCR`, `Action-Items`, `Deadlines`, `Extraction` |
+| Tags | `Documents`, `OCR`, `Action-Items`, `Deadlines`, `Extraction`, `Invoices`, `Expenses`, `Reconciliation` |
 | Related skills | [`pdf`](../../bundled/productivity/productivity-pdf.md), [`microsoft-office`](../../bundled/productivity/productivity-microsoft-office.md) |
 
 ## Reference: full SKILL.md
@@ -39,6 +39,8 @@ Turn documents into cited facts and proposed actions. Extraction is not legal ad
 - "Turn this report into tasks."
 - "Read these scanned forms and structure the data."
 - "Find risks, owners, and follow-ups in these attachments."
+- "Match these invoices to our purchase orders before AP review."
+- "Check these receipts against the expense policy."
 
 Don't use for: plain text extraction with no downstream structuring (load `pdf` directly).
 
@@ -82,6 +84,17 @@ Present structured facts, high-risk clauses, low-confidence fields, and proposed
 ### 7. Create and verify records
 
 Use the user's approved destination — Notion, a calendar, a spreadsheet via `xlsx`, or another task tracker. Attach document/page provenance and avoid copying unnecessary sensitive text. Read records back from the provider and verify owner/date/link. If a write times out ambiguously, search for the expected record before retrying. Done when every approved action is verified.
+
+### Invoices against POs, receipts against policy
+
+Amounts, currencies, quantities and duplicates need rules, not prose similarity. Read `references/reconciliation.md`, write the extracted rows (with citations) as one JSON file, then run the read-only helper with `terminal`:
+
+```bash
+python scripts/reconcile_invoices.py invoices.json --out-dir recon/ --price-tolerance-pct 0 --xlsx
+python scripts/audit_expenses.py expenses.json --out-dir audit/ --ocr-min-confidence 0.85 --xlsx
+```
+
+They write a cited exception worksheet (CSV, plus `exceptions.xlsx` with `--xlsx`, which needs the documents environment from the `pdf` skill) and unsent per-owner drafts under `drafts/`. A missing PO is never matched by vendor name, a duplicate or currency mismatch is its own exception, low-confidence OCR goes to a human and an ambiguous policy rule stays `unresolved`. Never approve a payment or submit a reimbursement; present the worksheet and drafts per step 6.
 
 ## Pitfalls
 

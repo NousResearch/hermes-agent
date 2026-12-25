@@ -1089,6 +1089,71 @@ class TestStalePortalBaseUrlMigration:
         nous = store["providers"]["nous"]
         assert nous["portal_base_url"] == DEFAULT_NOUS_PORTAL_URL
 
+    @pytest.mark.parametrize("stored", [
+        "http://portal.nousresearch.com",   # allowlisted host, refresh token in the clear
+        "portal.nousresearch.com",          # no scheme: nothing parses as a host
+    ])
+    def test_access_token_refresh_heals_an_untrusted_portal_url(self, tmp_path, monkeypatch, stored):
+        """resolve_nous_access_token() POSTs the refresh token to portal_base_url just like
+        resolve_nous_runtime_credentials(), so it applies the same host-and-scheme rule."""
+        from hermes_cli import auth as auth_mod
+        from hermes_cli import auth_nous
+
+        hermes_home = tmp_path / "hermes"
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        _setup_nous_auth(
+            hermes_home, access_token="expired-access", refresh_token="valid-refresh",
+            expires_at="2025-01-01T00:00:00+00:00",
+        )
+        auth_file = hermes_home / "auth.json"
+        store = json.loads(auth_file.read_text())
+        store["providers"]["nous"]["portal_base_url"] = stored
+        auth_file.write_text(json.dumps(store, indent=2))
+        monkeypatch.setattr(auth_mod, "_RESOLVE_TOKEN_CACHE", {})
+
+        refresh_calls = []
+
+        def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
+            del client, client_id, refresh_token, scope
+            refresh_calls.append(portal_base_url)
+            return {"access_token": "refreshed-access", "refresh_token": "new-refresh", "expires_in": 3600}
+
+        monkeypatch.setattr(auth_mod, "_refresh_access_token", _fake_refresh_access_token)
+        monkeypatch.setattr(auth_nous, "_refresh_access_token", _fake_refresh_access_token)
+
+        assert auth_mod.resolve_nous_access_token() == "refreshed-access"
+        assert refresh_calls == [auth_mod.DEFAULT_NOUS_PORTAL_URL]
+
+    def test_access_token_refresh_keeps_loopback_http(self, tmp_path, monkeypatch):
+        """Local Portal development over http://localhost keeps working."""
+        from hermes_cli import auth as auth_mod
+        from hermes_cli import auth_nous
+
+        hermes_home = tmp_path / "hermes"
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        _setup_nous_auth(
+            hermes_home, access_token="expired-access", refresh_token="valid-refresh",
+            expires_at="2025-01-01T00:00:00+00:00",
+        )
+        auth_file = hermes_home / "auth.json"
+        store = json.loads(auth_file.read_text())
+        store["providers"]["nous"]["portal_base_url"] = "http://localhost:3000"
+        auth_file.write_text(json.dumps(store, indent=2))
+        monkeypatch.setattr(auth_mod, "_RESOLVE_TOKEN_CACHE", {})
+
+        refresh_calls = []
+
+        def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
+            del client, client_id, refresh_token, scope
+            refresh_calls.append(portal_base_url)
+            return {"access_token": "refreshed-access", "refresh_token": "new-refresh", "expires_in": 3600}
+
+        monkeypatch.setattr(auth_mod, "_refresh_access_token", _fake_refresh_access_token)
+        monkeypatch.setattr(auth_nous, "_refresh_access_token", _fake_refresh_access_token)
+
+        assert auth_mod.resolve_nous_access_token() == "refreshed-access"
+        assert refresh_calls == ["http://localhost:3000"]
+
     def test_runtime_credentials_rejects_http_for_production_portal(
         self, tmp_path, monkeypatch,
     ):

@@ -289,17 +289,26 @@ def _nous_portal_env_override() -> Optional[str]:
 def _nous_portal_base_url(state: dict[str, Any]) -> str:
     """HERMES_PORTAL_BASE_URL / NOUS_PORTAL_BASE_URL is the trusted operator override and wins
     OUTRIGHT, bypassing the host allowlist (which exists to reject an untrusted network-provided
-    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated."""
+    value, not one the operator configured). Otherwise the stored/default value, allowlist-gated.
+
+    A persisted/stale portal_base_url is where the refresh token gets POSTed: any host outside the
+    allowlist, a missing or unparseable host, and plain http to anything but loopback heal to the
+    default, so a poisoned value can't receive the bearer or have it sent in the clear."""
     env_portal_override = _nous_portal_env_override()
     if env_portal_override:
         return env_portal_override.rstrip("/")
     from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
     portal_base_url = _optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL
     portal_base_url = portal_base_url.rstrip("/")
-    host = urlparse(portal_base_url).hostname
-    if host and host not in _NOUS_PORTAL_ALLOWED_HOSTS:
+    try:
+        parsed = urlparse(portal_base_url)
+        host, scheme = parsed.hostname, parsed.scheme
+    except ValueError:  # e.g. an unclosed IPv6 bracket
+        host = scheme = None
+    trusted_scheme = scheme == "https" or (scheme == "http" and host in {"localhost", "127.0.0.1"})
+    if host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
         logger.warning(
-            "auth: ignoring invalid portal_base_url %r (host %r not in allowlist), using default",
+            "auth: ignoring invalid portal_base_url %r (host %r or scheme not allowed), using default",
             portal_base_url, host)
         return DEFAULT_NOUS_PORTAL_URL
     return portal_base_url
@@ -1170,25 +1179,9 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
     The stored inference URL is re-validated network-provenance (persisted); the effective one
     layers the runtime-only ``NOUS_INFERENCE_BASE_URL`` override on top and is never persisted.
     """
-    from hermes_cli.auth import _NOUS_PORTAL_ALLOWED_HOSTS, _optional_base_url
-    portal_url = (_optional_base_url(state.get("portal_base_url")) or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
-    # A persisted/stale portal_base_url is where the refresh token gets POSTed — reject any host
-    # outside the allowlist so a poisoned value can't exfiltrate the bearer, healing to the
-    # default. Trusted operator env overrides bypass this network-value gate.
-    env_portal_override = _nous_portal_env_override()
-    if env_portal_override:
-        portal_url = env_portal_override.rstrip("/")
-    else:
-        parsed_portal_url = urlparse(portal_url)
-        portal_host, scheme = parsed_portal_url.hostname, parsed_portal_url.scheme
-        trusted_scheme = scheme == "https" or (
-            scheme == "http" and portal_host in {"localhost", "127.0.0.1"})
-        if not portal_host or portal_host not in _NOUS_PORTAL_ALLOWED_HOSTS or not trusted_scheme:
-            logger.warning(
-                "auth: ignoring invalid portal_base_url %r "
-                "(host %r or scheme not allowed), using default",
-                portal_url, portal_host)
-            portal_url = DEFAULT_NOUS_PORTAL_URL
+    from hermes_cli.auth import _optional_base_url
+    # The one gate every refresh shares: operator env override, else the allowlisted stored value.
+    portal_url = _nous_portal_base_url(state)
     # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
     # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
     from hermes_cli.anon_auth import is_guest_state

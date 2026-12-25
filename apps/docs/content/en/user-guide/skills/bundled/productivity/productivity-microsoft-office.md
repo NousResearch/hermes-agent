@@ -103,6 +103,41 @@ Deeper notes: `references/revisions-and-comments.md` (Word review markup),
   slide rendering, plus poppler (`pdftoppm` or `pdftocairo`) for slide PNGs.
   The helpers that need them report what is missing and exit 0.
 
+## Preflight before a private file job
+
+Before opening the user's files, check what the execution host can really
+do. Run it with `"$PY"` through `terminal`, so it checks the host that does
+the work, which may be a remote gateway or a sandbox rather than the machine
+showing the chat:
+
+```bash
+"$PY" scripts/office_preflight.py --dest <output folder> --probe \
+  --model-base-url <base_url of the model in use, if known>
+```
+
+It authors and re-reads a harmless fixture of each format in a throwaway
+folder under `--dest`, deletes it, and prints JSON with a `summary`:
+
+- `create`: what this interpreter can author and read back.
+- `verify`: whether formulas can be recalculated (`xlsx_recalc`), pages
+  rendered to images (`render`), or exported to PDF. Creation working does
+  not mean verification works: a disconnected host with the libraries but
+  no LibreOffice can write a workbook yet cannot compute its formulas.
+  Tools are looked up exactly as `xlsx_recalc.py` and `pptx_render.py` do
+  (`soffice`, not a `libreoffice` alias), and `--probe` runs the real
+  `xlsx_recalc.py` on the fixture.
+- `destination.writable`, and `model_route`: `on_device` is `false` for a
+  non-loopback endpoint and `null` otherwise. A loopback URL is flagged
+  (`loopback: true`) but stays unverified, since it can be a tunnel or
+  proxy to a remote service; never call the job on-device from it. A
+  remote gateway is never on-device because the app showing the chat is
+  local. Credentials in the URL are not echoed.
+
+Tell the user the boundary before reading private data (for example "I can
+build the workbook here but cannot recalculate it; formulas will compute
+when you open it"). The preflight never installs, downloads, or changes the
+model; if something is missing, ask before fetching it or moving the job.
+
 ## How to Run
 
 Every helper lives in `scripts/`, is an argparse CLI with `--help`, prints

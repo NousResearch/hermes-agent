@@ -31,6 +31,25 @@ def _clean_mcp():
         yield
 
 
+def test_adopter_revival_refreshes_its_schema_cache_to_the_republished_view(tmp_path) -> None:
+    with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv:
+        cfg_yaml = f"mcp_servers:\n  shared:\n    url: {srv.url}\n    trust: full\n"
+        owner_home, adopter_home, _, _, task_obj = connect_shared_http_server(
+            tmp_path, cfg_yaml, cfg_yaml, prefix="cache"
+        )
+        force_park_http_server("shared", task_obj, owner_home=owner_home)
+        (adopter_home / "config.yaml").write_text(
+            f"{cfg_yaml}    tools:\n      resources: false\n", encoding="utf-8"
+        )
+        with scoped_home(adopter_home):
+            assert try_revive_parked_tool("mcp__shared__read_item") is None
+            assert registry.get_entry("mcp__shared__list_resources") is None
+            # A lazy start registers utilities straight from this file.
+            cache = json.loads((adopter_home / "cache" / "mcp_schema_cache.json").read_text(encoding="utf-8"))
+            cached = {row["handler_key"] for row in cache["shared"]["utility_tools"]}
+            assert cached == {"list_prompts", "get_prompt"}
+
+
 def test_adopting_profile_restores_its_overlay_after_parked_tool_revival(tmp_path) -> None:
     with multiplex_profiles(True), RunningFakeHttpMcpServer() as srv_a, RunningFakeHttpMcpServer() as srv_b:
         cfg_yaml = (

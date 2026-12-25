@@ -459,3 +459,59 @@ def test_write_pool_never_merges_cooldown_onto_reauthed_entry(classic_env):
     assert persisted["access_token"] == "sk-new"
     assert persisted.get("last_status") != "exhausted"
     assert persisted.get("last_error_code") is None
+
+
+# ---------------------------------------------------------------------------
+# `hermes auth list` / `hermes auth status` name the default profile's login
+# ---------------------------------------------------------------------------
+
+
+def _pool_row(**fields) -> dict:
+    return {"id": "row001", "label": "main", "auth_type": "oauth", "priority": 0, "source": "manual:device_code",
+            "access_token": "tok-TEST", "refresh_token": "ref-TEST", **fields}
+
+
+def _auth_output(capsys, provider: str) -> dict[str, str]:
+    from hermes_cli.auth_commands import auth_list_command, auth_status_command
+
+    args = type("Args", (), {"provider": provider})()
+    out = {}
+    for name, command in (("status", auth_status_command), ("list", auth_list_command)):
+        command(args)
+        out[name] = capsys.readouterr().out
+    return out
+
+
+def test_auth_cli_says_when_the_login_is_the_default_profiles(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "openai-codex: logged in" in out["status"]
+    for text in out.values():
+        assert "inherited from the default profile" in text
+        assert "`hermes -p coder auth add openai-codex`" in text
+
+
+def test_auth_cli_does_not_mark_a_profiles_own_login(profile_env, capsys):
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"openai-codex": [_pool_row()]}))
+    _write(profile_env["profile"] / "auth.json", _make_auth_store(
+        pool={"openai-codex": [_pool_row(id="row002", label="own", access_token="tok-OWN", refresh_token="ref-OWN")]}))
+
+    out = _auth_output(capsys, "openai-codex")
+
+    assert "openai-codex: logged in" in out["status"] and "own" in out["list"]
+    assert "inherited" not in out["status"] + out["list"]
+
+
+def test_auth_cli_does_not_mark_a_key_from_the_profiles_own_env(profile_env, capsys, monkeypatch):
+    """The default profile's saved ``env:`` row holds no key; the profile fills it from its own."""
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-TESTTESTTEST")
+    _write(profile_env["global"] / "auth.json", _make_auth_store(pool={"deepseek": [
+        {"id": "row001", "label": "DEEPSEEK_API_KEY", "auth_type": "api_key", "priority": 0,
+         "source": "env:DEEPSEEK_API_KEY"}]}))
+
+    out = _auth_output(capsys, "deepseek")
+
+    assert "deepseek: logged in" in out["status"] and "DEEPSEEK_API_KEY" in out["list"]
+    assert "inherited" not in out["status"] + out["list"]

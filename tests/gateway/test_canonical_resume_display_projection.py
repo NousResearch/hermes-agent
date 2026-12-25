@@ -6,13 +6,16 @@ paired assistant ``tool_calls``. The canonical snapshot carries raw stored rows 
 ``content``/``row_id``), so a client that renders asks for ``display_projection`` and receives the same
 projection main produced, alongside the raw rows.
 """
+import asyncio
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
 from persistence.conversation.messages import ConversationRequest
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.waiting import async_wait_until
 
 
 async def _native(tmp_path, monkeypatch):
@@ -84,3 +87,32 @@ async def test_resume_without_projection_is_unchanged(tmp_path, monkeypatch):
     reply = await native.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 'old-tui'}})
     assert 'result' in reply, reply
     assert 'display_messages' not in reply['result']
+
+
+@pytest.mark.asyncio
+async def test_the_loop_runs_while_a_resume_projects_its_transcript(tmp_path, monkeypatch):
+    """The projection of a long chat must not hold every other client of this gateway: it only
+    finishes here once an unrelated coroutine has run, and its rows still reach the reply unchanged."""
+    from gateway import session_controls
+    db, native = await _native(tmp_path, monkeypatch)
+    _seed(db)
+    project, started, ticked = session_controls.display_projection, threading.Event(), threading.Event()
+    progressed = []
+
+    def held(rows, profile_home):
+        started.set()
+        progressed.append(ticked.wait(5))
+        return project(rows, profile_home)
+
+    async def unrelated():
+        await async_wait_until(started.is_set)
+        ticked.set()
+
+    monkeypatch.setattr(session_controls, 'display_projection', held)
+    ticker = asyncio.create_task(unrelated())
+    reply = await native.dispatch({'id': 1, 'method': 'session.resume',
+                                   'params': {'session_id': 'old-tui', 'display_projection': True}})
+    await ticker
+    assert progressed == [True]
+    raw = conversation(db, 'old-tui', ConversationRequest(include_row_ids=True))
+    assert reply['result']['display_messages'] == project(raw, str(tmp_path))

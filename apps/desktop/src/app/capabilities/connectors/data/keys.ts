@@ -5,6 +5,9 @@ export type ConnectorRead = 'accounts' | 'catalog' | 'list' | 'policy' | 'tools'
 
 export const CONNECTORS_QUERY_ROOT = 'connectors'
 
+/** What each agent may do with the account's apps, as the Portal says; read by `useAgentAccess`. */
+export const AGENT_ACCESS_QUERY_KEY = ['portal-agent-access']
+
 const SECOND = 1000
 const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
@@ -51,6 +54,11 @@ export function invalidatePluginProbe(scope: ProfileScope, name: string): void {
 export function invalidateConnectors(scope: ProfileScope, ...reads: [ConnectorRead, ...ConnectorRead[]]): void {
   for (const read of reads) {
     void queryClient.invalidateQueries({ queryKey: scoped(scope, read) })
+  }
+
+  // An account that came, went or was renamed changes what agents can be given.
+  if (reads.includes('accounts')) {
+    void queryClient.invalidateQueries({ queryKey: AGENT_ACCESS_QUERY_KEY })
   }
 }
 

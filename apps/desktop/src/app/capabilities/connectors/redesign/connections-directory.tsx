@@ -11,12 +11,10 @@ import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../../../page-search-shell'
 import { PageCard, PageSection } from '../../../redesign/page-section'
-import { AccessAvatar } from '../access/access-row'
-import { accessLevel, type Agent, none } from '../access/model'
-import { type AgentAccess, useAgentAccess } from '../access/use-agent-access'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel, ConnectorState } from '../types'
 
+import { AgentCluster } from './agent-cluster'
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import { ConnectionsToolbar } from './connections-filter'
 import {
@@ -40,32 +38,7 @@ const STATUS_TONE = {
   unknown: 'idle'
 } satisfies Record<ConnectorState, string>
 
-function AgentCluster({ agents }: { agents: Agent[] }) {
-  if (!agents.length) {
-    return null
-  }
-  const names = agents.map(agent => agent.name).join(', ')
-  return (
-    <span aria-label={names} className="flex shrink-0 -space-x-1.5" role="img" title={names}>
-      {agents.slice(0, 5).map(agent => (
-        <AccessAvatar agent={agent} key={agent.key} size={22} />
-      ))}
-    </span>
-  )
-}
-
-function agentsForCard(access: AgentAccess | undefined, card: ConnectorCardModel) {
-  if (!access || !card.ways.hosted?.connected) {
-    return []
-  }
-  const accounts = access.accounts.filter(account => account.connector === card.slug)
-  return access.agents.filter(agent =>
-    accounts.some(account => accessLevel(agent.accounts[account.id] ?? none) !== 'none')
-  )
-}
-
 export interface ConnectorAppRowProps {
-  agents?: Agent[]
   busy: boolean
   card: ConnectorCardModel
   onCta: (card: ConnectorCardModel) => void
@@ -75,7 +48,6 @@ export interface ConnectorAppRowProps {
 
 /** One app line: the 50px mark, a name and one clipped description, then its action. */
 export const ConnectorAppRow = memo(function ConnectorAppRow({
-  agents,
   busy,
   card,
   onCta,
@@ -135,7 +107,7 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({
             {reason ?? description}
           </span>
         </span>
-        {agents && <AgentCluster agents={agents} />}
+        {card.ways.hosted?.connected && <AgentCluster slug={card.slug} />}
       </button>
       <Button
         className={cn('conn-cta-btn', kind === 'manage' && 'is-manage')}
@@ -232,17 +204,7 @@ export interface ConnectionsDirectoryRedesignProps {
  * order, each a two-column surface of app rows. The page defers the drawer,
  * connect and install flows to its parent through the row callbacks.
  */
-export function ConnectionsDirectoryRedesign(props: ConnectionsDirectoryRedesignProps) {
-  return window.hermesDesktop?.portalAgentAccess ? <DirectoryWithAccess {...props} /> : <Directory {...props} />
-}
-
-function DirectoryWithAccess(props: ConnectionsDirectoryRedesignProps) {
-  const access = useAgentAccess('sheet')
-  return <Directory {...props} access={access} />
-}
-
-function Directory({
-  access,
+export function ConnectionsDirectoryRedesign({
   addDisabled = false,
   busyKey = null,
   cards,
@@ -259,7 +221,7 @@ function Directory({
   onPrefetch,
   onRetryHosted,
   onSelectCategory
-}: ConnectionsDirectoryRedesignProps & { access?: AgentAccess }) {
+}: ConnectionsDirectoryRedesignProps) {
   const copy = useConnectionsCopy()
   const deferredQuery = useDeferredValue(filter.query)
   const sections = useMemo(
@@ -345,7 +307,6 @@ function Directory({
                     <div className="conn-grid">
                       {section.cards.map(card => (
                         <ConnectorAppRow
-                          agents={agentsForCard(access, card)}
                           busy={busyKey === card.slug || busyKey === cardKey(card)}
                           card={card}
                           key={cardKey(card)}

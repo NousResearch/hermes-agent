@@ -188,14 +188,38 @@ def _session_connector_rpc(rid, request, session, action):
     return _ok(rid, connector_ui_payload(data))
 
 
-def _connector_agent(token: str | None) -> dict[str, str] | None:
+def _agent_id(token: str | None) -> str | None:
     from hermes_cli.auth_constants import _decode_jwt_claims
-    from hermes_cli.nous_account import resolve_nous_portal_base_url
 
     agent_id = _decode_jwt_claims(token).get("agent_id")
-    if not isinstance(agent_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id):
+    return agent_id if isinstance(agent_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id) else None
+
+
+def _connector_agent(token: str | None) -> dict[str, str] | None:
+    from hermes_cli.nous_account import resolve_nous_portal_base_url
+
+    if not (agent_id := _agent_id(token)):
         return None
     return {"id": agent_id, "access_page": f"{resolve_nous_portal_base_url()}/agent-access/{agent_id}"}
+
+
+def _profile_agents() -> dict[str, str | None]:
+    """The agent each profile here signs in as. A profile without its own Nous login uses the default one's.
+    Reads the login files only: no refresh, no network, and no profile is loaded into this process."""
+    from hermes_cli.anon_auth import held_connectors_token
+    from hermes_cli.auth import _load_auth_store, _provider_state_in
+    from hermes_cli.profiles import profiles_to_serve
+
+    agents: dict[str, str | None] = {}
+    for name, home in profiles_to_serve(
+            True, include_standalone=True, include_parked=True, include_run_elsewhere=True):
+        try:
+            login = _provider_state_in(_load_auth_store(home / "auth.json"), "nous")
+        except OSError:
+            agents[name] = None
+            continue
+        agents[name] = agents.get("default") if login is None else _agent_id(held_connectors_token(login))
+    return agents
 
 
 def _connector_rows(rows):
@@ -220,7 +244,8 @@ def _account_connector_list(rid):
     token = read_nous_access_token()
     rows = managed_client(creates_guest=False).list_connectors() if token else []
     note_connected_apps_seen(rows)
-    return _ok(rid, {"available": True, "connectors": _connector_rows(rows), "agent": _connector_agent(token)})
+    return _ok(rid, {"available": True, "connectors": _connector_rows(rows), "agent": _connector_agent(token),
+                     "profile_agents": _profile_agents()})
 
 
 def _account_connector_connect(rid, request):
@@ -258,7 +283,8 @@ def _connector_rpc(rid, params, action):
     if request.owner.type == "account":
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
-                return _ok(rid, {"available": False, "connectors": [], "agent": None}) if action == "status" else closed
+                return _ok(rid, {"available": False, "connectors": [], "agent": None,
+                                 "profile_agents": _profile_agents()}) if action == "status" else closed
             if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)

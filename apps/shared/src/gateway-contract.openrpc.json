@@ -18420,6 +18420,21 @@
               }
             ],
             "default": null
+          },
+          "profile_agents": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "default": {},
+            "title": "Profile Agents",
+            "type": "object"
           }
         },
         "required": [

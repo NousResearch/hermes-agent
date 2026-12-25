@@ -8,10 +8,10 @@ import {
   type Agent,
   type Edit,
   effectiveProfile,
+  inForce,
   none,
   type Overview,
-  type Permissions,
-  sameAccess
+  type Permissions
 } from './model'
 
 type Surface = Parameters<typeof recordGrant>[1]
@@ -45,15 +45,15 @@ export function recordSaved(surface: Surface, data: Overview, edit: Edit) {
   if (!agent) {
     return
   }
+  if (inForce(data, edit)) {
+    return // Try again sends what is already saved.
+  }
   if (!('permissions' in edit)) {
     const { accounts } = effectiveProfile(data, agent, 'default')
     recordGrant('followed', surface, summary(Object.values(accounts)))
     return
   }
   const before = effectiveProfile(data, agent, edit.profile).accounts[edit.accountId] ?? none
-  if (sameAccess(before, edit.permissions)) {
-    return // Try again sends what is already saved.
-  }
   const next = level(edit.permissions)
   if (next === 'none') {
     recordGrant('taken_away', surface, level(before))

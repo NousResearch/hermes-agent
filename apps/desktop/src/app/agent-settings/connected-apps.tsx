@@ -1,3 +1,4 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { Link } from 'react-router'
 
 import { ConnectorLogo } from '@/components/ui/connector-logo'
@@ -33,7 +34,7 @@ export function useConnectedApps(owner: AgentRouteOwner) {
     agent,
     apps,
     choices: accounts.filter(available),
-    showPage: Boolean(agent || access.loading),
+    showPage: Boolean(agent || access.loading || (access.deviceFailed && owner.connectionId === LOCAL_CONNECTION_ID)),
     count: agent ? apps.size : undefined
   }
 }

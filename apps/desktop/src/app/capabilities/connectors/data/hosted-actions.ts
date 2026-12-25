@@ -8,7 +8,13 @@ import { notifyError } from '@/store/notifications'
 
 import type { AccountRow, ConnectorCardModel } from '../types'
 
-import { $accountOperations, abandonConnect, type AccountOperation, accountOperationFor } from './account-operations'
+import {
+  $accountOperations,
+  abandonConnect,
+  type AccountOperation,
+  accountOperationFor,
+  syncAccountOperation
+} from './account-operations'
 import { accountAddress, pickAccount } from './join'
 import {
   type AccountDisconnect,
@@ -41,6 +47,53 @@ export interface HostedActionOptions {
   onStarted?: (card: ConnectorCardModel) => void
   /** Where the browser's return shows the user; the Connectors page when absent. */
   returnRoute?: string
+}
+
+const LINK_POLL_MS = 1000
+
+const linkOf = (operation: AccountOperation) => operation.targets.find(target => target.connectUrl)?.connectUrl
+
+/** A sign-in whose link the backend is still preparing. */
+const preparing = (operation: AccountOperation) =>
+  !operation.settled && operation.targets.some(target => target.state === 'pending' || target.state === 'initiated')
+
+/** Sends the tab a click opened to the sign-in page; false when there is no safe page, or no tab left to show it. */
+function signInWithTab(tab: Window, url: string): boolean {
+  const target = externalUrlTarget(url)
+
+  if (tab.closed || target?.kind !== 'web' || !/^https?:/.test(target.url)) {
+    tab.close()
+
+    return false
+  }
+
+  tab.location.href = target.url
+
+  return true
+}
+
+/** Keeps a tab open until its link is ready. Resolves false when the link turned out unusable. */
+async function waitForLink(tab: Window, opId: string): Promise<boolean> {
+  while (!tab.closed) {
+    await syncAccountOperation(opId)
+
+    const operation = $accountOperations.get()[opId]
+    const url = operation && linkOf(operation)
+
+    if (url) {
+      return tab.closed || signInWithTab(tab, url)
+    }
+
+    if (!operation || !preparing(operation)) {
+      tab.close()
+
+      return true
+    }
+
+    await new Promise(resolve => setTimeout(resolve, LINK_POLL_MS))
+  }
+
+  return true
 }
 
 /** The hosted connect, reconnect, give-up and turn-back-on paths, shared by the Connectors page and the chat's
@@ -77,24 +130,41 @@ export function useHostedActions(
     }
 
     const outcome = await connector.connect(card.slug, { ...address, reconnect, returnRoute })
-    const url = outcome.ok && outcome.operation.targets.find(target => target.connectUrl)?.connectUrl
 
-    if (!url) {
+    if (!outcome.ok) {
       tab?.close()
-    } else if (!tab) {
-      void window.hermesDesktop?.openExternal?.(url)
-    } else {
-      const target = externalUrlTarget(url)
 
-      // Without a page to sign in on, or a tab to do it in, nobody is left to finish it.
-      if (tab.closed || target?.kind !== 'web' || !/^https?:/.test(target.url)) {
-        tab.close()
-        void connector.giveUp(outcome.operation.opId)
+      return outcome
+    }
 
-        return { error: new ConnectorRpcError(t.connectors.connectError), ok: false }
+    const { operation } = outcome
+    const url = linkOf(operation)
+    const unusable = { error: new ConnectorRpcError(t.connectors.connectError), ok: false } as const
+
+    if (!tab) {
+      if (url) {
+        void window.hermesDesktop?.openExternal?.(url)
       }
+    } else if (url) {
+      // Without a page to sign in on, or a tab to do it in, nobody is left to finish it.
+      if (!signInWithTab(tab, url)) {
+        void connector.giveUp(operation.opId)
 
-      tab.location.href = target.url
+        return unusable
+      }
+    } else if (preparing(operation)) {
+      void waitForLink(tab, operation.opId).then(usable => {
+        if (!usable) {
+          void connector.giveUp(operation.opId)
+          notifyError(unusable.error, t.connectors.connectErrorFor(card.name))
+        }
+      })
+    } else {
+      tab.close()
+
+      if (!operation.targets.some(target => target.state === 'connected')) {
+        return unusable
+      }
     }
 
     return outcome

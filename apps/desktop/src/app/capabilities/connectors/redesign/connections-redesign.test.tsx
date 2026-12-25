@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -243,6 +244,7 @@ afterEach(() => {
   cleanup()
   previewInterfaceMode(null)
   vi.clearAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('ConnectionsView directory', () => {
@@ -290,6 +292,38 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Work & productivity' })).toBeNull()
     expect(screen.getByRole('heading', { level: 2, name: 'Connected' })).toBeTruthy()
     await waitFor(() => expect(onSubviewChange).toHaveBeenLastCalledWith(false))
+  })
+
+  it('shows who can use an app in the directory and on its category page', async () => {
+    const read = { delete: false, read: true, watch: false, write: false }
+    const agent = { createdAt: '', kind: 'install', revoked: false }
+    const account = { connector: 'slack', mailbox: null, named: true, usable: true }
+    const own = { accounts: { home: read, work: read }, customized: true, profile: 'default' }
+    vi.stubGlobal('hermesDesktop', {
+      portalAgentAccess: {
+        agentsAt: async () => [],
+        read: async () => ({
+          accounts: ['home', 'work'].map(id => ({ ...account, id, label: id })),
+          agents: [
+            { ...agent, id: 'one', name: 'Studio', profiles: [own] },
+            { ...agent, id: 'two', name: 'Kiosk', profiles: [{ ...own, accounts: {} }] }
+          ],
+          kind: 'access'
+        })
+      }
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <I18nProvider>
+          <DirectoryHarness />
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    expect(await screen.findByRole('img', { name: 'Studio' })).toBeTruthy()
+    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
+    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'Studio' })).toBeTruthy()
   })
 
   it('stays on the tools page when its Disconnect confirmation is canceled', async () => {
@@ -797,9 +831,9 @@ describe('ConnectionSheet', () => {
     )
     const rows = () =>
       [
-        ...(screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement).querySelectorAll(
-          '.conn-account-row'
-        )
+        ...(
+          screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+        ).querySelectorAll('.conn-account-row')
       ].map(row => row.querySelector('p')?.textContent)
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
 
@@ -1046,7 +1080,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+  it("shows a failed Reconnect alongside the app's other working account", () => {
     const work = shopifyAccount({})
     const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
     const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })

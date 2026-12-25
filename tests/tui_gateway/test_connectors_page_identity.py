@@ -95,7 +95,8 @@ def _result(method: str, params: dict | None = None) -> dict:
 
 
 def test_opening_the_page_creates_no_identity_and_reads_the_public_catalog(portal, connector_portal, gateway):
-    assert _result("connectors.list", ACCOUNT) == {"available": True, "connectors": [], "agent": None}
+    assert _result("connectors.list", ACCOUNT) == {
+        "available": True, "connectors": [], "agent": None, "profile_agents": {"default": None}}
     assert [row["slug"] for row in _result("connectors.catalog")["connectors"]] == ["notion"]
     assert _result("connectors.accounts") == {"accounts": []}
     assert _call("connectors.policy.get")["error"]["code"] == 4032
@@ -141,9 +142,28 @@ def test_page_names_only_the_agent_on_the_connector_login(portal, monkeypatch):
     ]:
         token = make_jwt(client_id="hermes-cli", managed_tools=True, **claims)
         auth._save_active_provider_state("nous", {"access_token": token})
-        assert _result("connectors.list", ACCOUNT) == {"available": True, "connectors": [], "agent": expected}
+        assert _result("connectors.list", ACCOUNT)["agent"] == expected
         assert sent == [f"Bearer {token}"]
         sent.clear()
+    assert not portal.calls
+
+
+def test_page_names_the_agent_each_profile_signs_in_as(portal, gateway):
+    """Changing access for a profile must reach the agent its own login speaks for."""
+    from hermes_cli.profiles import create_profile
+    from hermes_constants import get_hermes_home
+
+    auth._save_active_provider_state("nous", {"access_token": make_jwt(client_id="hermes-cli", agent_id="inst_1")})
+    profiles = get_hermes_home() / "profiles"
+    for name in ("alone", "shares", "unread"):
+        create_profile(name, no_alias=True)
+        (profiles / name / "auth.json").unlink(missing_ok=True)
+    own = {"access_token": make_jwt(client_id="hermes-cli", agent_id="inst_2", exp=1)}
+    (profiles / "alone" / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": own}}))
+    (profiles / "unread" / "auth.json").mkdir()
+
+    assert _result("connectors.list", ACCOUNT)["profile_agents"] == {
+        "default": "inst_1", "alone": "inst_2", "shares": "inst_1", "unread": None}
     assert not portal.calls
 
 

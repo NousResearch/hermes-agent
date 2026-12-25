@@ -8,12 +8,8 @@ import { setMetricsGate } from '@/store/desktop-metrics-test-locks'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import { deriveCards } from '../derive'
-import { ConnectionsDirectoryRedesign } from '../redesign/connections-directory'
-import { EMPTY_CONNECTIONS_FILTER } from '../redesign/filter-logic'
-
 import { AccountAccess } from './account-access'
-import type { Overview } from './model'
+import { changeAccess, type Edit, type Overview } from './model'
 
 const account = {
   id: 'portal-7',
@@ -49,25 +45,35 @@ const data: Overview = {
   ],
   accounts: [account, { ...account, connector: 'calendar', id: 'other', label: 'Private' }]
 }
-function mount(overview: Overview = data, content = <AccountAccess connector="gmail" />) {
+function mount(overview: Overview = data) {
   stubMenuDomApis()
 
+  let held = overview
+  const save = async (edit: Edit) => {
+    held = changeAccess(held, edit)
+    return 'now'
+  }
   const bridge = {
-    read: async () => overview,
-    set: vi.fn(async () => 'now'),
-    followDefault: vi.fn(async () => 'now'),
+    read: async () => held,
+    set: vi.fn(save),
+    followDefault: vi.fn((agentId: string, profile: string) => save({ agentId, profile })),
     agentsAt: async () => []
   }
-  vi.stubGlobal('hermesDesktop', { portalAgentAccess: bridge })
+  vi.stubGlobal('hermesDesktop', {
+    portalAgentAccess: bridge,
+    probeLocalBackend: async () => ({ bootstrapNeeded: false })
+  })
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <I18nProvider>{content}</I18nProvider>
+      <I18nProvider>
+        <AccountAccess connector="gmail" />
+      </I18nProvider>
     </QueryClientProvider>
   )
   return bridge
 }
 beforeEach(() => {
-  setPrimaryGateway({ request: async () => ({ agent: { id: 'home' } }) } as never)
+  setPrimaryGateway({ request: async () => ({ agent: { id: 'home' }, profile_agents: { default: 'home' } }) } as never)
   setPrimaryGatewayConnectionId('local')
 })
 afterEach(() => {
@@ -151,30 +157,4 @@ it('lets the person pick a level and Watch before adding a cloud agent, and retu
   )
   await waitFor(() => expect(trigger.ownerDocument.activeElement).toBe(trigger))
   expect(screen.queryByRole('dialog')).toBeNull()
-})
-
-it('shows each agent once across accounts and excludes agents without access', async () => {
-  const cards = deriveCards({ hosted: [{ slug: 'gmail', enabled: true, connected: true }], local: [] })
-  mount(
-    {
-      ...data,
-      accounts: [account, { ...account, id: 'second' }],
-      agents: data.agents.map(row => ({
-        ...row,
-        profiles: row.profiles.map(entry =>
-          row.id === 'home' && entry.customized ? { ...entry, accounts: { 'portal-7': read, second: read } } : entry
-        )
-      }))
-    },
-    <ConnectionsDirectoryRedesign
-      cards={cards}
-      filter={EMPTY_CONNECTIONS_FILTER}
-      mode="simple"
-      onCtaClick={() => {}}
-      onFilterChange={() => {}}
-      onOpenCard={() => {}}
-      onSelectCategory={() => {}}
-    />
-  )
-  expect(await screen.findByRole('img', { name: 'Hermes, helper' }, { timeout: 1500 })).toBeTruthy()
 })

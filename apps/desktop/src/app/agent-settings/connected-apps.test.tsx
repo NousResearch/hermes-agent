@@ -9,7 +9,7 @@ import { setMetricsGate } from '@/store/desktop-metrics-test-locks'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { stubMenuDomApis } from '@/test/jsdom'
 
-import type { Overview } from '../capabilities/connectors/access/model'
+import { changeAccess, type Edit, type Overview } from '../capabilities/connectors/access/model'
 
 import { AgentSettingsView } from './index'
 
@@ -37,12 +37,19 @@ const data: Overview = {
 function mount(answer: Overview | { kind: 'failing' | 'off' | 'signed-out' }) {
   stubMenuDomApis()
 
+  let held = answer
   const bridge = {
-    read: async () => (answer.kind === 'failing' ? Promise.reject(new Error('down')) : answer),
-    set: vi.fn(async () => 'now'),
+    read: async () => (held.kind === 'failing' ? Promise.reject(new Error('down')) : held),
+    set: vi.fn(async (edit: Edit) => {
+      held = held.kind === 'access' ? changeAccess(held, edit) : held
+      return 'now'
+    }),
     agentsAt: async () => []
   }
-  vi.stubGlobal('hermesDesktop', { portalAgentAccess: bridge })
+  vi.stubGlobal('hermesDesktop', {
+    portalAgentAccess: bridge,
+    probeLocalBackend: async () => ({ bootstrapNeeded: false })
+  })
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter initialEntries={['/settings?agentProfile=default&connection=local&tab=agent:apps']}>
@@ -61,7 +68,7 @@ function mount(answer: Overview | { kind: 'failing' | 'off' | 'signed-out' }) {
   return bridge
 }
 beforeEach(() => {
-  setPrimaryGateway({ request: async () => ({ agent: { id: 'home' } }) } as never)
+  setPrimaryGateway({ request: async () => ({ agent: { id: 'home' }, profile_agents: { default: 'home' } }) } as never)
   setPrimaryGatewayConnectionId('local')
 })
 afterEach(() => {
@@ -98,4 +105,11 @@ it('opens the agent apps link and adds a second account to the same app', async 
   expect(
     metrics.mock.calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, params]) => params)
   ).toEqual([{ area: 'desktop.agents.grants.opened:agent:read' }, { area: 'desktop.agents.grants.given:agent:read' }])
+})
+it('says so on the page when this device cannot say which agent it is', async () => {
+  setPrimaryGateway({ request: () => Promise.reject(new Error('down')) } as never)
+  setPrimaryGatewayConnectionId('local')
+  mount(data)
+  expect(await screen.findByText(/Couldn’t load agent access/, {}, { timeout: 1500 })).toBeTruthy()
+  expect(screen.queryByText('Connections fallback')).toBeNull()
 })

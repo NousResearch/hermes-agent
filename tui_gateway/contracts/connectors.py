@@ -68,6 +68,8 @@ class ConnectorsListResult(Result):
     connectors: list[ConnectorRow]
     # Null while the Portal has no agent access for this person.
     agent: ConnectorsAgent | None = None
+    # Connections page only: the agent each profile on this machine signs in as, null without a Portal login.
+    profile_agents: dict[str, str | None] = {}
 
 
 method(

@@ -36,6 +36,31 @@ def test_other_switches_do_not_raise_the_encoded_command_rule(command):
     assert detect_dangerous_command(command)[2] != ENCODED
 
 
+@pytest.mark.parametrize("command", [
+    "pwsh -File report.ps1 -en value",
+    "pwsh -fi report.ps1 -ec value",
+    'pwsh -Command "Get-Content notes.txt -En utf8"',
+    'pwsh -NoProfile -c "Get-Content notes.txt -Encod utf8"',
+    'pwsh -com "Get-Date" -ec x',
+    'pwsh -cwa "Get-Date" -en x',
+    'pwsh -CommandWithArgs "Get-Date" -en x',
+])
+def test_newly_listed_spellings_are_not_read_from_script_arguments_or_command_text(command):
+    """After -File or -Command the rest of the line belongs to the script: `-En` there is -Encoding."""
+    assert detect_dangerous_command(command)[2] != ENCODED
+
+
+@pytest.mark.parametrize("command", [
+    'pwsh -c "Get-Date"; pwsh -ec dABvAHUAYwBoAA==',
+    "pwsh -File build.ps1 && powershell.exe -NoProfile -encodedc dABvAHUAYwBoAA==",
+    "pwsh -ec dABvAHUAYwBoAA== -File build.ps1",
+    'pwsh -WorkingDirectory "C:/work dir" -en dABvAHUAYwBoAA==',
+    "ssh build-host 'pwsh -ec dABvAHUAYwBoAA=='",
+])
+def test_a_spelling_among_the_programs_own_options_prompts(command):
+    assert detect_dangerous_command(command)[2] == ENCODED
+
+
 @pytest.mark.parametrize("switch", ["ec", "en", "encodedc"])
 def test_unattended_job_refuses_a_short_spelling(monkeypatch, switch):
     """Through the command gate: a cron job in the default deny mode refuses it, as it refuses -enc."""

@@ -5273,6 +5273,8 @@ export const esOverrides = {
     largeBody: (label, size) => `${label} pesa ${size}. Los archivos grandes pueden tardar un momento en cargarse.`,
     previewAnyway: 'Previsualizar de todos modos',
     truncated: 'Vista previa truncada en el límite de tamaño.',
+    notUtf8: 'Algunos bytes de este archivo no son UTF-8 válido: no se pueden mostrar, así que aquí el archivo es de solo lectura.',
+    legacyEncoding: encoding => `Este archivo no está en UTF-8. Se muestra como ${encoding} y aquí es de solo lectura.`,
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     edit: 'Editar',

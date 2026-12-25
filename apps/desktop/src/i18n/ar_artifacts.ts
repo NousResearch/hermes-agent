@@ -83,6 +83,8 @@ export const arArtifacts = {
     largeBody: (label, size) => `حجم ${label} هو ${size}. قد يستغرق تحميل الملفات الكبيرة لحظة.`,
     previewAnyway: 'معاينة على أي حال',
     truncated: 'تم اقتطاع المعاينة عند الحد الأقصى للحجم.',
+    notUtf8: 'بعض البايتات في هذا الملف ليست UTF-8 صالحًا، لذا لا يمكن عرضها والملف هنا للقراءة فقط.',
+    legacyEncoding: encoding => `هذا الملف ليس بترميز UTF-8. يُعرض بترميز ${encoding} وهو هنا للقراءة فقط.`,
     noInlineTitle: 'لا توجد معاينة مضمّنة',
     noInlineBody: mimeType => `${mimeType || 'هذا النوع من الملفات'} لا يزال بالإمكان إرفاقه كسياق.`,
     edit: 'تحرير',

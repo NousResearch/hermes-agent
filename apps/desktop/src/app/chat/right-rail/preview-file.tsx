@@ -30,6 +30,7 @@ import {
   desktopFsRequestRouteKey,
   desktopGitRoot,
   isReadFileErrorResult,
+  readDesktopFileDataUrl,
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
@@ -187,6 +188,10 @@ interface LocalPreviewState {
   missing?: boolean
   text?: string
   loading: boolean
+  /** The file's own encoding, when it is not UTF-8 and `text` was read in it. */
+  encoding?: string
+  /** Some bytes are not UTF-8. A save writes UTF-8, so writing `text` back would destroy them. */
+  lossy?: boolean
   truncated?: boolean
 }
 
@@ -293,6 +298,33 @@ function dataUrlToBlob(dataUrl: string) {
   return new Blob([bytes], { type: 'application/pdf' })
 }
 
+function parseDataUrl(dataUrl: string) {
+  const [, metadata = '', data = ''] = dataUrl.match(/^data:([^,]*),(.*)$/) || []
+  const raw = metadata.includes(';base64') ? atob(data) : decodeURIComponent(data)
+
+  return {
+    bytes: Uint8Array.from(raw, ch => ch.charCodeAt(0)),
+    mimeType: metadata.replace(/;base64$/, '') || undefined
+  }
+}
+
+/** Reads a file that is not UTF-8 in its own encoding. The detector is over 1 MB, so it loads on demand. */
+async function readLegacyText(filePath: string, sessionId?: string) {
+  const loaded = await Promise.all([
+    readDesktopFileDataUrl(filePath, { sessionId }),
+    import('@/lib/legacy-text')
+  ]).catch(() => null)
+
+  // The raw read has a lower size limit than the text read. The file then stays as UTF-8 shows it.
+  if (!loaded) {
+    return null
+  }
+
+  const [dataUrl, { decodeLegacyText }] = loaded
+
+  return decodeLegacyText(parseDataUrl(dataUrl).bytes)
+}
+
 async function readTextPreview(filePath: string, sessionId?: string, full?: boolean) {
   try {
     return await readDesktopFileText(filePath, { sessionId }, full ? { full: true } : undefined)
@@ -312,11 +344,7 @@ async function readTextPreview(filePath: string, sessionId?: string, full?: bool
     throw new Error(dataUrl.message || `File read failed: ${dataUrl.error}`)
   }
 
-  const [, metadata = '', data = ''] = dataUrl.match(/^data:([^,]*),(.*)$/) || []
-  const base64 = metadata.includes(';base64')
-  const mimeType = metadata.replace(/;base64$/, '') || undefined
-  const raw = base64 ? atob(data) : decodeURIComponent(data)
-  const bytes = Uint8Array.from(raw, ch => ch.charCodeAt(0))
+  const { bytes, mimeType } = parseDataUrl(dataUrl)
 
   return {
     binary: looksBinaryBytes(bytes),
@@ -972,8 +1000,30 @@ function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
   )
 }
 
+// A file can also hold U+FFFD itself. Its text then still encodes to the size on disk.
+function lostBytes({ byteSize, text }: { byteSize?: number; text: string }): boolean {
+  return text.includes('\uFFFD') && new TextEncoder().encode(text).length !== byteSize
+}
+
+/** Says why the pane does not offer the file as it is on disk. */
+function PreviewNotice({ encoding, lossy, truncated }: Pick<LocalPreviewState, 'encoding' | 'lossy' | 'truncated'>) {
+  const { t } = useI18n()
+
+  if (!lossy && !truncated) {
+    return null
+  }
+
+  const notUtf8 = encoding ? t.preview.legacyEncoding(encoding) : t.preview.notUtf8
+
+  return (
+    <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
+      {truncated ? t.preview.truncated : notUtf8}
+    </div>
+  )
+}
+
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
-// never images, binaries, or files whose tail was truncated.
+// never images, binaries, files whose tail was truncated, or files that are not UTF-8.
 function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState) {
   return (
     isText &&
@@ -982,6 +1032,7 @@ function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: 
     state.text !== undefined &&
     !state.truncated &&
     !state.binary &&
+    !state.lossy &&
     (state.byteSize ?? 0) <= TEXT_PREVIEW_MAX_BYTES
   )
 }
@@ -1000,10 +1051,27 @@ function buildTextPreviewState(
       byteSize: result.byteSize,
       language: result.language || fallbackLanguage || 'text',
       loading: false,
+      lossy: !result.binary && !result.truncated && lostBytes(result),
       text: shouldBlock ? undefined : result.text,
       truncated: result.truncated
     }
   }
+}
+
+async function loadTextPreview(
+  filePath: string,
+  sessionId: string | undefined,
+  fallbackLanguage: string | undefined,
+  forcePreview: boolean
+) {
+  const result = await readTextPreview(filePath, sessionId, forcePreview)
+  const preview = buildTextPreviewState(result, fallbackLanguage, forcePreview)
+
+  if (preview.shouldBlock || !preview.state.lossy) {
+    return preview
+  }
+
+  return { ...preview, state: { ...preview.state, ...(await readLegacyText(filePath, sessionId)) } }
 }
 
 async function loadOptionalFileDiff(filePath: string): Promise<string> {
@@ -1137,20 +1205,24 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
           return
         }
 
-        const result = await readTextPreview(filePath, sessionId, forcePreview)
+        const { shouldBlock, state: nextState } = await loadTextPreview(
+          filePath,
+          sessionId,
+          target.language,
+          forcePreview
+        )
 
         if (!active) {
           return
         }
 
-        const { shouldBlock, state: nextState } = buildTextPreviewState(result, target.language, forcePreview)
         setState(nextState)
 
         if (!shouldBlock) {
           const diff = await loadOptionalFileDiff(filePath)
 
           if (active && diff.trim()) {
-            setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
+            setState(prev => (prev.text === nextState.text ? { ...prev, diff } : prev))
           }
         }
       } catch (error) {
@@ -1525,11 +1597,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
         }}
         ref={readViewRef}
       >
-        {state.truncated && (
-          <div className="border-b border-border/60 bg-muted/35 px-3 py-1.5 text-[0.68rem] text-muted-foreground">
-            {t.preview.truncated}
-          </div>
-        )}
+        <PreviewNotice encoding={state.encoding} lossy={state.lossy} truncated={state.truncated} />
         <PreviewModeSwitcher
           active={mode}
           modes={modes}

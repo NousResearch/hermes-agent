@@ -4686,6 +4686,8 @@ export const zhOverrides = {
     largeBody: (label, size) => `${label} 大小为 ${size}。加载大文件可能需要片刻。`,
     previewAnyway: '仍然预览',
     truncated: '预览已按大小上限截断。',
+    notUtf8: '此文件中的部分字节不是有效的 UTF-8，无法显示，因此该文件在此处为只读。',
+    legacyEncoding: encoding => `此文件不是 UTF-8 编码。当前按 ${encoding} 显示，在此处为只读。`,
     noInlineTitle: '没有内联预览',
     noInlineBody: mimeType => `${mimeType || '此文件类型'} 仍可作为上下文附件。`,
     edit: '编辑',

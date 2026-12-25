@@ -20,6 +20,7 @@ in a domain it does not live in.
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -93,11 +94,28 @@ class TestLaunchdGatewayLabelsForInstall:
                 _Profile("Bad Name!"),  # cannot map to a service suffix — skipped
             ],
         )
+        from hermes_constants import get_default_hermes_root
+
+        root_hash = hashlib.sha256(str(get_default_hermes_root().resolve()).encode()).hexdigest()[:8]
         assert launchd_gateway_labels_for_install() == [
-            "ai.hermes.gateway",
-            "ai.hermes.gateway-merit-ops",
-            "ai.hermes.gateway-tfl-wiki",
+            f"ai.hermes.gateway-{root_hash}",
+            f"ai.hermes.gateway-merit-ops-{root_hash}",
+            f"ai.hermes.gateway-tfl-wiki-{root_hash}",
         ]
+
+    def test_fleet_uses_installed_default_label_even_from_named_profile(self, tmp_path, monkeypatch):
+        """Custom-root discovery must find the same root label that install used (#93349)."""
+        labels = []
+        for root in (tmp_path / "first", tmp_path / "second"):
+            profile = root / "profiles" / "coder"
+            profile.mkdir(parents=True)
+            (profile / "config.yaml").write_text("{}\n", encoding="utf-8")
+            monkeypatch.setenv("HERMES_HOME", str(root))
+            installed = gw.get_launchd_label()
+            monkeypatch.setenv("HERMES_HOME", str(profile))
+            assert launchd_gateway_labels_for_install() == [installed, gw.get_launchd_label()]
+            labels.append(installed)
+        assert labels[0] != labels[1]
 
     def test_no_profiles_means_no_fleet(self, monkeypatch):
         monkeypatch.setattr(hermes_cli.profiles, "list_profiles", list)

@@ -38,7 +38,7 @@ from agent.conversation_compression_codex import _compress_context_via_codex_app
 from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
-from agent.conversation_compression_deadline import (
+from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
 from agent.compaction.conversation_compression_scaffolding import (
@@ -1317,7 +1317,7 @@ def run_compress_context_with_progress_timeout(
             fence.revoke_commit_admission()
 
 
-from agent.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
+from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
 from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
@@ -2807,7 +2807,7 @@ def _run_summary_dispatch(
     # flow. Any active hook (even no-op) selects the streamed path: the timeout is
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
     from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
-    from agent.conversation_compression_deadline import compression_deadline_scope
+    from agent.compaction.conversation_compression_deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
     # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.

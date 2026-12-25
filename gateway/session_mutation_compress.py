@@ -19,7 +19,7 @@ def compress_request(payload):
     uses: ``--preview`` stays read-only and ``here [N]`` stays a boundary instead of becoming a
     focus topic. ``--aggressive`` has no canonical implementation and is refused before any write.
     """
-    from agent.conversation_compression_manual import CompressRequest, parse_compress_args
+    from agent.compaction.conversation_compression_manual import CompressRequest, parse_compress_args
     if set(payload) <= {'focus'}:
         request = parse_compress_args(payload.get('focus', ''))
     else:

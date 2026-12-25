@@ -20,7 +20,7 @@ def six_rows():
 def _compress_with_mutate_reply(make_agent, reply=None):
     """Run main's ``compress_now`` against a scripted gateway whose ``session.resume`` answers the compacted
     transcript once ``session.mutate`` (answering ``reply``, or the fake's default) has run."""
-    from agent.conversation_compression_manual import CompressRequest, compress_now
+    from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
     agent, client = make_agent([])
     if reply is not None:
         client.mutate_replies.append(reply)

@@ -53,6 +53,15 @@ def main():
         print("Error: neutts not installed. Run hermes setup tts and choose NeuTTS.", file=sys.stderr)
         sys.exit(1)
 
+    # torch>=2.16 CPU builds can abort inside oneDNN's conv1d ("illegal immediate parameter").
+    # Keep oneDNN on by default because it is the faster codec path, and only disable it when
+    # asked: explicitly through HERMES_NEUTTS_DISABLE_MKLDNN=1, or by the automatic retry that
+    # ``speech.synthesis.local._generate_neutts`` runs after it sees that crash.
+    import os
+    if os.environ.get("HERMES_NEUTTS_DISABLE_MKLDNN", "").strip().lower() in {"1", "true", "yes", "on"}:
+        import torch
+        torch.backends.mkldnn.enabled = False
+
     # llama_cpp (backbone) offloads to GPU only for the literal string "gpu";
     # torch (codec) only accepts "cuda". A single --device value can't satisfy
     # both — "cuda" silently no-ops on the backbone, leaving it on CPU.

@@ -367,43 +367,45 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     with http_failure("Desktop voice TTS failed", 500, "Speech synthesis failed"):
         from tools.tts_tool import text_to_speech_tool
 
-        result_json = await _run_config_scoped(profile, lambda: text_to_speech_tool(text))
+        def render():
+            # Keep cleanup in the worker even if the client cancels its await.
+            raw = text_to_speech_tool(text)
+            try:
+                result = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                raise HTTPException(status_code=500, detail="Invalid TTS response")
+            if not isinstance(result, dict):
+                raise HTTPException(status_code=500, detail="Invalid TTS response")
+            if not result.get("success"):
+                raise HTTPException(status_code=400, detail=client_error(
+                    result.get("error") or "Speech synthesis failed"))
+            declared = result.get("file_paths")
+            paths = [p for p in declared if isinstance(p, str) and p] if isinstance(declared, list) else []
+            if not paths and isinstance(result.get("file_path"), str) and result["file_path"]:
+                paths = [result["file_path"]]
+            try:
+                # This protocol carries one data URL. Never play a truncated reply.
+                if len(paths) > 1:
+                    raise HTTPException(status_code=413, detail="Split the text into shorter readings")
+                if not paths or not os.path.isfile(paths[0]):
+                    raise HTTPException(status_code=500, detail="Audio file missing")
+                path = paths[0]
+                mime = _SPEAK_MIME_BY_EXT.get(os.path.splitext(path)[1].lower(), "audio/mpeg")
+                try:
+                    with open(path, "rb") as fh:
+                        return fh.read(), mime, result.get("provider")
+                except OSError as exc:
+                    raise HTTPException(status_code=500, detail=f"Could not read audio: {exc}")
+            finally:
+                for path in paths:
+                    _unlink_quietly(path)
 
-    try:
-        result = json.loads(result_json) if isinstance(result_json, str) else result_json
-    except Exception:
-        raise HTTPException(status_code=500, detail="Invalid TTS response")
-
-    if not result.get("success"):
-        raise HTTPException(
-            status_code=400, detail=client_error(result.get("error") or "Speech synthesis failed"),
-        )
-
-    file_path = result.get("file_path")
-    if not file_path or not os.path.isfile(file_path):
-        raise HTTPException(status_code=500, detail="Audio file missing")
-
-    mime_type = _SPEAK_MIME_BY_EXT.get(os.path.splitext(file_path)[1].lower(), "audio/mpeg")
-
-    def _read_and_unlink() -> bytes:
-        # Off-loop: synthesized audio can be several MB; reading it inline
-        # blocks the uvicorn event loop. Unlink rides the same thread hop so
-        # the temp file cannot outlive an early return.
-        try:
-            with open(file_path, "rb") as fh:
-                return fh.read()
-        finally:
-            _unlink_quietly(file_path)
-
-    try:
-        audio_bytes = await asyncio.to_thread(_read_and_unlink)
-    except OSError as exc:
-        raise HTTPException(status_code=500, detail=f"Could not read audio: {exc}")
+        audio_bytes, mime_type, provider = await _run_config_scoped(profile, render)
 
     encoded = base64.b64encode(audio_bytes).decode("ascii")
     return {
         "ok": True, "data_url": f"data:{mime_type};base64,{encoded}", "mime_type": mime_type,
-        "provider": result.get("provider"),
+        "provider": provider,
     }
 
 

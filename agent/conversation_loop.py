@@ -47,7 +47,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn

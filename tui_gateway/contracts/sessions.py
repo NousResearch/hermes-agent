@@ -592,7 +592,7 @@ method("session.context_breakdown", params=SessionContextBreakdownParams, result
 
 
 class CompressionSummary(OpenModel):
-    """``agent.manual_compression_feedback.summarize_manual_compression``."""
+    """``agent.compaction.manual_compression_feedback.summarize_manual_compression``."""
 
     noop: bool = False
     aborted: bool = False

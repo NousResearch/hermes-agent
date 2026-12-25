@@ -1624,7 +1624,7 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
     # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:

@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from agent.compression_lock_attestation import DeferredSession, deferred_session
+from agent.compaction.compression_lock_attestation import DeferredSession, deferred_session
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent

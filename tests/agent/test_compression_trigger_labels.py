@@ -9,7 +9,7 @@ preconditions that reach the compression call.
 
 from __future__ import annotations
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import time
 from types import SimpleNamespace
 

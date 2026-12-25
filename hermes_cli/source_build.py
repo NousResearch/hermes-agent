@@ -260,6 +260,10 @@ def build_update_products(project_root: Path, *, desktop: bool, after_dependenci
             prepared = desktop_skipped = attempt("Node dependencies", lambda: node_dependencies(frontends))
             if desktop_skipped:
                 failures.append(("desktop dependencies", failed[1]))
+                if sys.platform.startswith("linux") and not env.get("CXX") and not shutil.which("g++", path=env["PATH"]):
+                    print("  ⓘ No g++ compiler was found for the Desktop native dependencies. "
+                          "Install your distro's C++ build tools (for example, build-essential on "
+                          "Debian/Ubuntu or gcc-c++ on Fedora), then rerun `hermes update`.")
         if after_dependencies is not None:
             after_dependencies()
         desktop_reason = failures[-1][0] if failures else ""

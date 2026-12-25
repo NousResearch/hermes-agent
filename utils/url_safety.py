@@ -7,7 +7,9 @@ in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of l
 the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
 re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
-bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
+bypass is mitigated by those clients checking each redirect they follow before it is sent; several
+callers also install a response hook on them that re-validates each target
+(``redirect_target_from_response``).
 """
 
 import ipaddress
@@ -593,7 +595,8 @@ async def async_is_safe_url(url: str) -> bool:
 
 
 class SSRFConnectionBlocked(ValueError):
-    """Raised when connect-time DNS resolution violates the URL safety policy."""
+    """Raised when connect-time DNS resolution, or a redirect about to be followed, violates the
+    URL safety policy."""
 
 
 def _resolved_http_connect_ips(host: str, port: int, scheme: str, *, public_only: bool = False) -> list[str]:
@@ -785,7 +788,7 @@ def _redirect_hop_url(request: Any) -> Optional[str]:
 
 
 def _blocked_redirect_error(url: str) -> SSRFConnectionBlocked:
-    return SSRFConnectionBlocked(f"Blocked redirect to private/internal address: {_url_hostname(url) or '<unparseable>'}")
+    return SSRFConnectionBlocked(f"Blocked redirect: {_url_hostname(url) or '<unparseable>'} failed the URL safety check")
 
 
 def _check_redirect_hop(request: Any) -> None:

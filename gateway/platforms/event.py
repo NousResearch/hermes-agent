@@ -4,6 +4,7 @@ A leaf module: adapters, helpers and the runner import it, so it must not import
 gateway.platforms.*.
 """
 
+import asyncio
 import re
 import time
 import unicodedata
@@ -64,6 +65,32 @@ class MessageType(Enum):
     DOCUMENT = "document"
     STICKER = "sticker"
     COMMAND = "command"  # /command style
+
+
+def closing_turn(exc: BaseException | None, owner: asyncio.Task | None) -> bool:
+    """GC is closing the coroutine: a GeneratorExit, or an error a cleanup raised while one propagated
+    (a ContextVar reset run from the closing thread's context raises ValueError)."""
+    if isinstance(exc, GeneratorExit):
+        return True
+    # An inner generator can fail during its own close while the turn is still running.
+    try:
+        if owner is not None and asyncio.current_task() is owner:
+            return False
+    except RuntimeError:  # finalizer thread has no running loop
+        pass
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, GeneratorExit):
+            return True
+        seen.add(id(exc))
+        exc = exc.__context__
+    return False
+
+
+def abandon_processing(adapter: Any, event: Any) -> None:
+    """Drop a turn marker from a finalizer. Never resolve plugins or run async hooks here."""
+    if event is not None and (cleanup := getattr(type(adapter), "on_processing_abandoned", None)):
+        cleanup(adapter, event)
 
 
 class ProcessingOutcome(Enum):
@@ -139,6 +166,9 @@ class MessageEvent:
     # of ``internal``: these events still go through user authorization. Appended after
     # ``reply_expected`` for positional compat (see the field-order rule above).
     inherit_channel_pin: bool = False
+    _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
+    # None for direct adapter events; admitted batches carry only the human part (empty for automation).
+    _goal_reply: tuple[tuple[int, str], ...] | None = field(default=None, init=False, repr=False, compare=False)
     # Identity of one edit of a message (Telegram: its ``update_id``). An edit re-sends its message's own
     # ``message_id`` with new text, so native admission keys it apart from the original send.
     # Appended for positional compat (see the field-order rule above).
@@ -168,11 +198,17 @@ class MessageEvent:
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    _admission_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # Distinguish restored native input from viewer and synthetic turns without a raw message.
+    _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
     # producer (``set_turn_origin``) and carried by its committed admission; never ingress metadata.
     _turn_origin: Optional[str] = field(default=None, init=False, repr=False, compare=False)
+    # Mutable client label override when ``session.steer`` / ``session.redirect`` / ``prompt.steer_queued``
+    # joins a running turn; ``surface_turn_client()`` prefers it over the opening admission's stamp.
+    _turn_client: Optional[dict[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     # The validated external targets a webhook route delivers this turn's reply to, set by the webhook
     # adapter and by restoring its committed admission (``set_webhook_delivery_platforms``); ``None``
     # for any other turn. Run-owned: never ingress metadata and never part of the admission envelope.
@@ -196,6 +232,8 @@ class MessageEvent:
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    # Adapter tick owner for completion if setup ends before session resolution.
+    _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
@@ -248,6 +286,28 @@ class MessageEvent:
         while event is not None:
             event._turn_origin = None
             event = getattr(event, "_rewritten_from", None)
+
+    def set_turn_client(self, client: Any) -> None:
+        """Record the client label that steered/redirected into this turn on this event and every
+        event it was rewritten from. ``None`` or an invalid label leaves any recorded client alone."""
+        from gateway.session_client import client_problem, normalized_client
+        if client is None or client_problem(client) is not None:
+            return
+        label = normalized_client(client)
+        event: Optional[MessageEvent] = self
+        while event is not None:
+            event._turn_client = dict(label)
+            event = getattr(event, "_rewritten_from", None)
+
+    def turn_client(self) -> Optional[dict[str, Any]]:
+        """The client label override ``set_turn_client`` recorded for this event (or an event it was
+        rewritten from), as a copy, else ``None``."""
+        event: Optional[MessageEvent] = self
+        while event is not None:
+            if event._turn_client is not None:
+                return dict(event._turn_client)
+            event = getattr(event, "_rewritten_from", None)
+        return None
 
     def accept_interrupt(self) -> None:
         """The runner's stop/reset handler ran (past admission and slash access): the receiving adapter

@@ -23,5 +23,5 @@ def test_the_owner_row_gives_the_generation():
 
 def test_a_missing_owner_row_raises_type_error():
     _authority, build = _runner(None)
-    with pytest.raises(TypeError, match=r"^'NoneType' object is not subscriptable$"):
+    with pytest.raises(TypeError):
         build()

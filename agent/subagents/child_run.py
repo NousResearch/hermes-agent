@@ -3,6 +3,7 @@ timeout/failure handling, result-entry assembly and cleanup (``_ChildRun``)."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import contextvars
 import json
@@ -25,6 +26,7 @@ from agent.subagents.registry import (
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+    settle_child_cost,
 )
 from tools.terminal_tool import set_approval_callback
 
@@ -41,6 +43,20 @@ _HEARTBEAT_STALE_CYCLES_IN_TOOL = 40  # 1200s stuck on same tool → stale
 # result (#113222): a child that already wrote its final answer often finishes unwinding a
 # moment later, and that recorded result must be collected instead of a synthesized timeout.
 _STALE_RESULT_GRACE_SECONDS = 2.0
+
+
+def _kernel_owner_session_id(child: Any) -> str:
+    """The child's session id when this delegation first entered it: its execute_code kernels are keyed
+    by it. Compression rotates ``child.session_id`` mid-run, so reading it again at a retry turn or at
+    teardown would miss the live kernels (the child loses its state; the old kernel stays pinned)."""
+    # _delegation_id identifies the entire batch, not this child.
+    recorded = getattr(child, "_kernel_owner_session_id", None)
+    if not isinstance(recorded, str):
+        recorded = str(getattr(child, "session_id", "") or "")
+        with contextlib.suppress(Exception):
+            child._kernel_owner_session_id = recorded
+    return recorded
+
 
 def _reserve_child_transcript(child: Any) -> None:
     """Make a queued child readable without completing its first-turn persistence."""
@@ -480,10 +496,11 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any,
+    owner_session_record: Any, status: str = "running", task_index: int = 0,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
-    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them."""
+    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
+    ``status="queued"``: a built child still waiting for its slot, registered so stop by id reaches it."""
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
@@ -504,9 +521,11 @@ def _register_child(
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
+        "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
-        "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
+        "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
+        "accepting_steer": status == "running",  # a queued child has no turn to deliver steering into yet
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.
@@ -573,6 +592,13 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
     _resweep_timer = threading.Timer(5.0, lambda: None if child_future.done() else _drain_once("resweep"))
     _resweep_timer.daemon = True
     _resweep_timer.start()
+
+def worker_exit_event(child: Any) -> Optional[threading.Event]:
+    """Set once the child's conversation worker has exited AND its teardown tail ran; None when the child never went
+    through ``_ChildRun.cleanup``. A timed-out run returns while its worker still unwinds (the close is deferred to
+    the worker's exit), so a launch slot must be held on this, not on the returned entry."""
+    exited = getattr(child, "_delegate_worker_exit", None)
+    return exited if isinstance(exited, threading.Event) else None
 
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
@@ -644,9 +670,12 @@ def _validate_child_output_schema(
         # unmarked turn is misread as the dispatcher-owned worker by every HERMES_KANBAN_* gate.
         from agent.delegation_context import delegated_child_context
         from agent.subagents.routes import child_profile_scope
-        with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+        with child_profile_scope(child), delegated_child_context(
+            str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+        ):
+            _retry_prompt = append_output_contract(build_retry_message(_schema_errors), _output_schema)
             _retry_result = child.run_conversation(
-                user_message=append_output_contract(build_retry_message(_schema_errors), _output_schema),
+                user_message=_retry_prompt,
                 task_id=child_task_id,
                 stream_callback=relay_child_text, conversation_history=_history,
             )
@@ -662,18 +691,26 @@ def _validate_child_output_schema(
             pass
         _retry_messages = _retry_result.get("messages")
         if isinstance(_retry_messages, list) and _history is not None:
-            # A compaction inside the retry rewrites the history it was given: keep the first turn whole.
-            # The loop exports where the correction turn starts; a steer inside it adds a later user row.
-            _start = _retry_result.get("current_turn_user_idx")
-            if not isinstance(_start, int):
-                _start = max((i for i, m in enumerate(_retry_messages) if m.get("role") == "user"), default=0)
+            from session_rules.results import result_turn_start
+
+            # Unlike stored API output, the child trace includes the correction opener.
+            _start, _opener = result_turn_start(_retry_result, _retry_prompt)
+            if _opener is not None:
+                _start = _opener
+            # A missing opener can leave the fallback pointing into unchanged history.
+            if _start < len(_history) and _retry_messages[:len(_history)] == _history:
+                _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
         _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
-    """Tool trace from the child's conversation messages, pairing parallel
-    tool calls with their results by tool_call_id."""
+    """Count a retained call once, even if a compacted retry repeats its row."""
+    from agent.message_metadata import TOOL_CALL_UID
+    from session_rules.turns import TOOL_CALL_UIDS, ordered_tool_call_uids
+
+    by_uid: dict[str, list[dict[str, Any]]] = {}
+    answered: dict[str, int] = {}
     tool_trace: list[dict[str, Any]] = []
     trace_by_id: dict[str, dict[str, Any]] = {}
     if not isinstance(messages, list):
@@ -682,26 +719,81 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "assistant":
-            for tc in msg.get("tool_calls") or []:
-                fn = tc.get("function", {})
-                arguments = fn.get("arguments", "")
-                entry_t = {
-                    "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
-                    "input_summary": _summarize_tool_arguments(arguments),
-                }
-                tool_trace.append(entry_t)
+            calls = msg.get("tool_calls") or []
+            slots: dict[str, int] = {}
+            for tc, uid in zip(calls, ordered_tool_call_uids(calls, msg.get(TOOL_CALL_UIDS))):
+                # Repeated ids in one response can share a uid. Match the same slot on replay.
+                entries = by_uid.setdefault(uid, []) if uid else []
+                slot = slots.get(uid, 0) if uid else 0
+                if uid:
+                    slots[uid] = slot + 1
+                if slot < len(entries):
+                    entry_t = entries[slot]
+                else:
+                    fn = tc.get("function", {})
+                    arguments = fn.get("arguments", "")
+                    entry_t = {
+                        "tool": fn.get("name", "unknown"), "args_bytes": len(arguments),
+                        "input_summary": _summarize_tool_arguments(arguments),
+                    }
+                    tool_trace.append(entry_t)
+                    entries.append(entry_t)
                 if tc.get("id"):
                     trace_by_id[tc["id"]] = entry_t
         elif msg.get("role") == "tool":
             content = _stringify_tool_content(msg.get("content", ""))
             result_meta = {"result_bytes": len(content), "status": "error" if _looks_like_error_output(content) else "ok"}
             tc_id = msg.get("tool_call_id")
-            target = trace_by_id.get(tc_id) if tc_id else None
+            uid = msg.get(TOOL_CALL_UID)
+            if isinstance(uid, str) and uid:
+                # Shared uids cannot disambiguate parallel completions. Preserve their
+                # observed order; a repeated result must not overwrite an earlier failure.
+                slot = answered.get(uid, 0)
+                if uid not in by_uid or slot >= len(by_uid[uid]):
+                    continue
+                target = by_uid[uid][slot]
+                answered[uid] = slot + 1
+            else:
+                target = trace_by_id.get(tc_id) if tc_id else None
             if target is not None:
                 target.update(result_meta)
             elif tool_trace:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
+
+def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """``{"checks": ...}``: what the child ran and how it ended, from its tool results rather than its summary.
+    A transcript this cannot read costs the receipt, never the child's result."""
+    from agent.subagents.receipts import build_receipts
+
+    try:
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        since = 0
+        if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            since = start
+        checks = build_receipts(messages, since)
+    except Exception:
+        logger.debug("check receipts skipped for a malformed child transcript", exc_info=True)
+        return {}
+    return {"checks": checks} if checks else {}
+
+
+def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> None:
+    """A run that tried a fenced call (one that may already have run before a restart) is reported as blocked even
+    when the child then wrote an ordinary summary: the outcome comes from the refusals, never from the prose."""
+    from agent.subagents.effect_fence import release, take_refusals
+    try:
+        if tools := take_refusals(session_id):
+            entry["effect_fence"] = {"outcome": "blocked_by_effect_fence", "refused_tools": tools}
+            if entry["status"] == "completed":
+                entry["status"], entry["exit_reason"] = "blocked", "blocked_by_effect_fence"
+    finally:
+        if session_id:
+            release(session_id)
+
 
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
@@ -721,7 +813,14 @@ def _build_result_entry(
         # text — and keep the placeholder as the error.
         from session_rules.turns import flatten_message_text
         placeholders = {"", summary.strip(), "Operation interrupted."}
-        partial = next((t for m in reversed(result.get("messages") or []) if m.get("role") == "assistant"
+        # Compaction can rewrite a continue's saved prefix. Never borrow the earlier run's answer.
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        if prior:
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            messages = messages[start:]
+        partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
         if partial:
             interrupt_note, summary = summary.strip(), partial
@@ -771,10 +870,12 @@ def _build_result_entry(
     }
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
+    entry.update(_check_receipts(child, result))
     entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    _mark_fenced_attempt(entry, getattr(child, "session_id", None))
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1077,7 +1178,9 @@ class _ChildRun:
             from agent.delegation_context import delegated_child_context
             from agent.subagents.routes import child_profile_scope
             # A profile-routed child converses as that profile (config, secrets, skills, terminal policy).
-            with child_profile_scope(child), delegated_child_context(str(getattr(child, "session_id", "") or "")):
+            with child_profile_scope(child), delegated_child_context(
+                str(getattr(child, "session_id", "") or ""), delegation_id=_kernel_owner_session_id(child),
+            ):
                 return child.run_conversation(
                     user_message=user_message, task_id=self.child_task_id, stream_callback=self.relay_text, **resume,
                 )
@@ -1295,16 +1398,28 @@ class _ChildRun:
             tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
+        exited = threading.Event()  # the worker and this whole tail are done (see worker_exit_event)
+        with _quiet(None):
+            child._delegate_worker_exit = exited
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            self.close_resources()
-            with _quiet("Durable subagent stop record failed: %s"):
-                from agent.subagents.resumable import record_stop, release_unstarted
-                record_stop(self, self.final_entry)
-                release_unstarted(child)  # a continue that failed before record_start: its claim goes back
-            if self.subagent_id:
-                _mark_subagent_resumable(self.subagent_id, retained)
+            try:
+                self.close_resources()
+                if _child_sid := getattr(child, "session_id", None):
+                    from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                    _release_fence(_child_sid)
+                with _quiet("Durable subagent stop record failed: %s"):
+                    from agent.subagents.resumable import record_stop, release_unstarted
+                    record_stop(self, self.final_entry)
+                    release_unstarted(child)  # a continue that failed before record_start: its claim goes back
+                if self.subagent_id:
+                    _mark_subagent_resumable(self.subagent_id, retained)
+                # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+                with _quiet("Late subagent cost settlement failed", exc_info=True):
+                    settle_child_cost(child)
+            finally:
+                exited.set()
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)
@@ -1319,7 +1434,7 @@ class _ChildRun:
         # cap while it runs); dispose them here so they never squat the cap after the child is gone.
         with _quiet("Failed to dispose child execute_code kernels: %s"):
             from tools.code_kernel import shutdown_kernels_for_delegated_child
-            shutdown_kernels_for_delegated_child(str(getattr(child, "session_id", "") or ""))
+            shutdown_kernels_for_delegated_child(_kernel_owner_session_id(child))
 
         # The AIAgent turn boundary normally closes the child scope itself. This fallback covers failures before that
         # boundary starts, but must not pop a scope while a timed-out child worker is still unwinding.

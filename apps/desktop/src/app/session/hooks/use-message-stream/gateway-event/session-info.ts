@@ -2,7 +2,7 @@ import { mergeUsage, usageFromTick } from '@hermes/shared'
 
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
-import { modelOptionsQueryKey } from '@/lib/model-options'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
@@ -16,6 +16,7 @@ import {
   $currentCwd,
   $currentModel,
   $currentProvider,
+  $messages,
   $selectedStoredSessionId,
   $sessions,
   applySessionTitle,
@@ -43,6 +44,7 @@ import {
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
 import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
+import { noteTurnSettled } from '../../use-session-actions/settled-turns'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -57,6 +59,20 @@ import {
 
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
+
+function noteIdleSessionInfoSettled(
+  sessionId: string,
+  event: { execution_generation?: number },
+  payload: { execution_generation?: number; running?: boolean } | undefined,
+  nextBusy: boolean | undefined
+): void {
+  const identified =
+    typeof event.execution_generation === 'number' || typeof payload?.execution_generation === 'number'
+
+  if (identified && payload?.running === false && nextBusy === false) {
+    noteTurnSettled(sessionId, false)
+  }
+}
 
 /**
  * Whether a `session.info` payload's `stored_session_id` may be treated as the
@@ -136,6 +152,14 @@ function maybeRebindPaneToRebuiltRuntime(ctx: GatewayEventContext): boolean {
   }
 
   const activeId = $activeSessionId.get()
+  // During reconnect the resume deliberately detaches the painted pane.
+  // A fresh runtime can announce metadata before its REST history arrives.
+  // Cache the event, but leave binding to resume: adopting it here would
+  // immediately sync an empty slice and re-enable Send on an unproven route.
+  if (!activeId && $messages.get().length) {
+    return false
+  }
+
   const oldState = activeId ? deps.sessionStateByRuntimeIdRef.current.get(activeId) : undefined
 
   // Only a dead old runtime may be adopted over: hijacking a streaming turn
@@ -378,9 +402,10 @@ function applyCommittedModelUpdate(
     setCurrentReasoningEffort(nextEffort)
   }
 
-  if (routeChanged) {
+  if (!confirmCommittedCatalog(ctx, record, revision, knownState) && routeChanged) {
     void deps.queryClient.invalidateQueries({
-      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId)
+      exact: true,
+      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
     })
   }
 }
@@ -401,6 +426,11 @@ function recordRedundantModelCommit(
     provider: typeof record.provider === 'string' ? record.provider : (knownState?.provider ?? ''),
     revision
   })
+  // The owner projects model-only session.info before it publishes session.updated
+  // at the SAME revision. The slice already changed, but the catalog is still held.
+  if (record.model === knownState?.model && record.provider === knownState?.provider) {
+    confirmCommittedCatalog(ctx, record, revision, knownState)
+  }
 }
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
@@ -481,16 +511,65 @@ function reconcileSessionInfoApprovalMode({
   }
 }
 
-/** session.info / session.usage / session.title. */
+function confirmCommittedCatalog(
+  ctx: GatewayEventContext,
+  record: Record<string, unknown>,
+  revision: number,
+  knownState: ClientSessionState | undefined
+) {
+  // Canonical model commits have no status. A running-only heartbeat cannot
+  // attest to a route, and a deferred receipt is not the commit.
+  if (
+    (record.status !== undefined && record.status !== 'applied') ||
+    !Number.isSafeInteger(revision) ||
+    revision < (knownState?.revision ?? 0) ||
+    !record.provider ||
+    record.session_id !== ctx.sessionId
+  ) {
+    return false
+  }
+  return confirmQueuedCatalog(ctx)
+}
+
+function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
+  const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event } = ctx
+  // A turn-end report can name the queued target while model.options still
+  // serves the previous agent. Only a matching live report confirms it, even
+  // when the session slice already shows the new model and has no delta.
+  if (!holdModel && ctx.payload?.running === true && confirmQueuedCatalog(ctx)) {
+    return
+  }
+  if (invalidateModelOptions) {
+    void queryClient.invalidateQueries({
+      queryKey:
+        explicitSid && sessionId
+          ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
+          : ['model-options']
+    })
+  }
+}
+
+function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext) {
+  if (!sessionId || explicitSid !== sessionId || !payload) {
+    return false
+  }
+  const queryKey = modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
+  const filters = { queryKey, exact: true }
+  const query = deps.queryClient.getQueryCache?.().find(filters)
+  if (!releaseCatalogPick(query, payload.model, payload.provider, payload.revision)) {
+    return false
+  }
+  void deps.queryClient.invalidateQueries(filters)
+  return true
+}
+
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
 
   const {
-    activeGatewayProfile,
     activeSessionIdRef,
     hydrateFromStoredSession,
     lastCwdInfoSessionRef,
-    queryClient,
     scheduleSessionsRefresh,
     sessionStateByRuntimeIdRef,
     updateSessionState
@@ -780,6 +859,8 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         payload?.stored_session_id || undefined
       )
 
+      noteIdleSessionInfoSettled(sessionId, event, payload, nextState?.busy)
+
       if (endedLiveTurn) {
         // Stays unscoped, like the settle above: a background session's
         // sidebar row has to drop its working dot without the user opening
@@ -789,7 +870,6 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // not one per tick.
         scheduleSessionsRefresh()
         void refreshBackgroundProcesses(sessionId)
-
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).
         // The stream died, but the turn itself may have completed and been
@@ -822,14 +902,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       ctx.scheduleConfigRefresh()
     }
 
-    if (invalidateModelOptions) {
-      void queryClient.invalidateQueries({
-        queryKey:
-          explicitSid && sessionId
-            ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
-            : ['model-options']
-      })
-    }
+    refreshSessionCatalog(ctx, holdModel, invalidateModelOptions)
 
     return true
   }

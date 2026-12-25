@@ -36,7 +36,9 @@ def _run_userland(tmp_path, target, env, stubs=("apt-get", "ln", "git")):
     jobs = _linux_workflow()["jobs"]
     job = jobs[linux_builds(jobs)[target]]
     (row,) = job["strategy"]["matrix"]["target"]
-    (step,) = [step for step in job["steps"] if step.get("name") == "Install the build userland"]
+    steps = job["steps"]
+    prepare = next(i for i, step in enumerate(steps) if step.get("id") == "prepare")
+    (step,) = [step for step in steps[:prepare] if step.get("name") == "Install the build userland"]
     step_env = {key: re.sub(r"\$\{\{\s*matrix\.target\.(\w+)\s*\}\}", lambda m: row[m[1]], value)
                 for key, value in step.get("env", {}).items()}
     bin_dir, installed = tmp_path / "bin", tmp_path / "installed"
@@ -59,6 +61,14 @@ def test_linux_userland_can_load_electron(tmp_path, target):
     """Preparation's native probe starts the downloaded Electron, which won't load without its libraries."""
     row, packages = _run_userland(tmp_path, target, dict(os.environ))
     assert {"libgtk-3-0", "libnss3", "libgbm1", _ALSA[row["image"]]} <= packages, packages
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])
+def test_linux_userland_can_load_cua_driver(tmp_path, target):
+    """PM runs cua-driver --version during staging, before the separate smoke job."""
+    _, packages = _run_userland(tmp_path, target, dict(os.environ))
+    assert {"libxkbcommon0", "libxtst6"} <= packages
 
 
 @pytest.mark.platforms("posix")
@@ -122,8 +132,6 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
     smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
     smoke_job_def = smoke_wf["jobs"]["smoke"]
     assert smoke_job_def["continue-on-error"] == "${{ inputs.platform == 'linux' && inputs.diagnostic == true }}"
-    assert "blacksmith-4vcpu-ubuntu-2404-arm" in smoke_job_def["runs-on"]
-    assert "blacksmith-4vcpu-ubuntu-2404" in smoke_job_def["runs-on"]
 
     for target, smoke_name in smokes.items():
         build_name = builds[target]

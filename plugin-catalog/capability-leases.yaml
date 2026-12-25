@@ -1,0 +1,26 @@
+name: capability-leases
+title: Capability Leases
+repo: https://github.com/1nc0gn30/hermes-capability-leases
+sha: ffdb9f169d9b6dbbd8fab31ab0b3221508e1a777
+description: "Time-bounded HMAC-SHA256 capability leases (FS_READ, FS_WRITE, NET_EGRESS, SHELL_EXEC, DELEGATION), pre/post tool-call governance hooks, operator /leases slash command (list, issue, renew, revoke, audit, status), and offline OWASP LLM & Agentic auditor supporting both JSON specs and Hermes plugin.yaml manifests (5 tools, 2 hooks, 1 skill; stdlib-only, offline). Disclosure — by default the profile ledger logs tool outcomes and shortened, redacted previews of targets such as commands, file paths, URLs and delegation goals; the agent can list recent previews and revoke leases even when agent issuance is off; local-only with zero network calls, subprocesses, or background daemons; creates a local 0600 per-profile HMAC signing key (signing.key) and SQLite WAL ledger (leases.db, capped at 5000 audit rows / 2000 inactive leases, symlink-refused, 0600 sidecars, with fail-closed PRAGMA integrity_check auto-quarantine to leases.db.corrupt.<ts> on corruption) strictly under <HERMES_HOME>/plugin-data/capability-leases/; pre_tool_call defaults to non-blocking audit mode (optional approve mode escalates unleased sensitive calls to Hermes's human approval gate with a scoped rule_key; optional enforce mode blocks; scope matching uses pure-Python O(N*M) linear-time globs with zero regex backtracking); allow_agent_issue defaults to false so agents cannot self-grant leases; never auto-approves."
+maintainer: 1nc0gn30
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/1nc0gn30/hermes-capability-leases#readme
+image: https://raw.githubusercontent.com/1nc0gn30/hermes-capability-leases/ffdb9f169d9b6dbbd8fab31ab0b3221508e1a777/docs/banner.png
+version: "1.1.1"
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+  - lease_issue
+  - lease_verify
+  - lease_revoke
+  - lease_list
+  - lease_audit_owasp
+  provides_hooks:
+  - pre_tool_call
+  - post_tool_call
+  provides_middleware: []
+  requires_env: []

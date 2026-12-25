@@ -187,3 +187,27 @@ async def test_local_session_restores_prove_their_route_off_the_lock(tmp_path, m
     del cold.sessions[ref.session_id]
     restore_local_session(cold, ref.session_id)
     assert cold.sessions[ref.session_id].route == route and store._entries[route].session_id == target
+
+
+def test_async_store_call_exposes_its_sync_target_and_runs_it(tmp_path):
+    """Turn setup runs the sync method behind an AsyncSessionStore call on its own pool."""
+    import asyncio
+
+    from gateway.session import AsyncSessionStore, session_store_sync_target
+
+    store = _make_store(tmp_path)
+    call = AsyncSessionStore(store).get_or_create_session
+    assert session_store_sync_target(call) == store.get_or_create_session
+    entry = asyncio.run(call(_dm()))
+    assert store.peek_session_id(entry.session_key) == entry.session_id
+
+
+@pytest.mark.asyncio
+async def test_default_store_calls_still_run_in_the_background_pool(tmp_path):
+    from gateway.session import AsyncSessionStore
+
+    store = _make_store(tmp_path)
+    loop_thread, seen = threading.current_thread(), []
+    store.peek_session_id = lambda key: seen.append(threading.current_thread()) or key
+    assert await AsyncSessionStore(store).peek_session_id("k") == "k"
+    assert seen and seen[0] is not loop_thread

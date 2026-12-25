@@ -132,3 +132,17 @@ def test_a_healed_reset_row_is_indexed_for_substring_search(tmp_path):
         db._conn.execute("INSERT INTO messages_fts_trigram(messages_fts_trigram, rank) VALUES('integrity-check', 1)")
     finally:
         db.close()
+
+
+def test_a_keyed_delegate_row_without_a_reset_marker_keeps_its_marker_on_open(tmp_path):
+    path = tmp_path / "state.db"
+    db = StoreHolder(path)
+    create_session(db, OLD, "telegram", **PEER)
+    create_session(db, LIVE, "telegram", parent_session_id=OLD, model_config={"_delegate_from": OLD}, **PEER)
+    db.close()
+
+    db = StoreHolder(path)
+    try:
+        assert _config(db, LIVE) == {"_delegate_from": OLD}
+    finally:
+        db.close()

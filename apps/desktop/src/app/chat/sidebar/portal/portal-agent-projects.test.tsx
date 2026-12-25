@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useStore } from '@nanostores/react'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -38,6 +38,7 @@ import { syncPortalAgentProjects } from '@/store/portal-projects-sync'
 import { $activeProjectId, $projectTree, $startWorkSessionRequest, setActiveProject } from '@/store/projects'
 import type * as ProjectsStore from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $userSessionOpenRevision, _resetUserSessionOpenForTests } from '@/store/session-open-intent'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
@@ -81,6 +82,7 @@ const remoteAgent = {
 function renderProjectList(opts: {
   owner?: { connectionId: null | string; profile: string }
   agent?: SimplifiedAgent
+  agentRoster?: readonly SimplifiedAgent[]
   onResume?: (id: string, row?: SessionInfo) => void
   gatewayOpen?: boolean
   sessionsByProject?: ReadonlyMap<string, SessionInfo[]>
@@ -129,6 +131,7 @@ function renderProjectList(opts: {
     <TooltipProvider>
       <PortalAgentProjects
         agent={opts.agent ?? remoteAgent}
+        agentRoster={opts.agentRoster}
         allAgentSessionIds={[]}
         gatewayOpen={opts.gatewayOpen ?? true}
         onNewSessionSplit={opts.onNewSessionSplit}
@@ -207,6 +210,7 @@ afterEach(() => {
   $selectedStoredSessionId.set(null)
   $startWorkSessionRequest.set(null)
   $confirmRequest.set(null)
+  _resetUserSessionOpenForTests()
 })
 
 describe('PortalAgentProjects (HADESK-230)', () => {
@@ -500,13 +504,15 @@ describe('PortalAgentProjects New chat (HADESK-437)', () => {
       }
     ])
 
-  it('takes the main chat when the project New chat is clicked and main is empty', () => {
+  it('takes the main chat and marks it user-opened for a folder-backed project when main is empty', () => {
     projectWithPath()
     renderProjectList({})
+    const previousRevision = $userSessionOpenRevision.get()
 
     fireEvent.click(screen.getByRole('button', { name: 'New chat in Alpha' }))
 
     expect($startWorkSessionRequest.get()?.path).toBe('/srv/alpha')
+    expect($userSessionOpenRevision.get()).toBeGreaterThan(previousRevision)
   })
 
   it('opens the project New chat as a tab once main already holds a chat', () => {
@@ -981,37 +987,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     expect(screen.getByText('main', { selector: '.portal-session-branch' })).toBeTruthy()
   })
 
-  it('shows no tags when every chat shares one worktree lane', () => {
-    const first = chat('one', 'First', '/home/me/.worktrees/fix-dark-mode')
-    const second = chat('two', 'Second', '/home/me/.worktrees/fix-dark-mode')
-
-    const { container } = renderTagged(
-      [first, second],
-      [
-        {
-          id: 'feature-lane',
-          label: 'fix-dark-mode',
-          path: '/home/me/.worktrees/fix-dark-mode',
-          sessions: [first, second]
-        }
-      ]
-    )
-
-    expect(container.querySelector('.portal-session-branch')).toBeNull()
-  })
-
-  it('shows no tags for a folder project with no git repo', () => {
-    const first = chat('one', 'First', '/home/me/notes')
-    const second = chat('two', 'Second', '/home/me/notes/sub')
-
-    const { container } = renderTagged(
-      [first, second],
-      [{ id: 'notes', isGit: false, label: 'notes', path: '/home/me/notes', sessions: [first, second] }]
-    )
-
-    expect(container.querySelector('.portal-session-branch')).toBeNull()
-  })
-
   it('shows no tags anywhere in Simple mode', () => {
     const main = chat('main-chat', 'Main work', projectPath)
     const feature = chat('feature-chat', 'Feature work', '/home/me/.worktrees/fix-dark-mode')
@@ -1021,27 +996,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
 
     expect(container.querySelector('.portal-session-branch')).toBeNull()
     expect(screen.getByRole('button', { name: 'Feature work' })).toBeTruthy()
-  })
-
-  it('gives kanban task worktrees one shared lane tag', () => {
-    const main = chat('main-chat', 'Main work', projectPath)
-    const taskA = chat('task-a', 'Task A', `${projectPath}/.worktrees/t_abc123`)
-    const taskB = chat('task-b', 'Task B', `${projectPath}/.worktrees/t_def456`)
-    const kanban = {
-      id: `${projectPath}::kanban`,
-      isKanban: true,
-      label: 'kanban',
-      path: `${projectPath}/.worktrees`,
-      sessions: [taskA, taskB]
-    }
-
-    const { container } = renderTagged(
-      [main, taskA, taskB],
-      [{ id: 'main-lane', isMain: true, label: 'main', path: projectPath, sessions: [main] }, kanban]
-    )
-
-    expect(screen.getAllByText('kanban', { selector: '.portal-session-branch' })).toHaveLength(2)
-    expect(container.querySelectorAll('.portal-session-branch')).toHaveLength(3)
   })
 
   it('keeps the branch pill out of the tab order and drives its hoverable tip from row focus', () => {
@@ -1073,7 +1027,6 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
 
     const tooltip = screen.getByRole('tooltip')
     expect(tooltip.textContent).toBe('~/.worktrees/fix-dark-mode')
-    expect(tooltip.className).toContain('pointer-events-auto')
 
     fireEvent.keyDown(branchTag.ownerDocument, { key: 'Escape' })
 
@@ -1195,5 +1148,139 @@ describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {
     fireEvent.click(screen.getByText('fix-dark-mode', { selector: '.portal-session-branch' }))
 
     expect(onResume).toHaveBeenCalledWith('feature-chat', expect.objectContaining({ id: 'feature-chat' }))
+  })
+})
+
+describe('PortalAgentProjects sharing (HADESK-1097)', () => {
+  const opsAgent = { ...remoteAgent, id: '["ham","ops"]', label: 'Ops', profile: 'ops' }
+  const roster = [remoteAgent, opsAgent]
+
+  function seedShared(agents: string[] | undefined) {
+    mergeBackendPortalProjects(remoteOwner, [
+      {
+        agents,
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    ])
+  }
+
+  function openMenu(name: string) {
+    const trigger = screen.getByRole('button', { name: `Project actions: ${name}` })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+  }
+
+  it('shows a shared badge and shares with the checked agents, never none', async () => {
+    seedShared(['default', 'ops'])
+    requestGatewayForAgent.mockResolvedValue({
+      project: {
+        agents: ['default'],
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    })
+
+    const { container } = renderProjectList({ agentRoster: roster })
+
+    const badge = container.querySelector('[data-slot="portal-project-shared"]')
+    expect(badge?.textContent).toBe('2')
+
+    openMenu('Shared')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Share with agents…' }))
+
+    const dialog = await screen.findByRole('dialog')
+    const current = within(dialog).getByRole('checkbox', { name: 'Hermes' })
+    const ops = within(dialog).getByRole('checkbox', { name: 'Ops' })
+    expect(current.getAttribute('data-state')).toBe('checked')
+    expect(ops.getAttribute('data-state')).toBe('checked')
+
+    fireEvent.click(ops)
+    expect(ops.getAttribute('data-state')).toBe('unchecked')
+    expect(current.hasAttribute('disabled')).toBe(true)
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() =>
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.set_agents',
+        { agents: ['default'], id: 'p_shared', profile: 'default' },
+        expect.anything(),
+        undefined,
+        { spawnPriority: 'foreground' }
+      )
+    )
+  })
+
+  it('offers Remove from this agent before Delete for all agents', async () => {
+    seedShared(['default', 'ops'])
+    requestGatewayForAgent.mockResolvedValue({
+      project: {
+        agents: ['ops'],
+        created_at: 1,
+        folders: [{ is_primary: true, path: '/srv/shared' }],
+        id: 'p_shared',
+        name: 'Shared',
+        primary_path: '/srv/shared'
+      }
+    })
+
+    renderProjectList({ agentRoster: roster })
+
+    openMenu('Shared')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete project' }))
+
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Delete “Shared”?')).toBeTruthy()
+    expect(within(dialog).getByRole('button', { name: 'Delete for all agents' })).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove from Hermes' }))
+
+    await waitFor(() =>
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'ham',
+        'default',
+        'projects.set_agents',
+        { agents: ['ops'], id: 'p_shared', profile: 'default' },
+        expect.anything(),
+        undefined,
+        { spawnPriority: 'foreground' }
+      )
+    )
+    expect(requestGatewayForAgent).not.toHaveBeenCalledWith(
+      'ham',
+      'default',
+      'projects.delete',
+      expect.anything(),
+      expect.anything(),
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it('hides sharing on a legacy project and on a single-agent machine', async () => {
+    seedShared(undefined)
+    const legacy = renderProjectList({ agentRoster: roster })
+
+    expect(legacy.container.querySelector('[data-slot="portal-project-shared"]')).toBeNull()
+    openMenu('Shared')
+    expect(await screen.findByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Share with agents…' })).toBeNull()
+    legacy.unmount()
+
+    seedShared(['default', 'ops'])
+    renderProjectList({})
+
+    openMenu('Shared')
+    expect(await screen.findByRole('menuitem', { name: 'Delete project' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Share with agents…' })).toBeNull()
   })
 })

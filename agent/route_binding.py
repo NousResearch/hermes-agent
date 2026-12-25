@@ -92,6 +92,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    old_client = getattr(agent, "client", None)
     pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
     # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
     from hermes_cli.fallback_config import resolve_entry_api_key
@@ -113,7 +114,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
         _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
         if provider == "moa":
             from agent.moa_loop import bind_moa_runtime
-            bind_moa_runtime(agent, model)
+            bind_moa_runtime(agent, model, retire_previous=False)
         else:
             from agent.client_lifecycle import _swap_fallback_clients
             _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
@@ -124,6 +125,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
     # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
     agent._fallback_activated = True
+    from agent.moa_accounting import retire_moa_facade
+    retire_moa_facade(agent, old_client, getattr(agent, "client", None), model=old_model)
 
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
     sync_credential_pool_entry_id(agent)

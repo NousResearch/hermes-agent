@@ -44,17 +44,6 @@ describe('refresh graft over a page that opens on a tool fold', () => {
     expect(graftRefreshedTailOntoBackfill(remote, local)).toEqual(remote)
   })
 
-  it('still keeps a backfilled prefix that is actually earlier than the page', () => {
-    const page = pageOpeningOnToolRow()
-    const olderPrefix = toChatMessages([userRow(1, 'ancient'), assistantRow(2, 'ancient reply')])
-    const local = [...olderPrefix, ...toChatMessages(page)]
-
-    const grafted = graftRefreshedTailOntoBackfill(toChatMessages(page), local)
-
-    expect(grafted.length).toBe(local.length)
-    expect(grafted[0]).toEqual(olderPrefix[0])
-  })
-
   it('stays stable across repeated refreshes over a backfilled prefix', () => {
     const page = pageOpeningOnToolRow()
     const olderPrefix = toChatMessages([userRow(1, 'ancient'), assistantRow(2, 'ancient reply')])

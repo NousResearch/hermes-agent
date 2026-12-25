@@ -1,11 +1,19 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
+import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
+import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
 import { completionOwner } from './hooks/completion-route'
-import { loadPromptHistory, promptHistoryEntries, rememberPrompt, suggestFromHistory } from './prompt-history'
+import {
+  loadPromptHistory,
+  onPromptHistoryForget,
+  promptHistoryEntries,
+  rememberPrompt,
+  suggestFromHistory
+} from './prompt-history'
 import { composerPlainText, insertComposerContentsAtCaret } from './rich-editor'
 import { useComposerScope } from './scope'
 
@@ -68,14 +76,18 @@ function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null
 /**
  * The CLI's history auto-suggest for the composer: typing the start of a prompt
  * sent before (this chat's, or any surface's via the shared prompt history)
- * shows the rest as dim ghost text; Right arrow or End takes it
- * ({@link HistoryGhost} paints it and owns the keys).
+ * shows the rest as dim ghost text; Tab, Right arrow or End takes it
+ * ({@link HistoryGhost} paints it and owns the keys). Tab is taken only while a
+ * suffix is actually painted, so a second Tab moves focus as it always did.
  */
 export function useHistorySuggestion({
+  enabled = true,
   gateway,
   profile,
   sessionId
 }: {
+  /** False while composer autopredict is off: nothing paints, so do not fetch the history. */
+  enabled?: boolean
   gateway: HermesGateway | null | undefined
   profile: null | string | undefined
   sessionId: null | string | undefined
@@ -85,23 +97,26 @@ export function useHistorySuggestion({
   argsRef.current = { gateway, profile, sessionId }
 
   useEffect(() => {
-    if (gateway) {
+    if (enabled && gateway) {
       loadPromptHistory(gateway, completionOwner(sessionId), profile)
     }
-  }, [gateway, profile, sessionId])
+  }, [enabled, gateway, profile, sessionId])
 
   // Read per call: the session's owner can resolve after mount, and this chat's
   // newest prompts lead (they may not have reached the shared file yet).
   const candidates = useCallback((): readonly string[] => {
-    const { gateway: gw, profile: p, sessionId: sid } = argsRef.current
-    const owner = completionOwner(sid)
+    const owner = completionOwner(sessionId)
 
-    if (gw) {
-      loadPromptHistory(gw, owner, p)
+    if (gateway) {
+      loadPromptHistory(gateway, owner, profile)
     }
 
-    return [...deriveUserHistory(scope.$messages.get(), chatMessageText), ...promptHistoryEntries(owner, p)]
-  }, [scope])
+    // The owner keeps a credential shape out of the shared history; this chat's own copy follows the same rule.
+    return [
+      ...deriveUserHistory(scope.$messages.get(), chatMessageText).filter(text => !hasCredentialShape(text)),
+      ...promptHistoryEntries(owner, profile, gateway)
+    ]
+  }, [gateway, profile, scope, sessionId])
 
   const remember = useCallback((text: string) => {
     const { gateway: gw, profile: p, sessionId: sid } = argsRef.current
@@ -112,10 +127,11 @@ export function useHistorySuggestion({
   return { candidates, remember }
 }
 
-/** Right arrow / End, unmodified, outside an IME composition: the CLI's accept keys. */
+/** Plain Tab, Right arrow or End, unmodified, outside an IME gesture: the keys that complete a
+ *  painted suffix. Every other Tab (Shift/Ctrl/Alt/Meta, composing) stays the browser's own. */
 function isAcceptKey(event: KeyboardEvent): boolean {
   return (
-    (event.key === 'ArrowRight' || event.key === 'End') &&
+    (event.key === 'Tab' || event.key === 'ArrowRight' || event.key === 'End') &&
     !event.metaKey &&
     !event.ctrlKey &&
     !event.altKey &&
@@ -146,6 +162,12 @@ export function HistoryGhost({
   const suppressed = disabled || Boolean(trigger)
   const beforeAcceptRef = useRef(onBeforeAccept)
   beforeAcceptRef.current = onBeforeAccept
+  // Retract the taken suffix before the frame that would repaint it: a Tab pressed again in the
+  // same tick must fall through to focus, not re-match (or re-take) a ghost already completed.
+  const clearPainted = useCallback(() => {
+    paintedRef.current = null
+    setGhost(null)
+  }, [])
 
   useEffect(() => {
     const editor = editorRef.current
@@ -172,6 +194,13 @@ export function HistoryGhost({
     }
 
     const observer = new MutationObserver(schedule)
+    const offSocket = $gatewaySocketStates.listen(() => {
+      if (document.activeElement === editor) {
+        schedule()
+      }
+    })
+    // A just-sent prompt the owner did not keep must not stay painted.
+    const offForget = onPromptHistoryForget(schedule)
 
     // On the editor itself, so it runs before the composer's own (root-delegated)
     // key handling, which then never sees an accepted key. The suggestion is
@@ -186,6 +215,7 @@ export function HistoryGhost({
       event.preventDefault()
       event.stopPropagation()
       beforeAcceptRef.current()
+      clearPainted()
       insertComposerContentsAtCaret(editor, current.suffix)
       // The composer's input path syncs the draft from the editor.
       editor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }))
@@ -199,6 +229,8 @@ export function HistoryGhost({
     schedule()
 
     return () => {
+      offSocket()
+      offForget()
       observer.disconnect()
       editor.removeEventListener('keydown', accept)
       document.removeEventListener('selectionchange', schedule)
@@ -209,7 +241,7 @@ export function HistoryGhost({
         window.cancelAnimationFrame(frame)
       }
     }
-  }, [candidates, editorRef, suppressed])
+  }, [candidates, clearPainted, editorRef, suppressed])
 
   // Lay the overlay exactly over the editor's text box, scrolled with it.
   useLayoutEffect(() => {

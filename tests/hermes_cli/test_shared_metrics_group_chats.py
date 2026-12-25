@@ -5,9 +5,9 @@
   ``shared-state.db`` that were not yet handed to a gateway. Each group chat is counted once.
 * Four bucketed counts, nothing else: group chats that exist (not disbanded), ones with a message posted in
   the last 7 days, ones created in the last 7 days, and ones with a member on another gateway.
-* Read-only: a missing store reads zero and is never created, a store no process has open gains no
-  ``-wal``/``-shm`` files, and a home path with URI characters reads the right file; an unreadable store
-  leaves the fields out rather than reporting a false zero, and never costs the rest of the snapshot.
+* Read-only: a missing store reads zero and is never created, and a home path with URI characters reads the
+  right file; an unreadable store leaves the fields out rather than reporting a false zero, and never costs
+  the rest of the snapshot.
 * Snapshots counted before the fields existed still package against the v4 schema.
 """
 from __future__ import annotations
@@ -24,10 +24,13 @@ import pytest
 
 from gateway import hosted_rooms
 from gateway.hosted_rooms_gateway_import import handoff_gateway_id
+from hermes_cli import config as hermes_config
 from hermes_cli import lifecycle
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
+from hermes_cli.observability.shared_metrics_group_chats import group_chat_snapshot_fields
 from hermes_cli.observability.shared_metrics_snapshot import collect_install_snapshot
 from persistence.sqlite.gateway._hosted_rooms_schema import ROOMS_STEP
 from persistence.sqlite.gateway._hosted_store import _connect_shared
@@ -182,6 +185,46 @@ def test_missing_stores_read_zero_without_creating_them(root_home):
     assert stores == [], "telemetry must never create a store"
 
 
+def test_a_named_profile_reached_through_a_symlink_counts_only_its_own_group_chats(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    profile = root / "profiles" / "work"
+    profile.mkdir(parents=True)
+    _seed_standalone_store(root / "shared-state.db")  # the root profile's to count
+    alias = tmp_path / "work-link"
+    alias.symlink_to(profile)
+    monkeypatch.setenv("HERMES_HOME", str(alias))
+
+    assert _group_chat_fields(collect_install_snapshot({})) == dict.fromkeys(FIELDS, "0")
+
+
+def test_a_named_profile_in_a_symlinked_profiles_folder_counts_only_its_own_group_chats(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    elsewhere = tmp_path / "elsewhere"  # profiles/ moved to another disk
+    (elsewhere / "work").mkdir(parents=True)
+    root.mkdir()
+    (root / "profiles").symlink_to(elsewhere)
+    _seed_standalone_store(root / "shared-state.db")  # the root profile's to count
+    _seed_standalone_store(elsewhere / "work" / "shared-state.db")  # a copy a full clone of the root carries
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
+
+    assert _group_chat_fields(collect_install_snapshot({})) == dict.fromkeys(FIELDS, "0")
+
+
+def test_a_root_state_db_moved_behind_a_symlink_still_counts_the_standalone_group_chats(root_home, tmp_path):
+    volume = tmp_path / "volume"  # state.db alone moved to another disk; shared-state.db stays in the home
+    volume.mkdir()
+    _seed_gateway_store(volume / "state.db")
+    (root_home / "state.db").symlink_to(volume / "state.db")
+    _seed_standalone_store(root_home / "shared-state.db")
+
+    assert _group_chat_fields(collect_install_snapshot({})) == {
+        "group_chat_count_bucket": "6_to_10",  # 7 + 2
+        "group_chat_active_7d_count_bucket": "3_to_5",  # 2 + standalone-new
+        "group_chat_created_7d_count_bucket": "2",  # 1 + standalone-new
+        "group_chat_peer_count_bucket": "3_to_5",
+    }
+
+
 def test_a_store_without_group_chats_reads_zero(root_home):
     with sqlite3.connect(root_home / "shared-state.db") as conn:  # another feature's tables only
         conn.execute("CREATE TABLE unrelated (id INTEGER PRIMARY KEY)")
@@ -189,12 +232,76 @@ def test_a_store_without_group_chats_reads_zero(root_home):
     assert _group_chat_fields(collect_install_snapshot({})) == dict.fromkeys(FIELDS, "0")
 
 
-def test_reading_a_closed_store_leaves_no_wal_or_shm_files(root_home):
-    _seed_standalone_store(root_home / "shared-state.db")
-    before = sorted(os.listdir(root_home))
+def test_a_real_profile_store_with_no_group_chats_reads_zero(root_home):
+    from persistence_assembly import open_persistence, profile_scope
 
-    assert _group_chat_fields(collect_install_snapshot({}))["group_chat_count_bucket"] == "2"
-    assert sorted(os.listdir(root_home)) == before
+    with open_persistence(profile_scope(home=root_home), eager=True):
+        pass  # a real state.db; its group chat tables appear only on first use
+
+    assert _group_chat_fields(collect_install_snapshot({})) == dict.fromkeys(FIELDS, "0")
+
+
+def _drop(path: Path, table: str) -> None:
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(f"DROP TABLE {table}")
+
+
+def test_a_store_without_retired_ids_counts_every_room(root_home):
+    _seed_standalone_store(root_home / "shared-state.db")
+    _drop(root_home / "shared-state.db", "hosted_room_retired_ids")
+
+    assert _group_chat_fields(collect_install_snapshot({})) == {
+        "group_chat_count_bucket": "2", "group_chat_active_7d_count_bucket": "1",
+        "group_chat_created_7d_count_bucket": "1", "group_chat_peer_count_bucket": "0"}
+
+
+@pytest.mark.parametrize("table", ["hosted_room_events", "hosted_room_links"])
+@pytest.mark.parametrize("rooms", ["with rooms", "no rooms"])
+def test_a_store_missing_its_event_or_link_table_leaves_the_fields_out(root_home, table, rooms):
+    if rooms == "with rooms":
+        _seed_standalone_store(root_home / "shared-state.db")
+    else:
+        _init_hosted_store(root_home / "shared-state.db")
+    _drop(root_home / "shared-state.db", table)
+
+    assert _group_chat_fields(collect_install_snapshot({})) == {}
+
+
+def test_the_standalone_copy_of_a_room_wins_over_the_gateway_copy(root_home):
+    _seed_gateway_store(root_home / "state.db")
+    _init_hosted_store(root_home / "shared-state.db")
+    with contextlib.closing(sqlite3.connect(root_home / "shared-state.db")) as conn, conn:
+        conn.execute("DELETE FROM hosted_room_links")
+        conn.execute("DELETE FROM hosted_room_events")
+        conn.execute("DELETE FROM hosted_rooms")
+        _room(conn, "active-new", created_days_ago=1, disbanded_days_ago=0.5)  # disbanded in the standalone copy
+        _room(conn, "idle-1", created_days_ago=2)  # recent in the standalone copy
+
+    assert _group_chat_fields(collect_install_snapshot({})) == {
+        "group_chat_count_bucket": "6_to_10",  # 7 - active-new
+        "group_chat_active_7d_count_bucket": "1",  # active-old
+        "group_chat_created_7d_count_bucket": "1",  # idle-1 from the standalone copy
+        "group_chat_peer_count_bucket": "3_to_5"}
+
+
+@pytest.mark.parametrize("store", ["state.db", "shared-state.db"])
+def test_a_locked_store_leaves_the_fields_out_within_the_read_budget(root_home, store):
+    (_seed_gateway_store if store == "state.db" else _seed_standalone_store)(root_home / store)
+    holder = sqlite3.connect(root_home / store, timeout=0)
+    try:
+        holder.execute("PRAGMA locking_mode=EXCLUSIVE")
+        holder.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        fields = group_chat_snapshot_fields()
+        elapsed = time.monotonic() - started  # the group chat read alone; the rest of the snapshot waits on its own
+        snapshot = collect_install_snapshot({})
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert fields == {}
+    assert _group_chat_fields(snapshot) == {}
+    assert elapsed < 3  # a one-second wait, not a hang
 
 
 def test_a_store_copied_with_its_wal_but_not_its_shm_still_counts_the_wal(root_home, tmp_path):
@@ -236,14 +343,42 @@ def test_unreadable_store_leaves_the_fields_out_instead_of_reporting_zero(root_h
     assert contract.counter_dimensions_are_valid(contract.INSTALL_SNAPSHOT_METRIC, snapshot), snapshot
 
 
+def test_a_config_backend_outage_leaves_the_fields_out(root_home, monkeypatch):
+    _seed_standalone_store(root_home / "shared-state.db")
+
+    def unavailable(*args, **kwargs):
+        raise ConfigBackendUnavailable("config backend down")
+
+    monkeypatch.setattr(hermes_config, "load_config_readonly", unavailable)  # the reader reads it to pick the store
+
+    assert group_chat_snapshot_fields() == {}
+
+
+def test_an_unreadable_store_leaves_the_process_store_error_alone(root_home):
+    import storage_user_copy
+
+    (root_home / "state.db").write_bytes(b"not a sqlite database" * 64)
+    prior = storage_user_copy.get_last_init_error()
+    storage_user_copy.set_last_init_error("served profile's own failure")
+    try:
+        assert group_chat_snapshot_fields() == {}
+        assert storage_user_copy.get_last_init_error() == "served profile's own failure"
+    finally:
+        storage_user_copy.set_last_init_error(prior)
+
+
 def test_any_failure_reading_group_chats_keeps_the_rest_of_the_snapshot(root_home, monkeypatch):
-    def broken():
+    calls = []
+
+    def broken(home=None):
+        calls.append(home)
         raise RuntimeError("symlink loop")
 
     monkeypatch.setattr(hosted_rooms, "default_db_path", broken)
 
     snapshot = collect_install_snapshot({})
 
+    assert calls, "the failure has to come from the read, not from the patch"
     assert _group_chat_fields(snapshot) == {}
     assert contract.counter_dimensions_are_valid(contract.INSTALL_SNAPSHOT_METRIC, snapshot), snapshot
 

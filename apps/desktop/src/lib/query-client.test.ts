@@ -1,7 +1,7 @@
 import type { ModelOptionsResult } from '@hermes/shared'
 import { beforeEach, describe, expect, it } from 'vitest'
 
-import { invalidateProfileScopedQueries, keepWarmNousRow, queryClient } from './query-client'
+import { invalidateProfileScopedQueries, keepWarmNousRow, queryClient, shouldRetryQuery } from './query-client'
 
 function invalidated(key: unknown[]): boolean {
   return queryClient.getQueryState(key)?.isInvalidated ?? false
@@ -137,5 +137,68 @@ describe('keepWarmNousRow', () => {
     expect(row?.plan_usage?.subscription_model_ids).toEqual(['example/model-sub'])
     // The gauges are the pending row's own (fresh), not the warm row's.
     expect(row?.plan_usage?.gauges).toEqual(fresh)
+  })
+})
+
+describe('shouldRetryQuery', () => {
+  it('allows exactly one retry for a transient failure', () => {
+    expect(shouldRetryQuery(0, new Error('502: bad gateway'))).toBe(true)
+    expect(shouldRetryQuery(0, new Error('socket hang up'))).toBe(true)
+    expect(shouldRetryQuery(1, new Error('502: bad gateway'))).toBe(false)
+    expect(shouldRetryQuery(2, new Error('502: bad gateway'))).toBe(false)
+  })
+
+  it('stops immediately on a timeout or abort', () => {
+    const timedOut = new Error('Timed out waiting for Hermes backend after 30000ms')
+    const etimedout = Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' })
+    const aborted = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+    const diskTimeout = Object.assign(new Error('write timed out'), { code: 'ETIMEDOUT' })
+
+    for (const error of [timedOut, etimedout, aborted, diskTimeout]) {
+      expect(shouldRetryQuery(0, error)).toBe(false)
+    }
+  })
+
+  it('does not retry an AbortError cancellation', () => {
+    const aborted = Object.assign(new Error('This operation was aborted'), { name: 'AbortError' })
+    const signalled = new Error('signal is aborted without reason')
+    const messageOnly = new Error('The operation was aborted')
+
+    for (const error of [aborted, signalled, messageOnly]) {
+      expect(shouldRetryQuery(0, error)).toBe(false)
+    }
+  })
+
+  it('retries connection aborts that are not cancellations, exactly once', () => {
+    const econnaborted = Object.assign(new Error('connect ECONNABORTED'), { code: 'ECONNABORTED' })
+    const connectionAborted = new Error('net::ERR_CONNECTION_ABORTED')
+    // A mid-response TCP reset reaches the renderer as a bare Error('aborted').
+    const transportAborted = new Error('aborted')
+
+    for (const error of [econnaborted, connectionAborted, transportAborted]) {
+      expect(shouldRetryQuery(0, error)).toBe(true)
+      expect(shouldRetryQuery(1, error)).toBe(false)
+    }
+  })
+
+  it('stops immediately when the local disk is full', () => {
+    const enospc = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })
+    const edquot = Object.assign(new Error('EDQUOT: disk quota exceeded'), { code: 'EDQUOT' })
+    const sqliteFull = new Error('SQLITE_FULL: database or disk is full')
+    const diskFull = new Error('disk_full')
+
+    for (const error of [enospc, edquot, sqliteFull, diskFull, 'no space left on device']) {
+      expect(shouldRetryQuery(0, error)).toBe(false)
+    }
+  })
+
+  it('stops immediately on 4xx answers, except 408 and 429', () => {
+    expect(shouldRetryQuery(0, Object.assign(new Error('404: no such session'), { statusCode: 404 }))).toBe(false)
+    expect(shouldRetryQuery(0, Object.assign(new Error('403: forbidden'), { status: 403 }))).toBe(false)
+    expect(shouldRetryQuery(0, { response: { status: 400 } })).toBe(false)
+    // The renderer's invoke wrapper strips the error to its message prefix.
+    expect(shouldRetryQuery(0, new Error('404: no such session'))).toBe(false)
+    expect(shouldRetryQuery(0, Object.assign(new Error('429: slow down'), { statusCode: 429 }))).toBe(true)
+    expect(shouldRetryQuery(0, new Error('408: request timeout'))).toBe(true)
   })
 })

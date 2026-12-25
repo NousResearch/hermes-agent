@@ -1,7 +1,9 @@
 import { RemoteSetupFields } from '@/components/remote-setup/fields'
+import { LightPortalConnect } from '@/components/remote-setup/light-portal-connect'
 import type { useRemoteSetup } from '@/components/remote-setup/use-remote-setup'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import { Loader2 } from '@/lib/icons'
 
@@ -10,6 +12,7 @@ import type { CloudMachinesLoad } from './cloud-machines-state'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
+import { useSshAgentToolsCopy } from './ssh-agent-tools-copy'
 
 interface ConnectionEditorFieldsProps {
   editor: EditorState
@@ -32,6 +35,14 @@ interface ConnectionEditorFieldsProps {
   }
 }
 
+function availableKinds(editor: EditorState, locked: boolean, remoteOnly = false): EditorState['kind'][] {
+  if (editor.id || locked) {
+    return [editor.kind]
+  }
+
+  return remoteOnly ? ['cloud', 'remote', 'ssh'] : ['local', 'cloud', 'remote', 'ssh']
+}
+
 /** The add/edit form for one saved connection: kind, name, endpoint and auth, headers, SSH host. */
 export function ConnectionEditorFields({
   editor,
@@ -49,44 +60,51 @@ export function ConnectionEditorFields({
 }: ConnectionEditorFieldsProps) {
   const { t } = useI18n()
   const s = t.settings.connections
+  const light = window.hermesDesktop?.remoteOnlyBackend
+  const addingCloud = editor.kind === 'cloud' && !editor.id
+  const kinds = availableKinds(editor, kindLocked, light)
+
+  if (light && addingCloud) {
+    return (
+      <LightPortalConnect onApplied={onCancel}>
+        <Button onClick={onCancel} size="sm" variant="ghost">{s.cancel}</Button>
+      </LightPortalConnect>
+    )
+  }
+
   // Hermes Cloud machines are discovered and saved by the gateway: a new Cloud entry explains that,
   // and an auto-saved one keeps only its name editable (its address is the portal's).
-  const cloudSignIn = Boolean(cloud) && editor.kind === 'cloud' && !editor.id
+  const cloudSignIn = Boolean(cloud) && addingCloud
   const cloudAuto = Boolean(cloud?.autoSaved) && editor.kind === 'cloud'
   const urlForm = (editor.kind === 'remote' || editor.kind === 'cloud') && !cloudSignIn && !cloudAuto
 
   return (
     <>
       <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-4">
-        {/* Kind is fixed once created (buttons disable on edit). On create
-                every kind is offered; Local is disabled while the managed
-                local entry exists (the registry holds at most one). */}
-        {(editor.id || kindLocked ? ([editor.kind] as const) : (['local', 'cloud', 'remote', 'ssh'] as const)).map(
-          kind => (
-            <Button
-              disabled={Boolean(editor.id) || kindLocked || (kind === 'local' && hasLocal)}
-              key={kind}
-              onClick={() => {
-                onDupeErrorChange(null)
+        {kinds.map(kind => (
+          <Button
+            disabled={Boolean(editor.id) || kindLocked || (kind === 'local' && hasLocal)}
+            key={kind}
+            onClick={() => {
+              onDupeErrorChange(null)
 
-                // Cloud uses browser sign-in even after a token-auth remote edit.
-                if (kind === 'cloud') {
-                  remote.setAuthMode('oauth')
-                }
+              // Cloud uses browser sign-in even after a token-auth remote edit.
+              if (kind === 'cloud') {
+                remote.setAuthMode('oauth')
+              }
 
-                onEditorChange({ ...editor, kind })
-              }}
-              size="sm"
-              variant={editor.kind === kind ? 'default' : 'outline'}
-            >
-              {kindMeta[kind].label}
-            </Button>
-          )
-        )}
+              onEditorChange({ ...editor, kind })
+            }}
+            size="sm"
+            variant={editor.kind === kind ? 'default' : 'outline'}
+          >
+            {kindMeta[kind].label}
+          </Button>
+        ))}
       </div>
       <p className="text-xs text-muted-foreground">{kindMeta[editor.kind].desc}</p>
       {!editor.id && hasLocal && !kindLocked ? <p className="text-xs text-muted-foreground">{s.localAddHint}</p> : null}
-      {!editor.id && editor.kind === 'cloud' && !cloud ? (
+      {addingCloud && !cloud ? (
         <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p>
       ) : null}
 
@@ -129,6 +147,7 @@ function ConnectionEditorForm({
 }: ConnectionEditorFormProps) {
   const { t } = useI18n()
   const s = t.settings.connections
+  const agentToolsCopy = useSshAgentToolsCopy()
 
   return (
     <>
@@ -184,6 +203,17 @@ function ConnectionEditorForm({
             }
             description={t.settings.gateway.sshHermesPathDesc}
             title={t.settings.gateway.sshHermesPathTitle}
+          />
+          <ListRow
+            action={
+              <Switch
+                aria-label={agentToolsCopy.toggleTitle}
+                checked={editor.agentExec}
+                onCheckedChange={(checked: boolean) => onEditorChange({ ...editor, agentExec: checked })}
+              />
+            }
+            description={agentToolsCopy.toggleDesc}
+            title={agentToolsCopy.toggleTitle}
           />
         </>
       )}

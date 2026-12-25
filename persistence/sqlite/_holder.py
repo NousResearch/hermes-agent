@@ -1286,9 +1286,10 @@ class StoreHolder:
             watched = _watched_sqlite_sidecar_paths(self.db_path)
             try:
                 for target, fd_path in _proc_fd_targets(os.getpid()):
+                    if " (deleted)" not in target:  # a socket or pipe: resolving one needs a cwd that may be gone
+                        continue
                     canonical = _state_holders.canonical_sqlite_path(target)
-                    if (" (deleted)" in target and canonical in watched
-                            and _fd_is_truly_unlinked(fd_path, watched[canonical])):
+                    if canonical in watched and _fd_is_truly_unlinked(fd_path, watched[canonical]):
                         return True
             except OSError:
                 return False

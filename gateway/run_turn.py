@@ -1133,7 +1133,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _adapter = self._delivery_adapter_for(source)
                 if not _adapter:
                     continue
-                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key):
+                if hasattr(_adapter, 'has_pending_interrupt') and _adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current()):
                     agent = agent_holder[0]
                     if agent:
                         await self._run_agent_fire_pending_interrupt(
@@ -1158,7 +1158,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _backup_agent = turn_ctx.agent_holder[0]
         if (_backup_adapter and _backup_agent
                 and hasattr(_backup_adapter, 'has_pending_interrupt')
-                and _backup_adapter.has_pending_interrupt(session_key)):
+                and _backup_adapter.has_pending_interrupt(session_key, current_run=turn_ctx._run_still_current())):
             await self._run_agent_fire_pending_interrupt(
                 _backup_adapter, _backup_agent, source, session_key, _interrupt_detected,
                 turn_ctx.streaming_tts_consumer_holder,

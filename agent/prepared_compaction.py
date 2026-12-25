@@ -199,6 +199,27 @@ def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identi
     return tuple(_message_identity(msg) for msg in messages[:end])
 
 
+def _output_cap_inputs(agent: Any) -> tuple[Any, ...]:
+    settings = ("api_mode", "provider", "base_url", "model", "max_tokens", "reasoning_config", "request_overrides")
+    values = (getattr(agent, name, None) for name in settings)
+    return tuple(copy.deepcopy(value) if isinstance(value, dict) else value for value in values)
+
+
+def note_output_reserve(agent: Any, reserve: int) -> None:
+    """Remember the output cap a main-turn request carries. Most routes fill in their own when none is
+    configured (Claude's is 64K-128K), so ``agent.max_tokens`` alone understates what the next one needs."""
+    agent._noted_output_reserve = (_output_cap_inputs(agent), reserve)
+
+
+def _next_output_reserve(agent: Any) -> Optional[int]:
+    """The cap the next request will carry. None when that is unknown: no request has gone out with the
+    current settings, or a one-shot cap is waiting for the next one."""
+    if getattr(agent, "_ephemeral_max_output_tokens", None) is not None:
+        return None
+    noted_for, reserve = getattr(agent, "_noted_output_reserve", None) or (None, None)
+    return reserve if noted_for == _output_cap_inputs(agent) else None
+
+
 def defer_for_running_prepared(
     agent: Any,
     messages: list[dict[str, Any]],
@@ -231,14 +252,10 @@ def defer_for_running_prepared(
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
 
-    raw_max = getattr(agent, "max_tokens", None)
-    cap_fn = getattr(agent, "_requested_output_cap_from_api_kwargs", None)
-    reserve = 0
-    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0:
-        cap = cap_fn({"max_tokens": raw_max}) if callable(cap_fn) else raw_max
-        reserve = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else 0
+    reserve = _next_output_reserve(agent)
     if (
-        isinstance(request_tokens, bool)
+        reserve is None
+        or isinstance(request_tokens, bool)
         or not isinstance(request_tokens, int)
         or request_tokens < 0
         or request_exceeds_model_window(agent, request_tokens + reserve) is not False

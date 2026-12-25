@@ -16,6 +16,7 @@ import { INSTALL_STAMP } from '../install-stamp'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
 import { restoreLaunchTmpdir } from '../linux-sandbox-relaunch'
 import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   canRelaunch,
   mountFreeEnv,
@@ -338,7 +339,7 @@ export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater 
         state.currentBackedUp = true
       }
 
-      const env: NodeJS.ProcessEnv = { ...process.env, APPIMAGE_SILENT_INSTALL: 'true' }
+      const env: NodeJS.ProcessEnv = { ...process.env, [APPIMAGE_IN_APP_UPDATE_ENV]: 'true' }
 
       if (options.isForceRunAfter) {
         this.pendingRollback = state.currentBackedUp

@@ -16,10 +16,12 @@ import uuid
 from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from agent import auxiliary_client
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
+from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -358,6 +360,30 @@ class GatewayGoalsMixin:
         # The manager loads its state from state.db on construction: off the loop, in this scope.
         return await asyncio.to_thread(factory, sid)
 
+    def _goal_judge_runtime(self, source: Any, session_key: Optional[str]):
+        """Bind the session's own route for a goal judge that runs after its turn (#170166).
+
+        Auxiliary ``auto`` follows the live main runtime, which only a running turn binds; the post-turn
+        judge (/goal verdicts, /loop --until) would otherwise fall back to the config default even while
+        this chat runs elsewhere. A pinned ``auxiliary.goal_judge.provider`` needs no session route, so it
+        still judges when the session's credentials are unusable. Call it on the executor thread."""
+        provider, *_ = auxiliary_client._resolve_task_provider_model("goal_judge")
+        if provider != "auto":
+            return nullcontext()
+        try:
+            model, runtime = self._resolve_session_agent_runtime(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                source=source, session_key=session_key, record_notice=False,
+            )
+        except AuthorityRefusal as exc:
+            logger.warning("Goal judge skipped: session runtime refused (%s)", exc.reason)
+            raise
+        except RuntimeError:
+            # Fall back to config without inheriting another session's runtime.
+            logger.warning("Goal judge: session runtime resolution failed, falling back to configured defaults",
+                           exc_info=True)
+            return auxiliary_client.scoped_runtime_main({})
+        return auxiliary_client.scoped_runtime_main({**runtime, "model": model})
+
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
@@ -392,7 +418,7 @@ class GatewayGoalsMixin:
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
-            with mgr.unless_replaced():
+            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)), mgr.unless_replaced():
                 result = mgr.evaluate_after_turn(
                     final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
@@ -638,7 +664,12 @@ class GatewayGoalsMixin:
         # The --until judge is a sync aux-LLM call — keep it off the event loop, but carry the
         # contextvars: a bare executor hop drops the profile HERMES_HOME override and secret scope,
         # so a served secondary's tick would be written into the DEFAULT profile's state.db.
-        decision = await self._run_in_executor_with_context(mgr.complete_tick, final_response or "")
+        def complete():
+            # Only a --until loop with a reply calls the judge: skip resolving the route otherwise.
+            judged = bool(getattr(state, "until", "") and (final_response or "").strip())
+            with self._goal_judge_runtime(source, getattr(session_entry, "session_key", None)) if judged else nullcontext():
+                return mgr.complete_tick(final_response or "")
+        decision = await self._run_in_executor_with_context(complete)
         msg = decision.get("message") or ""
         if msg and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, msg, run_generation=run_generation)

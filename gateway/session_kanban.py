@@ -483,7 +483,8 @@ def _run_task_turns(agent, frame, history, context):
         nonlocal result
         result = _run_card_turn(agent, context, prompt, _stored_conversation(agent), turn_author=KANBAN_TURN_AUTHOR)
         return result.get('final_response', '')
+    from hermes_cli.goals import judge_on_agent_route
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
-        first_response=result.get('final_response', ''))
+        first_response=result.get('final_response', ''), judge_scope=lambda: judge_on_agent_route(agent))
     return result

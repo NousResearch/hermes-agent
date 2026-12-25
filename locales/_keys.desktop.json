@@ -173,6 +173,8 @@
     "assistant.approval.openSafetySettings",
     "assistant.approval.reconnect",
     "assistant.approval.reject",
+    "assistant.approval.requestedBy",
+    "assistant.approval.requestedByMore",
     "assistant.approval.run",
     "assistant.approval.runsOn.agentHint",
     "assistant.approval.runsOn.device",

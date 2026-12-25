@@ -583,6 +583,31 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     return cron_stop, cron_provider, cron_thread, housekeeping_thread
 
 
+def _cron_update_fence_active(homes) -> bool:
+    """True while a ``hermes update`` owns the install for any served home.
+
+    The in-process ticker's ``can_dispatch`` gate already stands down while this
+    gateway drains, but that misses the post-restart window: the new gateway
+    reports ready while the updater that restarted it still holds the fence
+    (building/verifying), and a dispatch then fails pre-turn as ``Gateway
+    draining: update_paused``. Holding dispatch here leaves due jobs for the
+    next tick once the updater exits — no run booked, no failure recorded.
+    *homes* entries may be paths or ``(name, home)`` tuples. Fail-open: a probe
+    error must never wedge cron dispatch permanently."""
+    try:
+        from hermes_cli.gateway_runtime import update_fence_active
+        fence_homes = {
+            entry[1] if isinstance(entry, (tuple, list)) else entry
+            for entry in (homes or ())
+        }
+        from hermes_constants import get_default_hermes_root, get_process_hermes_home
+        fence_homes.add(get_process_hermes_home())
+        fence_homes.add(get_default_hermes_root())
+        return bool(update_fence_active(fence_homes))
+    except Exception:
+        return False
+
+
 def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_profile_homes):
     """Start the supervised cron ticker for *cron_provider*; returns its thread."""
     from gateway.run import Dict, _cron_profile_gate, _cron_tick_profile_homes, asyncio, logger
@@ -610,9 +635,12 @@ def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_p
             [p[0] if isinstance(p, tuple) else p for p in cron_profile_homes])
 
     # Only the in-process ticker polls local due jobs, so only it gets the external-drain dispatch gate.
+    # The update-fence arm covers the restarted gateway's own ticker: it is not
+    # draining, but the updater that restarted it may still hold the fence.
     if isinstance(cron_provider, InProcessCronScheduler):
         cron_start_kwargs["can_dispatch"] = lambda: not (
-            runner._draining or runner._external_drain_active)
+            runner._draining or runner._external_drain_active
+            or _cron_update_fence_active(cron_profile_homes))
     # Supervised: a ticker that dies without a stop request is respawned by housekeeping (#111010).
     from cron.scheduler_thread import SupervisedTickerThread
     cron_thread = SupervisedTickerThread(

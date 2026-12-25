@@ -7,6 +7,8 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance as catalog_provenance
+
 import json
 import logging
 import os
@@ -134,7 +136,7 @@ def latest_activity_at(record: dict[str, Any]) -> Optional[str]:
 def _int_or_zero(value: Any) -> int:
     try:
         return int(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -393,7 +395,8 @@ def save_usage(data: dict[str, dict[str, Any]]) -> bool:
     """Write the usage map atomically; True when it committed."""
     path = _usage_file()
     try:
-        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False), tmp_prefix=".usage_")
+        atomic_write_text(path, json.dumps(data, indent=2, sort_keys=True, ensure_ascii=False),
+                          tmp_prefix=".usage_", create_mode=0o600)
         return True
     except Exception as e:
         logger.debug("Failed to write %s: %s", path, e, exc_info=True)
@@ -507,9 +510,13 @@ def bump_view(skill_name: str) -> None:
     _mutate(skill_name, lambda rec: _bump(rec, "view_count", "last_viewed_at"))
 
 
-def bump_use(skill_name: str, *, task_id: Optional[str] = None, session_id: Optional[str] = None) -> None:
-    """Skill actively used (loaded into the prompt path / referenced from an assistant turn)."""
+def bump_use(skill_name: str, *, viewed: bool = False, task_id: Optional[str] = None,
+             session_id: Optional[str] = None) -> None:
+    """Skill actively used (loaded into the prompt path / referenced from an assistant turn).
+    *viewed* also counts a view in the same locked write, instead of a separate :func:`bump_view`."""
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
+        if viewed:
+            _bump(rec, "view_count", "last_viewed_at")
         uses = _non_negative_int(rec.get("use_count"))
         gen = _non_negative_int(rec.get("patch_generation"))
         last_reused = min(_non_negative_int(rec.get("last_reused_patch_generation")), gen)
@@ -628,13 +635,20 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     except Exception:
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
-        src.rename(dest)
-    except OSError:
-        import shutil
-        try:
-            shutil.move(str(src), str(dest))
-        except Exception as e:
-            return False, f"failed to {action}: {e}"
+        with skill_file_lock(catalog_provenance.lock_path()):
+            catalog_provenance.refuse(src, dest)
+            if dest.exists():
+                return False, f"destination already exists: {dest}"
+            try:
+                src.rename(dest)
+            except OSError:
+                import shutil
+                try:
+                    shutil.move(str(src), str(dest))
+                except Exception as e:
+                    return False, f"failed to {action}: {e}"
+    except catalog_provenance.CatalogError as exc:
+        return False, str(exc)
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an

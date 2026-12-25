@@ -180,7 +180,17 @@ def _map_normalized_positions(original: str, normalized: str,
 def _strategy_exact(content: str, pattern: str) -> list[Span]:
     """Strategy 1: exact, non-overlapping occurrences (str.replace semantics —
     overlapping spans would corrupt the file under replace_all)."""
-    return [m.span() for m in re.finditer(re.escape(pattern), content)]
+    # A bare LF also matches CRLF: models usually send LF. Otherwise a CRLF copy is only seen by
+    # looser strategies that ignore indentation, or is hidden by an LF copy. An explicit CRLF in
+    # the pattern still matches only CRLF.
+    literal = re.escape(pattern)
+    if "\n" in pattern and "\r\n" in content:
+        # Only promote whole rows. A suffix could otherwise outrank the intended line or bypass reindentation.
+        block = r"\r?\n".join(map(re.escape, re.split(r"(?<!\r)\n", pattern)))
+        end = "" if pattern.endswith("\n") else r"(?=\r?\n|\Z)"
+        start = "" if pattern.startswith(("\n", "\r\n")) else "^"
+        literal = rf"{literal}|(?m:{start}{block}{end})"
+    return [m.span() for m in re.finditer(literal, content)]
 
 
 def _strategy_line_trimmed(content: str, pattern: str) -> list[Span]:
@@ -693,9 +703,14 @@ def _maybe_unescape_new_string(new_string: str, content: str, matches: list[Span
     alone (no real tab in the region); ``\\n`` is excluded: it would mangle source literals."""
     if "\\t" not in new_string and "\\r" not in new_string:
         return new_string
-    matched_regions = _matched_regions(content, matches)
+    # An escaped CR immediately before a newline can be line-ending drift. A CRLF on disk
+    # is not evidence for unescaping unrelated backslashes in Windows paths.
+    if "\\r\n" in old_string and all("\\r\n" not in content[a:b] and "\r\n" in content[a:b] for a, b in matches):
+        new_string = new_string.replace("\\r\n", "\r\n")
     for literal, control, typed in _UNESCAPABLE:
-        if (literal in new_string and control in matched_regions
+        # A trimmed span can stop between CR and LF. Allow lookahead but never count the next character.
+        if (literal in new_string and any((hit := typed.search(content, start, end + 1)) and hit.start() < end
+                                         for start, end in matches)
                 and (literal in old_string or typed.search(old_string))):
             new_string = new_string.replace(literal, control)
     return new_string

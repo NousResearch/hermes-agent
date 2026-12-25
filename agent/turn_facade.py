@@ -9,7 +9,7 @@ import logging
 import uuid
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
-from typing import Any, Dict, Generator, Iterator, List, Optional
+from typing import Any, Generator, Iterator, List, Optional
 
 from agent.lazy_forward import forward as _forward
 from terminal_backends.terminal_scope import bind_terminal_task
@@ -39,6 +39,7 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
 class TurnFacadeMixin:
     """run_conversation()/chat() (see module docstring)."""
 
+    _adopted_turn: list[dict] | None = None
     _turn_origin: str | None = None  # Review forks set this before starting their turn.
 
     def run_conversation(
@@ -48,6 +49,7 @@ class TurnFacadeMixin:
         persist_user_timestamp: Optional[float]=None, persist_user_display_kind: Optional[str]=None,
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
         persist_user_platform_id: Optional[str]=None,
+        persist_user_message_uid: Optional[str]=None,
         turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
@@ -83,7 +85,9 @@ class TurnFacadeMixin:
         from agent.subagent_lifecycle import bind_subagent_parent
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
-        from hermes_cli.observability.relay_shared_metrics import finish_task_run, start_task_run
+        from hermes_cli.observability.relay_shared_metrics import (
+            finish_task_run, relay_turn_outcome, start_task_run,
+        )
         from tools.connectors.data_use import bind_session_data_use
 
         effective_task_id = task_id or str(uuid.uuid4())
@@ -116,7 +120,7 @@ class TurnFacadeMixin:
             )
             if admission.early_result is not None:
                 carry_unadmitted_user_message(
-                    admission.early_result, user_message, persist_user_message,
+                    admission.early_result, None if admission.input_already_stored else user_message, persist_user_message,
                     timestamp=persist_user_timestamp, display_kind=persist_user_display_kind,
                     display_metadata=persist_user_display_metadata, platform_id=persist_user_platform_id,
                 )
@@ -191,6 +195,7 @@ class TurnFacadeMixin:
                         persist_user_display_kind=persist_user_display_kind,
                         persist_user_display_metadata=persist_user_display_metadata,
                         persist_user_platform_id=persist_user_platform_id,
+                        persist_user_message_uid=persist_user_message_uid,
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,
@@ -201,24 +206,16 @@ class TurnFacadeMixin:
                     # the interrupt clear itself waits for the thread join in the outer finally.
                     if lease is not None:
                         lease.stop_refresher()
-            terminal = result if isinstance(result, dict) else {}
-            relay_outcome = (
-                "cancelled" if terminal.get("interrupted") is True
-                else "failed" if terminal.get("failed") is True
-                else "success"
-            )
+            relay_outcome = relay_turn_outcome(result)
             relay_runtime.SESSION_COORDINATOR.finish_logical_calls(relay_turn, outcome=relay_outcome)
             if task_started:
                 task_finished = True
                 finish_task_run(**task_context, result=result)
             return result
         except BaseException as exc:
-            if isinstance(exc, (KeyboardInterrupt, InterruptedError)) or (
-                type(exc).__name__ == "CancelledError"
-            ):
-                relay_outcome = "cancelled"
-            elif isinstance(exc, TimeoutError):
-                relay_outcome = "timed_out"
+            # Only a cancel or timeout overrides: a later failure keeps the outcome already classified.
+            if (raised_outcome := relay_turn_outcome(error=exc)) != "failed":
+                relay_outcome = raised_outcome
             if relay_turn is not None:
                 relay_runtime.SESSION_COORDINATOR.finish_logical_calls(
                     relay_turn, outcome=relay_outcome

@@ -29,7 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import _execute_checked, _private_dirs_cmd, _remote_write
+from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
@@ -411,7 +411,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
                        reused: bool, state_reset: bool, lost_why: str,
                        session_id: str | None = None, turn_id: str | None = None,
                        conversation_id: str | None = None) -> dict[str, Any]:
-    from tools.code_execution_rpc import tool_errors_since
     from tools.code_execution_tool import _rpc_poll_loop
     from tools.context import propagate_context_to_thread
     # Clean stale tool-RPC requests from a previous cell before arming this cell's poll loop, so
@@ -421,7 +420,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         kernel.sh(f"rm -f {q_rpc}/req_* {q_rpc}/res_*", timeout=10)
     except Exception:
         pass
-    tool_call_counter, tool_call_log, stop_event = [0], [], threading.Event()
+    tool_call_counter, tool_call_log, stop_event = [0], RpcLog(), threading.Event()
     # Per-cell RPC thread carrying THIS call's approval/session context — the remote analogue
     # of CellAuthority: authority lives exactly as long as the cell's poll loop.
     rpc_thread = threading.Thread(
@@ -442,6 +441,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
         raise
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
@@ -450,6 +450,8 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
         "tool_errors": tool_errors_since(tool_call_log),
     }
+    if cell_status not in ("ok", "exit"):
+        result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
     if cell_status in ("timeout", "protocol-error", "no-result"):
         # No safe way to interrupt one cell in place (same contract as local): kill, report, respawn.
         _REGISTRY.discard(key, kernel)

@@ -13,10 +13,9 @@ import logging
 from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
-from agent.message_sanitization import normalize_provider_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
-from agent.turn_tool_validation import validate_tool_calls
+from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -47,12 +46,19 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
+    """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
+    if not turn_compaction_guard.paused:
+        from agent.prepared_compaction import maybe_prepare
+        maybe_prepare(agent, messages, origin="tool-batch")
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
-    truncated_tool_call_retries: Any, current_turn_user_idx: Any,
+    truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
     durability invariant: resume must see the executed block if a destructive tool restarts
@@ -95,20 +101,14 @@ def run_tool_round(
     assistant_message.tool_calls = expand_local_tool_batches(assistant_message.tool_calls, provider_data=provider_data)
 
     # Post-call guardrails. A dropped call gets no result, so it must leave the native
-    # replay sidecars too (before id normalization, while their ids still match).
+    # replay sidecars too (before the final id repair, while their ids still match).
     emitted = assistant_message.tool_calls
     assistant_message.tool_calls = agent._deduplicate_tool_calls(agent._cap_delegate_task_calls(emitted))
     if provider_data and len(assistant_message.tool_calls) < len(emitted):
         prune_native_tool_blocks(provider_data, emitted, assistant_message.tool_calls)
     # Filtering can turn a mixed batch into an all-provider one; re-check the final batch
     # before it is staged (idempotent for already-normalized ids).
-    normalize_provider_tool_call_ids(assistant_message.tool_calls)
-    taken = {
-        coalesce_tool_call_id(tc)
-        for msg in messages if msg.get("role") == "assistant"
-        for tc in msg.get("tool_calls") or ()
-    }
-    agent._uniquify_tool_call_ids(assistant_message.tool_calls, taken=taken)
+    repair_turn_tool_ids(agent, assistant_message, messages)
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
@@ -158,6 +158,9 @@ def run_tool_round(
         # state; break rather than retry. No recorded cause means genuinely unknown.
         if getattr(agent, "_last_persistence_error_cause", None) is None:
             agent._last_persistence_error_cause = "unknown"
+        # An earlier round may already have acted: the explainer must not recommend a blind retry.
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
@@ -176,19 +179,29 @@ def run_tool_round(
 
     # compression.prepare_ahead (default on): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
-    from agent.prepared_compaction import maybe_prepare
-    maybe_prepare(agent, messages, origin="tool-batch")
+    # Skip once this turn's convergence guard has paused elective compaction so we don't burn an
+    # unused background summary pass.
+    _maybe_prepare_tool_batch(agent, messages, turn_compaction_guard)
 
-    agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.tool_attempts import record_tool_attempts
+    _first_result = len(messages)
+    with record_tool_attempts(agent, assistant_msg):
+        agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    # The in-turn compaction guard's progress test reads what this round returned (#163542).
+    turn_compaction_guard.observe_tool_rows(messages[_first_result:])
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
 
     if getattr(agent, "_incremental_persistence_failed", False):
-        # Tool result could not be made canonical: never send the in-memory result to
-        # the model or project later events from this turn.
+        # Tool result (or its dispatch record) could not be made canonical: never send the in-memory
+        # result to the model or project later events from this turn. Explain here: an empty reply over
+        # the tool-row tail would be relabelled pending_tool_result, whose copy invites a resend.
+        from agent.turn_finalizer import render_exit_explanation
+        from agent.turn_tool_tally import note_unsaved_round
+        note_unsaved_round(agent)
         _turn_exit_reason = "session_persistence_failed"
-        final_response = ""
+        final_response = render_exit_explanation(agent, _turn_exit_reason)
         failed = True
         return _verdict("break")
 
@@ -224,7 +237,7 @@ def run_tool_round(
         compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, effective_task_id=effective_task_id,
         final_response=final_response, turn_exit_reason=_turn_exit_reason,
-        current_turn_user_idx=current_turn_user_idx,
+        current_turn_user_idx=current_turn_user_idx, turn_compaction_guard=turn_compaction_guard,
     )
     messages = _ptc.messages
     active_system_prompt = _ptc.active_system_prompt

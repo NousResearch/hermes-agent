@@ -78,6 +78,8 @@ class UserDeviceDescriptor(Params):
     #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
     #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
     off_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] = []
+    #: When present, only these profiles may use the device, including on a multiplexed socket.
+    on_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] | None = None
     #: The app's saved connection this declaration came over (its registry id, ``local`` for none). Two
     #: saved connections to one backend share ``device_id`` but each keeps its own per-agent settings, so a
     #: per-agent Off or On reaches only the sessions that connection serves, on whichever of its sockets.
@@ -86,14 +88,16 @@ class UserDeviceDescriptor(Params):
 
 
 class UserDeviceOff(Params):
-    """The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's
-    facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It
+    """The Desktop's "Execution on this computer" setting is Off: only the install and optional connection
+    ids, never the machine's facts (hostname, user, home, OS). It
     withdraws the device from a session that already had it (its calls get the turned-off error, its tools
     and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a
     connection that declared before."""
 
     device_id: Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
     mode: Literal["off"]
+    #: A scoped withdrawal must not turn off the same device's other saved connections.
+    connection_id: Annotated[str, Field(max_length=128)] = ""
 
 
 class ClientCapabilitiesParams(Params):
@@ -152,6 +156,8 @@ class ClientCapabilitiesResult(Result):
     #: This backend reads a device declaration's ``connection_id`` (per-agent settings are per saved
     #: connection). One that only says ``device_bridge_profiles`` refuses the key, so it is sent only on this.
     device_bridge_connections: bool = False
+    #: Accepts ``on_profiles`` and connection-scoped Off. Clients must never downgrade an allowlist.
+    device_bridge_allowlist: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,
@@ -160,18 +166,21 @@ method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapa
 
 
 class ClientActivityParams(Params):
-    #: Every session this client has in view right now: the connection's whole statement. The owner
-    #: drops this connection's records of any session not listed, input it saw itself included, so
-    #: an empty list withdraws them all. At most 16 ids, each at most 256 characters.
+    #: Every session this client has in view right now: replaces this connection's previously
+    #: reported sessions without erasing owner-seen input. An empty list updates connection-level
+    #: presence when ``can_alert`` is a boolean or withdraws it when ``can_alert`` is omitted/null.
+    #: At most 16 ids, each at most 256 characters.
     sessions: list[Annotated[str, Field(min_length=1, max_length=256)]] = Field(max_length=16)
     #: How long ago the user's last input was, by the client's clock source.
     idle_seconds: float = Field(ge=0)
     #: ``system``: the OS idle clock (input in any app counts). ``page``: input inside the Hermes window only.
     basis: Literal["system", "page"]
     #: This client can get the user's attention for these sessions itself (on screen in a focused
-    #: window, or its own turn-done notification is on).
-    can_alert: bool = True
-    #: The user is gone now (screen locked, machine suspending): clears this connection's reports.
+    #: window, or its own turn-done notification is on). Omitting it (``None``) matches legacy
+    #: withdrawal when ``sessions`` is empty and defaults to ``True`` when ``sessions`` is non-empty.
+    can_alert: bool | None = None
+    #: The user is gone now (screen locked, machine suspending): clears this connection's records
+    #: up to this report's receipt time.
     away: bool = False
 
 

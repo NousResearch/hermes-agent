@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 DEFAULT_COMMAND_TIMEOUT = 30
 _VALID_ENGINES = ("auto", "lightpanda")
 
+# ``browser.cloud_provider`` choices Hermes never looks up in the browser registry: local browsing, and the
+# camofox plugin's own tool surface (not a CDP provider).
+UNREGISTERED_CHOICES = ("local", "camofox")
+
 # Per-profile memo for config-derived values: {name: {home_key: value}}. ``reset_caches`` clears it.
 _memo_slots: dict[str, dict[str, Any]] = {}
 _memo_lock = threading.Lock()
@@ -218,8 +222,8 @@ def _resolve_provider_uncached() -> tuple[Optional[BrowserProvider], bool]:
             provider_key = normalize_browser_cloud_provider(section.get("cloud_provider"))
     except (OSError, ValueError, TypeError) as exc:
         logger.debug("Could not read cloud_provider from config: %s", exc)
-    if provider_key in ("local", "camofox"):
-        return None, True  # camofox is a plugin with its own tool surface, not a CDP provider
+    if provider_key in UNREGISTERED_CHOICES:
+        return None, True
     if provider_key == "nous":
         provider_key = "browser-use"  # the managed Nous subscription is served by the Browser Use provider
     if provider_key:

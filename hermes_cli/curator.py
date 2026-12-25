@@ -453,8 +453,8 @@ def _cmd_ledger(args) -> int:
 
 def _cmd_purge(args) -> int:
     """Delete archived skills older than curator.archive_ttl_days. Explicit only — never
-    automatic; each purged skill is captured (before-blobs) and recorded as a 'purge' ledger
-    entry, so even a purge is auditable and blob-recoverable."""
+    automatic; with the ledger on, an archive is removed only once a 'purge' entry that can
+    restore it is saved."""
     import shutil
     import time
     from hermes_cli.config import cfg_get, load_config
@@ -499,20 +499,33 @@ def _cmd_purge(args) -> int:
     if not getattr(args, "yes", False) and not _confirm(
         f"Permanently delete {len(candidates)} archived skill(s)? [y/N] "):
         return 1
+    undoable = skill_ledger.ledger_enabled()
+    entries = {}
+    if undoable:
+        # Record the whole batch before removing anything: each append can trim earlier entries.
+        for p in candidates:
+            before = None if p.is_symlink() else skill_ledger.capture_before(p, strict=True)
+            if before is not None:
+                entries[p] = skill_ledger.append_entry(
+                    "purge", p.name, before=before, after=[], actor="user",
+                    evidence={"ttl_days": ttl_days, "exact": True})
+        retained = {row.get("id") for row in skill_ledger.list_entries()}
     purged = 0
     for p in candidates:
-        before = skill_ledger.capture_before(p, complete_package=True, skill=p.name)
+        if undoable and (not entries.get(p) or entries[p] not in retained):
+            print(f"curator: kept {p.name}: could not save an undo entry for it")
+            continue
         try:
             shutil.rmtree(p)
         except OSError as e:
             print(f"curator: failed to purge {p.name}: {e}")
+            if undoable:
+                print(f"  restore any removed files with: hermes curator rollback {entries[p]}")
             continue
-        skill_ledger.append_entry(
-            "purge", p.name, before=before or [], after=[], actor="user",
-            evidence={"ttl_days": ttl_days})
         purged += 1
-    print(f"curator: purged {purged} archived skill(s). Ledger entries recorded.")
-    return 0
+    print(f"curator: purged {purged} archived skill(s). "
+          + ("Ledger entries recorded." if undoable else "Ledger is off; no undo was saved."))
+    return int(undoable and purged < len(candidates))
 
 
 def _report_rollback(ok: bool, msg: str) -> int:
@@ -538,6 +551,7 @@ def _rollback_ledger_entry(args, entry_id: str) -> int:
     print(f"  when:   {entry.get('ts', '?')}")
     touched = {i.get("path") for i in (entry.get("before") or []) + (entry.get("after") or [])}
     print(f"  files:  {len(touched)}")
+    print("This replaces or removes the affected files, including later edits to them.")
     if not getattr(args, "yes", False) and not _confirm(
         "Restore this mutation's before-state? [y/N] "):
         return 1

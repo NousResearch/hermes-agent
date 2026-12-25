@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from agent.codex_headers import is_official_codex_base_url
 from agent.delegation_context import is_delegated_child_context
+from session_rules.checkpoints import has_compaction_checkpoint, is_compaction_item as _is_compaction_item, is_usable_checkpoint
 from session_rules.turns import is_compaction_summary_message, flatten_message_text
 from utils import is_truthy_value
 
@@ -279,10 +280,6 @@ def _has_retainable_image_content(item: Any) -> bool:
 _is_summary_item = is_compaction_summary_message
 
 
-def _is_compaction_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
 def _delegated_brief(rows: list[dict[str, Any]], sources: list[Any]) -> Optional[dict[str, Any]]:
     """The contract and goal end the brief. Prefill examples can precede it."""
     if not is_delegated_child_context():
@@ -340,11 +337,11 @@ def prune_pre_checkpoint_items(
     """
     if not isinstance(items, list) or not items:
         return items
-    last_cp = max((i for i, item in enumerate(items) if _is_compaction_item(item)), default=None)
+    last_cp = max((i for i, item in enumerate(items) if is_usable_checkpoint(item)), default=None)
     if last_cp is None:
         return items
     first_cp = last_cp
-    while first_cp > 0 and _is_compaction_item(items[first_cp - 1]):
+    while first_cp > 0 and is_usable_checkpoint(items[first_cp - 1]):
         first_cp -= 1
 
     pre = items[:first_cp]
@@ -455,17 +452,6 @@ def is_native_compaction_rejection(error: Any, status_code: Any = None) -> bool:
     except (TypeError, ValueError):
         pass
     return any(marker in text for marker in _REJECTION_MARKERS)
-
-
-def has_compaction_checkpoint(items: Any) -> bool:
-    """Does this ``codex_reasoning_items`` sidecar carry a compaction checkpoint? A checkpoint is
-    cumulative context living in exactly one place: rewrite/discard the sidecar only after asking."""
-    return isinstance(items, list) and any(
-        _is_compaction_item(item)
-        and isinstance(item.get("encrypted_content"), str)
-        and bool(item["encrypted_content"].strip())
-        for item in items
-    )
 
 
 def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> list[dict[str, Any]]:

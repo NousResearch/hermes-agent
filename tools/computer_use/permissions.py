@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from contextlib import suppress
 from typing import Any, Dict, Optional
 
@@ -47,6 +48,12 @@ def _child_env() -> dict[str, str]:
         return sanitized_cua_driver_env()
     except Exception:
         return dict(os.environ)
+
+def _ensure_pinned_daemon(binary: str) -> bool:
+    """Start the shared daemon from the pinned CuaDriver.app before a driver verb that proxies to it (macOS only;
+    see ``ensure_standard_daemon_from_pinned_app``, which never raises: a failure leaves the driver's own fallback)."""
+    from tools.computer_use.cua_backend_daemon import ensure_standard_daemon_from_pinned_app  # health: allow PLC0415 -- cua_backend_daemon imports CUA_DRIVER_BUNDLE_ID from this module
+    return ensure_standard_daemon_from_pinned_app(binary)
 
 def _run(binary: str, *args: str, timeout: float) -> subprocess.CompletedProcess:
     return subprocess.run([binary, *args], capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -111,6 +118,7 @@ def computer_use_status(driver_cmd: Optional[str] = None) -> dict[str, Any]:
     if doctor is not None:
         out["checks"] = doctor["checks"]
     if plat == "darwin":
+        _ensure_pinned_daemon(binary)  # `permissions status` would otherwise launch /Applications/CuaDriver.app
         _mac_permissions(binary, out)
         if out["error"] is None:
             out["ready"] = out["accessibility"] is True and out["screen_recording"] is True
@@ -131,6 +139,15 @@ def request_permissions_grant(driver_cmd: Optional[str] = None) -> int:
         return 2
     print("Requesting Accessibility + Screen Recording for CuaDriver.\n"
           f"macOS will show a dialog attributed to CuaDriver ({CUA_DRIVER_BUNDLE_ID}) — approve it, then return here.")
+    started = _ensure_pinned_daemon(binary)
+    from tools.computer_use import cua_backend_daemon  # health: allow PLC0415 -- cua_backend_daemon imports CUA_DRIVER_BUNDLE_ID from this module
+    try:
+        host_app = cua_backend_daemon.bundled_permission_host_app(binary)
+    except RuntimeError as exc:
+        print(f"cua-driver permissions grant: {exc}", file=sys.stderr)
+        return 1
+    if host_app:  # `permissions grant` would open /Applications/CuaDriver.app, which is not there (#167160)
+        return _grant_via_bundled_host(binary, host_app, cua_backend_daemon, daemon_already_running=not started)
     try:
         return int(subprocess.run([binary, "permissions", "grant"], env=_child_env(), stdin=subprocess.DEVNULL, check=False).returncode)
     except KeyboardInterrupt:  # pragma: no cover - interactive
@@ -138,3 +155,56 @@ def request_permissions_grant(driver_cmd: Optional[str] = None) -> int:
     except Exception as exc:  # pragma: no cover - defensive
         print(f"cua-driver permissions grant failed: {exc}", file=sys.stderr)
         return 2
+
+
+def _granted(status: Optional[dict[str, Any]], *fields: str) -> bool:
+    return isinstance(status, dict) and all(status.get(f) is True for f in fields)
+
+
+def _grant_is_ready(status: Optional[dict[str, Any]]) -> bool:
+    """cua-driver's own verdict on a finished grant (cli.rs ``permission_grant_is_ready``, 0.52.0 through 0.82.1):
+    all three booleans, a verification object, and no verification-error key at all."""
+    return (_granted(status, "accessibility", "screen_recording", "screen_recording_capturable")
+            and isinstance(status, dict) and "direct_capture_verification_error" not in status
+            and isinstance(status.get("direct_capture_verification"), dict))
+
+
+def _grant_via_bundled_host(binary: str, app_path: str, daemon_mod: Any, *, daemon_already_running: bool,
+                            wait_s: float = 180.0) -> int:
+    """``cua-driver permissions grant`` with the pinned bundle as the permission host (macOS with no
+    ``/Applications/CuaDriver.app``, which the CLI always opens). Same order as the CLI (cli.rs
+    ``run_permissions_grant``): one host request (Accessibility first), then poll ``permissions status``; once
+    Accessibility is on, ask for Screen Recording once, unless a daemon started just now runs its own guide;
+    then a test screenshot through the host, judged by ``permission_grant_is_ready``. 0 when ready."""
+    status = daemon_mod.run_bundled_permission_host(app_path)
+    asked_screen_recording = _granted(status, "accessibility") or not daemon_already_running
+    deadline = time.monotonic() + wait_s
+    while True:
+        polled = None
+        with suppress(Exception):  # poll first: the daemon reports grants the request above just produced
+            polled = _json_out(binary, "permissions", "status", "--json", timeout=10)
+        if isinstance(polled, dict):
+            status = polled
+            if _granted(polled, "accessibility", "screen_recording"):
+                break  # only a successful poll ends the wait early, as in cli.rs; a failed one keeps polling
+        if _granted(status, "accessibility") and not asked_screen_recording:
+            asked_screen_recording = True
+            print("Accessibility is on. Next: Screen Recording.")
+            daemon_mod.run_bundled_permission_host(app_path)
+        if time.monotonic() >= deadline:
+            missing = [label for field, label in (("accessibility", "Accessibility"), ("screen_recording", "Screen Recording"))
+                       if not _granted(status, field)]
+            print(f"\nStill off after {wait_s:.0f} s: {' and '.join(missing)}. Turn on CuaDriver in System Settings "
+                  f"→ Privacy & Security (click + and choose {app_path} if it is not listed), then run "
+                  "`hermes computer-use permissions grant` again.")
+            return 1
+        time.sleep(2)
+    print("\nAccessibility and Screen Recording are on. Taking a test screenshot (macOS may ask whether CuaDriver "
+          "can take screenshots without a picker each time: click Allow)…")
+    verified = daemon_mod.run_bundled_permission_host(app_path, probe_direct_capture=True)
+    if not _grant_is_ready(verified):
+        print("The final permission check failed (Accessibility, Screen Recording and a verified test screenshot "
+              "are all required); run `hermes computer-use doctor` for details.", file=sys.stderr)
+        return 1
+    print("Computer use is ready.")
+    return 0

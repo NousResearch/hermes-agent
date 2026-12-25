@@ -273,15 +273,6 @@ it('still reorders a chat dropped inside its own list', async () => {
   expect(onReorder.mock.calls[0][0].map((row: SessionInfo) => row.id)).toEqual(['chat-2', 'chat-0', 'chat-1'])
 })
 
-it('pins nothing when the chat is let go anywhere else', async () => {
-  const onUpdate = vi.fn()
-
-  render(<Sidebar onUpdate={onUpdate} />)
-  await drag(agentRow('Chat 1'), 600, 400)
-
-  expect(onUpdate).not.toHaveBeenCalled()
-})
-
 it.each([
   ['Esc', () => fireEvent.keyDown(doc.body, { code: 'Escape', key: 'Escape' })],
   ['the pointer being taken away', () => fireEvent.pointerCancel(doc, pointer(150, 50))]

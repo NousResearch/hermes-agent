@@ -4,6 +4,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
+import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
@@ -34,10 +35,12 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { notify } from '@/store/notifications'
 import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
+import { clearReplyTarget, type ReplyTarget, replyTargetFor } from '@/store/reply-target'
 import { $sessionsLoading } from '@/store/session'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
+import { composerPlainText } from '../rich-editor'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
 
@@ -92,7 +95,10 @@ interface UseComposerQueueArgs {
   backendSwitching?: boolean
   busy: boolean
   clearDraft: () => void
+  composingRef?: RefObject<boolean>
+  editorRevisionRef?: RefObject<number>
   draftRef: RefObject<string>
+  editorRef?: RefObject<HTMLDivElement | null>
   focusInput: () => void
   loadIntoComposer: (text: string, attachments: ComposerAttachment[]) => void
   onCancel: ChatBarProps['onCancel']
@@ -125,13 +131,30 @@ const isOwnerRefusal = (error: unknown) => typeof (error as { data?: { reason?: 
  * coordinator-owned `queueEditRef` so the draft engine can read the edit state
  * without a back-reference. Behaviour-identical to the inline original.
  */
+/** The value a queued send carries for its pending quote. */
+function replyParamFor(scopeKey: null | string | undefined): { replyTo?: ReplyTarget } {
+  const reply = replyTargetFor(scopeKey)
+
+  return reply ? { replyTo: reply } : {}
+}
+
+/** Drop the quote this send consumed, never a newer one chosen while it flew. */
+function clearCapturedReply(scopeKey: null | string | undefined, captured: { replyTo?: ReplyTarget }): void {
+  if (captured.replyTo && replyTargetFor(scopeKey) === captured.replyTo) {
+    clearReplyTarget(scopeKey)
+  }
+}
+
 export function useComposerQueue({
   activeQueueSessionKey,
   attachments,
   backendSwitching = false,
   busy,
   clearDraft,
+  composingRef,
+  editorRevisionRef,
   draftRef,
+  editorRef,
   focusInput,
   loadIntoComposer,
   onCancel,
@@ -155,13 +178,16 @@ export function useComposerQueue({
           admissionId,
           text,
           submissionId,
-          gateway.request.bind(gateway)
+          gateway.request.bind(gateway),
+          getQueuedPrompts(activeQueueSessionKey).find(entry => entry.id === admissionId)?.replyTo
         )
       : Promise.reject(new Error('Gateway unavailable'))
   }
 }: UseComposerQueueArgs) {
   const { t } = useI18n()
   const scope = useComposerScope()
+  // The chat whose pending quote a queued send carries (the composer scope is authoritative).
+  const replyScope = scope.sessionKey ?? activeQueueSessionKey
 
   // Per-session slice (edge): re-renders only when THIS session's queue changes,
   // not on cross-session queue churn (the plain atom's map ref changes on every
@@ -433,6 +459,7 @@ export function useComposerQueue({
   const queueCurrentDraft = useCallback((submissionId?: string, prompt?: string, delivery?: 'interrupt') => {
     const draft = draftRef.current
     const text = prompt ?? draft
+    const replyParam = replyParamFor(replyScope)
 
     if (!activeQueueSessionKey || (!text.trim() && attachments.length === 0)) {
       return false
@@ -468,6 +495,7 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      const submittedRevision = editorRevisionRef?.current
       const sentText = frozen.frozenTransport ?? frozen.text
       // A queued slash command can hand back files (and, for an unsent side send, its words) before
       // this admission resolves. Held until the draft is cleared below, so the clear cannot remove them.
@@ -477,7 +505,10 @@ export function useComposerQueue({
         () => activeQueueSessionKey,
         () => currentQueueKeyRef.current,
         t.desktop,
-        { get: () => draftRef.current, set: next => loadIntoComposer(next, scope.attachments.$attachments.get()) }
+        {
+          get: () => (editorRef?.current ? composerPlainText(editorRef.current) : draftRef.current),
+          set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+        }
       )
 
       return Promise.resolve(
@@ -490,6 +521,7 @@ export function useComposerQueue({
             : {}),
           attachments: cloneAttachments(attachments),
           ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
+          ...replyParam,
           fromQueue: true,
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
@@ -501,10 +533,25 @@ export function useComposerQueue({
             return false
           }
 
-          if (currentQueueKeyRef.current === activeQueueSessionKey && draftRef.current === draft) {
+          // Input is mirrored on the next frame. An ACK can arrive between the
+          // edit and that flush, so only clear the draft that is still in the editor.
+          if (
+            currentQueueKeyRef.current === activeQueueSessionKey &&
+            editorRevisionRef?.current === submittedRevision &&
+            draftRef.current === draft &&
+            !composingRef?.current &&
+            (!editorRef?.current || sanitizeComposerInput(composerPlainText(editorRef.current)) === draft)
+          ) {
             clearDraft()
+          }
+
+          // A newer edit protects the text, not files the gateway already took.
+          // Occurrence identity preserves later additions, even of the same file.
+          if (currentQueueKeyRef.current === activeQueueSessionKey) {
             scope.attachments.removeOccurrences(attachments)
           }
+
+          clearCapturedReply(replyScope, replyParam)
 
           return true
         })
@@ -520,11 +567,14 @@ export function useComposerQueue({
       id: submissionId,
       interruptTurn: interrupt,
       ...frozen,
+      ...replyParam,
       attachments
     })
     if (!entry) {
       return false
     }
+
+    clearCapturedReply(replyScope, replyParam)
 
     clearDraft()
     // Queue entry retains blob: previews; revoke when the entry is discarded
@@ -534,11 +584,11 @@ export function useComposerQueue({
     if (interrupt) {
       // Like Send now, not Stop: advance the queue without parking it.
       promoteQueuedPrompt(activeQueueSessionKey, entry.id)
-      void Promise.resolve(onCancel())
+      void Promise.resolve(onCancel('advance'))
     }
 
     return true
-  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, composingRef, draftRef, editorRef, editorRevisionRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, replyScope, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -609,6 +659,8 @@ export function useComposerQueue({
                 : {}),
               ...(sent.displayText ? { displayText: sent.displayText } : {}),
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
+              ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
+              ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
               fromQueue: true,
               submission_id: sent.submissionId,
               ...queueDrainTarget(drainQueueSessionKey, drainRuntimeSessionId)
@@ -677,7 +729,7 @@ export function useComposerQueue({
         sendNowIdRef.current = id
         unparkQueuedPrompts(activeQueueSessionKey)
         triggerHaptic('selection')
-        void Promise.resolve(onCancel())
+        void Promise.resolve(onCancel('advance'))
 
         return true
       }

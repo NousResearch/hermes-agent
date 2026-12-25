@@ -97,3 +97,94 @@ def test_generated_file_rpc_kwargs_correlation_and_authority(tmp_path, monkeypat
         stop.set()
         poller.join(timeout=10)
         assert not poller.is_alive()
+
+
+@pytest.mark.platforms("posix")
+def test_file_rpc_surrogate_result_is_answered_once(tmp_path, monkeypatch):
+    """A lone-surrogate tool result must still reach the caller, with no replay."""
+    from pm.shell import bash
+
+    shell = bash()
+    assert shell
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
+                                    input=stdin_data or "", capture_output=True, text=True, check=False)
+            return {"output": result.stdout}
+
+    calls = []
+
+    def dispatch(name, args):
+        calls.append(name)
+        return json.dumps({"output": "\udcff"}, ensure_ascii=False)
+
+    stop = threading.Event()
+    monkeypatch.setattr("tools.code_execution_rpc._default_dispatch", lambda *a, **k: dispatch)
+    poller = threading.Thread(target=_rpc_poll_loop, args=(Shell(), str(rpc), "owner", [], [0],
+                               10, frozenset({"terminal"}), stop, "tok"), daemon=True)
+    (rpc / "req_000001").write_text(json.dumps({"seq": 1, "token": "tok", "tool": "terminal", "args": {}}))
+    poller.start()
+    try:
+        res = rpc / "res_000001"
+        # Until the request file is gone too: a request left in place would be dispatched again.
+        deadline = time.monotonic() + 15
+        while sorted(p.name for p in rpc.iterdir()) != ["res_000001"] and time.monotonic() < deadline:
+            stop.wait(.05)
+        assert sorted(p.name for p in rpc.iterdir()) == ["res_000001"]
+        assert json.loads(res.read_text())["output"] == "\udcff"
+        assert calls == ["terminal"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)
+
+
+@pytest.mark.platforms("posix")
+def test_file_rpc_request_that_cannot_carry_the_token_is_removed_and_later_requests_are_served(tmp_path, monkeypatch):
+    """A request the token check cannot read is dropped like any unauthorized one; it must not stay
+    in place and keep every later request from being answered."""
+    from pm.shell import bash
+
+    shell = bash()
+    assert shell
+    rpc = tmp_path / "rpc"
+    rpc.mkdir()
+
+    class Shell:
+        def execute(self, command, cwd=None, timeout=None, stdin_data=None):
+            result = subprocess.run([shell, "-c", command], cwd=cwd, timeout=timeout,
+                                    input=stdin_data or "", capture_output=True, text=True, check=False)
+            return {"output": result.stdout}
+
+    calls = []
+
+    def dispatch(name, args):
+        calls.append(name)
+        return json.dumps({"output": "served"})
+
+    stop = threading.Event()
+    monkeypatch.setattr("tools.code_execution_rpc._default_dispatch", lambda *a, **k: dispatch)
+    # Not an object, a token no UTF-8 text encodes, a non-text token, JSON the parser gives up on (a number
+    # too long to convert, nesting too deep to parse or to print): each sorts before the real request.
+    unreadable = {"req_000001": "[1]", "req_000002": '{"seq": 2, "token": "\\ud800", "tool": "terminal", "args": {}}',
+                  "req_000003": '{"seq": 3, "token": ["tok"], "tool": "terminal", "args": {}}', "req_000004": "null",
+                  "req_000005": "1" * 5000, "req_000006": "[" * 200_000 + "]" * 200_000,
+                  "req_000007": '{"seq": 7, "token": ' + "[" * 60_000 + "]" * 60_000 + "}"}
+    for name, body in unreadable.items():
+        (rpc / name).write_text(body)
+    (rpc / "req_000009").write_text(json.dumps({"seq": 9, "token": "tok", "tool": "terminal", "args": {}}))
+    poller = threading.Thread(target=_rpc_poll_loop, args=(Shell(), str(rpc), "owner", [], [0],
+                               10, frozenset({"terminal"}), stop, "tok"), daemon=True)
+    poller.start()
+    try:
+        deadline = time.monotonic() + 15
+        while sorted(p.name for p in rpc.iterdir()) != ["res_000009"] and time.monotonic() < deadline:
+            stop.wait(.05)
+        assert sorted(p.name for p in rpc.iterdir()) == ["res_000009"]
+        assert json.loads((rpc / "res_000009").read_text()) == {"output": "served"}
+        assert calls == ["terminal"]
+    finally:
+        stop.set()
+        poller.join(timeout=10)

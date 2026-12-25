@@ -10,7 +10,6 @@ import logging
 import sys
 from typing import Any, List, Optional
 
-from terminal_backends.process_registry import _redact_process_result
 from tools.user_device.routes import current_call
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -186,8 +185,12 @@ START_FAILURE_WINDOW_SECONDS = 1.0
 
 
 def _failed_at_start_result(proc_session, snapshot: dict) -> dict:
+    from terminal_backends.process_registry import _redact_process_result  # health: allow PLC0415 -- lazy like the registry import below (importing the terminal tool must not load the local backend)
+
     code = snapshot.get("exit_code")
     result = {
+        # The redactor picks its env-dump/secret-file masking from the command.
+        "command": snapshot.get("command", ""),
         "output": snapshot.get("output", ""), "session_id": proc_session.id, "pid": proc_session.pid,
         "exit_code": code, "status": "exited",
         "error": (f"Background command exited with code {code} within {START_FAILURE_WINDOW_SECONDS:g}s of "
@@ -215,8 +218,8 @@ def spawn_background_process(
     ``auto_backgrounded`` marks a trailing-`&` conversion: the result carries the conversion note
     and skips the silent-background hint, whose "re-launch" advice would start a second copy.
 
-    Never inline-polls ``is_interrupted()``: the spawn detaches and returns
-    exit_code 0 immediately, so the stale-interrupt kill cannot occur here.
+    Never inline-polls ``is_interrupted()``: the spawn detaches, so the stale-interrupt kill cannot
+    occur here. A local spawn waits at most ``START_FAILURE_WINDOW_SECONDS`` for an instant failure.
     """
     from terminal_backends.process_registry import process_registry
     from tools.terminal_tool import (
@@ -235,9 +238,6 @@ def spawn_background_process(
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
         )
-        failed = process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS)
-        if failed is not None:
-            return json.dumps(_failed_at_start_result(proc_session, failed), ensure_ascii=False)
         result_data = {"output": "Background process started", "session_id": proc_session.id,
                        "pid": proc_session.pid, "exit_code": 0, "error": None}
         if persist_on_release:
@@ -270,6 +270,17 @@ def spawn_background_process(
         if conflict_note:
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
+        if watch_patterns:
+            proc_session.watch_patterns = list(watch_patterns)
+            result_data["watch_patterns"] = proc_session.watch_patterns
+        # Patterns are armed first (a readiness line printed inside the window is still reported), the
+        # completion notice after (a failure returned here must not also queue one).
+        # A caller that sized its completion output (a bot message runner) delivers its outcome there,
+        # a refusal as a non-zero exit included: that is an answer, not a failed start.
+        failed = (None if completion_output_chars
+                  else process_registry.failed_at_start(proc_session, START_FAILURE_WINDOW_SECONDS))
+        if failed is not None:
+            return json.dumps(_failed_at_start_result(proc_session, failed), ensure_ascii=False)
         if notify_on_complete:
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
@@ -291,9 +302,6 @@ def spawn_background_process(
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
         elif heartbeat_seconds:
             result_data["heartbeat_ignored"] = "heartbeat needs notify=true delivery, which this session cannot receive"
-        if watch_patterns:
-            proc_session.watch_patterns = list(watch_patterns)
-            result_data["watch_patterns"] = proc_session.watch_patterns
         return json.dumps(result_data, ensure_ascii=False)
     except Exception as e:
         return json.dumps({

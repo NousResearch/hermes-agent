@@ -869,11 +869,17 @@ class TestStrictUrlCredentialRedaction:
         "const token=[];token[0]===42&&next();",
         "const y=ready?token[0]=1:2;",
         "if(ok){password[i]=input[i];secret[key]=value}",
+        "function reset!(token);token[]=0;end",
+        "void main(){int[4] token;token[]=42;}",
     ])
     def test_indexed_names_in_source_text_remain_unchanged(self, source):
-        """An indexed name before ``=`` is an expression in program text; only the empty
-        ``[]`` suffix and percent-encoded brackets, which a program never writes, are array keys."""
+        """An indexed name before ``=``, or ``name[]=`` after a ``;``, is a statement in program text."""
         assert redact_sensitive_text(source, redact_url_credentials=True) == source
+
+    def test_public_array_param_does_not_hide_a_credential_in_its_value(self):
+        text = "https://x.test/?urls[]=https://y.test/cb?access_token=NESTED_SECRET&view=public"
+        assert (redact_sensitive_text(text, redact_url_credentials=True)
+                == "https://x.test/?urls[]=https://y.test/cb?access_token=***&view=public")
 
     def test_percent_encoded_indexed_array_key_is_masked(self):
         text = "https://x.test/cb?access_token%5B0%5D=ENC_INDEX_SECRET&view=public"

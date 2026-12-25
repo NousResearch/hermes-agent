@@ -759,9 +759,10 @@ _URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
 # query/fragment layout is preserved byte-for-byte; the key is decoded
 # separately for classification. Values stop at ``&``/``;`` (both valid). An apostrophe
 # followed by a token character is part of the value (``?token=abc'tail``); one followed by
-# anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays. A key may
-# end in ``[]`` (array form); ``name[0]=`` is left alone, since program text indexes names that way.
-_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+(?:\[\])*)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
+# anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays.
+_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
+# Array keys (``token[]=v``) in a pass of their own; no ``;`` and no index, which program text writes as statements.
+_STRICT_URL_ARRAY_PARAM_RE = re.compile(r"([?#&])([A-Za-z0-9_.~+%\-]+(?:\[\])+)=([^#&;\s\"'<>]*)")
 
 # Userinfo in absolute and network-path (``//user:pass@host``) references; the
 # authority stops at path/query/fragment delimiters. Anchored on the mandatory
@@ -1231,9 +1232,9 @@ def _is_sensitive_url_param(name: str) -> bool:
 def _redact_strict_url_credentials(text: str) -> str:
     """Strict egress-boundary redaction of URL credentials (absolute, relative and
     network references); preserves keys, separators, public params, hosts, paths."""
-    text = _STRICT_URL_PARAM_RE.sub(
-        lambda m: f"{m.group(1)}{m.group(2)}=***"
-        if _is_sensitive_url_param(m.group(2)) else m.group(0), text)
+    def _mask(m: re.Match) -> str:
+        return f"{m.group(1)}{m.group(2)}=***" if _is_sensitive_url_param(m.group(2)) else m.group(0)
+    text = _STRICT_URL_ARRAY_PARAM_RE.sub(_mask, _STRICT_URL_PARAM_RE.sub(_mask, text))
     return _STRICT_URL_USERINFO_RE.sub("//***:***@", text)
 
 

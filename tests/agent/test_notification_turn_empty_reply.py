@@ -150,6 +150,91 @@ class TestNotificationTurnLoop:
             for message in provider_messages
         )
 
+    @pytest.mark.parametrize(
+        ("display_kind", "prompt"),
+        [
+            ("process_complete", "[process completed] Background task finished."),
+            ("internal_notification", "[kanban] Board updated."),
+            ("async_delegation_complete",
+             "[ASYNC DELEGATION BATCH COMPLETE — deleg_7968c13f] A background fan-out unit you "
+             "dispatched earlier has finished.\n--- ✓ TASK 1/1: research  (status=completed) ---\n"
+             "Audited the three modules; report written to findings.md."),
+        ],
+    )
+    def test_machinery_internal_state_sentinel_exits_quietly(self, loop_agent, display_kind, prompt):
+        """A machinery notice answered with nothing but internal-state sentinel prose is the
+        empty-reply quiet exit in words: one API call, ``[SILENT]`` row, empty final,
+        ``notification_no_reply`` — the sentinel never reaches the chat (observed verbatim
+        as the delivered reply to delegation completions, session 20261220_225745_183f3cb6
+        rows 22766/22903)."""
+        loop_agent.client.chat.completions.create.side_effect = lambda **_kw: _text_response(
+            "No user-facing response needed."
+        )
+        result = loop_agent.run_conversation(
+            prompt,
+            conversation_history=_completed_tool_round(),
+            persist_user_display_kind=display_kind,
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count == 1
+        assert result["final_response"] == ""
+        assert result["turn_exit_reason"] == "notification_no_reply"
+        assistant_rows = [m for m in result["messages"] if m.get("role") == "assistant"]
+        assert assistant_rows[-1]["content"] == ter.MACHINERY_NO_REPLY_ROW
+
+    def test_interrupt_placeholder_echo_on_machinery_turn_exits_quietly(self, loop_agent):
+        """The healed interrupt placeholder echoed as a machinery turn's whole reply is
+        internal state, not a reply: same quiet exit as an empty response."""
+        from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+
+        loop_agent.client.chat.completions.create.side_effect = lambda **_kw: _text_response(
+            _INTERRUPTED_PLACEHOLDER
+        )
+        result = loop_agent.run_conversation(
+            "[process completed] Background task finished.",
+            conversation_history=_completed_tool_round(),
+            persist_user_display_kind="process_complete",
+        )
+
+        assert loop_agent.client.chat.completions.create.call_count == 1
+        assert result["final_response"] == ""
+        assert result["turn_exit_reason"] == "notification_no_reply"
+
+    def test_sentinel_on_a_human_turn_is_delivered_unchanged(self, loop_agent):
+        """A human turn never goes sentinel-quiet: the reply is the user's answer and keeps
+        today's delivery — ordinary interactive replies are untouched."""
+        loop_agent.client.chat.completions.create.side_effect = lambda **_kw: _text_response(
+            "No user-facing response needed."
+        )
+        result = loop_agent.run_conversation(
+            "What happened?",
+            conversation_history=_completed_tool_round(),
+        )
+
+        assert result["final_response"] == "No user-facing response needed."
+        assert result.get("turn_exit_reason") != "notification_no_reply"
+
+    def test_sentinel_reply_to_a_failure_carrying_notice_is_delivered(self, loop_agent):
+        """A producer notice that carries a failure (icon, non-done status) is business
+        content: the reply keeps today's delivery so a real failure is not swallowed by
+        the sentinel quiet exit."""
+        notice = (
+            "[ASYNC DELEGATION BATCH COMPLETE — deleg_x] A background fan-out unit you dispatched "
+            "earlier has finished.\n--- ✗ TASK 1/1: research  (status=failed) ---\n"
+            "(no summary — status=failed: provider rejected the request)"
+        )
+        loop_agent.client.chat.completions.create.side_effect = lambda **_kw: _text_response(
+            "No user-facing response needed."
+        )
+        result = loop_agent.run_conversation(
+            notice,
+            conversation_history=_completed_tool_round(),
+            persist_user_display_kind="async_delegation_complete",
+        )
+
+        assert result["final_response"] == "No user-facing response needed."
+        assert result.get("turn_exit_reason") != "notification_no_reply"
+
     def test_announced_tool_call_without_payload_is_recovered_not_silenced(self, loop_agent):
         """finish_reason="tool_calls" with no tool calls is a dropped action, not "nothing to add":
         the turn keeps the recovery ladder and the model's follow-up is delivered."""

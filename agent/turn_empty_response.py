@@ -266,6 +266,127 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     return True
 
 
+# A machinery notice answered with nothing but this internal-state prose is the
+# empty-reply quiet exit in words: the model judged the notice carries nothing for the
+# user and said exactly that. Recognized ONLY as the whole reply (a summary mentioning
+# these words still delivers), and only on a machinery turn the host allows to go
+# silent — never on a human turn. Observed in the wild verbatim: delegation-completion
+# notifications answered with exactly this sentence and delivered to chat
+# (session 20261220_225745_183f3cb6, rows 22766/22903).
+MACHINERY_INTERNAL_STATE_SENTINELS = frozenset({
+    "no user-facing response needed",
+})
+
+# Edge punctuation ignored when matching the sentinel prose (the model may or may not
+# end the sentence). Small and explicit; brackets/backticks are deliberately excluded
+# so a quoted sentinel inside a real answer never matches.
+_SENTINEL_EDGE_PUNCTUATION = "\"'!.?。！？… 　"
+
+# Producer-notice phrases that mean the machinery turn carries business content — a
+# failure, an interruption, incomplete work (the completion renderer's fixed
+# vocabulary, agent/completion_notices/rendering.py). The sentinel must NOT quiet-exit
+# there: the reply is the only thing that would carry the failure forward, so it keeps
+# today's delivery. Anchors are keep-delivery triggers, so they may over-match (a
+# success notice quoting these words delivers a sentinel — noise, never a swallowed
+# failure). "approv" keeps approval-prompt turns out of the quiet exit.
+_NOTICE_FAILURE_ANCHORS = (
+    "did not complete successfully",
+    "was interrupted before completing",
+    "work may be incomplete",
+    "(no summary — status=",
+    "partial output:",
+    "--- ✗",
+    "--- ⚠",
+    "--- error ---",
+    "task failed",
+    "subagent model rejected",
+    "stall monitor stopped",
+    "truncated: hit max_iterations",
+    "approv",
+)
+
+# Rendered status values that mean the notice is a plain success (rendering.py _DONE);
+# anything else in a ``status=``/``Status:`` field is business content.
+_NOTICE_DONE_STATUSES = frozenset({"completed", "success"})
+
+_NOTICE_STATUS_RE = re.compile(r"status[=:]\s*([a-z_]+)", re.IGNORECASE)
+
+
+def _notice_carries_failure(notice: str) -> bool:
+    """True when a machinery notice's text says a producer outcome needs the user."""
+    lowered = notice.lower()
+    if any(anchor in lowered for anchor in _NOTICE_FAILURE_ANCHORS):
+        return True
+    # Belt-and-suspenders status scan: a future renderer phrase missing the anchors
+    # above still can't hide a non-done status.
+    return any(value.lower() not in _NOTICE_DONE_STATUSES for value in _NOTICE_STATUS_RE.findall(notice))
+
+
+def is_machinery_sentinel_reply(agent: Any, final_response: str, messages: list[dict[str, Any]]) -> bool:
+    """True when this machinery turn may end as the sentinel quiet exit.
+
+    Three gates, each reusing an existing verdict: the host's own silence verdict
+    (``_silence_marker_needs_reply``, set per gateway turn from ``silence_allowed`` —
+    a human turn is True and never silenced here, so ordinary interactive replies are
+    untouched); the prompt being a machinery notice no tool followed (the same shape
+    the empty-reply quiet exit requires); and the whole reply being exactly an
+    internal-state sentinel or a healed interrupt placeholder. A notice carrying a
+    producer failure keeps its delivery (``_notice_carries_failure``).
+    """
+    if getattr(agent, "_silence_marker_needs_reply", False) is True:
+        return False
+    if not _notification_turn_without_tool_round(messages):
+        return False
+    from agent.agent_runtime_helpers_placeholders import (
+        _INTERRUPTED_PLACEHOLDER,
+        _LEGACY_INTERRUPTED_PLACEHOLDER,
+    )
+
+    text = agent._strip_think_blocks(final_response or "").strip()
+    if not text:
+        return False
+    if text not in {_INTERRUPTED_PLACEHOLDER, _LEGACY_INTERRUPTED_PLACEHOLDER}:
+        if text.strip(_SENTINEL_EDGE_PUNCTUATION).lower() not in MACHINERY_INTERNAL_STATE_SENTINELS:
+            return False
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            notice = msg.get("content")
+            if isinstance(notice, str) and _notice_carries_failure(notice):
+                return False
+            break
+    return True
+
+
+def machinery_sentinel_quiet_exit(
+    agent: Any, assistant_message: Any, finish_reason: str, messages: Any, final_response: str,
+) -> bool:
+    """Close a machinery turn whose whole reply is internal-state sentinel prose, the
+    same way ``_machinery_quiet_exit`` closes an empty one: the ``[SILENT]`` row keeps
+    the transcript alternating, and the empty final + ``notification_no_reply`` exit
+    keep the gateway's machinery-silence contract, so nothing reaches the chat.
+    True when it closed the turn."""
+    if not is_machinery_sentinel_reply(agent, final_response, messages):
+        return False
+    logger.info(
+        "Internal-state sentinel on a machinery turn (%s): ending the turn without a reply",
+        _latest_user_display_kind(messages),
+    )
+    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
+    append_message(messages, assistant_msg)
+    return True
+
+
+def needs_empty_response_recovery(agent: Any, final_response: str, messages: list[dict[str, Any]]) -> bool:
+    """True when the reply must go through ``recover_empty_response``: an empty/think-only
+    reply, or a machinery notice answered with internal-state sentinel prose — that prose
+    is the empty-reply quiet exit in words and takes the same verdict, not the delivery
+    ladder."""
+    if not agent._has_content_after_think_block(final_response):
+        return True
+    return is_machinery_sentinel_reply(agent, final_response, messages)
+
+
 def recover_empty_response(
     agent: Any, assistant_message: Any, response: Any, finish_reason: str, *, final_response: Any,
     messages: list[dict[str, Any]], api_messages: Any, conversation_history: Any,
@@ -290,6 +411,20 @@ def recover_empty_response(
             preflight_compression_blocked=_preflight_compression_blocked,
             api_call_count=api_call_count,
         )
+
+    # A machinery notice answered with nothing but internal-state sentinel prose ("No
+    # user-facing response needed.", a healed interrupt placeholder echoed whole) is the
+    # empty-reply quiet exit in words: the model judged the notice carries nothing for the
+    # user. Same exit as the empty path below — ``[SILENT]`` row, empty final,
+    # ``notification_no_reply`` — so the sentinel never reaches the chat. A human turn
+    # never passes (the host's ``_silence_marker_needs_reply`` verdict) and a
+    # failure-carrying notice keeps its delivery, so a real failure is not swallowed.
+    # Runs before the partial-stream recovery so a fully formed sentinel is never
+    # "recovered" into delivery.
+    if machinery_sentinel_quiet_exit(agent, assistant_message, finish_reason, messages, final_response):
+        _turn_exit_reason = NOTIFICATION_NO_REPLY_EXIT
+        final_response = ""
+        return _verdict("break")
 
     # Partial stream recovery: content streamed before the connection died becomes the
     # final response instead of fallback or retries.

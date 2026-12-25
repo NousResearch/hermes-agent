@@ -114,6 +114,6 @@ export function listAgents(
 /** Who an account's card lists: everyone who may use it, and a profile that may not although its agent may. */
 export function listedFor(agents: Agent[], accountId: string): Agent[] {
   const may = (agent: Agent) => accessLevel(agent.accounts[accountId] ?? none) !== 'none'
-  const using = new Set(agents.filter(agent => agent.profile === 'default' && may(agent)).map(agent => agent.agentId))
+  const using = new Set(agents.flatMap(agent => (agent.profile === 'default' && may(agent) ? [agent.agentId] : [])))
   return agents.filter(agent => may(agent) || using.has(agent.agentId))
 }

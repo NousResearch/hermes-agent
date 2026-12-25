@@ -672,7 +672,8 @@ def _replay_reasoning_items(
             and _canonical_issuer_kind(ri.get("_issuer_kind")) == current_issuer_kind
         ):
             continue
-        item_id = ri.get("id")
+        # Only a sealed item is deduped by id: a third-party server may reuse ids across responses.
+        item_id = ri.get("id") if ri.get("encrypted_content") else None
         if (item_id and item_id in seen_item_ids) or (
             ri.get("type") == "compaction" and (not native_compaction_eligible or not is_usable_checkpoint(ri))
         ):
@@ -695,6 +696,8 @@ def _replay_reasoning_items(
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
         wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        if not ri.get("encrypted_content") and _nonempty_str(ri.get("id")):
+            wire["id"] = ri["id"]  # its own server's id: vLLM < 0.22 rejects a reasoning input item without one
         if ri.get("type") == "reasoning" and _requires_reasoning_text(current_issuer_kind):
             wire.setdefault("content", [{"type": "reasoning_text", "text": " "}])  # stored before the text was kept
         replayed.append(_ReplayItem.from_stored(ri, wire))
@@ -1194,7 +1197,8 @@ def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> 
     encrypted = item.get("encrypted_content")
     content = _reasoning_text_parts(item) if item["type"] == "reasoning" else []
     if not _nonempty_str(encrypted):
-        return {"type": "reasoning", "summary": [], "content": content} if content else None
+        own_id = {"id": item["id"]} if _nonempty_str(item.get("id")) else {}
+        return {"type": "reasoning", **own_id, "summary": [], "content": content} if content else None
     if item["type"] == "compaction":
         return {"type": "compaction", "encrypted_content": encrypted} if is_usable_checkpoint(item) else None
     # ``id`` is used only for local dedup and NOT forwarded (store=False → server-side 404).
@@ -1585,13 +1589,15 @@ def _capture_encrypted_item(
 ) -> Optional[dict[str, Any]]:
     """``{type, encrypted_content[, _issuer_kind, _issuer_model]}`` for replay. Reasoning items also carry ``id`` +
     ``summary`` (required by the API on replay); transient ``rs_tmp_`` skip. Without a blob: None, except a
-    third-party endpoint's ``reasoning_text``, kept as ``content`` alone (no summary copy, no id to dedup on)."""
+    third-party endpoint's ``reasoning_text``, kept as ``content`` with the server's ``id`` (no summary copy)."""
     encrypted = getattr(item, "encrypted_content", None)
     if not _nonempty_str(encrypted):
         content = _reasoning_text_parts(item) if item_type == "reasoning" and _takes_plaintext_reasoning(issuer_kind) else []
         if not content:
             return None
         plaintext = {"type": "reasoning", "summary": [], "content": content, "_issuer_kind": issuer_kind}
+        if _nonempty_str(own_id := getattr(item, "id", None)):
+            plaintext["id"] = own_id
         return {**plaintext, "_issuer_model": issuer_model} if issuer_model else plaintext
     raw_item: dict[str, Any] = {"type": item_type, "encrypted_content": encrypted}
     if item_type == "compaction" and not is_usable_checkpoint(raw_item):

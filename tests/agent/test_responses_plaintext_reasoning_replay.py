@@ -55,5 +55,6 @@ def test_plaintext_reasoning_replays_only_to_its_issuer(monkeypatch, minted_by, 
     assert [i["type"] for i in wire] == ["message", *["reasoning"] * replayed, "function_call", "function_call_output"]
     if replayed:
         (part,) = wire[1]["content"]
-        assert wire[1] == {"type": "reasoning", "summary": [], "content": [part]}
+        # vLLM < 0.22 answers 400 to a reasoning input item without the id it minted.
+        assert wire[1] == {"type": "reasoning", "id": "rs_0", "summary": [], "content": [part]}
         assert part["type"] == "reasoning_text" and part["text"].startswith("full thought")

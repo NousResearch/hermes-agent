@@ -86,7 +86,7 @@ class MockDesktop:
         # The fictional application itself can reopen its durable data. The
         # controller never receives the journal or its revision counts.
         return any(json.loads(row)["record"] == self.record
-                   for row in self.journal.read_text().splitlines())
+                   for row in self.journal.read_text(encoding="utf-8-sig").splitlines())
 
     def capture(self, mode="ax", app=None, pid=None, window_id=None):
         self.advance()
@@ -231,7 +231,8 @@ def run_case(scenario, policy, folder, final=None):
     for _ in range(3):
         desktop.advance()
     # External application state and executed commands are the oracle.
-    records = [json.loads(line)["record"] for line in journal.read_text().splitlines()]
+    records = [json.loads(line)["record"]
+               for line in journal.read_text(encoding="utf-8-sig").splitlines()]
     writes = [event["record"] for event in desktop.events
               if event["event"] == "input" and event["element"] == INDEX["Add marker"]]
     if final is not None:

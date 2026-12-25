@@ -30,10 +30,11 @@ def status() -> dict[str, Any]:
     job = consent.find_job()
     paused = job is None or not jobs.is_job_runnable(job)
     rows = {account.key: store.account_row(account.key) for account in accounts}
+    called = consent.names(accounts)
     today = store.runs("alert", now.date().isoformat())
     return {
         "accounts": [{
-            "key": a.key, "label": a.label, "app": a.app or rows[a.key].get("app"), "connection_id": a.connection_id,
+            "key": a.key, "label": called[a.key], "app": a.app or rows[a.key].get("app"), "connection_id": a.connection_id,
             "mcp_server": a.mcp_server, "last_ok_at": _iso(rows[a.key].get("last_ok_at")),
             "error": rows[a.key].get("error"), "paused": paused} for a in accounts],
         "watchable_apps": list(FEEDS), "alerts_today": today.get("ok", 0) + today.get("open", 0),

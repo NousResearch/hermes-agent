@@ -88,6 +88,12 @@ def watched() -> list[Account]:
     return _entries(tools.get("connectors") if isinstance(tools, dict) else None)
 
 
+def names(accounts: list[Account]) -> dict[str, str]:
+    """What to call each account, by key: its label, or the key when two share a label (one replaced the other)."""
+    labels = [a.label for a in accounts]
+    return {a.key: a.key if labels.count(a.label) > 1 else a.label for a in accounts}
+
+
 def find_job() -> Optional[dict[str, Any]]:
     return next((job for job in jobs.load_jobs() if job.get("builtin") == BUILTIN), None)
 
@@ -151,7 +157,7 @@ def _match(text: str) -> Account:
     current = watched()
     found = [a for a in current if text in (a.key, a.label)] or [a for a in current if a.app == text.lower()]
     if len(found) > 1:
-        raise WatchRefused(f"More than one is watched. Pick one: {', '.join(a.label for a in found)}.")
+        raise WatchRefused(f"More than one is watched. Pick one: {', '.join(names(found).values())}.")
     return found[0] if found else Account(text, text)
 
 

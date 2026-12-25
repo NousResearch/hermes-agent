@@ -1,8 +1,10 @@
 """What the pre-check hands to the agent run, over the real store, job file and execution ledger."""
 
 import json
+import time
 from datetime import datetime, timedelta
 from datetime import time as clock
+from types import SimpleNamespace
 
 from awareness import check, consent, store
 from hermes_cli.config import get_config_path, save_config
@@ -106,6 +108,26 @@ def test_a_broken_account_is_told_once_and_stops_nothing(apps, verdicts, fire):
     assert fire() is None
     apps.down.clear()
     assert _subjects(fire()) == ["missed?"]
+
+
+def test_a_slow_account_neither_starves_nor_breaks_the_others(apps, verdicts, fire, monkeypatch):
+    consent.set_watching("mcp:mail", True)
+    consent.set_watching("mcp:mail2", True)
+    fire()
+    read, elapsed = apps.read, {"now": 0.0}
+
+    def slow(source, *args, **kwargs):
+        if source == "mcp:mail":
+            elapsed["now"] += 1000
+        return read(source, *args, **kwargs)
+
+    monkeypatch.setattr("awareness.feeds.read_connector", slow)
+    monkeypatch.setattr(check, "time", SimpleNamespace(monotonic=lambda: elapsed["now"], time=time.time))
+    apps.add("slow one")
+    apps.add("sign today", source="mcp:mail2")
+    told = [_subjects(fire()) for _ in range(3)]
+    assert ["sign today"] in told
+    assert store.account_row("mcp:mail2")["failures"] == store.account_row("mcp:mail")["failures"] == 0
 
 
 def test_text_that_reads_like_instructions_is_left_out(apps, verdicts, fire):

@@ -89,6 +89,12 @@ def record_failure(account: str, error: str) -> None:
             (account, time.time(), error))
 
 
+def note_cut_short(account: str) -> None:
+    with _write() as conn:
+        conn.execute("INSERT INTO accounts (account, last_check_at) VALUES (?,?)"
+                     " ON CONFLICT(account) DO UPDATE SET last_check_at=excluded.last_check_at", (account, time.time()))
+
+
 def untold_failures() -> list[dict[str, Any]]:
     """Accounts that failed twice in a row and whose problem the user was not told."""
     return _rows("SELECT * FROM accounts WHERE failures >= 2 AND told_on IS NULL")

@@ -104,6 +104,41 @@ def test_calendar_resumes_its_pages_and_ignores_a_mere_answer_to_an_invitation()
     assert _kept(feeds.googlecalendar(_reader(answer), first.cursor, 0.0)) and asked[-1]["pageToken"] == "4"
 
 
+def test_a_cancelled_occurrence_names_its_meeting_and_the_users_own_is_dropped():
+    """Google sends such an occurrence with no title and no organizer; both are on the series."""
+    begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    series = {"mine": {"summary": "Gym", "organizer": {"self": True}},
+              "dana": {"summary": "Budget review", "organizer": {"email": "dana@acme.example"}}}
+    asked = []
+
+    def answer(tool, args):
+        if tool == "GOOGLECALENDAR_EVENTS_GET":
+            asked.append(args)
+            if args["event_id"] not in series:
+                raise ConnectorReadError("PROVIDER_ERROR", "404 notFound")
+            return {"id": args["event_id"], **series[args["event_id"]]}
+        return {"items": [{"id": f"{name}_{n}", "status": "cancelled", "recurringEventId": name,
+                           "originalStartTime": {"dateTime": begins}} for name in ("mine", "dana", "gone") for n in (1, 2)]}
+
+    page = feeds.googlecalendar(_reader(answer), json.dumps({"floor": begins, "since": begins}), 0.0)
+    told = [item.summary for item in page.items if not item.skip]
+    assert [(row["subject"], row["from"], row["change"], row["starts"]) for row in told] == [
+        ("Budget review", "dana@acme.example", "cancelled", begins)] * 2
+    assert len(asked) == 3  # one lookup per series
+
+
+def test_a_new_room_or_link_is_a_change():
+    begins = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    event = {"id": "e", "sequence": 1, "status": "confirmed", "start": {"dateTime": begins}, "summary": "Review",
+             "organizer": {"email": "dana@acme.example"}}
+    versions = [event, {**event, "location": "Room 4"}, {**event, "description": "Join: https://meet.example/x"}]
+    answered = {**event, "updated": "2026-01-01T00:00:00Z", "attendees": [{"self": True, "responseStatus": "accepted"}]}
+    cursor = json.dumps({"floor": begins, "since": begins})
+    ids = [feeds.googlecalendar(_reader(lambda *_, row=row: {"items": [row]}), cursor, 0.0).items[0].id
+           for row in [*versions, answered]]
+    assert len(set(ids[:3])) == 3 and ids[3] == ids[0]
+
+
 def test_slack_rereads_a_little_for_late_messages_but_never_before_the_start():
     base = time.time()
 

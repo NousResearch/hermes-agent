@@ -122,6 +122,32 @@ hermes gateway install      # Install as a user service
 sudo hermes gateway install --system   # Linux only: boot-time system service
 ```
 
+### Expire automatically generated voice replies
+
+To remove automatically spoken replies after an hour, set this option in the
+sending profile's `config.yaml` and restart the gateway.
+
+```yaml
+platforms:
+  signal:
+    extra:
+      voice_reply_expiry_minutes: 60
+```
+
+The default is `0` (off). Set a delay of 1–1380 minutes to enable it. The
+gateway schedules deletion when signal-cli acknowledges an automatically
+generated, uncaptioned voice reply. Written messages, incoming recordings,
+explicit attachments and the chat's disappearing-message timer are unaffected.
+The recording is sent first, so it can expire even if the text fails to send.
+
+The gateway stores the sending account, recipient or group identifier, send
+timestamp and next attempt time in `plugin-data/signal/voice-reply-expiry.db`
+under the profile's Hermes home. The database contains no message text or
+audio. Turning the option off stops new scheduling. Pending requests survive
+restarts and are retried while the gateway is online within
+[Signal's 24-hour deletion window](https://support.signal.org/hc/en-us/articles/360050426432-Delete-for-everyone).
+Removal from recipient devices is best effort.
+
 ---
 
 ## Access Control

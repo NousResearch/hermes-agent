@@ -13,6 +13,7 @@ from hermes_cli.plugins import (
     resolve_pre_tool_block,
 )
 from hermes_cli.plugins_dispatch import _PRE_TOOL_CALL_FAIL_OPEN_TOOLS
+from tools.kanban_tools import _RUN_LIFECYCLE_TOOLS
 
 
 def test_pre_tool_call_timeout_fails_open_for_kanban_lifecycle_tools(monkeypatch):
@@ -37,8 +38,8 @@ def test_pre_tool_call_timeout_fails_open_for_kanban_lifecycle_tools(monkeypatch
         # First call times out; later calls hit the suppression window. Both fail closed.
         assert resolve_pre_tool_block("read_file", {"path": "x"}) == _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
         assert resolve_pre_tool_block("read_file", {"path": "y"}) == _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
-        for tool in ("kanban_block", "kanban_complete", "kanban_show", "kanban_heartbeat",
-                     "kanban_request_review"):
+        # Every tool that ends a run, taken from kanban_tools so a new one cannot be missed here.
+        for tool in sorted(_RUN_LIFECYCLE_TOOLS | {"kanban_show", "kanban_heartbeat"}):
             assert tool in _PRE_TOOL_CALL_FAIL_OPEN_TOOLS
             assert resolve_pre_tool_block(tool, {"task_id": "t_1"}) is None, tool
         # A guard that actually answers still applies to lifecycle tools.

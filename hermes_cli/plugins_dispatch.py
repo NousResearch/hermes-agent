@@ -76,7 +76,7 @@ _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out 
 # with its card still claimed (a protocol violation). A guard that answers (or raises) still applies.
 _PRE_TOOL_CALL_FAIL_OPEN_TOOLS: frozenset[str] = frozenset({
     "kanban_block", "kanban_complete", "kanban_comment", "kanban_show", "kanban_heartbeat",
-    "kanban_request_review",
+    "kanban_request_review", "kanban_request_changes", "kanban_schedule",
 })
 
 # The one hook whose callback rewrites the reply the user would otherwise see streaming.

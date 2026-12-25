@@ -23,6 +23,7 @@ export interface AwarenessAccount {
   mcp_server?: string | null
   last_ok_at?: string | null
   error?: string | null
+  sign_in?: boolean
   paused: boolean
 }
 export interface AwarenessWatchSetParams {

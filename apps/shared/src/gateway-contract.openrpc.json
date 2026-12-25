@@ -7027,6 +7027,11 @@
             "default": null,
             "title": "Error"
           },
+          "sign_in": {
+            "default": false,
+            "title": "Sign In",
+            "type": "boolean"
+          },
           "paused": {
             "title": "Paused",
             "type": "boolean"

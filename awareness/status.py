@@ -36,6 +36,6 @@ def status() -> dict[str, Any]:
         "accounts": [{
             "key": a.key, "label": called[a.key], "app": a.app or rows[a.key].get("app"), "connection_id": a.connection_id,
             "mcp_server": a.mcp_server, "last_ok_at": _iso(rows[a.key].get("last_ok_at")),
-            "error": rows[a.key].get("error"), "paused": paused} for a in accounts],
+            "error": rows[a.key].get("error"), "sign_in": bool(rows[a.key].get("sign_in")), "paused": paused} for a in accounts],
         "watchable_apps": list(FEEDS), "alerts_today": today.get("ok", 0) + today.get("open", 0),
         "waiting_for_digest": store.count("digest"), "next_digest_at": _next_digest(now), "watch_refusal": None}

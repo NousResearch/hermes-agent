@@ -152,7 +152,14 @@ function answer({ path, method = 'GET' }: Request): unknown {
     },
     '/api/actions/gateway-restart/status': { exit_code: 0, lines: [], name: 'gateway-restart', pid: null, running: false },
     '/api/gateway/restart': { name: 'gateway-restart', ok: true },
-    '/api/status': {}
+    '/api/status': {},
+    '/api/tools/browser/real-profile': {
+      browsers: [],
+      error: null,
+      resolved_browser: 'chrome',
+      resolved_profile: 'Default',
+      supported: true
+    }
   }
 
   return routes[pathname] ?? {}

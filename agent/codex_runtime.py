@@ -781,8 +781,11 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
                             and "skill_manage" in agent.valid_tool_names)
-    if should_review_skills:
-        agent._iters_since_skill = 0
+    if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
+        if should_review_memory:
+            agent._turns_since_memory = 0
+        if should_review_skills:
+            agent._iters_since_skill = 0
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
@@ -841,7 +844,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
         return _turn_result(
-            _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
+            _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
+            error=str(exc) or type(exc).__name__,
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)

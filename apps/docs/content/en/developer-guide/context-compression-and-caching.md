@@ -704,6 +704,24 @@ least 25% of the threshold, such as an attachment) neither counts toward the pau
 nor resets it, and any compaction that frees real headroom lifts it. The state is
 in memory, so a rebuilt agent starts unpaused (`agent/context_compressor_refill.py`).
 
+### In-turn convergence pause
+
+A turn can need more tool output visible at once than fits under the threshold, such as six
+8K-token files in a 64K window. Each summary then drops some of them, the model reads them again,
+and the refill triggers the next summary, so the turn never answers. Every summary clears plenty of
+room, so the rapid-refill pause does not see it. `agent/turn_compaction_guard.py` judges progress by
+tool output instead: it fingerprints each normalized line of tool output seen this turn (a bounded
+set), and an elective (pre-API or post-tool) compaction after a cycle whose output was almost all
+already-seen content is a strike. Re-reads with identical or slightly different arguments return the
+same lines. A cycle with genuinely new output resets the count, so long turns making progress are
+never paused. Two strikes in a row pause elective compaction for the rest of the turn with one
+warning, so the working set can fill the remaining window. The pause only skips a summary while the
+request plus its output cap still fits the model window; past that (or with an unknown window) the
+elective summary runs as before, so a provider that clips instead of rejecting never answers from a
+truncated prompt. Provider-proven overflow recovery and
+manual `/compress` still run, and each user turn starts with a fresh guard on its loop state. A
+working set larger than the whole window is not solved by the pause.
+
 ### Prepared compaction
 
 With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
@@ -734,7 +752,10 @@ inline call would have: a pass that recovered on the main model after the summar
 over that fallback (later compactions use the main model, and the user sees the broken-model
 warning), and the attempt telemetry carries the pass's aux call with `prepared_summary: true`.
 
-When no completed candidate fits but the pass still running would, compaction waits for that pass
+When no completed candidate fits but the pass still running would, the turn loop skips compaction for
+now if the next request still fits the window together with its output cap. That is the cap the last
+request with the same model and settings was built with, or a higher one a plugin gave it, not just a
+configured `max_tokens`. The assembled request is checked once more before it is sent. Otherwise compaction waits for that pass
 instead of writing the same summary again. Each streamed chunk of the pass touches the waiting
 compaction's progress hook, so the host's idle watchdog treats the wait like an inline summary
 stream, and time a llama.cpp server spends reading the pass's prompt pushes the host's deadline back

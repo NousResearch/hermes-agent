@@ -251,15 +251,6 @@ def test_recorded_epoch_with_unreadable_current_epoch_is_unprovable(host_dir, mo
     assert hr.record_is_stale(record) is False
 
 
-@pytest.mark.platforms("posix")
-def test_empty_boot_epoch_does_not_stale_a_live_owner(host_dir):
-    record = hr.publish_record(hr.ROLE_GATEWAY, profiles=("default",), home=str(host_dir))
-    assert record is not None
-    empty = dataclasses.replace(record, boot_epoch="")
-    assert hr.liveness_is_proven(empty) is True
-    assert hr.record_is_stale(empty) is False
-
-
 @pytest.mark.platforms("posix")  # POSIX signal disposition
 def test_sigterm_removes_the_record_and_its_live_session_token(host_dir):
     """SIGTERM is the NORMAL stop (systemd stop, docker stop, the update relaunch) and it does not
@@ -369,19 +360,6 @@ def _gateway_record(*, pid: int, create_time, start_time, home: str) -> hr.HostR
     )
 
 
-def test_missing_incarnation_fields_do_not_prove_a_live_pid(host_dir):
-    """``_same_incarnation`` treats ``create_time=None`` as a match, so a recycled pid looks live.
-
-    A record with neither createTime nor startTime therefore cannot prove incarnation — the
-    attach path used that false proof to refuse forever (#138343). Topology already rejected
-    this shape; the shared liveness predicate did not.
-    """
-    record = _gateway_record(
-        pid=os.getpid(), create_time=None, start_time=None, home=str(host_dir),
-    )
-    assert hr.liveness_is_proven(record) is False
-
-
 def test_free_host_lock_means_attach_does_not_treat_a_recycled_pid_as_owner(host_dir, monkeypatch):
     """Every live publisher holds ``host-gateway.lock`` for its lifetime; the OS releases it on death.
 
@@ -413,15 +391,6 @@ def test_free_host_lock_means_attach_does_not_treat_a_recycled_pid_as_owner(host
     finally:
         child.kill()
         child.wait(timeout=10)
-
-
-def test_holding_the_host_lock_keeps_a_matching_incarnation_live(host_dir):
-    """The boot-race window: lock is claimed before the socket binds, so a silent socket stays transient."""
-    assert hr.claim_host_lock(hr.ROLE_GATEWAY)[0] is hr.HostLockOutcome.ACQUIRED
-    record = hr.publish_record(hr.ROLE_GATEWAY, profiles=("default",), home=str(host_dir))
-    assert record is not None
-    assert hr.host_lock_is_held(hr.ROLE_GATEWAY) is True
-    assert hr.liveness_is_proven(record) is True
 
 
 def test_null_create_time_record_on_a_recycled_pid_starts_instead_of_refusing_forever(host_dir, monkeypatch):

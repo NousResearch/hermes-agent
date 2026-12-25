@@ -31,6 +31,7 @@ from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
 from tools.mcp.structured_output import install_lenient_output_validation
+from tools.mcp.call_failures import _unwrap_exception_group
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     McpCredentialsRejectedError,
@@ -40,7 +41,6 @@ from tools.mcp.errors import (
     _is_method_not_found_error,
     _is_streamable_http_rejection,
     _resolve_client_cert,
-    _unwrap_exception_group,
     liveness_for,
     node_abi_error,
 )
@@ -504,7 +504,7 @@ class MCPServerTask:
                         async with self._rpc_lock:
                             await self._keepalive_probe()
                     except Exception as exc:
-                        root = _errors._unwrap_exception_group(exc)
+                        root = _unwrap_exception_group(exc)
                         logger.warning(
                             "MCP server '%s' keepalive failed, triggering reconnect (state: connected → degraded): %s: %s",
                             self.name,
@@ -800,7 +800,7 @@ class MCPServerTask:
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
         self._connect_failure_seq += 1
-        root = _errors._unwrap_exception_group(exc)
+        root = _unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
             logger.warning(

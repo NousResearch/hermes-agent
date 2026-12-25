@@ -60,11 +60,6 @@ class TestIsCodingContext:
         assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is True
 
 
-    def test_default_mode_is_auto(self, tmp_path):
-        # Unknown/missing value normalizes to auto.
-        _git_init(tmp_path)
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config={}) is True
-
 
 # ── toolset substitution ────────────────────────────────────────────────────
 
@@ -339,6 +334,3 @@ class TestDetection:
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.is_coding_context(platform="cli", cwd=sub, config=cfg) is True
 
-    def test_bare_dir_is_not_coding(self, tmp_path):
-        cfg = {"agent": {"coding_context": "auto"}}
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is False

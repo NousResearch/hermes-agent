@@ -7,11 +7,7 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { DirectiveContent, isMediaAttachmentRef } from '@/components/assistant-ui/directive-content'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import { useClampLineDirection } from '@/components/assistant-ui/thread/clamp-line-direction'
-import {
-  messageAttachmentRefs,
-  messageContentText,
-  PROCESS_NOTIFICATION_RE
-} from '@/components/assistant-ui/thread/content'
+import { messageAttachmentRefs, messageContentText } from '@/components/assistant-ui/thread/content'
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { ReactionBadge, ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
@@ -594,10 +590,15 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
 }
 
 /** Machine-authored user-role notices retain their stored role and raw edit source. */
-function userDeliveryNotice(messageText: string, readOnly: boolean, attachmentRefs: readonly string[]) {
-  // Injected background-process notification, not a human prompt — render the
-  // compact system-style notice (after all hooks above have run).
-  if (PROCESS_NOTIFICATION_RE.test(messageText.trim())) {
+function userDeliveryNotice(
+  messageText: string,
+  readOnly: boolean,
+  attachmentRefs: readonly string[],
+  legacyProcessNotice: boolean
+) {
+  // A background-process notice stored before producers declared their presentation (hydration
+  // flags only such a row): rendered as it always was, after all hooks above have run.
+  if (legacyProcessNotice) {
     return (
       <MessagePrimitive.Root
         className="flex w-full min-w-0 flex-col items-stretch"
@@ -691,7 +692,8 @@ export const UserMessage: FC<{
   )
   const { canReply, contentAttrs, onReply } = replyGate(readOnly, scope.sessionKey, messageText, startReply)
 
-  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs)
+  const legacyProcessNotice = useAuiState(s => s.message.metadata?.custom?.legacyProcessNotice === true)
+  const notice = userDeliveryNotice(messageText, readOnly, attachmentRefs, legacyProcessNotice)
 
   if (notice) {
     return notice

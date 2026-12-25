@@ -585,19 +585,18 @@ def _format_exec_approval_fallback(
     steps a surface without buttons needs. The command is never cut: ``/approve`` must only ever
     answer a command the user could read in full (#62359)."""
     from gateway.platforms.base_exec_approval import (
-        approval_timeout_seconds, ea_header_text, ea_reason_label_text, format_approval_deadline_line)
-    heading = (t("gateway.exec_approval.smart_deny_heading") if smart_denied
-               else f"⚠️ **{ea_header_text()}**")
+        approval_timeout_seconds, ea_fenced_t, ea_header_text, ea_reason_label_text, ea_t, format_approval_deadline_line)
+    heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
 
-    choices = [t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
+    choices = [ea_t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
     if not smart_denied and allow_session:
-        choices.append(t("gateway.exec_approval.text_choice_session", prefix=command_prefix))
+        choices.append(ea_t("gateway.exec_approval.text_choice_session", prefix=command_prefix))
         if allow_permanent:
-            choices.append(t("gateway.exec_approval.text_choice_always", prefix=command_prefix))
+            choices.append(ea_t("gateway.exec_approval.text_choice_always", prefix=command_prefix))
     choices.append(t("gateway.exec_approval.text_choice_deny", prefix=command_prefix))
-    return (
-        t("gateway.exec_approval.text_body", heading=heading, command=command,  # whole: send() splits it
-          reason_label=ea_reason_label_text(), reason=description)
+    return (  # the bound kind picks the wording; the fence outgrows any ``` in the body; whole: send() splits it
+        ea_fenced_t("gateway.exec_approval.text_body", command, heading=heading, command=command,
+                    reason_label=ea_reason_label_text(), reason=description)
         + t("gateway.exec_approval.text_choice_joiner").join(choices[:-1])
         + t("gateway.exec_approval.text_choice_last", choice=choices[-1])
         + format_approval_deadline_line(approval_timeout_seconds()) + (f"\n{audience}" if audience else ""))
@@ -954,6 +953,7 @@ def _warm_turn_machinery_sync() -> int:
     metadata (#105986) — a catalog HTTP probe that must not sit between the first inbound turn and its
     inference request. Context files remain lazy because they need the active turn's agent."""
     import run_agent  # heavy import graph, cached in sys.modules
+    from hermes_cli.config import load_config_readonly
     from tools import schemas as tool_schemas
 
     # Warm the schemas the turn will actually build: the profile's own toolsets (`video`, `image_gen`
@@ -961,29 +961,28 @@ def _warm_turn_machinery_sync() -> int:
     # registered tool, which dials OpenRouter/DeepInfra for profiles that never enabled them).
     enabled_toolsets = None
     try:
-        from hermes_cli.config import load_config_readonly
         from tools.toolsets import _get_platform_tools
-
         enabled_toolsets = sorted(_get_platform_tools(load_config_readonly(), "cli"))
     except Exception:
         logger.debug("platform toolset resolution failed; warming the full tool surface", exc_info=True)
     tool_defs = tool_schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
-    from hermes_cli.config import load_config_readonly
-
     agent_cfg = load_config_readonly().get("agent")
     if not isinstance(agent_cfg, dict) or agent_cfg.get("environment_probe", True):
         # The resolver owns remote-backend omission, the single worker, its cache and the bounded
         # wait; calling it here is what the first prompt build would otherwise do on the hot path.
         from agent.environment_probe import get_environment_probe_line
-
         get_environment_probe_line()
     try:
         # Same route/credential/profile rules as the turn itself; primes the process-local catalog
         # caches (codex OAuth, OpenRouter) so AIAgent construction on the first turn is a cache hit.
         ctx = _resolve_gateway_model_context()
         logger.info("Model context warmed: %s -> %d tokens (%s)", ctx.model, ctx.context_length, ctx.context_source)
+        from agent.turn_preload import warm_shared_transport
+        warm_shared_transport(ctx.base_url)
     except Exception:
         logger.debug("model-context warm-up failed (non-fatal)", exc_info=True)
+    from agent.turn_preload import preload_first_turn_modules
+    preload_first_turn_modules()
     return len(tool_defs)
 
 
@@ -1149,9 +1148,9 @@ def _build_replay_entry(
     # uids the store holds. Tool-call uid maps stay on rows that still carry their calls (those pass through whole).
     copy_identity_fields({key: msg[key] for key in (MESSAGE_UID, ABSORBED_MESSAGE_UIDS) if key in msg}, entry)
     # Replay rewrites are view-only: keep the durable-row stamp so marker-only
-    # flushes skip rows already in state.db (#121462/#123462).
+    # flushes skip rows already in state.db (#121462/#123462), and the row version compaction tells an edit by.
     if msg.get("_db_persisted"):
-        entry["_db_persisted"] = True
+        entry.update({key: msg[key] for key in ("_db_persisted", "_db_row_snapshot") if msg.get(key)})
     # A merged user dict lost that stamp; this one is what ties it to its durable rows at compaction.
     # The other counts the rows the repair dropped behind a dict or folded into an assistant turn,
     # which this view cannot name either. Preserve the merge prefix for memory reads too.
@@ -3538,18 +3537,6 @@ class GatewayRunner(
         base_url: Optional[str]
         api_key: Optional[str]
         data: Any
-
-    @dataclasses.dataclass
-    class _HygieneAttempt:
-        """One detached hygiene compression attempt. ``cleanup_deferred`` is shared mutable state: wait
-        handlers set it on raise paths; the owning ``finally`` reads it to decide on cleanup now."""
-        agent: Any
-        meta: Any
-        commit_fence: Any = None
-        future: Any = None
-        wait_started: float = 0.0
-        cleanup_deferred: bool = False
-        history: Any = None
 
     def _thread_metadata_for_source(
         self, source, reply_to_message_id: Optional[str] = None) -> Optional[dict[str, Any]]:

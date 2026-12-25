@@ -5,8 +5,10 @@ import {
   type CompositionEvent,
   type FormEvent,
   type KeyboardEvent,
+  memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef
 } from 'react'
@@ -472,7 +474,7 @@ function activePausedReply(replyPaused: boolean, sessionLoading: boolean): boole
 
 // health: allow CC -- HADESK-378: the classic and portal composer bodies are extracted into own modules; the remaining count is the one redesign switch
 // health: allow FUNC_LINES -- HADESK-378: bodies extracted; what stays is the shared state engine plus the two-body branch
-export function ChatBar({
+export const ChatBar = memo(function ChatBar({
   busy,
   connection,
   cwd,
@@ -531,10 +533,6 @@ export function ChatBar({
   const surfaceId = useComposerSurfaceId()
   const scrollSessionId = sessionId ?? surfaceId
 
-  const scrolledUp = useStoreSelector($threadScrolledUpBySession, map =>
-    Boolean(scrollSessionId && map[scrollSessionId])
-  )
-
   const autoSpeak = useStore($autoSpeakReplies)
   const textDirection = useForcedTextDirection()
   // The turn is parked on the user (clarify / approval / sudo / secret). Esc must
@@ -579,6 +577,24 @@ export function ChatBar({
   // clearance measures this, while the pop-out drag still tracks the composer.
   const composerDockRef = useRef<HTMLDivElement | null>(null)
   const composerSurfaceRef = useRef<HTMLDivElement | null>(null)
+
+  // The thread's "scrolled up" flag ghosts the composer chrome. It arrives as an
+  // attribute, not a render: a scroll frame must not re-render the 160+ fibers
+  // below this bar, and CSS (styles.css) owns the fade for the composer content
+  // and the status stack. The overlay layer already observes the dock attribute.
+  useLayoutEffect(() => {
+    const sync = (map: Record<string, boolean>) => {
+      const up = Boolean(scrollSessionId && map[scrollSessionId])
+
+      // Sync on mount and on a session switch too: the next renderer may already
+      // be parked above the bottom. CSS (styles.css) owns the fade itself.
+      for (const element of [composerDockRef.current, composerRef.current]) {
+        element?.toggleAttribute('data-thread-scrolled-up', up)
+      }
+    }
+
+    return $threadScrolledUpBySession.subscribe(sync)
+  }, [scrollSessionId])
 
   // Pop-out engine: docked↔floating state, dock/float/toggle, drag gestures, and
   // the on-screen re-clamp. Secondary windows can't pop out.
@@ -726,6 +742,8 @@ export function ChatBar({
   // stay in the panel until resumed, sent, edited, or deleted.
   // A live voice call's in-flight requests (set once the voice engine below is mounted).
   const cancelVoicePendingRef = useRef<(() => void) | undefined>(undefined)
+  // Likewise an Enter still waiting for the busy policy (use-composer-submit).
+  const dropHeldEnterRef = useRef<(() => void) | undefined>(undefined)
 
   const haltRun = useCallback(() => {
     if (sessionLoading) {
@@ -735,6 +753,7 @@ export function ChatBar({
     // Every explicit halt says so once, whether it came from the Stop button or an Escape.
     announceComposer(t.composer.stopAnnouncement)
     parkQueuedPrompts(activeQueueSessionKeyRef.current)
+    dropHeldEnterRef.current?.()
     // A steer or note the voice still has in flight is cancelled with the run (its refusal never
     // resubmits it), and its waiting requests are retired.
     cancelVoicePendingRef.current?.()
@@ -792,7 +811,7 @@ export function ChatBar({
     notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
   })
 
-  const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { dropHeldEnter, queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     compacting,
     activeQueueSessionKey,
@@ -831,6 +850,8 @@ export function ChatBar({
     rememberDraftRetry,
     takeDraftRetry
   })
+
+  dropHeldEnterRef.current = dropHeldEnter
 
   // Trigger / completion engine: @// detection, the adapter-driven item list,
   // popover selection, and chip insertion. The keydown nav block below consumes
@@ -1664,7 +1685,6 @@ export function ChatBar({
           data-popped-out={poppedOut ? '' : undefined}
           data-redesigned-composer={redesigned ? '' : undefined}
           data-slot="composer-dock"
-          data-thread-scrolled-up={scrolledUp ? '' : undefined}
           // Measured for the thread's bottom clearance: the dock is the box
           // that contains the strips, the status stack, AND the composer, so
           // one measurement covers everything the thread must clear.
@@ -1733,7 +1753,6 @@ export function ChatBar({
             data-portal-composer={surfaceMode.portal ? '' : undefined}
             data-slot="composer-root"
             data-status-stack={statusStackVisible && !statusDrawerCollapsed ? '' : undefined}
-            data-thread-scrolled-up={scrolledUp ? '' : undefined}
             data-tip-region=""
             data-tour={composerTourMarker}
             onDragEnter={handleDragEnter}
@@ -1835,12 +1854,7 @@ export function ChatBar({
                   sessionId={sessionId}
                 />
                 <div
-                  className={cn(
-                    'relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out',
-                    scrolledUp
-                      ? 'opacity-30 group-hover/composer-dock:opacity-100 group-focus-within/composer-dock:opacity-100'
-                      : 'opacity-100'
-                  )}
+                  className="relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out"
                   data-slot="composer-fade"
                 >
                   {/* Contribution seams: banners above, a row below, inline
@@ -1960,7 +1974,7 @@ export function ChatBar({
       />
     </>
   )
-}
+})
 
 export function ChatBarFallback() {
   return (

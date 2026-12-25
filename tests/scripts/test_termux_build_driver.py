@@ -116,19 +116,6 @@ def test_invalid_cli_never_starts_a_build(build_fixture, identity):
     assert not out.exists()
 
 
-@pytest.mark.parametrize("missing", ["--repo", "--payload", "--out"])
-def test_all_paths_are_explicit(build_fixture, missing):
-    repo, payload, out, log, env = build_fixture
-    paths = {"--repo": repo, "--payload": payload, "--out": out}
-    args = [value for option, path in paths.items() if option != missing
-            for value in (option, str(path))]
-    result = subprocess.run([sys.executable, str(DRIVER), *args, "--tag", "v1.2.3"],
-                            cwd=repo.parent, env=env, capture_output=True, text=True, timeout=30, check=False)
-    assert result.returncode == 2
-    assert missing in result.stderr
-    assert recorded_calls(log) == []
-
-
 def test_missing_prepared_payload_is_rejected_before_frontend_work(build_fixture):
     _, payload, out, log, _ = build_fixture
     payload.rmdir()

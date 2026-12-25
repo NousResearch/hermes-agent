@@ -44,6 +44,7 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { PromptCacheCopy } from './types_prompt_cache'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -70,6 +71,8 @@ export interface ErrorCardCopy {
    *  otherwise tells the user to retry. */
   bodyNoRetry?: string | ((provider: string, model: string) => string)
 }
+
+export type CronRowAction = 'create' | 'pause' | 'remove' | 'resume' | 'update'
 
 export type ToolTitleKey =
   | 'browser_click'
@@ -491,6 +494,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       gatewayAuthFailed: string
       methodNotAllowed: string
       microphonePermission: string
+      tooLarge: string
       errorPage: (status: null | number) => string
       openaiRejectedApiKey: string
       openaiTtsNeedsKey: string
@@ -586,6 +590,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       accessReadWriteBody: (folder: string) => string
       networkTitle: string
       networkTitleNamed: (session: string) => string
+      scheduleTitle: string
+      scheduleTitleNamed: (session: string) => string
+      scheduleEditTitle: string
+      scheduleEditTitleNamed: (session: string) => string
       allowAction: string
       denyAction: string
       inputTitle: string
@@ -1342,6 +1350,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       connectedTo: (baseUrl: string, version?: string) => string
       reachableTitle: string
       signedOutTitle: string
+      signOutUnconfirmed: string
       signedOutMessage: string
       failedLoad: string
       signInFailed: string
@@ -1978,16 +1987,35 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
         unavailableNoProfile: string
         reimportSignins: string
+        /** In place of the re-import action while an import runs (it starts a browser, so it takes seconds). */
+        importingSignins: string
         signinsImportedTitle: string
         signinsImported: (count: number) => string
         signinsRemote: string
         signinsFailed: string
+        picker: {
+          browserLabel: string
+          browserDescription: string
+          profileLabel: string
+          profileDescription: string
+          systemDefault: string
+          systemDefaultNamed: (browser: string) => string
+          lastUsed: string
+          lastUsedNamed: (profile: string) => string
+          notInstalled: string
+          noProfile: string
+          noAccess: string
+          noAccessHelp: (browser: string) => string
+          failedLoad: string
+          browsingAs: (target: string) => string
+        }
         prompt: {
           title: string
           body: string
           bulletSnapshot: string
           bulletLiveProfile: string
           bulletLocal: string
+          bulletTarget: (target: string) => string
           dontShowAgain: string
           notNow: string
           enable: string
@@ -3274,6 +3302,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attach: string
     queued: (count: number) => string
     queuedPaused: (count: number) => string
+    queuedAutomatic: (count: number) => string
+    queueAutomaticNote: string
     attachmentOnly: string
     emptyTurn: string
     hiddenQueued: string
@@ -3302,6 +3332,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
+    steerAnsweredTitle: string
+    steerAnsweredBody: string
+    steerUnansweredTitle: string
+    steerUnansweredBody: string
+    steerUnknownTitle: string
+    steerUnknownBody: string
+    steerRanSeparatelyTitle: string
+    steerRanSeparatelyBody: string
+    steerRanSeparatelyFailedTitle: string
+    steerRanSeparatelyFailedBody: string
     queueLostDiscard: string
     queueLostDiscardTip: string
     queueResume: string
@@ -3668,6 +3708,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     viewDocs: string
     installTo: string
     retryAfterRun: string
+    chooseCloudAgents: string
+    runLocally: string
+    fullDesktopDownload: string
+    remoteAccessOff: string
+    changeCloudAccount: string
     setupChoiceTitle: string
     setupChoiceDesc: string
     setupChoiceDescLocal: string
@@ -3994,11 +4039,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
-      promptCacheLive: string
-      promptCacheCold: string
-      promptCacheLiveTitle: (until: string) => string
-      promptCacheColdTitle: string
-      togglePromptCache: string
+      promptCache: PromptCacheCopy
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string
@@ -4356,6 +4397,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       thoughtFor: (duration: string) => string
       worked: string
       workedFor: (duration: string) => string
+      work: {
+        authorized: (name: string) => string
+        checkedConnections: string
+        checking: string
+        complete: string
+        connected: (name: string) => string
+        couldNotConnect: (name: string) => string
+        disabled: (name: string) => string
+        dispatched: string
+        enabled: (name: string) => string
+        failed: string
+        installed: (name: string) => string
+        openTask: (goal: string) => string
+        reconnected: (name: string) => string
+        removed: (name: string) => string
+        renamed: (name: string) => string
+        skipped: (name: string) => string
+        tasksComplete: (count: number) => string
+        tasksFinished: (done: number, total: number) => string
+      }
       turnDuration: (duration: string) => string
       reviewGroup: (count: number) => string
       today: (time: string) => string
@@ -4577,12 +4638,24 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       failedOne: string
       failedMany: (count: number) => string
       statusRunning: string
+      /** Delegate card summary: settled children of the call, out of all of them. */
+      delegateDone: (done: number, total: number) => string
+      delegateRunning: (count: number) => string
+      /** Children not started yet (queued behind the call's running window) or not being watched. */
+      delegateWaiting: (count: number) => string
+      delegateCancelled: (count: number) => string
       statusError: string
       statusRecovered: string
       statusDone: string
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
       resultInterrupted: string
+      /** A failed app (connector) call that was sent with no answer showing how it ended (`OUTCOME_UNKNOWN`). */
+      connectorOutcome: {
+        unknown: string
+        /** One sentence in the expanded row: what the outcome means for the app. */
+        unknownDetail: string
+      }
       memoryWriteNoted: string
       previewSummary: (size: string) => string
       previewSummaryUnknown: string
@@ -4614,6 +4687,19 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         prefixedDone: (prefix: string, action: string) => string
         runningPrefixedTool: (prefix: string, action: string) => string
         runningTool: (action: string) => string
+      }
+      /** The cron tool's row, direct or through the tool_call bridge: one label for both. */
+      cronRow: {
+        savedNotScheduled: string
+        running: string
+        /** A job the user unticked on a batched schedule card: neutral, never a failure. */
+        leftOut: (name: string) => string
+        leftOutUnnamed: string
+        proposed: (name: string) => string
+        proposedUnnamed: string
+        done: Record<CronRowAction, (name: string) => string>
+        /** The same, when the result names no job. */
+        unnamed: Record<CronRowAction, string>
       }
       titles: Record<ToolTitleKey, ToolTitleCopy>
     }

@@ -1,15 +1,46 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { NotificationStack } from '@/components/notifications'
-import { clearNotifications, notify } from '@/store/notifications'
+import { $notifications, type AppNotification, clearNotifications, notify } from '@/store/notifications'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { Dialog, DialogContent, DialogTitle } from './dialog'
+import { Sheet, SheetContent, SheetTitle } from './sheet'
+
+// The classic shell has two toast stacks. The redesign, the default, draws every toast in one.
+const STACKS: [name: string, redesign: boolean, placement: AppNotification['placement']][] = [
+  ['classic top-center', false, 'default'],
+  ['classic bottom-right', false, 'bottom-right'],
+  ['redesign', true, 'default']
+]
+
+// Radix registers its outside-press listener on a zero timeout.
+const settle = () => new Promise(resolve => setTimeout(resolve, 10))
+
+async function renderUnderToasts(modal: ReactNode) {
+  render(
+    <>
+      <NotificationStack />
+      {modal}
+    </>
+  )
+  await settle()
+}
+
+async function press(target: HTMLElement) {
+  fireEvent.pointerDown(target, { button: 0 })
+  fireEvent.pointerUp(target, { button: 0 })
+  fireEvent.click(target)
+  await settle()
+}
 
 afterEach(() => {
   cleanup()
   clearNotifications()
+  $shellChoice.set(null)
   document.body.innerHTML = ''
 })
 
@@ -26,36 +57,47 @@ it('stays open when the press lands on a toast above it', async () => {
     </Dialog>
   )
 
-  // Radix registers its outside-press listener on a zero timeout.
-  await new Promise(resolve => setTimeout(resolve, 10))
-  fireEvent.pointerDown(toast, { button: 0 })
-  fireEvent.pointerUp(toast, { button: 0 })
-  fireEvent.click(toast)
-  await new Promise(resolve => setTimeout(resolve, 10))
+  await settle()
+  await press(toast)
 
   expect(screen.getByText('Connection')).toBeTruthy()
   expect(onOpenChange).not.toHaveBeenCalledWith(false)
 })
 
-it.each(['default', 'bottom-right'] as const)(
+it.each(STACKS)('keeps a sheet open when a toast is closed on the %s stack', async (_name, redesign, placement) => {
+  $shellChoice.set(redesign)
+  notify({ durationMs: 0, id: 'only', message: 'Connector failed', placement })
+  const onOpenChange = vi.fn()
+
+  await renderUnderToasts(
+    <Sheet onOpenChange={onOpenChange} open>
+      <SheetContent aria-describedby={undefined}>
+        <SheetTitle>Connection</SheetTitle>
+      </SheetContent>
+    </Sheet>
+  )
+  await press(screen.getByLabelText('Dismiss notification'))
+
+  expect($notifications.get()).toHaveLength(0)
+  expect(onOpenChange).not.toHaveBeenCalledWith(false)
+})
+
+it.each(STACKS)(
   'stays open when "Clear all" on the %s stack unmounts before the press is handled',
-  async placement => {
+  async (_name, redesign, placement) => {
+    $shellChoice.set(redesign)
     notify({ durationMs: 0, id: 'first', message: 'First', placement })
     notify({ durationMs: 0, id: 'second', message: 'Second', placement })
     const onOpenChange = vi.fn()
 
-    render(
-      <>
-        <NotificationStack />
-        <Dialog onOpenChange={onOpenChange} open>
-          <DialogContent>
-            <DialogTitle>Connection</DialogTitle>
-          </DialogContent>
-        </Dialog>
-      </>
+    await renderUnderToasts(
+      <Dialog onOpenChange={onOpenChange} open>
+        <DialogContent>
+          <DialogTitle>Connection</DialogTitle>
+        </DialogContent>
+      </Dialog>
     )
 
-    await new Promise(resolve => setTimeout(resolve, 10))
     const clearAll = screen.getByText('Clear all')
     let unmountedMidClick = false
 
@@ -68,10 +110,7 @@ it.each(['default', 'bottom-right'] as const)(
       },
       { once: true }
     )
-    fireEvent.pointerDown(clearAll, { button: 0 })
-    fireEvent.pointerUp(clearAll, { button: 0 })
-    fireEvent.click(clearAll)
-    await new Promise(resolve => setTimeout(resolve, 10))
+    await press(clearAll)
 
     expect(unmountedMidClick).toBe(true)
     expect(onOpenChange).not.toHaveBeenCalledWith(false)

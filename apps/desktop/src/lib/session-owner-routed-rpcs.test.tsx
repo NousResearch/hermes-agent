@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import type * as GatewayStore from '@/store/gateway'
-import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
+import { $activeSessionId, $yoloActive, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 import { stubResizeObserver } from '@/test/jsdom'
 
@@ -86,6 +86,7 @@ describe('session_id RPCs go to the session owner, not the ambient socket', () =
     })
 
     await expect(setSessionYolo(ambientRequest as never, RUNTIME, true)).resolves.toBe(true)
+    expect($sessionStates.get()[RUNTIME]?.yolo).toBe(true)
 
     expect(ambientRequest).not.toHaveBeenCalled()
     expect(mocks.requestGatewayForAgent).toHaveBeenCalledWith('local', 'research', 'config.set', {
@@ -93,6 +94,24 @@ describe('session_id RPCs go to the session owner, not the ambient socket', () =
       session_id: RUNTIME,
       value: '1'
     })
+  })
+
+  it('keeps a late YOLO reply scoped to the chat that requested it', async () => {
+    const active = $activeSessionId.get()
+    const yolo = $yoloActive.get()
+
+    try {
+      $activeSessionId.set(RUNTIME)
+      $yoloActive.set(false)
+      const pending = setSessionYolo(mocks.ambient.request, RUNTIME, true)
+      $activeSessionId.set('another-chat')
+      await expect(pending).resolves.toBe(true)
+      expect($yoloActive.get()).toBe(false)
+      expect($sessionStates.get()[RUNTIME]?.yolo).toBe(true)
+    } finally {
+      $activeSessionId.set(active)
+      $yoloActive.set(yolo)
+    }
   })
 
   it('session.title renames the live runtime on its owner instead of dropping to REST', async () => {

@@ -21,7 +21,8 @@ import {
 import { $registryVersion, registry } from '@/contrib/registry'
 import type { PluginWorkspaceOptions } from '@/contrib/types'
 import { useI18n } from '@/i18n'
-import { Shield, ShieldOff } from '@/lib/icons'
+import { Shield, ShieldOff, Zap } from '@/lib/icons'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import {
   $approvalModes,
   type ApprovalMode,
@@ -31,6 +32,7 @@ import {
   setApprovalModeForOwner
 } from '@/store/approval-mode'
 import { $lastApprovalContentPane, isApprovalContentPane } from '@/store/session-focus'
+import { $focusedSessionState } from '@/store/session-states'
 
 import { useApprovalOwnerRequester, useApprovalOwnerSync } from './approval-owner'
 
@@ -87,6 +89,7 @@ export function useApprovalModeStatusbarItem(
   const copy = t.shell.approvalMode
   const modes = useStore($approvalModes)
   const mode = approvalModeIn(modes, owner)
+  const yolo = useStoreSelector($focusedSessionState, state => Boolean(state?.yolo))
   const requestGateway = useApprovalOwnerRequester(owner)
   const hasProfileTarget = !useStore($showsPerProfileWorkspace)
 
@@ -166,16 +169,23 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
+  // Session info also reports yolo=true for profile-wide Off. Keep the menu
+  // bound to the profile even when the focused chat overrides its label.
+  const showYolo = yolo && mode !== 'off'
+  const bypass = mode === 'off' || showYolo
+  const BypassIcon = showYolo ? Zap : ShieldOff
+  const title = copy.ariaLabel(labels[mode])
+
   return {
     // `approval-mode-off` is the redesign bar's hook: its chip rule restyles every chip alike (portal-status-bar.css).
-    className: mode === 'off' ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
-    icon: mode === 'off' ? <ShieldOff className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
+    className: bypass ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
+    icon: bypass ? <BypassIcon className="size-3.5" /> : <Shield className="size-3.5 opacity-70" />,
     id: 'approval-mode',
-    label: labels[mode],
+    label: showYolo ? 'YOLO' : labels[mode],
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
     menuContent: menu,
-    title: copy.ariaLabel(labels[mode]),
+    title: showYolo ? `${t.desktop.yoloSystem(true)} · ${title}` : title,
     variant: 'menu'
   }
 }

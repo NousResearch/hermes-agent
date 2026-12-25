@@ -46,7 +46,7 @@ def github(tmp_path, monkeypatch):
             elif "/statuses" in self.path:
                 value = [[]]
             elif "/pulls/" in self.path:
-                value = {"head": {"sha": sha}, "base": {"ref": "main"},
+                value = {"head": {"sha": "b" * 40 if state.get("rest_head_change") else sha}, "base": {"ref": "main"},
                          "state": "closed" if state["pr_state"] == "MERGED" else "open",
                          "merged": state["pr_state"] == "MERGED" and not state.get("rest_unmerged")}
             else:
@@ -120,21 +120,25 @@ def test_merged_pr_with_confirmed_empty_requirements(github):
     github.update(no_required=True, pr_state="MERGED")
     with connect() as conn:
         for contract in ("acme/repo", url):
+            before = len(github["requests"])
             tid = kb.create_task(conn, title="merged", completion_contract=contract)
             assert kb.complete_task(conn, tid, result="merged", metadata={"published_pr": url})
+            requests = github["requests"][before:]
+            assert any("/pulls/7" in request for request in requests)
+            assert not any("/check-runs" in request or "/statuses" in request for request in requests)
             receipt = json.loads(conn.execute(
                 "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'", (tid,)).fetchone()[0])
             assert receipt["classification"] == "success" and receipt["required"] == []
             assert receipt["head_sha"] == "a" * 40
         alias = kb.create_task(conn, title="renamed repo", completion_contract="old/repo")
         assert kb.complete_task(conn, alias, result="merged", metadata={"published_pr": url})
-        for change in ({"pr_state": "OPEN"}, {"rest_unmerged": True}, {"head_change": True}):
-            github.update(pr_state="MERGED", rest_unmerged=False, head_change=False, head="a" * 40)
+        for change in ({"pr_state": "OPEN"}, {"rest_unmerged": True}, {"rest_head_change": True}):
+            github.update(pr_state="MERGED", rest_unmerged=False, rest_head_change=False, head="a" * 40)
             github.update(change)
             tid = kb.create_task(conn, title="not accepted", completion_contract=url)
             assert not kb.complete_task(conn, tid, result="merged", metadata={"published_pr": url})
             assert kb.get_task(conn, tid).status != "done"
-        github.update(pr_state="MERGED", rest_unmerged=False, head_change=False)
+        github.update(pr_state="MERGED", rest_unmerged=False, rest_head_change=False)
         for bad in ("https://github.com/other/repo/pull/7", "https://github.com/acme/repo/pull/8"):
             tid = kb.create_task(conn, title="wrong PR", completion_contract=url)
             assert not kb.complete_task(conn, tid, result="merged", metadata={"published_pr": bad})

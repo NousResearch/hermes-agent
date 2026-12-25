@@ -251,6 +251,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._delivery_ambiguous = False
         # A send of this answer was counted as shown although it timed out (it may be lost).
         self._delivery_uncertain = False
+        # A final send of it was refused for good, part of it maybe visible: nothing is owed later.
+        self._delivery_refused = False
 
     def _stream_is_message(self) -> bool:
         """Whether THIS chat's transport treats the stream as the message: per-chat probe
@@ -297,7 +299,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
     final_response_sent = property(lambda self: self._final_response_sent)
     message_id = property(lambda self: self._message_id)
     final_content_delivered = property(lambda self: self._final_content_delivered)
-    delivery_uncertain = property(lambda self: self._delivery_uncertain)
+    delivery_uncertain = property(lambda self: self._delivery_uncertain and not self._delivery_refused)
 
     async def _notify_before_finalize(self) -> None:
         """Run the pre-finalize hook exactly once, swallowing hook errors."""
@@ -483,7 +485,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         # Text before a boundary is interim, never the final answer: an unsure send of it must
         # not get the clean final redelivered as "may be a duplicate". Cleared even when the
         # no-edit sentinel keeps the rest of the segment state.
-        self._delivery_uncertain = False
+        self._delivery_uncertain = self._delivery_refused = False
         if preserve_no_edit and self._message_id == "__no_edit__":
             return
         # Retain the segment's visible text so has_delivered_text still matches.

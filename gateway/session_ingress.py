@@ -387,6 +387,7 @@ async def _execute_claimed(authority, ref, row):
     # a relay or restart-recovered row has none, so nothing may be parked there for it (#137565).
     event._adapter_drains_after = native
     event._admission_raw = raw  # its own owner (or none) for its turn and its no-waiter reply
+    event._admission_id = row['admission_id']
     if event.internal and 'gateway_session_id' in event.metadata:
         # Main's ownership proof (802fd5782f3): the session the pre-claim check just validated, so the
         # turn's resolver never re-reads (and on a transient failure drops) an admitted completion.
@@ -438,6 +439,9 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
+                # Trusted execution, but the caller's own prompt: its row paints as the caller's words.
+                from session_rules.display_kinds import PRESENTATION_KEY, USER_PRESENTATION
+                event.metadata = {**(event.metadata or {}), PRESENTATION_KEY: USER_PRESENTATION}
             with _adapter_turn(authority.runner._adapter_for_source(event.source), event), \
                     _wait_evidence(authority, ref, row, live.source, event):
                 response = await authority.runner._handle_message(event)

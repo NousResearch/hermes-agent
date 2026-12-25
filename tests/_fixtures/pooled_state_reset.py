@@ -15,6 +15,7 @@ import concurrent.futures
 import logging
 import os
 import queue
+import signal
 import ssl
 import sys
 import time
@@ -43,6 +44,11 @@ _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
+_SESSION_SIGNAL_HANDLERS = {
+    sig: signal.getsignal(sig)
+    for sig in (getattr(signal, name, None) for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"))
+    if sig is not None
+}
 # Production modules that bind a ``hermes_cli.config`` function at import and that the setup
 # wizard tests patch at the source: (importer, name, source). A file that first imports the
 # importer under the patch leaves it holding the double after undo.
@@ -112,7 +118,8 @@ def register_seeded_version_info(seed: object) -> None:
 def capture_initial_singletons_before_test() -> None:
     """Snapshot import-time defaults before a test can mutate them."""
     global _WEB_SERVER_INITIAL_SESSION_TOKEN
-    if not _uvicorn_before_file:
+    if not _uvicorn_before_file:  # the first test of a file
+        _restore_signal_handlers()
         for name in _UVICORN_NAMES:
             logger = logging.getLogger(name)
             _uvicorn_before_file[name] = (list(logger.handlers), logger.level, logger.propagate, logger.disabled)
@@ -120,6 +127,17 @@ def capture_initial_singletons_before_test() -> None:
         ws = sys.modules.get("hermes_cli.web_server")
         if ws is not None and isinstance(getattr(ws, "_SESSION_TOKEN", None), str):
             _WEB_SERVER_INITIAL_SESSION_TOKEN = ws._SESSION_TOKEN
+
+
+def _restore_signal_handlers() -> None:
+    """Hand each file the handlers the worker started with.
+
+    Entry points install theirs for the life of a process, some at import (``tui_gateway.entry`` ignores
+    Ctrl-C). Collection imports every file of the batch, so this runs before a file rather than after one.
+    """
+    for sig, handler in _SESSION_SIGNAL_HANDLERS.items():
+        if handler is not None and signal.getsignal(sig) != handler:
+            signal.signal(sig, handler)
 
 
 def _restore_uvicorn_logging() -> None:

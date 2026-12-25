@@ -206,7 +206,7 @@ def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
     after_ts: Optional[int] = None, before_ts: Optional[int] = None,
-    session_ids: Optional[list[str]] = None, compacted_in_session: Optional[str] = None,
+    session_ids: Optional[list[str]] = None, compacted_in_session: str | list[str] | None = None,
     sender_scope: Optional[SenderScope] = None) -> None:
     """Append the visibility/source/role/session-start predicates every search route shares. Live
     rows (active=1) AND compaction-archived rows (compacted=1) are discoverable; only
@@ -216,8 +216,10 @@ def _search_filter_clauses(
     keeps only that session's rows that left its live transcript: compaction-archived rows plus
     superseded originals (``SUPERSEDED_ORIGINAL_SQL``)."""
     if compacted_in_session is not None:
-        where.append(f"m.session_id = ? AND (m.compacted = 1 OR {SUPERSEDED_ORIGINAL_SQL})")
-        params.append(compacted_in_session)
+        owners = [compacted_in_session] if isinstance(compacted_in_session, str) else compacted_in_session
+        where.append(f"m.session_id IN ({','.join('?' for _ in owners) or 'NULL'}) "
+                     f"AND (m.compacted = 1 OR {SUPERSEDED_ORIGINAL_SQL})")
+        params.extend(owners)
     elif not include_inactive:
         where.append("(m.active = 1 OR m.compacted = 1)")
     # display_kind="hidden" rows are model-facing scaffolding the person never saw; a hit would confuse.
@@ -244,6 +246,13 @@ def _search_filter_clauses(
         clause, scope_params = sender_scope_sql(sender_scope)
         where.append(clause)
         params.extend(scope_params)
+
+
+def _one_copy_terms(where: list[str], conn) -> list[str]:
+    """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
+    if _displayed(where):
+        return [search_representative_sql(conn)]
+    return [search_representative_sql(conn, left_live=True)] if any(SUPERSEDED_ORIGINAL_SQL in term for term in where) else []
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -480,8 +489,7 @@ def _fts_match_sql(table: str, match_query: str, order_by_sql: str, *, limit: in
     where = [f"{table} MATCH ?"]
     params: list = [match_query]
     _search_filter_clauses(where, params, **filters)
-    if _displayed(where):  # one hit per message uid, before LIMIT
-        where.append(search_representative_sql(conn))
+    where.extend(_one_copy_terms(where, conn))
     params.extend([limit, offset])
     sql = _search_select_sql(
         f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet",
@@ -605,7 +613,7 @@ def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by:
     """Canonical-table LIKE scan; ``params[0]`` is the snippet anchor term."""
 
     def read(conn):
-        terms = [*where, search_representative_sql(conn)] if _displayed(where) else where
+        terms = [*where, *_one_copy_terms(where, conn)]
         sql = _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", terms, order_by, limit_sql, conn)
         return conn.execute(sql, params).fetchall()
 
@@ -723,7 +731,7 @@ def search_messages(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
+    compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -771,7 +779,7 @@ class _SearchFilters(TypedDict):
     after_ts: Optional[int]
     before_ts: Optional[int]
     session_ids: Optional[list[str]]
-    compacted_in_session: Optional[str]
+    compacted_in_session: str | list[str] | None
     sender_scope: Optional[SenderScope]
 
 
@@ -786,7 +794,7 @@ def _search_messages_impl(
     role_filter: list[str] | None = None, limit: int = 20, offset: int = 0, sort: str | None = None,
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
-    compacted_in_session: Optional[str] = None, sender_scope: Optional[SenderScope] = None,
+    compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -798,6 +806,16 @@ def _search_messages_impl(
     inside those sessions only)."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
+        return []
+    if compacted_in_session is not None and not isinstance(compacted_in_session, str):
+        return _search_left_live_pages(
+            holder, query, compacted_in_session, limit=limit, offset=offset, sort=sort, fields=fields,
+            include_inactive=include_inactive, source_filter=source_filter, exclude_sources=exclude_sources,
+            role_filter=role_filter, after_ts=after_ts, before_ts=before_ts, session_ids=session_ids, sender_scope=sender_scope)
+    # Only an inactive row can have left a session's live transcript. In-session search asks once per lineage
+    # segment, and each full-text query below visits every match in the store before the session filter applies.
+    if compacted_in_session is not None and holder._read_one(
+            "SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (compacted_in_session,)) is None:
         return []
     query = _sanitize_fts5_query(query)
     if not query:
@@ -847,6 +865,80 @@ def _search_messages_impl(
     if not matches and holder._fts_stale:
         return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
     return _finalize_search_matches(holder, matches, result_fields=result_fields)
+
+
+def _left_live_attempts(holder: StoreHolder, query: str, filters: Mapping[str, Any]) -> Optional[list[tuple[str, str]]]:
+    """The (index, MATCH) sequence ``_search_indexed`` tries for one session, each step only when the previous
+    matched nothing; None when a stored-row scan answers, which the session index already bounds."""
+    if filters["role_filter"] and "tool" in filters["role_filter"]:
+        return None
+    _refresh_fts_stale_state(holder)
+    if holder._fts_stale or not holder._fts_enabled:
+        return None
+    if _contains_cjk(query):
+        raw = _strip_cjk_wildcards(query).strip('"').strip()
+        unindexed = any(src in FTS_TRIGRAM_EXCLUDED_SOURCES for src in filters["source_filter"] or ())
+        return [("messages_fts_trigram", _quote_fts_tokens(raw))] if _trigram_route_ok(holder, raw) and not unindexed else None
+    attempts = [("messages_fts", query)]
+    if holder._trigram_available and _trigram_eligible_tokens(query):
+        attempts.append(("messages_fts_trigram", _quote_fts_tokens(query.strip('"').strip())))
+    if (relaxed := _or_relaxed_query(query)) is not None:
+        attempts.append(("messages_fts", relaxed))
+    return attempts
+
+
+def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], *, limit: int, offset: int,
+                            sort: Optional[str], fields: Optional[Collection[str]], **filters) -> list[dict[str, Any]]:
+    """``compacted_in_session`` for several sessions: each one's own page, joined in the given order. A MATCH visits
+    every hit in the store before the session filter, so one ranked pass serves all the sessions instead of one each."""
+    owners = [sid for sid in owners if holder._read_one(
+        "SELECT 1 FROM messages WHERE session_id = ? AND active = 0 LIMIT 1", (sid,)) is not None]
+    sanitized = _sanitize_fts5_query(query)
+    attempts = _left_live_attempts(holder, sanitized, filters) if sanitized and len(owners) > 1 and limit >= 0 else None
+    order_by = _FTS_ORDER_BY.get(sort.strip().lower() if isinstance(sort, str) else None, _FTS_RANK_ORDER_BY)
+
+    def read(conn: sqlite3.Connection) -> dict[str, list[dict[str, Any]]]:
+        if _meta_row(conn, "fts_rebuild_high_water") is not None:
+            raise _FtsBackfillPending
+        pages: dict[str, list[dict[str, Any]]] = {}
+        for table, match_query in attempts or ():
+            if not (waiting := [sid for sid in owners if sid not in pages]):
+                break
+            where, params = [f"{table} MATCH ?"], [match_query]
+            _search_filter_clauses(where, params, compacted_in_session=waiting, **filters)
+            where.extend(_one_copy_terms(where, conn))
+            source = f"{table} JOIN messages m ON m.id = {table}.rowid"
+            ranked: dict[str, list[int]] = {}
+            unfilled = len(waiting)
+            for row in conn.execute(f"SELECT m.id, m.session_id FROM {source} JOIN sessions s ON s.id = m.session_id "
+                                    f"WHERE {' AND '.join(where)} {order_by}", params):
+                ids = ranked.setdefault(row[1], [])
+                ids.append(row[0])
+                if len(ids) == offset + limit and not (unfilled := unfilled - 1):
+                    break  # rows arrive in page order: every page is full
+            chosen = {sid: page for sid, ids in ranked.items() if (page := ids[offset:offset + limit])}
+            wanted = [i for page in chosen.values() for i in page]
+            # Snippets only for the rows a page keeps.
+            rows = {row["id"]: dict(row) for start in range(0, len(wanted), 500) for row in conn.execute(_search_select_sql(
+                f"snippet({table}, -1, '>>>', '<<<', '...', 40) AS snippet", source,
+                [f"{table} MATCH ?", f"{table}.rowid IN ({','.join('?' for _ in wanted[start:start + 500])})"], "", ""),
+                (match_query, *wanted[start:start + 500]))}
+            pages.update({sid: [rows[i] for i in page] for sid, page in chosen.items()})
+        return pages
+
+    def attempt(conn: sqlite3.Connection) -> Optional[dict[str, list[dict[str, Any]]]]:
+        try:
+            return read(conn)
+        except (sqlite3.DatabaseError, _FtsBackfillPending):
+            # Not judged here: the per-session reads below attribute index damage before the storage-health latch.
+            logger.debug("grouped left-live search failed; searching each session", exc_info=True)
+            return None
+
+    if attempts is not None and (pages := _in_one_read(holder, attempt)) is not None:
+        return _finalize_search_matches(holder, [row for sid in owners for row in pages.get(sid, ())],
+                                        result_fields=_search_message_fields(fields))
+    return [row for sid in owners for row in _search_messages_impl(
+        holder, query, limit=limit, offset=offset, sort=sort, fields=fields, compacted_in_session=sid, **filters)]
 
 
 def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:

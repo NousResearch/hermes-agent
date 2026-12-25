@@ -5840,7 +5840,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # gateway's text-intercept resolves it from the user's next message.
         expired_text = t("platform.slack.clarify.expired", user=user_name)
         if action_id == "hermes_clarify_other" or token == "other":
-            if not _clarify_mod.mark_awaiting_text(clarify_id):
+            if not _clarify_mod.mark_awaiting_text(clarify_id, literal=True):
                 # Entry evicted/gateway restarted — a typed answer would go nowhere.
                 self._clarify_messages.pop(clarify_id, None)
                 await self._update_clarify_message(channel_id, msg_ts, original_text, expired_text)

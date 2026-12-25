@@ -53,9 +53,11 @@ async def prepare_compress(authority, live, payload, prepared):
     from gateway.session_policy import restore_policy, policy_scope
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
+    from agent.message_metadata import data_use_requirement
     from agent.model_metadata import estimate_request_tokens_rough
     from hermes_cli.partial_compress import (
         rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
+    from tools.connectors.data_use import bind_session_data_use
     from utils import is_truthy_value
     request = compress_request(payload)
     snapshot = prepared['snapshot']
@@ -88,7 +90,9 @@ async def prepare_compress(authority, live, payload, prepared):
     owner = SimpleNamespace(context_compressor=None, platform=_platform(live.source), _gateway_session_key=live.route)
 
     def summarize():
-        with policy_scope(policy, authority=authority):
+        # No turn runs here, so no session floor is bound: the summary request needs one, as in _compress_context.
+        # A repeat compaction's window leaves the earlier summary's row out, so only the floor carries its data_use.
+        with policy_scope(policy, authority=authority), bind_session_data_use(data_use_requirement(head)):
             from agent.conversation_compression import _pre_compress_memory_context
             memory_context = _pre_compress_memory_context(resident, head, False) if resident is not None else ''
             engine = _plugin_engine(authority, policy, config, model, runtime, resident, snapshot['target'], owner)

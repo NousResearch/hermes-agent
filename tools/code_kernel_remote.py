@@ -29,7 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, tool_errors_since
+from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
@@ -441,6 +441,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
         raise
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         rpc_thread.join(timeout=5)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
@@ -449,6 +450,8 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
         "tool_errors": tool_errors_since(tool_call_log),
     }
+    if cell_status not in ("ok", "exit"):
+        result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
     if cell_status in ("timeout", "protocol-error", "no-result"):
         # No safe way to interrupt one cell in place (same contract as local): kill, report, respawn.
         _REGISTRY.discard(key, kernel)

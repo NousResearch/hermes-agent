@@ -893,5 +893,5 @@ def test_a_custom_providers_address_is_listed_without_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: object, listed: str,
 ) -> None:
     models = HostModels(lambda: tmp_path)
-    monkeypatch.setattr(models, "_rows", lambda: [{"slug": "mine", "is_user_defined": True, "api_url": url}])
+    monkeypatch.setattr(models, "_rows", lambda *route: [{"slug": "mine", "is_user_defined": True, "api_url": url}])
     assert [row.base_url for row in models.providers()] == [listed]

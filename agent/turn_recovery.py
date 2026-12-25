@@ -19,6 +19,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.conversation_compression import COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE
 from agent.audio_eviction_policy import recover_audio_too_large
+from agent.image_replay import recover_replay_too_large
+from agent.native_video import recover_video_refused
 from agent.credential_auth_recovery import key_was_judged, refresh_after_401
 from agent.fast_mode import fast_mode_unprovisioned, mark_fast_mode_unavailable
 from agent.model_metadata import is_output_cap_error, parse_available_output_tokens_from_error
@@ -30,7 +32,7 @@ from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
-    _strip_images_from_messages, _strip_non_ascii, record_reasoning_field_rejection,
+    _strip_non_ascii, record_reasoning_field_rejection, strip_request_images,
 )
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
@@ -235,7 +237,7 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
 
     Shared by the corrupt-image recoveries: a bad payload says nothing about the model, so it
     is stripped for this attempt only and the model is never recorded as image-rejecting."""
-    if isinstance(api_messages, list) and _strip_images_from_messages(api_messages):
+    if strip_request_images(agent, api_messages):
         _vlines(agent, "⚠️  Provider rejected a corrupted image — stripped images from the retry payload and retrying...")
         return True
     return False
@@ -698,7 +700,7 @@ def recover_after_classification(
 ) -> tuple[bool, bool]:
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
-    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
+    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → refused video file → Nous paid-entitlement refresh →
     Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
     strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
     format-recovery strips.
@@ -710,6 +712,11 @@ def recover_after_classification(
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
+        return True, False
+
+    # A route that refused the video file, or its size, gets frames instead.
+    if recover_video_refused(agent, api_error):
+        _vlines(agent, f"🎞️  {agent.model} did not accept the video file — sending frames instead and retrying...")
         return True, False
 
     # 401 ``token_expired`` with ``codex_reasoning_items`` is a stale replayed blob far more often than a dead bearer
@@ -753,8 +760,9 @@ def recover_after_classification(
         )
 
     # Over the request's decoded-audio cap (``audio_too_large``): retire older clips, retry once.
-    if recover_audio_too_large(agent, api_error, api_messages, _retry):
-        _vlines(agent, "🎧 Request carried more audio than the provider allows — dropped the oldest clips and retrying...")
+    # Over its body cap (413) because of clips re-sent from an earlier message: leave those out.
+    if recover_audio_too_large(agent, api_error, api_messages, _retry) or recover_replay_too_large(agent, status_code, api_messages):
+        _vlines(agent, "🎧 Request carried more audio or video than the provider allows — left out earlier clips and retrying...")
         return True, recovered_with_pool
 
     # Strict OpenAI-spec providers 400 on list-type tool content: strip images, mark (provider, model), retry once.

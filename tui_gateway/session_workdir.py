@@ -815,8 +815,9 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     staged = stamp_message_timestamp({"role": "user", "content": text})
     if display_kind:
         staged["display_kind"] = display_kind
-    if accept_metadata or display_metadata:
-        staged["display_metadata"] = {**(accept_metadata or {}), **(display_metadata or {})}
+    from session_rules.display_kinds import declare_user_presentation
+    if metadata := declare_user_presentation(display_kind, {**(accept_metadata or {}), **(display_metadata or {})}):
+        staged["display_metadata"] = metadata
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return None

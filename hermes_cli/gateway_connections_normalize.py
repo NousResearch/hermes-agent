@@ -259,12 +259,19 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
         value = js_str(entry.get(field)).strip()
         if kind == "cloud" and value:
             clean[field] = value
-    clean.update(_cloud_machine_fields(entry))
+    # Light's Portal pick identifies the agent, but isn't a machine-sync link
+    # and must never create a disconnect tombstone. A complete sync link wins.
+    link = _cloud_machine_fields(entry)
+    agent = entry.get("portalAgentId")
+    if link:
+        clean.update(link)
+    elif kind == "cloud" and isinstance(agent, str) and agent.strip():
+        clean["portalAgentId"] = agent.strip()
     return None
 
 
 def _cloud_machine_fields(entry: dict) -> dict:
-    """``cloudMachineFields``: the Desktop's machine-sync link, kept only as a complete pair. Only
+    """The Desktop's machine-sync link, kept only as a complete pair. Only
     stored rows reach this: a client's save never carries these (``gateway_connections.SERVER_FIELDS``)."""
     account = js_str(entry.get("cloudAccountId")).strip()
     machine = js_str(entry.get("cloudMachineId")).strip()

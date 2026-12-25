@@ -31,7 +31,7 @@ import hermes_yaml as yaml
 
 from hermes_cli.cli_output import line_input
 from hermes_cli.colors import Colors, color
-from hermes_cli import managed_scope
+from hermes_cli import config_reversible, managed_scope
 from hermes_cli.default_soul import DEFAULT_SOUL_MD, is_legacy_template_soul
 from hermes_cli.left_core_migration import profile_env_names as _left_core_profile_env
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -3334,11 +3334,9 @@ _CONFIG_SUBCOMMANDS = {
     None: lambda args: _cmd_config_show(),
     "show": lambda args: _cmd_config_show(),
     "edit": lambda args: edit_config(),
-    "get": _cmd_config_get,
-    "set": _cmd_config_set,
-    "unset": _cmd_config_unset,
-    "path": lambda args: print(get_config_path()),
-    "env-path": lambda args: print(get_env_path()),
+    "get": _cmd_config_get, "set": _cmd_config_set, "unset": _cmd_config_unset,
+    "propose": config_reversible.cmd_config_propose, "undo": config_reversible.cmd_config_undo,
+    "path": lambda args: print(get_config_path()), "env-path": lambda args: print(get_env_path()),
     "migrate": _cmd_config_migrate,
     "check": _cmd_config_check}
 
@@ -3348,6 +3346,7 @@ _CONFIG_USAGE = """Available commands:
   hermes config get <key>          Print a resolved config value
   hermes config set <key> <value>   Set a config value
   hermes config unset <key>        Remove a config value
+  hermes config propose <key> <value> [--yes] | undo [N]  Preview/apply a suggested change, or undo it
   hermes config check     Check for missing, outdated, or inactive config
   hermes config migrate   Update config with new options
   hermes config path      Show config file path

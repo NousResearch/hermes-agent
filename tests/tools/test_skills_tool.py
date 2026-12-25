@@ -330,6 +330,18 @@ class TestSkillsList:
 
 
 class TestSkillView:
+    @pytest.mark.parametrize("value", ["portable", "[one, two]"])
+    def test_view_falls_back_to_top_level_tags_for_non_mapping_hermes_metadata(self, tmp_path, value):
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "portable", frontmatter_extra=(
+                f"metadata:\n  hermes: {value}\ntags: [demo]\nrelated_skills: [other]\n"
+            ))
+            result = json.loads(skill_view("portable"))
+
+        assert result["success"] is True
+        assert result["tags"] == ["demo"]
+        assert result["related_skills"] == ["other"]
+
     def test_view_resolves_by_dir_name_and_frontmatter_name(self, tmp_path):
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
             _make_skill(

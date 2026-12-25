@@ -40,6 +40,7 @@ vi.mock('@/components/chat/vibe-hearts', () => ({ COMPOSER_HEART_CONFIG: {}, Hea
 vi.mock('@/lib/model-options', () => ({
   currentModelCapabilities: () => undefined,
   findCatalogProvider: () => undefined,
+  currentModelRetiresOn: () => undefined,
   modelOptionsQueryKey: (...parts: unknown[]) => ['model-options', ...parts],
   requestModelOptions: vi.fn(async () => ({ models: [] }))
 }))

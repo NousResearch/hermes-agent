@@ -91,7 +91,8 @@ def _relief_before_summary(
     if turn_compaction_guard.admits_skip(agent, request_pressure_tokens):
         return "fallthrough"
     projected = _project_instead_of_summary(
-        agent, compressor, v.messages, v.active_system_prompt, turn_start, effective_task_id)
+        agent, compressor, v.messages, v.active_system_prompt, turn_start, effective_task_id,
+        current_pressure_tokens=request_pressure_tokens)
     if projected is v.messages:
         return None
     v.messages = projected
@@ -162,10 +163,10 @@ def run_preflight_compression(
             agent, v, compressor, request_pressure_tokens, provider_overflow_preflight,
             turn_compaction_guard, turn_start, effective_task_id, _maybe_grow_local_window,
         )
+        if _pre_action != "fallthrough" and moa_prepared_request is not None:
+            v.pending_moa_prepared_request = moa_prepared_request
         if _pre_action is not None:
             return _done(_pre_action)
-        if moa_prepared_request is not None:
-            v.pending_moa_prepared_request = moa_prepared_request
         agent._deferred_prepared_pass = None
         v.compression_attempts += 1
         # Compression is running: reset the blocked-overflow warning dedup so a
@@ -398,7 +399,8 @@ def compress_after_tool_results(
         if defer_for_running_prepared(agent, messages, _real_tokens):
             return _verdict(False)
         _projected = _project_instead_of_summary(
-            agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id)
+            agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id,
+            current_pressure_tokens=_real_tokens)
         if _projected is not messages:
             messages = _projected
             return _verdict(False)
@@ -476,20 +478,53 @@ def compress_after_tool_results(
 
 def _project_instead_of_summary(
     agent: Any, compressor: Any, messages: list, system_prompt: Any, turn_start: int | None, effective_task_id: Any,
+    *, current_pressure_tokens: int = 0,
 ) -> list:
     """Before an elective summary: the recoverable tool-result prune (byte-exact archive + pointer stub,
     running turn kept), committed only when the projected request re-measures under the threshold. Returns
     the projected list, else the same ``messages`` object (summary proceeds on untouched rows, so the
     summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune runs
-    on its cold-cache gate (no trigger, no warm runway). Engines without ``accept`` are not projected."""
+    on its cold-cache gate (no trigger, no warm runway). Engines without explicit ``accept`` are not projected."""
     from agent import turn_context as _tc
+    from agent.conversation_loop import _pressure_with_real_floor
+    from agent.interrupt_control import (
+        detach_undispatched_steer_rows,
+        reattach_undispatched_steer_rows,
+    )
+    from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
-    def _fits(projected: list) -> bool:
-        return not compressor.should_compress(_tc._preflight_request_tokens(agent, projected, system_prompt or ""))
+    raw_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "")
+    try:
+        prefill = agent.prefill_messages
+    except AttributeError:
+        prefill = None
+    try:
+        ephemeral = agent.ephemeral_system_prompt
+    except AttributeError:
+        ephemeral = None
+    request_only = (
+        (estimate_messages_tokens_rough(prefill) if isinstance(prefill, list) and prefill else 0)
+        + (estimate_tokens_rough(ephemeral) if isinstance(ephemeral, str) and ephemeral else 0)
+    )
+    extra_tokens = max(0, int(current_pressure_tokens or 0) - raw_before, request_only)
 
-    return _proactive_tool_result_prune(
-        agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
-        cold_cache=True, accept=_fits)
+    detached = detach_undispatched_steer_rows(agent, messages)
+    result = messages
+    try:
+        def _fits(projected: list) -> bool:
+            measured = [*projected, *detached] if detached else projected
+            tokens = _tc._preflight_request_tokens(agent, measured, system_prompt or "") + extra_tokens
+            # Rewriting older rows invalidates the usage anchor, so the next assemble_api_request
+            # applies _pressure_with_real_floor; mirror it here so we never commit stubs that still summarize.
+            tokens = _pressure_with_real_floor(compressor, tokens)
+            return not compressor.should_compress(tokens)
+
+        result = _proactive_tool_result_prune(
+            agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
+            cold_cache=True, accept=_fits)
+    finally:
+        reattach_undispatched_steer_rows(result, detached)
+    return result
 
 
 def _proactive_tool_result_prune(
@@ -523,7 +558,7 @@ def _proactive_tool_result_prune(
         return messages
     kwargs: dict[str, Any] = {"current_tokens": current_tokens}
     if accept is not None:
-        if not accepts_keyword_argument(prune, "accept"):
+        if not accepts_keyword_argument(prune, "accept", explicit=True):
             return messages
         kwargs["accept"] = accept
     if accepts_keyword_argument(prune, "cold_cache"):  # older plugin engines keep their signature

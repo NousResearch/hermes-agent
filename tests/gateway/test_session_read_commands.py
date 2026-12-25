@@ -25,6 +25,18 @@ def test_memory_review_verbs_are_local_session_controls():
     assert command_verdict('memory', 'search user') == 'refused'
 
 
+def test_usage_reset_is_a_local_session_control():
+    """/usage reset redeems a banked reset for the session's own route, which only the gateway can do
+    for a desktop chat: the messaging handler implements it and gates it on openai-codex, so the
+    local verdict is a control rather than ``unsupported_command`` (#167249)."""
+    from gateway.session_commands import command_verdict
+
+    assert command_verdict('usage', '') == 'read'
+    for arg in ('reset', 'reset --force', 'RESET'):
+        assert command_verdict('usage', arg) == 'control', arg
+    assert command_verdict('usage', '--force') == 'refused'
+
+
 @pytest.mark.platforms("linux")
 def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tmp_path):
     root = Path(__file__).resolve().parents[2]
@@ -105,10 +117,13 @@ def test_local_session_reads_report_this_session_and_refuse_their_write_forms(tm
     assert out['skills reject nope'] != 'unsupported_command', out['skills reject nope']
     assert out['skills install x'] == 'unsupported_command', out['skills install x']
     assert out['memory reject nope'] != 'unsupported_command', out['memory reject nope']
+    # `/usage reset` reaches the gateway's own reset handler, which is gated on the session's route
+    # provider (this session runs a custom model): the desktop chat no longer gets `unsupported_command`.
+    assert 'openai-codex' in out['usage reset'], out['usage reset']
     # Write forms, messaging-model state and gateway-wide views stay refused (the per-session settings
     # run: tests/gateway/test_session_setting_commands.py).
     # The /memory write forms are controls (tests/gateway/test_session_memory_review.py).
-    for command in ('usage reset', 'kanban create x', 'suggestions catalog',
+    for command in ('kanban create x', 'suggestions catalog',
                     'agents', 'resume', 'platforms pause telegram'):
         assert out[command] == 'unsupported_command', (command, out[command])
     assert (home / 'config.yaml').read_text() == config

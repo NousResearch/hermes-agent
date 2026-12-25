@@ -323,7 +323,7 @@ def test_monitor_script_uses_configured_interpreter(hermes_env, monkeypatch):
 
 
 def test_unchanged_output_suppresses_agent_run(hermes_env, monkeypatch):
-    from cron.jobs import get_job
+    from cron.jobs import get_job, mark_job_run
     from cron.scheduler import SILENT_MARKER, run_job
 
     job = _make_monitor_job(hermes_env, "echo 'state A'\n")
@@ -332,6 +332,7 @@ def test_unchanged_output_suppresses_agent_run(hermes_env, monkeypatch):
 
     run_job(job)
     assert observed["agent_runs"] == 1
+    mark_job_run(job["id"], True)  # the scheduler's terminal bookkeeping (last_run_at/last_status)
 
     # Second tick with identical output → suppressed: no agent, silent.
     job = get_job(job["id"])
@@ -341,6 +342,222 @@ def test_unchanged_output_suppresses_agent_run(hermes_env, monkeypatch):
     assert final == SILENT_MARKER
     assert observed["agent_runs"] == 1  # unchanged — agent NOT re-invoked
     assert "no_change" in doc
+
+
+
+def _seed_replay_state(hermes_env, monkeypatch, *, output: str, state: dict, last_run_at: str,
+                       last_status: str | None = None):
+    """Create a monitor job whose state says an unconsumed change was reported at *last_run_at*."""
+    from cron import monitor
+    from cron.jobs import update_job
+
+    job_id = _make_monitor_job(hermes_env, "")["id"]
+    update_job(job_id, {"monitor_state": state, "last_run_at": last_run_at})
+    if last_status is not None:
+        update_job(job_id, {"last_status": last_status})
+    monkeypatch.setattr(monitor, "_run_monitor_source", lambda job: (True, output))
+    return job_id
+
+
+def test_local_monitor_replays_unconsumed_change_with_existing_state(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+    from cron.scheduler import SILENT_MARKER, _apply_monitor_gate
+
+    output = "same monitor payload"
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    state = {
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=5)).isoformat(),
+        "reported_run_seq": sequence,
+        "replays": 0,
+    }
+    job_id = _seed_replay_state(hermes_env, monkeypatch, output=output, state=state, last_run_at=sequence)
+
+    for attempt in (1, 2, 3):
+        early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+        assert early is None
+        assert f"REPLAY ({attempt}/3)" in context
+        assert get_job(job_id)["monitor_state"] == {**state, "replays": attempt}
+
+    early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+    assert context is None
+
+    # a later run that finished successfully consumes the change
+    update_job(job_id, {"monitor_state": state, "last_run_at": now.isoformat(), "last_status": "ok"})
+    early, _, _ = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+
+    expired = {**state, "last_changed_at": (now - timedelta(hours=2)).isoformat()}
+    update_job(job_id, {"monitor_state": expired, "last_run_at": sequence})
+    early, _, _ = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+
+    future = {**state, "last_changed_at": (now + timedelta(minutes=5)).isoformat()}
+    update_job(job_id, {"monitor_state": future, "last_run_at": sequence})
+    early, _, _ = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+
+
+def test_local_monitor_replays_after_a_graceful_interrupt(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+    from cron.scheduler import SILENT_MARKER, _apply_monitor_gate
+
+    output = "same monitor payload"
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    state = {
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=5)).isoformat(),
+        "reported_run_seq": sequence,
+        "replays": 0,
+    }
+    job_id = _seed_replay_state(hermes_env, monkeypatch, output=output, state=state,
+                                last_run_at=sequence, last_status="ok")
+
+    # the reporting run completed later with success: the change is consumed
+    update_job(job_id, {"last_run_at": now.isoformat(), "last_status": "ok"})
+    early, _, _ = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+
+    # a later run was interrupted (graceful interrupt records an error outcome and a new last_run_at)
+    update_job(job_id, {"last_run_at": (now + timedelta(seconds=1)).isoformat(), "last_status": "error"})
+    early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early is None
+    assert "REPLAY (1/3)" in context
+    assert get_job(job_id)["monitor_state"] == {**state, "replays": 1}
+
+
+def test_local_monitor_replays_a_first_run_that_never_finished(hermes_env, monkeypatch):
+    from cron import monitor
+    from cron.jobs import get_job
+    from cron.scheduler import _apply_monitor_gate
+
+    job_id = _make_monitor_job(hermes_env, "")["id"]
+    output = "first output"
+    monkeypatch.setattr(monitor, "_run_monitor_source", lambda job: (True, output))
+
+    early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early is None
+    assert "Monitor Baseline (first run)" in context
+    state = get_job(job_id)["monitor_state"]
+    assert state["reported_run_seq"] == ""
+    assert get_job(job_id).get("last_run_at") is None
+
+    # the first run never finished: the unchanged output is offered again
+    early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early is None
+    assert "REPLAY (1/3)" in context
+    assert get_job(job_id)["monitor_state"]["replays"] == 1
+
+
+def test_local_monitor_legacy_state_is_never_replayed(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+    from cron.scheduler import SILENT_MARKER, _apply_monitor_gate
+
+    output = "same monitor payload"
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    legacy = {  # state written before replay accounting existed: no reported_run_seq key
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=5)).isoformat(),
+    }
+    job_id = _seed_replay_state(hermes_env, monkeypatch, output=output, state=legacy,
+                                last_run_at=sequence, last_status="error")
+    early, _, context = _apply_monitor_gate(get_job(job_id), job_id, "test monitor", None)
+    assert early[2] == SILENT_MARKER
+    assert context is None
+    assert get_job(job_id)["monitor_state"] == legacy
+
+
+def test_local_monitor_discards_a_stale_replay_snapshot(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+    from cron.scheduler import SILENT_MARKER, _apply_monitor_gate
+
+    job_id = _make_monitor_job(hermes_env, "")["id"]
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    output = "same monitor payload"
+    state = {
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=3)).isoformat(),
+        "reported_run_seq": sequence,
+        "replays": 0,
+    }
+    update_job(job_id, {"last_run_at": sequence, "monitor_state": state})
+    stale = get_job(job_id)
+    update_job(job_id, {"last_run_at": now.isoformat()})
+    monkeypatch.setattr(monitor, "_run_monitor_source", lambda job: (True, output))
+
+    early, _, context = _apply_monitor_gate(stale, job_id, "test monitor", None)
+    assert early is not None and early[2] == SILENT_MARKER
+    assert context is None
+    assert get_job(job_id)["monitor_state"] == state
+
+
+def test_local_monitor_stages_and_commits_a_replay(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+
+    output = "same monitor payload"
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    state = {
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=5)).isoformat(),
+        "reported_run_seq": sequence,
+        "replays": 0,
+    }
+    job_id = _seed_replay_state(hermes_env, monkeypatch, output=output, state=state, last_run_at=sequence)
+
+    outcome = monitor.check_monitor(get_job(job_id), commit=False)
+    assert outcome.changed is True
+    assert outcome.staged["replay"] is True
+    assert "REPLAY (1/3)" in outcome.context_block
+    assert get_job(job_id)["monitor_state"] == state  # an observation commits nothing
+
+    assert monitor.commit_staged_monitor_state(job_id, outcome.staged) is True
+    assert get_job(job_id)["monitor_state"] == {**state, "replays": 1}
+
+
+def test_local_monitor_discards_a_staged_replay_once_the_job_moved(hermes_env, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from cron import monitor
+    from cron.jobs import get_job, update_job
+
+    output = "same monitor payload"
+    now = datetime.now(UTC)
+    sequence = (now - timedelta(hours=2)).isoformat()
+    state = {
+        "last_output_hash": monitor.hash_monitor_output(output),
+        "last_changed_at": (now - timedelta(minutes=5)).isoformat(),
+        "reported_run_seq": sequence,
+        "replays": 0,
+    }
+    job_id = _seed_replay_state(hermes_env, monkeypatch, output=output, state=state, last_run_at=sequence)
+
+    outcome = monitor.check_monitor(get_job(job_id), commit=False)
+    assert outcome.staged["replay"] is True
+    update_job(job_id, {"last_run_at": now.isoformat(), "last_status": "error"})  # another run got there first
+
+    assert monitor.commit_staged_monitor_state(job_id, outcome.staged) is False
+    assert get_job(job_id)["monitor_state"] == state
 
 
 def test_changed_output_injects_diff(hermes_env, monkeypatch):
@@ -369,6 +586,7 @@ def test_hash_persists_across_scheduler_restart(hermes_env, monkeypatch):
     """Suppression state must survive a scheduler restart (module reload)."""
     import importlib
 
+    from cron.jobs import mark_job_run
     from cron.scheduler import run_job
 
     job = _make_monitor_job(hermes_env, "echo 'state A'\n")
@@ -377,6 +595,7 @@ def test_hash_persists_across_scheduler_restart(hermes_env, monkeypatch):
 
     run_job(job)
     assert observed["agent_runs"] == 1
+    mark_job_run(job["id"], True)  # the scheduler's terminal bookkeeping (last_run_at/last_status)
 
     # Simulate restart: reload the cron modules, dropping in-memory state.
     import cron.jobs

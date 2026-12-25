@@ -60,3 +60,31 @@ def test_unconfigured_provider_sends_no_session_header():
             headers = build_api_kwargs(agent, _MSGS).get("extra_headers") or {}
             assert _HEADER not in headers and "x-opencode-session" not in headers
         assert _HEADER not in _aux_headers("sess-A")
+
+
+def test_stateless_oneshot_still_sends_the_configured_header():
+    """A one-shot with no conversation or session (commit messages, summaries, standalone prompts)
+    resolves no affinity key. The configured header must still go out with an ephemeral value:
+    a LiteLLM gateway maps it to ``x-opencode-session``, and OpenCode Go rejects requests without
+    it with 400 MissingSessionID (#160926). Unconfigured providers stay untouched."""
+    from agent import portal_tags
+    from agent.opencode_affinity import custom_provider_session_affinity_headers
+
+    tokens = (
+        aux._RUNTIME_MAIN_CONTEXT.set(None),
+        portal_tags.set_conversation_context(None),
+        portal_tags.set_affinity_scope(None),
+    )
+    try:
+        with _providers(True):
+            first = custom_provider_session_affinity_headers(_BASE, session_id=None).get(_HEADER)
+            second = custom_provider_session_affinity_headers(_BASE, session_id=None).get(_HEADER)
+            assert first and second and first != second
+            kwargs = aux._build_call_kwargs("litellm-lan", "claude-3-5-sonnet", _MSGS, base_url=_BASE)
+            assert (kwargs.get("extra_headers") or {}).get(_HEADER)
+        with _providers(False):
+            assert custom_provider_session_affinity_headers(_BASE, session_id=None) == {}
+    finally:
+        aux._RUNTIME_MAIN_CONTEXT.reset(tokens[0])
+        portal_tags.reset_conversation_context(tokens[1])
+        portal_tags.reset_affinity_scope(tokens[2])

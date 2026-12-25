@@ -27,5 +27,9 @@ def test_control_snapshot_is_authorized_read_only_owner_projection(tmp_path):
     probe(tmp_path, 'control')
 
 
+def test_finished_delegation_outcomes_stay_with_their_session_and_profile(tmp_path):
+    probe(tmp_path, 'outcomes')
+
+
 def test_activity_snapshot_requires_current_owner_objects(tmp_path):
     probe(tmp_path, 'activity')

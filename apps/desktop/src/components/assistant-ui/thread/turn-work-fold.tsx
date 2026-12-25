@@ -13,16 +13,20 @@ import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/compon
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
 import { connectorTitle } from '@/lib/connector-tools'
+import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { $subagentsBySession } from '@/store/subagents'
+
 /**
- * A finished turn's work folds into one line.
+ * A finished turn's work folds where it happened.
  *
  * While the agent works, every thought and tool call is its own one-line row,
  * with whatever it said between them. Once the turn settles, the thoughts and
- * calls fold into a single "Worked for 1m 3s" line above the answer; opening it
- * brings the rows back, and each row still opens onto its command and output.
+ * calls fold into "Worked for 1m 3s" lines, one per unbroken run of work, each at
+ * the place its run began (`TurnWorkRun`): nothing the reader watched changes
+ * order. Opening a line brings back its own rows, and each row still opens onto
+ * its command and output.
  *
  * Prose never folds. Anything the agent wrote for the user (a report before a
  * last check, a note between two calls) stays in view where it was written; the
@@ -61,8 +65,39 @@ export interface TurnWorkAction {
   toolName: string
 }
 
+/** A message's parts between two things that stay in view (prose, a kept card), both ends included. */
+export interface TurnWorkSpan {
+  from: number
+  to: number
+}
+
+interface RowWorkSpan extends TurnWorkSpan {
+  /** Index of the first readable thought or drawn call; -1 when the span holds none. */
+  at: number
+  calls: number
+  userDevice: boolean
+  startedAt?: number
+  completedAt?: number
+}
+
+/** An unbroken run of folded work, across every bubble it spans. */
+export interface TurnWorkRun {
+  /** The message and part the run begins at, which is where its line goes. */
+  id: string
+  at: number
+  /** Something in view comes before the run in that same message, so its line goes between the parts. */
+  inside: boolean
+  /** How many of the turn's `actions` are this run's. None: thoughts alone, already one line each, so they never fold. */
+  calls: number
+  spans: Readonly<Record<string, TurnWorkSpan>>
+  userDevice: boolean
+  durationS?: number
+}
+
 /** One message of a response, as the fold needs it. */
 export interface TurnWorkRow {
+  /** The message cut at everything that stays in view; a message with no such part is one span. */
+  spans: readonly RowWorkSpan[]
   /** The calls this row contributes to the turn's work summary. */
   actions: TurnWorkAction[]
   id: string
@@ -75,8 +110,6 @@ export interface TurnWorkRow {
   /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
    *  card stays outside the fold, so neither is work it can fold away. */
   tools: number
-  /** A call acted on the user's computer: the folded line says so, like the row it hides. */
-  userDevice: boolean
   /** Unix seconds: earliest part start, latest part end, and the measured turn length. */
   startedAt?: number
   completedAt?: number
@@ -93,8 +126,52 @@ export interface TurnWorkFold {
   cutoffs: Readonly<Record<string, number>>
   /** Per answer message id holding late work after its text: parts past this index (the answer text) fold too. */
   lateAfter: Readonly<Record<string, number>>
+  /** The turn's runs of work, in order. */
+  runs: readonly TurnWorkRun[]
   durationS?: number
-  userDevice: boolean
+}
+
+/** The end of work so far once its next piece is known: unknown while that piece's own end is. */
+const latest = (before: number | undefined, end: number | undefined) =>
+  end === undefined ? undefined : Math.max(before ?? end, end)
+
+/**
+ * The runs a turn's work falls into. A lone run is the turn's work, so it reports the turn's length;
+ * several each report their own first start to last end, or no length when the stored rows lack one.
+ */
+function turnWorkRuns(rows: readonly TurnWorkRow[], turnDurationS?: number): TurnWorkRun[] {
+  const runs: { completedAt?: number; run: TurnWorkRun & { spans: Record<string, TurnWorkSpan> }; startedAt?: number }[] = []
+  let current: (typeof runs)[number] | undefined
+
+  for (const row of rows) {
+    row.spans.forEach((span, index) => {
+      if (index > 0) {
+        current = undefined
+      }
+
+      if (span.at < 0) {
+        return
+      }
+
+      if (!current) {
+        const run = { at: span.at, calls: 0, id: row.id, inside: index > 0, spans: {}, userDevice: false }
+        current = { run, startedAt: span.startedAt }
+        runs.push(current)
+      }
+
+      current.completedAt = latest(current.completedAt, span.completedAt)
+      current.run.calls += span.calls
+      current.run.spans[row.id] = { from: span.from, to: span.to }
+      current.run.userDevice ||= span.userDevice
+    })
+  }
+
+  return runs.map(({ completedAt, run, startedAt }) => {
+    const own = startedAt !== undefined && completedAt !== undefined ? Math.round(completedAt - startedAt) : 0
+    const durationS = runs.length === 1 ? turnDurationS : own > 0 ? own : undefined
+
+    return { ...run, ...(durationS !== undefined ? { durationS } : {}) }
+  })
 }
 
 /**
@@ -161,12 +238,14 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
     durationS = completedAt - startedAt
   }
 
+  const rounded = durationS === undefined ? undefined : Math.round(durationS)
+
   return {
     actions: rows.flatMap(row => row.actions),
     cutoffs,
     lateAfter,
-    userDevice: rows.some(row => row.userDevice),
-    ...(durationS !== undefined ? { durationS: Math.round(durationS) } : {})
+    runs: turnWorkRuns(rows, rounded),
+    ...(rounded !== undefined ? { durationS: rounded } : {})
   }
 }
 
@@ -335,13 +414,58 @@ function turnWorkAction(rowId: string, index: number, part: WorkPart): TurnWorkA
   }
 }
 
+const isProse = (part: WorkPart) => part.type === 'text' && typeof part.text === 'string' && part.text.trim() !== ''
+const isDrawnCall = (part: WorkPart) => part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
+const isKeptCard = (part: WorkPart) => keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })
+const isReadableThought = (part: WorkPart) =>
+  part.type === 'reasoning' && typeof part.text === 'string' && hasReadableReasoning(part.text)
+
+/** A message's parts, cut at each one that stays in view: prose and the cards the fold keeps. */
+function workSpans(parts: readonly WorkPart[]): RowWorkSpan[] {
+  const spanFrom = (from: number): RowWorkSpan => ({ at: -1, calls: 0, from, to: ALL_PARTS, userDevice: false })
+  const spans = [spanFrom(0)]
+
+  parts.forEach((part, index) => {
+    const span = spans.at(-1)!
+    const call = isDrawnCall(part)
+
+    if (isProse(part) || (call && isKeptCard(part))) {
+      span.to = index - 1
+      spans.push(spanFrom(index + 1))
+
+      return
+    }
+
+    if (!call && !isReadableThought(part)) {
+      return
+    }
+
+    if (span.at < 0) {
+      span.at = index
+      span.startedAt = finiteSeconds(part.timestamp)
+    }
+
+    // A stored thought carries only its row's time, written as the thought ended.
+    span.completedAt = latest(
+      span.completedAt,
+      finiteSeconds(part.completedAt) ?? (call ? undefined : finiteSeconds(part.timestamp))
+    )
+
+    if (call) {
+      span.calls += 1
+      span.userDevice ||= ranOnUserDevice(part)
+    }
+  })
+
+  return spans
+}
+
 /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
 export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
   let lastWorkIndex = -1
   let lastTextIndex = -1
   let lastWorkBeforeTextIndex = -1
   let tools = 0
-  let userDevice = false
   const actions: TurnWorkAction[] = []
   const starts: number[] = []
   const ends: number[] = []
@@ -349,21 +473,20 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   parts.forEach((part, index) => {
     // A silent call (a `todo` update) draws no row, so it is not where the work
     // ends: an answer written beside it is still the answer and stays out of the fold.
-    const drawnCall = part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
+    const drawnCall = isDrawnCall(part)
 
     if (part.type === 'reasoning' || drawnCall) {
       lastWorkIndex = index
     }
 
-    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+    if (isProse(part)) {
       lastTextIndex = index
       lastWorkBeforeTextIndex = lastWorkIndex
     }
 
-    if (drawnCall && !keepsWhenWorkFolded({ result: part.result, toolName: part.toolName ?? '' })) {
+    if (drawnCall && !isKeptCard(part)) {
       tools += 1
       actions.push(turnWorkAction(id, index, part))
-      userDevice ||= ranOnUserDevice(part)
     }
 
     for (const value of [part.timestamp, part.completedAt]) {
@@ -403,8 +526,8 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
     lastTextIndex,
     lastWorkBeforeTextIndex,
     lastWorkIndex,
+    spans: workSpans(parts),
     tools,
-    userDevice,
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
     ...(ends.length ? { completedAt: Math.max(...ends) } : {}),
     ...(measured !== undefined ? { durationS: measured } : {})
@@ -434,6 +557,10 @@ type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
 
 interface FoldState extends FoldParts {
   folded: boolean
+  /** Per message id: parts in view although they are work, of a run the reader opened or one of thoughts alone. */
+  shown?: Readonly<Record<string, readonly TurnWorkSpan[]>>
+  /** Per message id and part index: the line of a run that begins between that message's parts. */
+  lines?: Readonly<Record<string, Readonly<Record<number, ReactNode>>>>
   /** Tool-call ids whose rows a summary draws itself; their own cards stay hidden. */
   summaryOwned: ReadonlySet<string>
 }
@@ -456,10 +583,20 @@ export function workFolded(fold: FoldParts, messageId: string, index: number): b
 }
 
 /** Whether the part (or part group) starting at `index` is folded away right now. */
-export function useWorkFolded(messageId: string, index: number): boolean {
-  const fold = use(TurnWorkFoldContext)
+export function partFolded(fold: FoldState | null, messageId: string, index: number): boolean {
+  return (
+    fold?.folded === true &&
+    workFolded(fold, messageId, index) &&
+    !fold.shown?.[messageId]?.some(span => index >= span.from && index <= span.to)
+  )
+}
 
-  return fold?.folded ? workFolded(fold, messageId, index) : false
+/** The line of the run that begins at one of the message's parts `from`..`to`, for the part group drawing them. */
+export function workLineAt(fold: FoldState | null, messageId: string, from: number, to: number): ReactNode {
+  const lines = fold?.lines?.[messageId]
+  const at = lines && Object.keys(lines).find(index => Number(index) >= from && Number(index) <= to)
+
+  return at === undefined ? null : lines![Number(at)]
 }
 
 /**
@@ -471,7 +608,7 @@ export function useWorkFolded(messageId: string, index: number): boolean {
 export const FoldedMessageMark = memo(function FoldedMessageMark(): ReactNode {
   const fold = use(TurnWorkFoldContext)
   const hidden = useAuiState(s => {
-    if (cutoffFor(fold, s.message.id) !== ALL_PARTS) {
+    if (cutoffFor(fold, s.message.id) !== ALL_PARTS || fold?.shown?.[s.message.id]) {
       return false
     }
 
@@ -523,7 +660,7 @@ const SettledTasks = memo(function SettledTasks({ tasks }: { tasks: readonly Tur
   return <WorkTaskList tasks={rows} />
 })
 
-/** The single line a finished turn's work folds into. */
+/** The line one run of a finished turn's work folds into. */
 export const TurnWorkSummary = memo(function TurnWorkSummary({
   action,
   actions,
@@ -532,7 +669,7 @@ export const TurnWorkSummary = memo(function TurnWorkSummary({
   open,
   userDevice
 }: {
-  /** The one call this turn did, when it did exactly one. */
+  /** The one call this run did, when it did exactly one. */
   action?: TurnWorkAction
   actions: readonly TurnWorkAction[]
   durationS?: number

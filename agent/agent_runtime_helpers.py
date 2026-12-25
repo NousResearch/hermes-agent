@@ -1102,8 +1102,8 @@ def dump_api_request_debug(
         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
-        from agent.redact_structured import redact_structured
-        _redacted_payload = redact_structured(dump_payload)
+        from agent.redact_structured import omit_base64, redact_structured
+        _redacted_payload = redact_structured(omit_base64(dump_payload))
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")
         if env_var_enabled("HERMES_DUMP_REQUEST_STDOUT"):

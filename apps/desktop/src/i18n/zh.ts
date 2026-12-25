@@ -29,6 +29,7 @@ import { zhPluginUpdate } from './zh_plugin_update'
 import { zhPluginUpdateAll } from './zh_plugin_update_all'
 import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
+import { zhPromptCache } from './zh_prompt_cache'
 import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
 import { zhThemePicker } from './zh_theme_picker'
@@ -2240,23 +2241,42 @@ export const zhOverrides = {
           '暂不可用：运行 Hermes 的机器上的默认浏览器从未打开过，因此没有可复制的配置文件。请先打开一次以创建配置文件，然后再回来。',
         label: '使用我的真实浏览器配置文件',
         description:
-          '将默认浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
+          '将你浏览器的登录信息和 Cookie 复制到托管快照中，代理使用该快照进行浏览，应用内浏览器也会用它们登录。绝不会直接打开你的真实配置文件。将应用于新会话。',
         enabledTitle: '真实配置文件浏览：已开启',
-        enabledMessage: '新会话将使用默认浏览器配置文件的快照进行浏览。',
+        enabledMessage: '新会话将使用你浏览器配置文件的快照进行浏览。',
         disabledTitle: '真实配置文件浏览：已关闭',
         disabledMessage: '配置文件快照将被删除，应用内浏览器也会退出这些登录；新会话使用干净的浏览器。',
         failedSave: '无法保存真实配置文件设置',
         reimportSignins: '重新导入登录信息',
+        importingSignins: '正在导入登录信息…',
         signinsImportedTitle: '应用内浏览器登录',
         signinsImported: count => `已使用浏览器配置文件中的 ${count} 个 Cookie 登录应用内浏览器。`,
         signinsRemote: '此后端运行在另一台机器上，因此不会将其浏览器配置文件导入应用内浏览器。',
         signinsFailed: '无法将登录信息导入应用内浏览器',
+        picker: {
+          browserLabel: '浏览器',
+          browserDescription: '代理从哪个已安装的浏览器借用登录信息。',
+          profileLabel: '浏览器配置文件',
+          profileDescription: '该浏览器中的哪个配置文件——其 Cookie 决定代理以谁的身份登录。',
+          systemDefault: '系统默认',
+          systemDefaultNamed: (browser: string) => `系统默认（${browser}）`,
+          lastUsed: '最近使用',
+          lastUsedNamed: (profile: string) => `最近使用（${profile}）`,
+          notInstalled: '未安装',
+          noProfile: '从未启动',
+          noAccess: '无访问权限',
+          noAccessHelp: (browser: string) =>
+            `Hermes 无法读取 ${browser} 的文件。请修复其权限，或选择其他浏览器。`,
+          failedLoad: '无法列出这台电脑上的浏览器',
+          browsingAs: (target: string) => `以 ${target} 身份浏览`
+        },
         prompt: {
           title: '让网站保持登录状态',
-          body: '让 Hermes 使用默认浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
+          body: '让 Hermes 使用你浏览器配置文件的快照进行浏览，无论是代理还是应用内浏览器，网站打开时即已登录。',
           bulletSnapshot: 'Cookie 和登录信息会复制到托管快照中。',
           bulletLiveProfile: '绝不会直接打开你的真实浏览器配置文件。',
           bulletLocal: '所有数据都不会离开这台电脑。',
+          bulletTarget: (target: string) => `使用 ${target}——可随时在设置中更改。`,
           dontShowAgain: '不再显示',
           notNow: '暂不',
           enable: '使用我的配置文件'
@@ -4476,12 +4496,7 @@ export const zhOverrides = {
       closeCommandCenter: '关闭命令中心',
       openCommandCenter: '打开命令中心',
       showTerminal: '显示终端',
-      promptCacheLive: '缓存有效',
-      promptCacheCold: '缓存失效',
-      promptCacheLiveTitle: until =>
-        `提示缓存有效至 ${until} — 下一条消息会复用它，更便宜也更快开始`,
-      promptCacheColdTitle: '提示缓存已失效 — 下一条消息会按全价重新处理完整提示',
-      togglePromptCache: '提示缓存',
+      promptCache: zhPromptCache,
       hideTerminal: '隐藏终端',
       gateway: '网关',
       backend: '后端',
@@ -5063,6 +5078,10 @@ export const zhOverrides = {
       failedOne: '1 个步骤失败',
       failedMany: count => `${count} 个步骤失败`,
       statusRunning: '运行中',
+      delegateDone: (done, total) => `已完成 ${done}/${total}`,
+      delegateRunning: count => `${count} 个运行中`,
+      delegateWaiting: count => `${count} 个等待中`,
+      delegateCancelled: count => `${count} 个已取消`,
       statusError: '错误',
       statusRecovered: '已恢复',
       statusDone: '完成',

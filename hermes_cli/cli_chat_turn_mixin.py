@@ -729,7 +729,8 @@ class CLIChatTurnMixin:
             cleanup_stale_async_clients()
         except Exception:
             pass
-        self._flush_stream()
+        abandoned = getattr(self, "_abandoned_turn", None)
+        self._flush_stream(**({"blocking": False} if abandoned is not None and abandoned.turn is turn else {}))
         if turn.use_streaming_tts and turn.text_queue is not None:
             turn.text_queue.put(None)  # end-of-text sentinel
             if turn.tts_thread is not None:

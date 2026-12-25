@@ -11,6 +11,18 @@ import { closeGroupChatMainTab } from './group-panes'
 import { rpcMethodMissing } from './rpc-errors'
 import { ID } from './shared'
 
+// One-shot sidebar intent, consumed only by the visible workspace for this exact route.
+export const $roomMenuAction = atom<{ key: string; action: 'rename' | 'settings' } | null>(null)
+
+export function requestRoomMenuAction(key: string, action: 'rename' | 'settings') {
+  const request = { key, action }
+  $roomMenuAction.set(request)
+  // A failed navigation must not open an editor on a later visit.
+  setTimeout(() => {
+    if ($roomMenuAction.get() === request) {$roomMenuAction.set(null)}
+  }, 10000)
+}
+
 export const $canonicalGroupBindings = atom<Record<string, CanonicalGroupBinding>>({})
 // Bumped when this window creates or disbands a room, so the roster re-reads `groups.list` now.
 const $canonicalGroupListRevision = atom(0)

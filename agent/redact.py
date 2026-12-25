@@ -1203,7 +1203,7 @@ def _decode_url_param_name(name: str) -> str:
         if next_value == decoded:
             break
         decoded = next_value
-    return decoded.split("[", 1)[0]  # array keys (``token[]``, ``key%5B0%5D``) classify as their base name
+    return re.sub(r"(?:\[[^\[\]]*\])+\Z", "", decoded)  # ``token[]`` / ``key%5B0%5D`` classify as their base name
 
 
 def _canonical_url_param_name(name: str) -> str:

@@ -861,7 +861,8 @@ class TestStrictUrlCredentialRedaction:
     def test_similarly_named_public_params_remain_unchanged(self):
         text = (
             "/metrics?token_count=17&session_id=public&"
-            "token_count[]=23&access_tokenized[]=public"
+            "token_count[]=23&access_tokenized[]=public&"
+            "token%5B_count=17&token%5B%5D_count=17"  # a bracket that is not a trailing array suffix
         )
         assert redact_sensitive_text(text, redact_url_credentials=True) == text
 

@@ -330,6 +330,44 @@ def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) 
     return sum(original is not replacement and original != replacement for original, replacement in zip(messages, pruned))
 
 
+def _is_repaired_durable_row(msg: dict[str, Any]) -> bool:
+    """True when a marker-less dict still represents already-durable row(s) on disk.
+
+    Session restore (``repair_alternation=True``) pops ``_DB_PERSISTED_MARKER`` when
+    merging or trimming a loaded durable dict in memory while intentionally leaving the
+    underlying rows on disk. Leaving an *unchanged* repaired durable row untouched during
+    an in-place prune neither drops new text nor reorders an unwritten live turn.
+
+    - For ``user`` rows, only ``_merged_durable_rows > 0`` proves every merged piece is
+      already durable: ``_merge_consecutive_users`` clears ``_merged_durable_rows``
+      whenever an unpersisted user turn is folded in (including into an empty durable
+      user row, where ``_merged_turn_prefix`` is omitted).
+    - For ``assistant`` rows, alternation repair preserves durable provenance via
+      ``_unnamed_durable_rows``, ``_row_id``, ``_db_row_snapshot``, or ``_absorbed_row_ids``.
+    """
+    from agent.conversation_compression_archive import (
+        ABSORBED_ROW_IDS,
+        MERGED_DURABLE_ROWS,
+        UNNAMED_DURABLE_ROWS,
+        _positive_id,
+    )
+
+    role = msg.get("role")
+    if role == "user":
+        merged = msg.get(MERGED_DURABLE_ROWS)
+        return type(merged) is int and merged > 0
+    if role != "assistant":
+        return False
+    unnamed = msg.get(UNNAMED_DURABLE_ROWS)
+    snapshot = msg.get("_db_row_snapshot")
+    return bool(
+        (type(unnamed) is int and unnamed > 0)
+        or _positive_id(msg.get("_row_id")) is not None
+        or (isinstance(snapshot, str) and snapshot)
+        or msg.get(ABSORBED_ROW_IDS)
+    )
+
+
 def _keep_running_turn(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], turn_start: int | None,
 ) -> tuple[list[dict[str, Any]], int] | None:
@@ -615,13 +653,20 @@ class ProactivePruneMixin:
         for original, replacement in zip(messages, pruned_msgs):
             if not isinstance(original, dict) or not isinstance(replacement, dict):
                 return None
+            changed = original is not replacement and (
+                {k: v for k, v in original.items() if k not in ignored}
+                != {k: v for k, v in replacement.items() if k not in ignored}
+            )
             if not original.get(_DB_PERSISTED_MARKER):
+                if _is_repaired_durable_row(original):
+                    if changed or unwritten_seen:
+                        return None
+                    continue
                 unwritten_seen = True
                 continue
             if unwritten_seen:
                 return None
-            if ({k: v for k, v in original.items() if k not in ignored}
-                    != {k: v for k, v in replacement.items() if k not in ignored}):
+            if changed:
                 changes.append((original, replacement))
         try:
             if persistence is None:

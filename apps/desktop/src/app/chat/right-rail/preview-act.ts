@@ -473,7 +473,7 @@ function buildDirectSetScript(text: string): string {
       else if ('value' in el) { el.value = ${JSON.stringify(text)}; }
       else if (el.isContentEditable) { el.textContent = ${JSON.stringify(text)}; }
       else { return JSON.stringify({ success: false, error: 'not a text field' }); }
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return JSON.stringify({ success: true });
     } catch (err) {

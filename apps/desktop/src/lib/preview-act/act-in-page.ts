@@ -470,6 +470,7 @@ export function actInPageCore(
       bubbles: true,
       cancelable: true,
       code: 'Enter',
+      composed: true,
       key: 'Enter',
       keyCode: 13,
       which: 13
@@ -570,7 +571,8 @@ export function actInPageCore(
   // Hovering a disabled control is allowed — a disabled button with a tooltip
   // explaining WHY is exactly the thing worth hovering.
   if (action.kind === 'hover') {
-    const init = { bubbles: true, cancelable: true, ...pointAt(el) }
+    // `composed`, as for real input: listeners above a shadow root hear it.
+    const init = { bubbles: true, cancelable: true, composed: true, ...pointAt(el) }
 
     if (typeof PointerEvent === 'function') {
       el.dispatchEvent(new PointerEvent('pointerover', init))
@@ -588,7 +590,7 @@ export function actInPageCore(
   }
 
   if (action.kind === 'click') {
-    const init = { bubbles: true, cancelable: true, ...pointAt(el) }
+    const init = { bubbles: true, cancelable: true, composed: true, ...pointAt(el) }
 
     // Frameworks bind to the pointer/mouse pair as often as to click itself, so
     // replay the whole sequence; el.click() then runs the native activation
@@ -631,7 +633,8 @@ export function actInPageCore(
         // environments where execCommand fails (about:blank, some sandboxed
         // pages).
         el.textContent = text
-        el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true }))
+        const init = { data: text, inputType: 'insertText', bubbles: true, composed: true }
+        el.dispatchEvent(new InputEvent('input', init))
       }
     } else if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
       el.focus()
@@ -664,7 +667,7 @@ export function actInPageCore(
 
     // A dropdown has already told the page, and only if the choice moved.
     if (el.tagName !== 'SELECT') {
-      el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true }))
+      el.dispatchEvent(new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true, composed: true }))
       el.dispatchEvent(new Event('change', { bubbles: true }))
     }
 
@@ -695,7 +698,8 @@ export function actInPageCore(
       )
     }
 
-    const init = { bubbles: true, cancelable: true, code: key.length === 1 ? 'Key' + key.toUpperCase() : key, key }
+    const code = key.length === 1 ? 'Key' + key.toUpperCase() : key
+    const init = { bubbles: true, cancelable: true, code, composed: true, key }
 
     el.focus()
     el.dispatchEvent(new KeyboardEvent('keydown', init))

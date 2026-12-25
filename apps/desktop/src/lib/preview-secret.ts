@@ -102,6 +102,28 @@ export function secretKit(): SecretKit {
     return has.call(seen, node)
   }
 
+  // A component is marked on its host, not on the control it builds inside the
+  // host's shadow tree.
+  const hostMarked = (node: Element): boolean => {
+    let root = node.getRootNode() as ShadowRoot
+
+    while (root.nodeType === 11 && root.host) {
+      const host = root.host
+
+      if (
+        host.hasAttribute('data-secret') ||
+        (host.getAttribute('type') || '').toLowerCase() === 'password' ||
+        looksSecret(host.getAttribute('autocomplete') || '')
+      ) {
+        return true
+      }
+
+      root = host.getRootNode() as ShadowRoot
+    }
+
+    return false
+  }
+
   const isSecretControl = (node: Element): boolean => {
     const tag = node.tagName.toLowerCase()
     const type = (node.getAttribute('type') || '').toLowerCase()
@@ -116,7 +138,7 @@ export function secretKit(): SecretKit {
     }
 
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      return looksSecret(node.getAttribute('name') || '') || looksSecret(node.id || '')
+      return looksSecret(node.getAttribute('name') || '') || looksSecret(node.id || '') || hostMarked(node)
     }
 
     return false
@@ -233,7 +255,7 @@ export function secretKit(): SecretKit {
   // name often holds a short ordinary value that unrelated text repeats.
   //
   // The index is built once per pass, on first use, from the fields outward,
-  // and costs three fast queries on a page with no such field. Ids are looked
+  // and costs three tree walks on a page with no such field. Ids are looked
   // up with `getElementById`, never through a selector built from them, so no
   // id can make the lookup throw. Walks up the tree stop after `reach` steps.
   const ties = (doc: Document): SecretTies => {
@@ -287,7 +309,8 @@ export function secretKit(): SecretKit {
         const password =
           wasPasswordBox(node) ||
           node.hasAttribute('data-secret') ||
-          looksSecret(node.getAttribute('autocomplete') || '')
+          looksSecret(node.getAttribute('autocomplete') || '') ||
+          hostMarked(node)
 
         if (!password || (input && type === 'hidden') || guarded.has(node) || !holds(node)) {
           return
@@ -315,8 +338,6 @@ export function secretKit(): SecretKit {
         }
       }
 
-      // One simple selector at a time: the browser answers each from a fast
-      // path that a combined selector list does not get.
       for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
         deepQuery(doc, kind).forEach(take)
       }

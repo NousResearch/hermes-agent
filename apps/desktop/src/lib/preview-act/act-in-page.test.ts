@@ -1238,10 +1238,13 @@ describe('open shadow roots', () => {
   it('lists controls inside an open shadow root and acts on them by ref and selector', () => {
     const { holder, root } = embed('<input id="mail" type="email" aria-label="Email" />')
     const [entry] = inventory(holder).elements!
+    const heard = vi.fn()
+    document.querySelector('shop-form')!.addEventListener('input', heard)
 
     expect(entry.label).toBe('Email')
     expect(actInPage(document, holder, { kind: 'type', ref: entry.ref, text: 'a@b.test' }).success).toBe(true)
     expect(root.querySelector('input')!.value).toBe('a@b.test')
+    expect(heard).toHaveBeenCalled()
     expect(actInPage(document, holder, { kind: 'click', selector: '#mail' }).success).toBe(true)
   })
 
@@ -1253,8 +1256,25 @@ describe('open shadow roots', () => {
 
     document.querySelector('shop-form')!.shadowRoot!.querySelector('input')!.value = 'Sample-Value-42'
 
-    expect(JSON.stringify(inventory(holder))).not.toContain('Sample-Value-42')
+    const seen = inventory(holder)
+
+    expect(seen.elements!.map(entry => entry.label)).toContain('Password')
+    expect(JSON.stringify(seen)).not.toContain('Sample-Value-42')
   })
+
+  it.for(['data-secret', 'type="password"', 'autocomplete="current-password"'])(
+    'reports a control under a host marked %s as filled, never as its contents',
+    mark => {
+      const holder = page(`<shop-field ${mark}></shop-field>`)
+      const root = document.querySelector('shop-field')!.attachShadow({ mode: 'open' })
+      root.innerHTML = '<input aria-label="Code" />'
+      root.querySelector('input')!.value = 'Sample-Value-42'
+      const seen = inventory(holder)
+
+      expect(seen.elements!.map(entry => entry.value)).toEqual(['filled'])
+      expect(JSON.stringify(seen)).not.toContain('Sample-Value-42')
+    }
+  )
 
   it('keeps a shadow control that the hit test answers with its host or slotted content', () => {
     const { root } = embed('<button id="send" aria-label="Send"><slot></slot></button>')

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Mapping, Sequence
 from typing import Any, Optional
 
 from persistence.core.conventions import stored_instant
@@ -191,7 +192,7 @@ def _normalize_import_session(raw: dict[str, Any], session_id: str, messages: li
     return {"session": clean_session, "messages": clean_messages}
 
 
-def validate_import_payload(sessions: list[dict[str, Any]]) -> tuple:
+def validate_import_payload(sessions: Sequence[Mapping[str, Any]]) -> tuple:
     """Size/shape/type validation of the whole payload; returns ``(normalized_items,
     errors)``. Every rejected entry is reported."""
     normalized: list[dict[str, Any]] = []

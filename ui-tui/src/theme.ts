@@ -1,7 +1,7 @@
 import { contrastRatio, ensureContrast, mix, parseColor, relativeLuminance, toHex } from '@hermes/shared/color'
 import type { SkinBranding, SkinColors } from '@hermes/shared/skin'
 
-import { desaturate, grayOf, liftForContrast } from './lib/color.js'
+import { desaturate, grayOf, liftForContrast, toHsl } from './lib/color.js'
 
 export interface ThemeColors {
   primary: string
@@ -124,27 +124,6 @@ function xtermEightBitRgb(colorNumber: number): [number, number, number] {
 const rgbLuminance = (red: number, green: number, blue: number): number =>
   relativeLuminance(toHex([red, green, blue])) ?? 0
 
-function rgbToHsl(red: number, green: number, blue: number): [number, number, number] {
-  const rn = red / 255
-  const gn = green / 255
-  const bn = blue / 255
-  const max = Math.max(rn, gn, bn)
-  const min = Math.min(rn, gn, bn)
-  const lightness = (max + min) / 2
-
-  if (max === min) {
-    return [0, 0, lightness]
-  }
-
-  const delta = max - min
-  const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min)
-
-  const hue =
-    max === rn ? (gn - bn) / delta + (gn < bn ? 6 : 0) : max === gn ? (bn - rn) / delta + 2 : (rn - gn) / delta + 4
-
-  return [hue / 6, saturation, lightness]
-}
-
 function circularDistance(a: number, b: number): number {
   const distance = Math.abs(a - b)
 
@@ -154,7 +133,7 @@ function circularDistance(a: number, b: number): number {
 // Mirrors @hermes/ink's colorize.ts. Keep local: app code compiles from
 // ui-tui/src, while @hermes/ink is bundled separately from packages/.
 function richEightBitColorNumber(red: number, green: number, blue: number): number {
-  const [, saturation, lightness] = rgbToHsl(red, green, blue)
+  const [, saturation, lightness] = toHsl([red, green, blue])
 
   if (saturation < 0.15) {
     const gray = Math.round(lightness * 25)
@@ -170,7 +149,7 @@ function richEightBitColorNumber(red: number, green: number, blue: number): numb
 }
 
 function bestReadableAnsiColor(red: number, green: number, blue: number): number {
-  const [hue, saturation, lightness] = rgbToHsl(red, green, blue)
+  const [hue, saturation, lightness] = toHsl([red, green, blue])
   let bestColor = richEightBitColorNumber(red, green, blue)
   let bestScore = Number.POSITIVE_INFINITY
 
@@ -182,11 +161,11 @@ function bestReadableAnsiColor(red: number, green: number, blue: number): number
       continue
     }
 
-    const [candidateHue, candidateSaturation, candidateLightness] = rgbToHsl(
+    const [candidateHue, candidateSaturation, candidateLightness] = toHsl([
       candidateRed,
       candidateGreen,
       candidateBlue
-    )
+    ])
 
     const saturationFloorPenalty =
       candidateSaturation < ANSI_LIGHT_MIN_SATURATION ? (ANSI_LIGHT_MIN_SATURATION - candidateSaturation) * 3 : 0

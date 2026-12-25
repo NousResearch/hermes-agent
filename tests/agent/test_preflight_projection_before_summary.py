@@ -309,9 +309,10 @@ def test_anchored_projection_commits_when_the_last_real_reading_is_above_thresho
         "now these", rows=rows, anchor_prefix=priced, last_prompt_tokens=provider_prefix,
         turn_start=priced - 1, threshold=threshold)
 
-    assert comp.last_real_prompt_tokens >= comp.threshold_tokens
     assert v.action == "continue" and summaries == []
     assert _stubbed(v.messages) == 7 and len(_pruned_files()) == 7
+    # The over-threshold real reading priced the stubbed bodies: re-priced with the anchor (no stale floor).
+    assert comp.last_real_prompt_tokens < comp.threshold_tokens < provider_prefix
     reentry = tc._preflight_request_tokens(agent, v.messages, "sys")
     assert agent._request_pressure_anchored is True
     assert not comp.should_compress(reentry)

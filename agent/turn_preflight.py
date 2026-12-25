@@ -509,7 +509,7 @@ def _project_instead_of_summary(
     from agent.conversation_loop import _pressure_with_real_floor
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
-    from agent.usage_anchor import anchored_context_tokens, repriced_usage_anchor, set_usage_anchor
+    from agent.usage_anchor import anchored_context_tokens, repriced_usage_anchor
 
     pressure = int(current_pressure_tokens or 0)
     rough_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "", anchored=False)
@@ -537,13 +537,51 @@ def _project_instead_of_summary(
                 agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
                 cold_cache=True, account_as_cold=prompt_cache_is_cold(agent),
                 accept=lambda projected: not compressor.should_compress(_projected_pressure(projected)))
-            if result is not messages and anchored_before is not None:
-                repriced = repriced_usage_anchor(anchor, messages, result)
+            if result is not messages:
+                # Re-priced on the rows without staged steers, before they are reattached.
+                repriced = _repriced_anchors(agent, anchor if anchored_before is not None else None, messages, result)
         finally:
             reattach_undispatched_steer_rows(result, detached)
         if repriced is not None:
-            set_usage_anchor(agent, repriced, reading=False)
+            _commit_projected_sizes(agent, compressor, anchor, *repriced)
     return result
+
+
+def _repriced_anchors(agent: Any, anchor: Any, before: list, after: list) -> tuple[Optional[dict], Any]:
+    """``(usage anchor, turn-base anchor)`` re-priced for a committed projection. The usage anchor is None when
+    none priced *before*. The turn base is the same re-priced object when it was the same anchor (identity is
+    what ``release_discarded_reply`` compares), else re-priced on its own, else left as it was."""
+    from agent.usage_anchor import repriced_usage_anchor
+
+    usage = repriced_usage_anchor(anchor, before, after) if anchor is not None else None
+    turn_base = getattr(agent, "_turn_base_usage_anchor", None)
+    if turn_base is anchor and usage is not None:
+        return usage, usage
+    if isinstance(turn_base, dict) and turn_base is not anchor:
+        return usage, repriced_usage_anchor(turn_base, before, after) or turn_base
+    return usage, turn_base
+
+
+def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Optional[dict], turn_base: Any) -> None:
+    """After a committed projection no recorded context size may still describe the pre-projection rows:
+    install the re-priced anchors, let the engine roll back a speculative seed and credit its real readings by
+    the provider count the anchor lost (the gap kept), and move the interrupted-turn display snapshot along so
+    a Stop before any response cannot restore a pre-projection count."""
+    from agent.usage_anchor import set_usage_anchor
+
+    credit = 0
+    if usage is not None:
+        credit = int(anchor["prompt_tokens"]) - int(usage["prompt_tokens"])
+        set_usage_anchor(agent, usage, turn_base=turn_base is usage, reading=False)
+    if turn_base is not usage:
+        agent._turn_base_usage_anchor = turn_base
+    note = getattr(compressor, "note_projection_committed", None)
+    if not callable(note):
+        return
+    note(credit)
+    snapshot = getattr(agent, "_turn_preflight_display_snapshot", None)
+    if isinstance(snapshot, int) and not isinstance(snapshot, bool):
+        agent._turn_preflight_display_snapshot = compressor.last_prompt_tokens
 
 
 def _request_only_tokens(agent: Any, request_context: str) -> int:

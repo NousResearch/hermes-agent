@@ -84,7 +84,8 @@ def test_plan_migrations_inputs_target_ver_config_only_and_refusals(tmp_path, mo
         refused = plan_migrations({"_config_version": ver, "security": {"tirith_enabled": True}}, ver)
         assert refused.refused_reason and refused.stamp_to is None and not refused.doc_changed and not refused.needs_write
 
-    bump = plan_migrations({"_config_version": latest - 1, "voice": {"voice_chat_mode": "chained"}}, latest - 1)
+    bump = plan_migrations({"_config_version": latest - 1, "voice": {"voice_chat_mode": "chained"},
+                            "updates": {"repo_url": "", "branch": ""}}, latest - 1)
     assert not bump.doc_changed and bump.stamp_to == latest and bump.needs_write
 
 

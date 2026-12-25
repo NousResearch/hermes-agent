@@ -2284,9 +2284,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # <HERMES_HOME>/backups/ (``hermes import`` restores; slow on large homes; ``--backup``
         # forces once). off = none (``--no-backup`` forces once). Legacy booleans: true -> full,
         # false -> off.
-        # Pre-update safety backup — ONE consolidated mechanism, three modes: Files over 1 GiB (e.g. a
-        # bloated state.db) are skipped with a warning so the snapshot stays fast. This is the #48200
-        # (wrong-path wipe) safety net.
+        # One consolidated pre-update safety net (#48200, wrong-path wipe); oversized files only warn.
         "pre_update_backup": "quick",
         # Full backup zips to retain (older pruned after each success; floored to 1 so the newest is
         # always kept). The quick snapshot always keeps exactly 1.
@@ -2309,6 +2307,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Refresh an installed cua-driver during `hermes update` (best-effort, macOS only). Turn off
         # e.g. on non-admin accounts where /Applications isn't writable.
         "refresh_cua_driver": True,
+        "branch": "",  # saved --branch for source updates; empty follows the install channel
+        "repo_url": "",  # repo `hermes update` pulls from: owner/repo or a git URL; "" = this checkout's origin
     },
     # LSP diagnostics (pyright, gopls, rust-analyzer...) in the post-write lint check of
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
@@ -2644,7 +2644,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 61,  # Config schema version - bump this when adding new required fields
+    "_config_version": 62,  # Config schema version - bump this when adding new required fields
 }
 
 

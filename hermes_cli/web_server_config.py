@@ -243,6 +243,17 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
             "not writable."
         ),
     },
+    "updates.branch": {
+        "type": "string",
+        "description": "Git branch for source updates (empty follows the install channel)",
+    },
+    "updates.repo_url": {
+        "type": "string",
+        "description": (
+            "Repository hermes update pulls from (owner/repo or a git URL). "
+            "Empty follows the checkout's own origin."
+        ),
+    },
     "browser.headed": {
         "type": "boolean",
         "description": "Run the local browser in headed mode (visible window). Also keeps the window open between turns; idle sessions are still reaped after browser.inactivity_timeout.",

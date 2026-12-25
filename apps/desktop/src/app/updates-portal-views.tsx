@@ -37,6 +37,8 @@ interface PortalUpdatePitchProps {
   notes: { items?: readonly string[]; kind?: string; url: null | string }
   /** A stable release this checkout already contains: a move back, which brings no changes. */
   rollbackTag: null | string
+  /** `owner/repo@branch` when config.yaml names the update source. */
+  source?: string
   /** True when the update has already been pre-staged in the background and only needs a restart. */
   readyToRestart?: boolean
   /** Optional pre-flight warning (e.g. active backend turns holding restart). */
@@ -65,7 +67,7 @@ function pitchItems({ changelog, notes, rollbackTag }: PortalUpdatePitchProps): 
  * notes link. The rows are the real notes (or changelog), never a fixed list.
  */
 export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
-  const { body, installDisabled, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, title } = props
+  const { body, installDisabled, installLabelOverride, notes, onInstall, onLater, preflight, readyToRestart, rollbackTag, source, title } = props
   const { t } = useI18n()
   const items = pitchItems(props)
   const notesUrl = rollbackTag ? null : notes.url
@@ -87,6 +89,7 @@ export function PortalUpdatePitch(props: PortalUpdatePitchProps) {
         <DialogDescription className="discovery-welcome-subtitle" data-tone="regular">
           {body}
         </DialogDescription>
+        {source && <p className="discovery-welcome-footnote">{source}</p>}
       </div>
       {shown.length > 0 && (
         <ol className="discovery-welcome-card discovery-check-in-rows">

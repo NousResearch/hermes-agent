@@ -214,6 +214,7 @@ class SessionInventoryFields(Result):
     version: str | None = None
     release_date: str | None = None
     update_behind: JsonValue | None = None
+    update_source: str | None = None
     update_command: str | None = None
     branch: str | None = None
     project: ProjectRef | None = None

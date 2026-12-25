@@ -1995,9 +1995,9 @@ def _update_preflight_handled(args) -> bool:
         print(refusal.message)
         record_refusal_receipt(refusal)
         sys.exit(2)
-
+    from hermes_cli.update_source import use_saved_branch
+    use_saved_branch(args)
     if getattr(args, "check", False):
-        # --check honors --branch so its answer matches what update would pull.
         branch = _resolve_update_branch(args)
         from hermes_cli.update_cmd import _cmd_update_check
 

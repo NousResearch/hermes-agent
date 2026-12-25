@@ -146,6 +146,7 @@ class SessionLiveInfo(OpenModel):
     version: str = ""
     release_date: str = ""
     update_behind: JsonValue | None = None
+    update_source: str | None = None
     update_command: str = ""
     usage: Usage | None = None
     profile_name: str | None = None

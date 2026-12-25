@@ -213,6 +213,32 @@ const SKELETON_ROWS: readonly (readonly [number, number])[] = [
 const SKILLS_MAX = 8
 const TOOLSETS_MAX = 8
 
+/** `! 3 commits behind owner/repo@branch — run hermes update to update`; the source only when configured. */
+export function UpdateNotice({ info, t }: Pick<SessionPanelProps, 'info' | 't'>) {
+  const T = useT().chatBits.branding
+  const behind = info.update_behind
+
+  if (typeof behind !== 'number' || behind <= 0) {
+    return null
+  }
+
+  return (
+    <Text bold color={t.color.warn}>
+      {behind === 1 ? T.commitsBehindOne(behind) : T.commitsBehindOther(behind)}
+      {info.update_source ? ` ${info.update_source}` : ''}
+      <Text bold={false} color={t.color.warn} dimColor>
+        {T.runPrefix}
+      </Text>
+      <Text bold color={t.color.warn}>
+        {info.update_command || 'hermes update'}
+      </Text>
+      <Text bold={false} color={t.color.warn} dimColor>
+        {T.toUpdate}
+      </Text>
+    </Text>
+  )
+}
+
 export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
   const T = useT().chatBits.branding
   const term = useStdout().stdout?.columns ?? 100
@@ -488,20 +514,7 @@ export function SessionPanel({ info, maxWidth, sid, t }: SessionPanelProps) {
         <Text color={t.color.muted}>{T.helpHint}</Text>
       </Text>
 
-      {typeof info.update_behind === 'number' && info.update_behind > 0 && (
-        <Text bold color={t.color.warn}>
-          {info.update_behind === 1 ? T.commitsBehindOne(info.update_behind) : T.commitsBehindOther(info.update_behind)}
-          <Text bold={false} color={t.color.warn} dimColor>
-            {T.runPrefix}
-          </Text>
-          <Text bold color={t.color.warn}>
-            {info.update_command || 'hermes update'}
-          </Text>
-          <Text bold={false} color={t.color.warn} dimColor>
-            {T.toUpdate}
-          </Text>
-        </Text>
-      )}
+      <UpdateNotice info={info} t={t} />
 
       {info.install_warning && (
         <Text bold color={t.color.warn} wrap="wrap">

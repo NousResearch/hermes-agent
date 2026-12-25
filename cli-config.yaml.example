@@ -7,7 +7,7 @@
 # Schema version of this file. The installers copy it to seed config.yaml, and
 # `hermes update` uses it to know which one-time migrations the file already
 # has. Hermes manages it: do not copy it into another config.
-_config_version: 61
+_config_version: 62
 
 # =============================================================================
 # Database Configuration
@@ -2376,6 +2376,15 @@ updates:
   #             installs where local source edits should not persist
   non_interactive_local_changes: "stash"
 
+  # Repository `hermes update` pulls from. Empty = this checkout's own origin (a fork's
+  # main is also synced with NousResearch/hermes-agent). Accepts owner/repo, an https://
+  # or ssh:// URL, or git@host:path. When set, origin is re-pointed at it, releases are
+  # read from it, and no upstream sync runs.
+  # repo_url: "your-name/hermes-agent"
+  repo_url: ""
+  # Branch `hermes update` follows, e.g. dev-test. Empty = this install's channel.
+  # --branch or --channel overrides it for one run. Update notices name both when set.
+  branch: ""
 
 # =============================================================================
 # Web Dashboard

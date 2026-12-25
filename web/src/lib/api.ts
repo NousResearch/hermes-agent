@@ -1743,9 +1743,9 @@ export interface HookCreate {
 export interface UpdateCheckResponse {
   install_method: string;
   current_version: string;
-  // commits behind: >=1 known, 0 up to date, -1 unknown count (nix/pypi), null = check could not run.
-  behind: number | null;
+  behind: number | null; // commits: >=1 known, 0 up to date, -1 unknown count (nix/pypi), null = check could not run
   update_available: boolean;
+  source?: string | null; // owner/repo@branch when config.yaml names the update source
   rollback_to?: string | null; // a stable release this build already contains: applying it moves back
   can_apply: boolean;
   update_command: string;

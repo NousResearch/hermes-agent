@@ -986,7 +986,7 @@ function SidebarSystemActions({
     if (updateConfirmInfo?.behind && updateConfirmInfo.behind > 0) {
       const cmd = updateConfirmInfo.update_command;
       const n = updateConfirmInfo.behind;
-      return `This will run 'hermes update' (${cmd}) and pull ${n} new commit${n === 1 ? "" : "s"}. The gateway restarts when the update finishes; the current session keeps its prompt cache until then.`;
+      return `This will run 'hermes update' (${cmd}) and pull ${n} new commit${n === 1 ? "" : "s"}${updateConfirmInfo.source ? ` from ${updateConfirmInfo.source}` : ""}. The gateway restarts when the update finishes; the current session keeps its prompt cache until then.`;
     }
     const cmd = updateConfirmInfo?.update_command ?? "hermes update";
     return (

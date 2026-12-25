@@ -1,5 +1,6 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
+import { retirementDay } from '@hermes/shared/model-retirement'
 import {
   formatUsageMultiplier,
   planBlocks,
@@ -859,7 +860,7 @@ export function ModelPicker({
         const chip = usageChip(provider, row)
         const level = !chip ? '' : chip.kind === 'free' ? M.plan.free : formatUsageMultiplier(chip.value)
         const blocked = levelled && planBlocks(provider, row)
-        const retires = retirementText(provider?.retiring?.[row])
+        const retires = retirementText(retirementDay(provider, row))
 
         if (section) {
           sectionLines += 1

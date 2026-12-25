@@ -9,9 +9,12 @@ selection, because a provider may keep serving a model past its day.
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import date
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -40,16 +43,53 @@ def _endpoint(url: str) -> str:
     return (url or "").strip().rstrip("/").removesuffix("/models").removesuffix("/v1").rstrip("/")
 
 
+def _disk_path():
+    from hermes_constants import get_hermes_home
+    return get_hermes_home() / "cache" / "model_retirement_days.json"
+
+
 def note_catalog(url: str, items: Any) -> None:
-    """Remember the days in a ``/v1/models`` ``data`` array; a newer document replaces the older one."""
-    if isinstance(items, list):
-        _days_by_endpoint[_endpoint(url)] = {
-            str(item.get("id")): day for item in items if (day := retirement_day(item))}
+    """Remember the days in a ``/v1/models`` ``data`` array; a newer document replaces the older one.
+    Mirrored on disk: a pick served from a cached model list downloads no catalog."""
+    from hermes_cli.models import _read_json_cache, _write_json_cache
+    if not isinstance(items, list):
+        return
+    endpoint = _endpoint(url)
+    days = _days_by_endpoint[endpoint] = {str(item.get("id")): day for item in items if (day := retirement_day(item))}
+    if "@" in endpoint or "?" in endpoint:
+        return  # a private endpoint's URL can carry a credential: never written out
+    try:
+        disk = _read_json_cache(_disk_path()) or {}
+        if days != disk.get(endpoint, {}):
+            _write_json_cache(_disk_path(), {**disk, endpoint: days})
+    except OSError as exc:
+        logger.debug("retirement days not saved: %s", exc)
+
+
+def _known_days(base_url: str) -> dict[str, str]:
+    """The days last published at *base_url*: this process's own read, else the disk copy. Never fetches."""
+    from hermes_cli.models import _read_json_cache
+    endpoint = _endpoint(base_url)
+    if endpoint in _days_by_endpoint:
+        return _days_by_endpoint[endpoint]
+    saved = (_read_json_cache(_disk_path()) or {}).get(endpoint)
+    return saved if isinstance(saved, dict) else {}
+
+
+def _day_for(days: dict, model: str, *, openrouter: bool) -> Optional[str]:
+    """*model*'s day. OpenRouter lists only the base id of a routing pick (``:nitro``, ``@preset/x``);
+    ``:free`` and the like are models of their own. TypeScript twin: ``retirementDay``."""
+    if model in days or not openrouter:
+        return days.get(model)
+    from hermes_constants import openrouter_variant_base
+    base = model.partition("@preset/")[0]
+    return days.get(base) or days.get(openrouter_variant_base(base) or "")
 
 
 def known_retirement_day(model: str, base_url: str) -> Optional[str]:
     """The day the catalog at *base_url* gave *model*. Never fetches."""
-    return _days_by_endpoint.get(_endpoint(base_url), {}).get(model)
+    from utils import base_url_host_matches
+    return _day_for(_known_days(base_url), model, openrouter=base_url_host_matches(base_url, "openrouter.ai"))
 
 
 def retirement_line(day: Any, lang: Optional[str] = None) -> str:
@@ -66,9 +106,14 @@ def retirement_line(day: Any, lang: Optional[str] = None) -> str:
 
 
 def tag_retiring_rows(provider_row: Any, model_ids: list, labels: list) -> list:
-    """*labels* (one per id) with the retirement line appended to the rows that have a day."""
-    days = provider_row.get("retiring") if isinstance(provider_row, dict) else None
+    """*labels* (one per id) with the retirement line appended to the rows that have a day. A row built
+    without pricing carries no ``retiring``: its provider's last known days answer instead."""
+    row = provider_row if isinstance(provider_row, dict) else {}
+    slug, days = str(row.get("slug") or "").lower(), row.get("retiring")
     if not isinstance(days, dict):
-        return labels
-    lines = [retirement_line(days.get(mid)) for mid in model_ids]
+        from hermes_cli.auth import DEFAULT_NOUS_INFERENCE_URL
+        from hermes_constants import OPENROUTER_BASE_URL
+        base_url = row.get("api_url") or {"openrouter": OPENROUTER_BASE_URL, "nous": DEFAULT_NOUS_INFERENCE_URL}.get(slug)
+        days = _known_days(base_url) if base_url else {}
+    lines = [retirement_line(_day_for(days, mid, openrouter=slug == "openrouter")) for mid in model_ids]
     return [f"{label}  · {line}" if line else label for label, line in zip(labels, lines)]

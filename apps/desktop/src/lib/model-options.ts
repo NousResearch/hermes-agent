@@ -1,4 +1,4 @@
-import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+import { type ModelCapabilities, type ModelOptionProvider, type ModelOptionsResult, retirementDay } from '@hermes/shared'
 import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
@@ -94,9 +94,9 @@ export function currentModelRetiresOn(
   provider: string,
   model: string
 ): string | undefined {
-  const retiring = findCatalogProvider(options?.providers ?? [], provider)?.retiring
+  const row = findCatalogProvider(options?.providers ?? [], provider)
 
-  return retiring?.[model] ?? retiring?.[contextPickBase(model) ?? '']
+  return retirementDay(row, model) ?? retirementDay(row, contextPickBase(model) ?? '')
 }
 
 /** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from

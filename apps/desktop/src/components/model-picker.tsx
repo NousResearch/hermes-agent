@@ -6,6 +6,7 @@ import {
   planBlocks,
   planLimit,
   providerUsageBasis,
+  retirementDay,
   splitRecommended,
   type UsageBasis,
   usageBasis,
@@ -486,7 +487,7 @@ function ModelResults({
                 </span>
               )}
               {locked && <span className="shrink-0 text-[0.62rem] uppercase tracking-wide opacity-80">{copy.pro}</span>}
-              <ModelRetirementTag day={provider.retiring?.[model]} />
+              <ModelRetirementTag day={retirementDay(provider, model)} />
               {resetLabel && (
                 <Badge
                   className="font-sans tabular-nums"

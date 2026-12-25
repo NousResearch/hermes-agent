@@ -246,9 +246,12 @@ class ContextEngine(ABC):
 
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
-        turn_start: int | None = None,
+        turn_start: int | None = None, protect_prefix: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """Deterministically trim old tool-result payloads without an LLM call.
+        Declare ``protect_prefix`` explicitly to receive the number of leading messages that
+        must remain unchanged for reasoning replay, whether the prompt cache is warm or cold.
+        Exclude these rows from archive writes and reclaim counts. A value of zero protects no prefix.
 
         Runs on a low, cost-oriented trigger independent of ``should_compress`` so
         large-window engines reclaim re-sent tool output long before full compaction.

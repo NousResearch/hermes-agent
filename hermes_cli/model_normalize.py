@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import re
 from typing import Optional
-from urllib.parse import urlparse
+
+from providers.base import is_ollama_endpoint
 
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
@@ -116,22 +117,6 @@ def _normalize_provider_alias(provider_name: str) -> str:
         return normalize_provider(raw)
     except Exception:
         return raw
-
-
-def is_ollama_endpoint(base_url: Optional[str]) -> bool:
-    """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
-    Arbitrary localhost may be llama.cpp / vLLM / LM Studio."""
-    raw = (base_url or "").strip()
-    if not raw:
-        return False
-    try:  # urlparse raises ValueError on malformed ports ("host:99999"); treat as not-Ollama.
-        parsed = urlparse(raw if "://" in raw else f"//{raw}")
-        if parsed.port == 11434:
-            return True
-    except ValueError:
-        return False
-    host = (parsed.hostname or "").lower().rstrip(".")
-    return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
 
 
 def strip_ollama_prefix(model_name: str, base_url: Optional[str]) -> str:

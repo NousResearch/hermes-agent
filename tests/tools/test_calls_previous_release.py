@@ -102,7 +102,7 @@ _ABSENT_IN_V108 = {
     "agent.turn_usage": ("retire_moa_facade", "flush_pending_moa_usage"),
     "agent.usage_pricing": ("positive_finite_usd",),
     "tools.computer_use.backend": ("MAC_EMPTY_CAPTURE_HINT", "InputTarget"),
-    "tools.mcp.errors": ("_TOOL_CALL_REJECTIONS", "_http_rejection_detail"),
+    "tools.mcp.errors": ("_TOOL_CALL_REJECTIONS", "_http_rejection_detail", "RPC_NOT_SENT", "_note_rpc_not_sent"),
 }
 
 

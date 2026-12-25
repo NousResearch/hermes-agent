@@ -12,7 +12,7 @@ import time
 from typing import Any, Dict, List, Optional
 
 from agent.compaction_events import publish_micro
-from agent.context_compressor_telemetry import _safe_int
+from agent.compaction.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY,

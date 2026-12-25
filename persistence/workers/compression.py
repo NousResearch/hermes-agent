@@ -1,6 +1,6 @@
 """The worker's compression state: the ``compression.*`` lock, cooldown, counter, watermark, reopen and boundary operations of the worker receipt stream.
 
-A managed worker drives its compressor's durable state through the owner (``agent/runtime_session_compression.py``); each verb is one operation of the receipt transaction documented in :mod:`persistence.workers.executions`. Each writes the state the owner's own verbs read: the compression lock and turn lease of :class:`persistence.authority.coordination.CoordinationRepository`, the cooldown and counters on the session row, the transcript's active rows. Values are kept as sent (epoch-second floats), so the digest matches the producer's. Payload checks refuse with ``invalid_params`` after the receipt fences and the replay.
+A managed worker drives its compressor's durable state through the owner (``agent/compaction/runtime_session_compression.py``); each verb is one operation of the receipt transaction documented in :mod:`persistence.workers.executions`. Each writes the state the owner's own verbs read: the compression lock and turn lease of :class:`persistence.authority.coordination.CoordinationRepository`, the cooldown and counters on the session row, the transcript's active rows. Values are kept as sent (epoch-second floats), so the digest matches the producer's. Payload checks refuse with ``invalid_params`` after the receipt fences and the replay.
 """
 
 from __future__ import annotations

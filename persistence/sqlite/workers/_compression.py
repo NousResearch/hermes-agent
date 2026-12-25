@@ -239,7 +239,7 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
         watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
         excluded_tail_uids=excluded_tail_uids)
-    # A worker's agent skips its own carry (agent/compression_automation.py): the rotation moves it.
+    # A worker's agent skips its own carry (agent/compaction/compression_automation.py): the rotation moves it.
     _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
 

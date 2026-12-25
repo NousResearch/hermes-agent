@@ -8,7 +8,7 @@ import logging
 import sys
 
 from agent.i18n import t
-from agent.context_compressor_refill import RAPID_REFILL_REASON
+from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON
 from agent.credits_tracker import AgentNotice
 from agent.manual_compression_feedback import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear
@@ -32,7 +32,7 @@ def deliver_kept_startup_notices(agent) -> None:
     warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
     if not watched:
         return
-    from agent.agent_init_compression_notice import offer_codex_native_compaction
+    from agent.compaction.agent_init_compression_notice import offer_codex_native_compaction
     offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
     for message in claim_kept_notices():

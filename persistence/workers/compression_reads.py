@@ -1,6 +1,6 @@
 """The worker's receipted reads: ``compression.context``, ``compression.lineage`` and ``compression.history``.
 
-A managed worker reads its session row, lineage and transcript through the owner (``agent/runtime_session_compression.py``); each verb is one operation of the receipt transaction documented in :mod:`persistence.workers.executions`. The payload names a ``target`` the worker must be able to read: a session on the worker session's lineage root to tip, or on its compression chain (``permission_denied`` otherwise, ``invalid_params`` for a target outside the text bound). A read changes no row, so it leaves the runtime revision alone; its receipt replays the answer recorded at the time until the execution ends, when the context and history receipts are compacted and a late replay is ``stale_generation``.
+A managed worker reads its session row, lineage and transcript through the owner (``agent/compaction/runtime_session_compression.py``); each verb is one operation of the receipt transaction documented in :mod:`persistence.workers.executions`. The payload names a ``target`` the worker must be able to read: a session on the worker session's lineage root to tip, or on its compression chain (``permission_denied`` otherwise, ``invalid_params`` for a target outside the text bound). A read changes no row, so it leaves the runtime revision alone; its receipt replays the answer recorded at the time until the execution ends, when the context and history receipts are compacted and a late replay is ``stale_generation``.
 """
 
 from __future__ import annotations

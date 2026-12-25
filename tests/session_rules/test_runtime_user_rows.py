@@ -510,7 +510,7 @@ def test_source_boundary_survives_edit_and_sqlite_reload(tmp_path, notice_first,
     from types import SimpleNamespace
 
     from agent.agent_runtime_helpers import drop_thinking_only_and_merge_users
-    from agent.micro_compaction import MicroCompactionMixin
+    from agent.compaction.micro_compaction import MicroCompactionMixin
     from agent.session_persistence import SessionPersistenceMixin, _db_flush_row
     from hermes_state import SessionDB
 

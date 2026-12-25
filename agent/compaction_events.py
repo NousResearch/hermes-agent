@@ -273,7 +273,7 @@ def _publish(
     try:
         relay = True
         if require_target_session_id is not None:
-            from agent.relay_compaction import compaction_target_available
+            from agent.compaction.relay_compaction import compaction_target_available
 
             relay = compaction_target_available(require_target_session_id, turn_session_id=turn_session_id)
         from hermes_cli.lifecycle import has_hook
@@ -287,7 +287,7 @@ def _publish(
             _fire_for(payload, live_session_id or payload["session_id"])
         if not relay:
             return
-        from agent.relay_compaction import emit_compaction_mark
+        from agent.compaction.relay_compaction import emit_compaction_mark
 
         emit_compaction_mark(payload["session_id"], name, payload, turn_session_id=turn_session_id)
     except Exception:

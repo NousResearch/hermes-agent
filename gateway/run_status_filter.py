@@ -11,7 +11,7 @@ so similar or user-quoted text is never swallowed.
 import re
 from typing import Any
 
-from agent.context_compressor_refill import RAPID_REFILL_WARNING_TEMPLATE
+from agent.compaction.context_compressor_refill import RAPID_REFILL_WARNING_TEMPLATE
 from agent.conversation_compression import CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE
 
 # "" = an unclassified source: keep the warning (the pre-#101003 behaviour) rather than guess it is shared.

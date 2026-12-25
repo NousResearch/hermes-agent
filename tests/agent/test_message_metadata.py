@@ -80,7 +80,7 @@ def _repair_assistants(first, second):
 
 def _micro(first, second):
     from types import SimpleNamespace
-    from agent.micro_compaction import MicroCompactionMixin
+    from agent.compaction.micro_compaction import MicroCompactionMixin
     return MicroCompactionMixin._merge_adjacent_user_turns(
         SimpleNamespace(_flush_scan_cursor_invalidated=False), [first, second, {"role": "assistant", "content": "x"}])[:1]
 

@@ -10,6 +10,7 @@ import asyncio
 import json
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import httpx
@@ -289,6 +290,34 @@ def test_a_machines_own_409_with_the_refusal_body_is_relayed_without_the_relays_
 def test_an_unknown_connection_or_this_machines_own_is_not_relayed(webapp):
     assert webapp.browser.get("/api/relay/nope/api/profiles").status_code == 404
     assert webapp.browser.get("/api/relay/local/api/profiles").status_code == 404
+
+
+@pytest.mark.parametrize("rest", [
+    "/x/../api/profiles", "/./api/profiles", "/../api/profiles", "/x/%2e%2e/api/profiles", "/%2E/api/profiles",
+    "/x/.%2e/api/profiles", "/x/../api/relay/second/api/profiles", "/./api/relay/second/api/profiles",
+])
+def test_a_relayed_path_with_dot_segments_is_not_sent(webapp, rest):
+    """The HTTP client resolves dot segments before it sends: the path checked here (not another
+    relay, under the connection's base URL) would not be the path the saved credential goes to."""
+    raw = f"/api/relay/{webapp.id}{rest}"
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+             "path": urllib.parse.unquote(raw), "raw_path": raw.encode(), "query_string": b"", "root_path": "",
+             "server": ("localhost", 80), "client": ("127.0.0.1", 50000),
+             "headers": [(b"host", b"localhost"), *((k.lower().encode(), v.encode()) for k, v in _SESSION.items())]}
+    sent: list[dict] = []
+
+    messages = iter([{"type": "http.request", "body": b"", "more_body": False}])
+
+    async def receive():
+        return next(messages, {"type": "http.disconnect"})
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(webapp.server.app(scope, receive, send))
+
+    assert next(m["status"] for m in sent if m["type"] == "http.response.start") == 400
+    assert "requests" not in webapp.seen
 
 
 def test_a_credential_the_gateway_refuses_asks_for_an_update_instead_of_this_gateways_sign_in(webapp):

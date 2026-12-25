@@ -5,6 +5,7 @@ import io
 import os
 import tarfile
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -443,3 +444,88 @@ class TestBulkUpload:
         mgr.sync(force=True)
         bulk_upload.assert_called_once()
         assert len(bulk_upload.call_args[0][0]) == 3
+
+
+class TestPrefetchedFileKey:
+    def test_plan_sync_uses_prefetched_file_key_without_restatting(self, tmp_path, monkeypatch):
+        """Entries carrying a pre-fetched file_key skip a redundant _file_mtime_key stat."""
+        import terminal_backends.file_sync as fs_mod
+
+        hermes_home = tmp_path / ".hermes"
+        doc_dir = hermes_home / "cache" / "documents"
+        doc_dir.mkdir(parents=True)
+        doc = doc_dir / "note.txt"
+        doc.write_text("hello", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        entries = iter_sync_files("/root/.hermes")
+        assert len(entries) == 1
+        assert entries[0] == SyncEntry(str(doc), "/root/.hermes/cache/documents/note.txt")
+        assert entries[0].file_key is not None
+
+        stat_calls: list[str] = []
+        real_mtime_key = fs_mod._file_mtime_key
+
+        def counting_mtime_key(path: str):
+            stat_calls.append(path)
+            return real_mtime_key(path)
+
+        monkeypatch.setattr(fs_mod, "_file_mtime_key", counting_mtime_key)
+        upload = MagicMock()
+        mgr = FileSyncManager(
+            get_files_fn=lambda: iter_sync_files("/root/.hermes"),
+            upload_fn=upload,
+            delete_fn=MagicMock(),
+        )
+        mgr.sync(force=True)
+        assert upload.call_count == 1
+        assert stat_calls == []
+
+    def test_snapshot_hit_ages_rewritten_archive_by_live_mtime_and_reuses_file_key(self, tmp_path, monkeypatch):
+        """A snapshot hit keeps an in-place rewritten archive on the remote and passes its file_key."""
+        import terminal_backends.credential_files as cred_mod
+        import terminal_backends.file_sync as fs_mod
+
+        hermes_home = tmp_path / ".hermes"
+        spill_dir = hermes_home / "cache" / "spillover"
+        spill_dir.mkdir(parents=True)
+        base_now = time.time()
+        archive = spill_dir / "call_1.txt"
+        archive.write_text("old", encoding="utf-8")
+        os.utime(archive, (base_now - 23 * 3600, base_now - 23 * 3600))
+        os.utime(spill_dir, (base_now - 10, base_now - 10))
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+
+        upload = MagicMock()
+        delete = MagicMock()
+        mgr = FileSyncManager(
+            get_files_fn=lambda: iter_sync_files("/root/.hermes"),
+            upload_fn=upload,
+            delete_fn=delete,
+        )
+        try:
+            mgr.sync(force=True)
+            assert upload.call_count == 1
+            assert delete.call_count == 0
+
+            # In-place rewrite leaves spill_dir's signature unchanged, so the next sync hits the snapshot.
+            archive.write_text("rewritten", encoding="utf-8")
+            stat_calls: list[str] = []
+            real_mtime_key = fs_mod._file_mtime_key
+
+            def counting_mtime_key(path: str):
+                stat_calls.append(path)
+                return real_mtime_key(path)
+
+            monkeypatch.setattr(fs_mod, "_file_mtime_key", counting_mtime_key)
+            mgr.sync(force=True)
+            assert upload.call_count == 2
+            assert delete.call_count == 0
+
+            # Two hours later the old mtime would exceed 24h, but the live mtime is only 2h old.
+            monkeypatch.setattr(cred_mod.time, "time", lambda: base_now + 2 * 3600)
+            mgr.sync(force=True)
+            assert delete.call_count == 0
+            assert stat_calls == []
+        finally:
+            cred_mod.clear_credential_files()

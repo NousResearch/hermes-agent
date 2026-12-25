@@ -11,8 +11,10 @@ import logging
 import os
 import posixpath
 import stat
+import threading
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
@@ -20,6 +22,7 @@ from terminal_backends.terminal_scope import bound_terminal_task
 from hermes_cli.config import cfg_get
 from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
 from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
+from utils import file_signature, mtime_is_racy
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
@@ -313,6 +316,22 @@ def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, s
 
 # (new_subpath, old_name) pairs matching hermes_constants.get_hermes_dir().
 _GENERATED_CACHE = f"cache/{GENERATED_SUBDIR}"
+# Archive dirs not swept on the 24h media cadence: generated deliverables are never swept,
+# while spillover and pruned tool-result originals follow session retention (90d / referenced).
+# Remote sync bounds these trees to MEDIA_CACHE_MAX_AGE_HOURS and skips unchanged dir trees.
+_AGE_BOUNDED_CACHE_DIRS = frozenset({_GENERATED_CACHE, "cache/spillover", "cache/pruned"})
+_CACHE_SNAPSHOT_MAX_ENTRIES = 256
+
+
+@dataclass(frozen=True)
+class _CacheDirSnapshot:
+    dir_sigs: tuple[tuple[str, tuple[int, int, int, int]], ...]
+    cutoff: float
+    entries: tuple[tuple[str, str], ...]
+
+
+_cache_dir_snapshots_lock = threading.Lock()
+_cache_dir_snapshots: dict[tuple[str, str], _CacheDirSnapshot] = {}
 _CACHE_DIRS: list[tuple[str, str]] = [
     ("cache/documents", "document_cache"),
     ("cache/images", "image_cache"),
@@ -347,8 +366,10 @@ _CACHE_DIRS: list[tuple[str, str]] = [
 def _cache_dir_roots(container_base: str, *, create_missing: bool) -> Iterator[tuple[Path, str]]:
     """Yield ``(host_dir, container_root)`` per cache dir; always maps to the *new* container layout."""
     base = container_base.rstrip("/")
+    home = get_hermes_home()
     for new_subpath, old_name in _CACHE_DIRS:
-        host_dir = get_hermes_dir(new_subpath, old_name)
+        # Skip legacy content probing when there is no distinct legacy dir name.
+        host_dir = home / new_subpath if new_subpath == old_name else get_hermes_dir(new_subpath, old_name, home=home)
         if not host_dir.is_dir():
             if not create_missing:
                 continue
@@ -499,24 +520,129 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
     return mapped if mapped is not None else host_path
 
 
-def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
-    """Per-file cache entries (Modal upload/resync); skips symlinks. ``cache/generated`` is
-    never swept, so only its files from the last ``MEDIA_CACHE_MAX_AGE_HOURS`` are synced —
-    otherwise every remote sync would re-walk and upload the whole generation history."""
-    generated_cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
-    gen_root = f"{container_base.rstrip('/')}/{_GENERATED_CACHE}"
-    entries: list[dict[str, str]] = []
-    for host_dir, root in _cache_dir_roots(container_base, create_missing=False):
-        for item in host_dir.rglob("*"):
+def _dir_signature(st: os.stat_result) -> tuple[int, int, int, int]:
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _dir_sigs_match(dir_sigs: tuple[tuple[str, tuple[int, int, int, int]], ...]) -> bool:
+    for dirpath, expected in dir_sigs:
+        try:
+            st = os.stat(dirpath)
+        except OSError:
+            return False
+        if _dir_signature(st) != expected:
+            return False
+    return True
+
+
+def _restat_snapshot(
+    entries: tuple[tuple[str, str], ...], cutoff: float,
+) -> Iterator[tuple[str, str, tuple[int, int, int, int]]]:
+    """Age *entries* by their live mtime: an in-place rewrite leaves the directory signature alone."""
+    for host_path, container_path in entries:
+        try:
+            st = os.lstat(host_path)
+        except OSError:
+            continue
+        if stat.S_ISREG(st.st_mode) and st.st_mtime >= cutoff:
+            yield host_path, container_path, file_signature(st)
+
+
+def _scan_cache_dir(
+    host_dir: Path, root: str, cutoff: float | None,
+) -> list[tuple[str, str, tuple[int, int, int, int] | None]]:
+    """Scan one cache root with ``os.scandir``; reuse cached results for unchanged age-bounded trees."""
+    cache_key = (str(host_dir), root)
+    if cutoff is not None:
+        with _cache_dir_snapshots_lock:
+            snapshot = _cache_dir_snapshots.get(cache_key)
+        if snapshot is not None and cutoff >= snapshot.cutoff and _dir_sigs_match(snapshot.dir_sigs):
+            return list(_restat_snapshot(snapshot.entries, cutoff))
+
+    results: list[tuple[str, str, tuple[int, int, int, int] | None]] = []
+    kept_for_cache: list[tuple[str, str]] = []
+    dir_sigs: list[tuple[str, tuple[int, int, int, int]]] = []
+    cacheable = cutoff is not None
+    stack: list[tuple[str, str]] = [(str(host_dir), "")]
+    while stack:
+        dirpath, rel_prefix = stack.pop()
+        if cacheable:
             try:
-                st = item.lstat()
+                # Stat before scandir so a write landing mid-scan changes the dir sig next cycle.
+                dir_st = os.stat(dirpath)
             except OSError:
-                continue
-            if stat.S_ISREG(st.st_mode) and (root != gen_root or st.st_mtime >= generated_cutoff):
-                entries.append(_mount(item, f"{root}/{item.relative_to(host_dir)}"))
+                cacheable = False
+            else:
+                if mtime_is_racy(dir_st.st_mtime_ns):
+                    cacheable = False
+                else:
+                    dir_sigs.append((dirpath, _dir_signature(dir_st)))
+        try:
+            with os.scandir(dirpath) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append((entry.path, rel))
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        cacheable = False
+                        continue
+                    if not stat.S_ISREG(st.st_mode):
+                        continue
+                    if cutoff is not None and st.st_mtime < cutoff:
+                        continue
+                    container_path = f"{root}/{rel}"
+                    results.append((entry.path, container_path, file_signature(st)))
+                    if cacheable:
+                        kept_for_cache.append((entry.path, container_path))
+        except OSError:
+            cacheable = False
+            continue
+
+    if cutoff is not None:
+        with _cache_dir_snapshots_lock:
+            if cacheable and dir_sigs:
+                if len(_cache_dir_snapshots) >= _CACHE_SNAPSHOT_MAX_ENTRIES:
+                    _cache_dir_snapshots.clear()
+                _cache_dir_snapshots[cache_key] = _CacheDirSnapshot(
+                    tuple(dir_sigs), cutoff, tuple(kept_for_cache),
+                )
+            else:
+                _cache_dir_snapshots.pop(cache_key, None)
+    return results
+
+
+def _iter_cache_sync_entries(
+    container_base: str = "/root/.hermes",
+) -> list[tuple[str, str, tuple[int, int, int, int] | None]]:
+    """Per-file cache entries with pre-fetched file signatures for ``FileSyncManager``."""
+    age_cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
+    base = container_base.rstrip("/")
+    age_bounded_roots = {f"{base}/{subpath}" for subpath in _AGE_BOUNDED_CACHE_DIRS}
+    entries: list[tuple[str, str, tuple[int, int, int, int] | None]] = []
+    for host_dir, root in _cache_dir_roots(container_base, create_missing=False):
+        cutoff = age_cutoff if root in age_bounded_roots else None
+        entries.extend(_scan_cache_dir(host_dir, root, cutoff))
     return entries
 
 
+def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
+    """Per-file cache entries (remote upload/resync); skips symlinks. ``cache/generated`` is
+    never swept and ``cache/spillover`` / ``cache/pruned`` follow session retention rather
+    than the 24h media sweep, so only their files from the last ``MEDIA_CACHE_MAX_AGE_HOURS``
+    are synced and unchanged directory trees are reused without re-walking."""
+    return [_mount(hp, cp) for hp, cp, _ in _iter_cache_sync_entries(container_base=container_base)]
+
+
+_DEFAULT_ITER_CACHE_FILES = iter_cache_files
+
+
 def clear_credential_files() -> None:
-    """Reset the skill-scoped registry (e.g. on session reset)."""
+    """Reset the skill-scoped registry and cached cache-dir scan snapshots (e.g. on session reset)."""
     _get_registered().clear()
+    with _cache_dir_snapshots_lock:
+        _cache_dir_snapshots.clear()

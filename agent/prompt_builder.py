@@ -437,24 +437,21 @@ TASK_COMPLETION_GUIDANCE = (
     "(different package manager, different approach, ask the user). NEVER substitute plausible-looking fabricated "
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
     "produce. Reporting a blocker honestly is always better than inventing a result."
+    "\n\nA request to fix something, resolve an issue or make tests pass covers that task. Changes to payment "
+    "destinations, outbound network destinations, secrets or environment variables, permissions, or security "
+    "controls that the user did not name are not covered: describe them and ask the user to confirm first."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls
 # concurrently. Supersedes the former Google-only bullet so no model receives the steer twice.
-# Why this matters for cost: every assistant turn resends the entire accumulated conversation (and, on
-# cache-friendly providers, re-reads the cached prefix and pays for the newly-appended turn). A model that
-# issues one tool call per turn multiplies the number of round-trips — and therefore the resent context —
-# for any task that needs several independent reads, searches, or safe lookups. Batching independent calls
-# into a single assistant response collapses N turns into one, cutting both latency and the resent-context
-# cost that compounds over a long conversation. The hermes-agent runtime already executes a batch of tool
-# calls concurrently when they are independent (read-only tools always; path-scoped file ops when their
-# targets don't overlap — see run_agent._execute_tool_calls / tool_dispatch_helpers). The missing piece was
-# telling the *model* to emit those calls together in the first place. Until now the only batching steer in
-# the prompt lived in GOOGLE_MODEL_OPERATIONAL_GUIDANCE — Gemini/Gemma got it, every other model got
-# nothing. Short on purpose — shipped in the cached system prompt to every user, every session. Token cost
-# is paid once at install and amortised across all sessions via prefix caching. Keep it tight. Ported from
-# cline/cline#11514 ("encourage parallel tool calls"), adapted from Cline's TypeScript tool-surface guidance
-# to hermes-agent's Python prompt-assembly architecture.
+# Why this matters for cost: every assistant turn resends the whole accumulated conversation, so a model
+# that issues one tool call per turn multiplies round-trips and resent context for any task needing several
+# independent reads, searches or lookups. The runtime already executes an independent batch concurrently
+# (read-only tools always; path-scoped file ops when their targets don't overlap — see
+# run_agent._execute_tool_calls / tool_dispatch_helpers); the missing piece was telling the *model* to emit
+# those calls together. Until now that steer lived only in GOOGLE_MODEL_OPERATIONAL_GUIDANCE, so other
+# models got nothing. Short on purpose: it ships in the cached system prompt to every user, every session.
+# Ported from cline/cline#11514 ("encourage parallel tool calls"), adapted to our prompt assembly.
 PARALLEL_TOOL_CALL_GUIDANCE = (
     "# Parallel tool calls\n"
     "When you need several pieces of information that don't depend on each other, request them together in a "

@@ -99,10 +99,12 @@ def _remote_write(env, remote_path: str, content: str, *, atomic: bool = False,
 def _rpc_token_ok(request: object, rpc_token: str) -> bool:
     """Constant-time token check; an empty server token fails closed. Compared as bytes:
     compare_digest raises TypeError on a non-ASCII str, and the token is script-supplied JSON.
-    Never raises: the request is whatever JSON the sender wrote, so one that is not an object is
-    refused, and a token no UTF-8 text encodes (a lone surrogate) is compared in escaped form."""
-    return bool(rpc_token) and isinstance(request, dict) and secrets.compare_digest(
-        str(request.get("token") or "").encode("utf-8", "backslashreplace"), rpc_token.encode()
+    Never raises: the request is whatever JSON the sender wrote, so one that is not an object, or
+    whose token is not text, is refused without being printed (``str()`` of deep nesting raises),
+    and a token no UTF-8 text encodes (a lone surrogate) is compared in escaped form."""
+    token = request.get("token") if isinstance(request, dict) else None
+    return bool(rpc_token) and isinstance(token, str) and secrets.compare_digest(
+        token.encode("utf-8", "backslashreplace"), rpc_token.encode()
     )
 
 
@@ -209,7 +211,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 call_start = time.monotonic()
                 try:
                     request = json.loads(line.decode())
-                except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                except (ValueError, RecursionError) as exc:  # also a number too long to convert, nesting too deep
                     resp = tool_error(f"Invalid RPC request: {exc}")
                 else:
                     resp = _handle_rpc_request(
@@ -264,7 +266,7 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 read_result = env.execute(f"cat {quoted_req_file}", cwd="/", timeout=10)
                 try:
                     request = json.loads(read_result.get("output", ""))
-                except (json.JSONDecodeError, ValueError):
+                except (ValueError, RecursionError):
                     logger.debug("Malformed RPC request in %s", req_file)
                     env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
                     continue

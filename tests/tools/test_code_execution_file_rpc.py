@@ -166,9 +166,12 @@ def test_file_rpc_request_that_cannot_carry_the_token_is_removed_and_later_reque
 
     stop = threading.Event()
     monkeypatch.setattr("tools.code_execution_rpc._default_dispatch", lambda *a, **k: dispatch)
-    # Not an object, a token no UTF-8 text encodes, a non-text token: each sorts before the real request.
+    # Not an object, a token no UTF-8 text encodes, a non-text token, JSON the parser gives up on (a number
+    # too long to convert, nesting too deep to parse or to print): each sorts before the real request.
     unreadable = {"req_000001": "[1]", "req_000002": '{"seq": 2, "token": "\\ud800", "tool": "terminal", "args": {}}',
-                  "req_000003": '{"seq": 3, "token": ["tok"], "tool": "terminal", "args": {}}', "req_000004": "null"}
+                  "req_000003": '{"seq": 3, "token": ["tok"], "tool": "terminal", "args": {}}', "req_000004": "null",
+                  "req_000005": "1" * 5000, "req_000006": "[" * 200_000 + "]" * 200_000,
+                  "req_000007": '{"seq": 7, "token": ' + "[" * 60_000 + "]" * 60_000 + "}"}
     for name, body in unreadable.items():
         (rpc / name).write_text(body)
     (rpc / "req_000009").write_text(json.dumps({"seq": 9, "token": "tok", "tool": "terminal", "args": {}}))

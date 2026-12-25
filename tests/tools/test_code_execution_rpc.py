@@ -361,12 +361,18 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         dispatched = []
         client, close = self._serve_raw_lines(dispatched)
         try:
-            # None of these can match the token: not an object, a token no UTF-8 text encodes, a non-text token.
+            # None of these can match the token: not an object, a token no UTF-8 text encodes, a non-text token,
+            # and JSON the parser itself gives up on (a number too long to convert, nesting too deep to
+            # parse or to print). Each is answered as an error, whichever step turned it down.
             for line in (b"[1]", b"5", b"null", b'"terminal"', b'{"token": "\\ud800", "tool": "terminal", "args": {}}',
-                         b'{"token": ["test-rpc-token"], "tool": "terminal", "args": {}}'):
+                         b'{"token": ["test-rpc-token"], "tool": "terminal", "args": {}}',
+                         b"1" * 5000, b'{"token": ' + b"1" * 5000 + b"}",
+                         b"[" * 200_000 + b"]" * 200_000,
+                         b'{"token": ' + b"[" * 60_000 + b"]" * 60_000 + b"}"):
                 client.write(line + b"\n")
                 client.flush()
-                self.assertIn("Unauthorized", json.loads(client.readline()).get("error", ""), line)
+                self.assertRegex(json.loads(client.readline()).get("error", ""), "Unauthorized|Invalid RPC request",
+                                 line[:60])
             client.write((json.dumps({"token": self._RPC_TOKEN, "tool": "terminal", "args": {}}) + "\n").encode())
             client.flush()
             self.assertEqual(json.loads(client.readline()), {"output": "served"})

@@ -50,14 +50,19 @@ _GATE_PUBLIC_PREFIXES: tuple[str, ...] = (
     "/api/auth/providers", "/api/mcp/oauth/callback/",
     # A saved gateway's sign-in redirect: its one-use state is the credential (gateway_connections_oauth).
     "/webapp/gateway-connections/oauth/callback",
-    "/assets/", "/dashboard-plugins/", "/favicon.ico", "/ds-assets/", "/fonts/", "/fonts-terminal/")
+    "/assets/", "/dashboard-plugins/", "/favicon.ico", "/ds-assets/", "/fonts/", "/fonts-terminal/",
+    # the installed app's icons (see _GATE_PUBLIC_FILES)
+    "/icons/")
 
 # Root files matched exactly. Browsers fetch the page icons without cookies (the Webapp's page icon and
 # home-screen icon are ``/apple-touch-icon.png``), so behind the gate they hit the sign-in redirect
 # and log an auto-SSO ``login_start`` with no sign-in behind it. The browser fetches the Webapp's
 # notification worker again for each update check, which a notification click can start long after
 # the sign-in expired; a redirect there fails the update and starts the same stray ``login_start``.
-_GATE_PUBLIC_FILES: frozenset[str] = frozenset({"/apple-touch-icon.png", "/notification-worker.js"})
+_GATE_PUBLIC_FILES: frozenset[str] = frozenset({"/apple-touch-icon.png", "/notification-worker.js", "/manifest.json"})
+
+# Chrome fetches the web app manifest and its icons without cookies, so behind the gate they must
+# answer 200 or the app is not installable and Android falls back to a plain bookmark.
 
 
 def _path_is_public(path: str) -> bool:

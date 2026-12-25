@@ -449,6 +449,61 @@ class GatewayTopicThreadsMixin:
         cleaned = _collapse_title(title)
         return cleaned if len(cleaned) <= 120 else cleaned[:117].rstrip() + "..."
 
+    def _sanitize_matrix_room_title(self, title: str) -> str:
+        """Matrix room name: the spec caps nothing, clients ellipsize long names, so keep it short."""
+        cleaned = _collapse_title(title)
+        return cleaned if len(cleaned) <= 100 else cleaned[:97].rstrip() + "..."
+
+    # ── Matrix room rename lane ─────────────────────────────────────────────────────────────
+
+    def _is_matrix_room_lane(self, source: SessionSource) -> bool:
+        """True for a Matrix room the turn answers in. One room is one session (a conversation its chat
+        moved past neither renames nor rebinds it), so unlike Telegram there is no topic binding to
+        look up: the room the message arrived in is the room to name."""
+        from gateway.session_detached import detached_route_of
+        return bool(
+            source.platform == Platform.MATRIX and source.chat_id and detached_route_of(source) is None
+        )
+
+    def _matrix_room_auto_rename_disabled(self, source: SessionSource) -> bool:
+        """The receiving bot's ``extra.disable_room_auto_rename`` (default False: auto-rename on): for
+        rooms an operator names by hand."""
+        adapter = self._delivery_adapter_for(source)
+        platform_cfg = getattr(adapter, "config", None) if adapter is not None else None
+        return is_truthy_value((getattr(platform_cfg, "extra", None) or {}).get("disable_room_auto_rename"))
+
+    def _schedule_matrix_room_title_rename(self, source: SessionSource, session_id: str, title: str) -> None:
+        """Schedule a room rename from the auto-title background thread."""
+        if not title or not self._is_matrix_room_lane(source) or self._matrix_room_auto_rename_disabled(source):
+            return
+        self._schedule_rename_from_title_thread(
+            source,
+            lambda copied: self._rename_matrix_room_for_session_title(copied, title),
+            "Matrix room title rename",
+        )
+
+    async def _rename_matrix_room_for_session_title(self, source: SessionSource, title: str) -> None:
+        """Best-effort rename of a Matrix room when Hermes auto-titles its session."""
+        if not await asyncio.to_thread(self._is_matrix_room_lane, source) or not source.chat_id:
+            return
+        if self._matrix_room_auto_rename_disabled(source):
+            return
+        adapter = self._delivery_adapter_for(source) if getattr(self, "adapters", None) else None
+        set_room_title = getattr(adapter, "set_room_title", None)
+        if set_room_title is None:
+            return
+        room_name = self._sanitize_matrix_room_title(title)
+        logger.info("matrix room title rename: room=%s new_title=%r", source.chat_id, room_name)
+        try:
+            renamed = await set_room_title(str(source.chat_id), room_name)
+            logger.info("matrix room title rename result: room=%s applied=%s", source.chat_id, bool(renamed))
+        except TypeError:
+            logger.warning(
+                "Matrix room title rename raised TypeError (adapter=%s)", type(adapter).__name__, exc_info=True,
+            )
+        except Exception:
+            logger.debug("Failed to rename Matrix room for generated session title", exc_info=True)
+
     def _sanitize_discord_thread_title(self, title: str) -> str:
         """Discord-safe thread title: the 100-char cap is measured in UTF-16 code units (emoji count
         double), so truncate with the UTF-16 helpers rather than Python code-point slices."""

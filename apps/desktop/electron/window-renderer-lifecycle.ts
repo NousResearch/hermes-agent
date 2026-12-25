@@ -110,6 +110,11 @@ export interface WindowRendererLifecycleOptions {
   reloadMax?: number
   /** Shared per-process reload budget. Omitted → per-window budget (tests). */
   recentReloadTimesRef?: { current: number[] }
+  /** Minimum gap, ms, between two `onRendererTerminated` surfaces for one
+   *  window. Defaults to 10_000. Loading the surfaced error page emits another
+   *  `render-process-gone` when the renderer cannot launch at all (e.g. the
+   *  zygote is gone), so surfacing on every event is an unbounded hot loop. */
+  terminatedSurfaceCooldownMs?: number
   /** Enable bounded auto-reload + visible-error surfacing for main-frame
    *  `did-fail-load` (primary content windows; off by default so OAuth/portal
    *  windows loading remote URLs never auto-reload into a loop). */
@@ -132,6 +137,7 @@ export interface LifecycleWindowLike {
 
 const DEFAULT_RELOAD_WINDOW_MS = 60_000
 const DEFAULT_RELOAD_MAX = 3
+const DEFAULT_TERMINATED_SURFACE_COOLDOWN_MS = 10_000
 
 const RECOVERABLE_REASONS = new Set(['crashed', 'oom', 'killed'])
 
@@ -285,7 +291,37 @@ export function installWindowRendererLifecycle(
   const reloadMax = options.reloadMax ?? DEFAULT_RELOAD_MAX
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
+  const surfaceCooldownMs = options.terminatedSurfaceCooldownMs ?? DEFAULT_TERMINATED_SURFACE_COOLDOWN_MS
   const contents = win.webContents
+  let lastSurfaceAt: number | null = null
+
+  // One terminal-error surface per cooldown window. The caller's surface loads
+  // an error page with `loadURL`; when the renderer cannot launch at all
+  // (`launch-failed`, e.g. the zygote is gone) that load fails and emits
+  // `render-process-gone` again, so surfacing on every event re-enters this
+  // handler in an unbounded hot loop. Suppressing the re-entry breaks it.
+  const surfaceTerminated = (details?: RendererLifecycleDetails) => {
+    if (typeof onRendererTerminated !== 'function') {
+      return
+    }
+
+    const nowMs = safeNow(now)
+
+    if (lastSurfaceAt !== null && nowMs - lastSurfaceAt < surfaceCooldownMs) {
+      log(`[renderer:${kind}] terminal surface suppressed for ${surfaceCooldownMs}ms (error page load failed)`)
+
+      return
+    }
+
+    lastSurfaceAt = nowMs
+    onRendererTerminated(details)
+  }
+
+  // A page actually finished loading: the next renderer loss is a new episode
+  // and may surface immediately, not after the cooldown.
+  const onDidFinishLoad = () => {
+    lastSurfaceAt = null
+  }
 
   const onRendererGone = (_event: unknown, details?: RendererLifecycleDetails) => {
     const destroyed = win.isDestroyed() || options.isIntentionalTeardown?.() === true
@@ -323,7 +359,7 @@ export function installWindowRendererLifecycle(
         onCrashLoopSuppressed?.(details)
         // The budget is spent and the window is still live: end on the caller's
         // recovery affordance, not a dead window (#85048).
-        onRendererTerminated?.(details)
+        surfaceTerminated(details)
 
         return
       }
@@ -335,7 +371,7 @@ export function installWindowRendererLifecycle(
           `[renderer:${kind}] renderer terminated while live (reason=${String(details?.reason || 'unknown')}` +
             `${details?.exitCode === undefined ? '' : `, exitCode=${String(details.exitCode)}`}); not reloading`
         )
-        onRendererTerminated?.(details)
+        surfaceTerminated(details)
       }
 
       return
@@ -446,6 +482,7 @@ export function installWindowRendererLifecycle(
   contents.on('render-process-gone', onRendererGone)
   contents.on('unresponsive', onUnresponsive)
   contents.on('did-fail-load', onDidFailLoad)
+  contents.on('did-finish-load', onDidFinishLoad)
 
   let disposed = false
 
@@ -460,6 +497,7 @@ export function installWindowRendererLifecycle(
       contents.removeListener('render-process-gone', onRendererGone)
       contents.removeListener('unresponsive', onUnresponsive)
       contents.removeListener('did-fail-load', onDidFailLoad)
+      contents.removeListener('did-finish-load', onDidFinishLoad)
     }
   }
 }

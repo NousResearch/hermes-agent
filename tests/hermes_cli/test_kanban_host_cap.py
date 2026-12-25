@@ -370,3 +370,58 @@ def test_review_budget_still_bounded_by_shared_cap(
 
     # Budget 2 total across both lanes, reservation notwithstanding.
     assert len(res.spawned) == 2
+
+
+# ---------------------------------------------------------------------------
+# 4. The host-level count runs only for a board with a card to start (#150278)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def other_board_counts(kanban_home, monkeypatch):
+    """A second board with one running worker; yields each call that counts the other boards."""
+    from hermes_cli import profiles
+
+    monkeypatch.setattr(profiles, "profile_exists", lambda name: True)
+    monkeypatch.setattr(kbd, "_memory_pressure_level", lambda: "ok")
+    kb.create_board("second")
+    with kbc.connect(board="second") as conn:
+        assert kb.claim_task(conn, kb.create_task(conn, title="busy", assignee="alice")) is not None
+    calls: list = []
+    real = kbd.count_running_tasks_other_boards
+    monkeypatch.setattr(
+        kbd, "count_running_tasks_other_boards", lambda *a, **k: calls.append(a) or real(*a, **k))
+    return calls
+
+
+def test_board_without_a_card_to_start_opens_no_other_board(other_board_counts, monkeypatch):
+    monkeypatch.setattr(kbd, "review_dispatch_enabled", lambda: False)
+    spawns: list = []
+    with kbc.connect() as conn:
+        running = kb.create_task(conn, title="running", assignee="alice")
+        assert kb.claim_task(conn, running) is not None
+        kb.create_task(conn, title="waits for it", assignee="alice", parents=[running])
+        _set_task_status(conn, kb.create_task(conn, title="review me", assignee="alice"), "review")
+        monkeypatch.setattr(kbd, "_memory_pressure_level", iter(["ok"]).__next__)
+        result = kbd.dispatch_once(conn, spawn_fn=_fake_spawn_factory(spawns), max_in_progress=1)
+    assert other_board_counts == [] and spawns == [] and result.memory_pressure is None
+
+
+@pytest.mark.parametrize("cap, started, pressure", [(1, 0, None), (2, 1, "elevated"), (9, 1, "elevated")])
+def test_host_cap_and_reported_pressure_hold_with_and_without_cards(
+    other_board_counts, monkeypatch, cap, started, pressure,
+):
+    """A full host stops at the cap and reports no pressure, whether the board has a card or not."""
+    spawns: list = []
+
+    def tick(conn):
+        # A tick decides and reports from one reading; a second one would raise StopIteration.
+        monkeypatch.setattr(kbd, "_memory_pressure_level", iter(["elevated"]).__next__)
+        return kbd.dispatch_once(conn, spawn_fn=_fake_spawn_factory(spawns), max_in_progress=cap).memory_pressure
+
+    with kbc.connect() as conn:
+        assert tick(conn) == pressure
+        for title in "abc":
+            kb.create_task(conn, title=title, assignee="alice")
+        assert tick(conn) == pressure
+    assert len(spawns) == started

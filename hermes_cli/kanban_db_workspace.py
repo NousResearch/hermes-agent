@@ -274,6 +274,8 @@ def _managed_scratch_path_info(p: Path) -> tuple[bool, Optional[str]]:
     real path still matches; the managed ``kanban/.../workspaces`` components
     themselves are never resolved for the lexical check.
     """
+    if not p.is_absolute():
+        return False, None
     try:
         p_abs = p.resolve(strict=False)
     except OSError:
@@ -335,14 +337,43 @@ def _managed_scratch_path_info(p: Path) -> tuple[bool, Optional[str]]:
 
 
 def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]:
-    """Expanded ``workspace_path`` when the task uses a scratch workspace, else ``None``."""
+    """Expanded absolute ``workspace_path`` when the task uses a scratch workspace, else ``None``."""
     row = conn.execute(
         "SELECT workspace_kind, workspace_path FROM tasks WHERE id = ?",
         (task_id,),
     ).fetchone()
     if not row or row["workspace_kind"] != "scratch" or not row["workspace_path"]:
         return None
-    return Path(row["workspace_path"]).expanduser()
+    raw = row["workspace_path"]
+    if "\x00" in raw:
+        return None
+    try:
+        workspace = Path(raw).expanduser() if raw.startswith("~") else Path(raw)
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return workspace if workspace.is_absolute() else None
+
+
+def _resolve_workspace_artifact_path(
+    artifact: str, workspace_root: Path,
+) -> Optional[tuple[Path, Path]]:
+    """Anchor a bare relative *artifact* to *workspace_root* and resolve it, or ``None`` on path error."""
+    if "\x00" in artifact:
+        return None
+    try:
+        if artifact.startswith("~"):
+            src = Path(artifact).expanduser()
+            if not src.is_absolute():
+                return None
+        else:
+            src = Path(artifact)
+            if not src.is_absolute():
+                if src.drive or src.root:
+                    return None
+                src = workspace_root / src
+        return src, src.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _is_managed_scratch_path(p: Path) -> bool:
@@ -807,7 +838,8 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     if kind == "worktree":
         return _resolve_worktree_workspace(task, board=board)[0]
     if kind == "scratch" and not task.workspace_path:
-        p = _kb.workspaces_root(board=board) / task.id
+        ws_root = _kb.workspaces_root(board=board)
+        p = Path(os.path.abspath(ws_root)) / task.id
     elif kind == "scratch":
         # Legacy explicit-path scratch tasks get the same absolute-path guard
         # as dir: — same threat model.

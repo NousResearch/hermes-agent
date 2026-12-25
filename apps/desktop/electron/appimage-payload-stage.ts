@@ -60,13 +60,6 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
   const { env = process.env, home = os.homedir(), log } = host
   const readMountinfo = host.readMountinfo ?? (() => fs.promises.readFile('/proc/self/mountinfo', 'utf8'))
 
-  // Started without FUSE, the update will be too, and then it runs its payload in place.
-  if (!servedFromFuse(host.resourcesPath ?? process.resourcesPath, await readMountinfo())) {
-    log('[payload] not unpacking the update ahead of its restart: Hermes was started without FUSE')
-
-    return
-  }
-
   const shared = {
     binDir: path.join(home, '.local', 'bin'),
     serviceUnitDirs: gatewayUnitDirs(env, home),
@@ -79,6 +72,13 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
   const root = payloadCopiesRoot(env, home)
   await fs.promises.mkdir(root, { recursive: true })
   await collectStalePayloadCopies({ ...shared, plan: { appimage, source: '', root, key: '' } }, false)
+
+  // Started without FUSE, the update will be too, and then it runs its payload in place.
+  if (!servedFromFuse(host.resourcesPath ?? process.resourcesPath, await readMountinfo())) {
+    log('[payload] not unpacking the update ahead of its restart: Hermes was started without FUSE')
+
+    return
+  }
 
   const { dir, unmount } = await mountAppImage(appimage)
 

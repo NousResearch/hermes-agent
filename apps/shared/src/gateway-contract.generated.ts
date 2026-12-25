@@ -6570,7 +6570,7 @@ export interface CardRequestParams {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: ConnectCard | GrantCard
+  card: ConnectCard | GrantCard | WatchCard
 }
 export type CardState = 'open' | 'working' | 'done' | 'declined' | 'dismissed' | 'expired' | 'withdrawn'
 export interface CardView {
@@ -6597,6 +6597,7 @@ export interface CardAction {
   id: string
   label: string
   role: 'primary' | 'secondary' | 'decline'
+  kind?: 'submit' | 'open_url'
   fields?: string[] | null
 }
 export interface CardLink {
@@ -6625,6 +6626,21 @@ export interface GrantData {
   reason?: string | null
   approve_url: string
 }
+export interface WatchCard {
+  type: 'watch'
+  data: WatchData
+}
+export interface WatchData {
+  app: string
+  account: string
+  what: string
+  elsewhere?: WatchedElsewhere | null
+}
+/** Another agent of the person that already watches the same thing. ``movable`` when this Hermes can end that watch: it is one of its own profiles. An agent on another machine only ends its own. */
+export interface WatchedElsewhere {
+  agent: string
+  movable: boolean
+}
 export interface CardAnswerResult {
   rev: number
   action: string | null
@@ -6648,7 +6664,7 @@ export interface CardUpdatePayload {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: ConnectCard | GrantCard
+  card: ConnectCard | GrantCard | WatchCard
 }
 /** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
 export interface ConnectionUpdatePayload {

@@ -31,8 +31,9 @@ export function reportSettledCard(update: CardUpdatePayload | undefined, sys: (t
 }
 
 /**
- * A chat card as a confirm prompt. With a link the person answers on that page, so the main button opens it and the
- * answer only tells the backend to look there. False for a card with a form, which another client may draw.
+ * A chat card as a confirm prompt. When its main action is `open_url` the person answers on that page, so the button
+ * opens it and the answer only tells the backend to look there. False for a card with a form, which another client
+ * may draw.
  */
 export function openCard(request: ServerRequest, sys?: (text: string) => void): boolean {
   // SAFETY: the backend validates every `card` frame against CardRequestParams before it sends it.
@@ -46,6 +47,7 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
   const primary = view.actions?.find(action => action.role === 'primary')
   const decline = view.actions?.find(action => action.role === 'decline')
   const link = view.link
+  const page = primary?.kind === 'open_url' ? link : null
 
   if (!primary || !decline || view.fields?.length) {
     return false
@@ -67,18 +69,18 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
   patchOverlayState({
     confirm: {
       cancelLabel: decline.label,
-      confirmLabel: link?.label ?? primary.label,
+      confirmLabel: page?.label ?? primary.label,
       detail: view.detail ? `“${view.detail}”` : undefined,
       onCancel: () => answer(decline.id),
       onConfirm: () => {
-        if (link) {
-          openExternalUrl(link.url)
+        if (page) {
+          openExternalUrl(page.url)
         }
 
         answer(primary.id)
       },
       onDismiss: () => answer(null),
-      opensPage: Boolean(link),
+      opensPage: Boolean(page),
       requestId: request.id,
       title: [view.title, ...(view.facts ?? []).map(fact => fact.value)].join(' · ')
     }

@@ -115,6 +115,25 @@ describe('CardHost', () => {
     expect(respond).toHaveBeenCalledWith({ action: 'book', rev: 1, values: { name: 'Sid' } })
   })
 
+  it.each([
+    ['open_url', 1],
+    ['submit', 0]
+  ] as const)('answers a button of kind %s, and opens the card’s page %d times', (kind, pages) => {
+    const view = {
+      actions: [
+        { id: 'go', kind, label: 'Go', role: 'primary' },
+        { id: 'no', label: 'Not now', role: 'decline' }
+      ],
+      link: { label: 'Review', url: 'https://portal.test/page' },
+      title: 'Watch this?'
+    } satisfies CardRequestParams['view']
+
+    show({ ...unknownType, view })
+    fireEvent.click(screen.getByRole('button', { name: 'Go' }))
+    expect(respond).toHaveBeenCalledWith({ action: 'go', rev: 1, values: {} })
+    expect(bridge.openExternal).toHaveBeenCalledTimes(pages)
+  })
+
   it('approves the picked account on the Portal before it tells the agent to look', async () => {
     bridge.portalGrants.read.mockResolvedValue(
       person([

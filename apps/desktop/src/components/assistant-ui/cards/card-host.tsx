@@ -36,8 +36,13 @@ function ViewBody({ card }: { card: ChatCard }) {
 
   const submits = (action: CardAction) => fields.filter(field => action.fields?.includes(field.id) ?? true)
 
-  const submit = (action: CardAction) =>
+  const submit = (action: CardAction) => {
+    if (action.kind === 'open_url' && card.view.link) {
+      void window.hermesDesktop?.openExternal(card.view.link.url)
+    }
+
     answerCard(card, action.id, Object.fromEntries(submits(action).map(field => [field.id, values[field.id]])))
+  }
 
   const waiting = card.requestId === null
 

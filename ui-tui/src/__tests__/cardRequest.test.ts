@@ -18,7 +18,7 @@ const card = (rev: number, view: object = {}) => ({
   state: 'open',
   view: {
     actions: [
-      { id: 'allow', label: 'Allow', role: 'primary' },
+      { id: 'allow', kind: 'open_url', label: 'Allow', role: 'primary' },
       { id: 'not_now', label: 'Not now', role: 'decline' }
     ],
     link: { label: 'Review in Nous Portal', url: 'https://portal.test/grants/gr_1' },
@@ -65,6 +65,19 @@ describe('a card in the terminal', () => {
     getOverlayState().confirm?.onConfirm()
     expect(opened).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
     expect(respond).toHaveBeenCalledWith({ action: 'allow', rev: 3 })
+  })
+
+  it('sends the answer of a button that submits without opening the card’s page', () => {
+    const actions = [
+      { id: 'start', kind: 'submit', label: 'Watch', role: 'primary' },
+      { id: 'not_now', label: 'Not now', role: 'decline' }
+    ]
+
+    show({ ...card(1, { actions }), card_id: 'card_5' })
+    expect(getOverlayState().confirm?.confirmLabel).toBe('Watch')
+    getOverlayState().confirm?.onConfirm()
+    expect(opened).not.toHaveBeenCalled()
+    expect(respond).toHaveBeenCalledWith({ action: 'start', rev: 1 })
   })
 
   it('closes when the person answered somewhere else, and says how it ended', () => {

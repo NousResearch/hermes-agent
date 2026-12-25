@@ -157,13 +157,13 @@ def _profile_start_busy(runner) -> str | None:
 
 def _store_gates_busy(homes) -> str | None:
     from gateway.run_idle_gates import (
-        profile_has_active_heartbeat, profile_has_active_loop, profile_has_pending_handoff)
+        app_watched, profile_has_active_heartbeat, profile_has_active_loop, profile_has_pending_handoff)
     for home in homes:
         for label, gate in (("heartbeat", profile_has_active_heartbeat), ("loop", profile_has_active_loop),
                             ("handoff", profile_has_pending_handoff)):
             if gate(home):
                 return f"active {label} in {home}"
-    return None
+    return "an app is watched" if app_watched() else None
 
 
 def _attaching(runner) -> bool:

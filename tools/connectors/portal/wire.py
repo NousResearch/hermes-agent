@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -148,3 +148,30 @@ class GrantRequestResponse(_PortalWire):
 
 class GrantRequestStatus(_PortalWire):
     status: Literal["pending", "approved", "denied", "expired"]
+
+
+class WatchingAgent(_PortalWire):
+    name: str
+    is_you: bool
+
+
+class Watch(_PortalWire):
+    """One agent's watch on one trigger of one account. ``trigger_id`` and ``account_id`` are what the events service
+    knows it by."""
+
+    watch_id: str
+    trigger_id: str
+    account_id: str
+    connection_id: str | None  # none when this agent may not read the account
+    connector: str
+    trigger_slug: str
+    trigger_config: dict[str, Any]
+    profile: str
+    status: str  # on, starting, off, refused, reconnect
+    detail: str | None
+    polling_interval_minutes: int | None
+    agent: WatchingAgent
+
+
+class WatchList(_PortalWire):
+    watches: list[Watch]

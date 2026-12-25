@@ -25,6 +25,8 @@ from tools.connectors.portal.wire import (
     ConnectorToolsListing,
     GrantRequestResponse,
     GrantRequestStatus,
+    Watch,
+    WatchList,
 )
 from tools.managed_gateway_auth import read_nous_access_token
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
@@ -187,6 +189,23 @@ class PortalConnectorClient:
         response, status, route = self._request("POST", f"/api/v1/grants/requests/{quote(request_id, safe='')}/withdraw")
         return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
 
+    def watches(self, profile: str) -> list[Watch]:
+        """This agent's watches, and those of the person's other agents on accounts *profile* may read."""
+        response, status, route = self._request("GET", f"/api/v1/watches?profile={profile}")
+        return self._parse(WatchList, response, status, route, PortalConnectorUnavailable, "portal watches unavailable").watches
+
+    def create_watch(self, connection_id: str, trigger: str, config: Mapping[str, Any], *, profile: str) -> Watch:
+        """Asked for twice, it is one watch."""
+        body = {"connection_id": connection_id, "trigger_slug": trigger, "trigger_config": dict(config), "profile": profile}
+        response, status, route = self._request("POST", "/api/v1/watches", body)
+        return self._parse(Watch, response, status, route, PortalConnectorUnavailable, "portal watches unavailable")
+
+    def delete_watch(self, watch_id: str) -> None:
+        try:
+            self._request("DELETE", f"/api/v1/watches/{quote(watch_id, safe='')}")
+        except GatewayUnavailable:
+            pass  # not there: nothing to stop
+
     def _request(
         self,
         method: str,
@@ -236,13 +255,13 @@ class PortalConnectorClient:
 
 def _route_key(path: str) -> str:
     """``/api/v1/connectors/gmail/tools`` -> ``portal.connectors.tools``: no slugs or ids."""
-    parts = path.strip("/").split("/")[2:]
+    parts = path.partition("?")[0].strip("/").split("/")[2:]
     named = [part for part in parts if part in _PORTAL_ROUTE_WORDS]
     return ".".join(["portal", *named]) or "portal"
 
 
 _PORTAL_ROUTE_WORDS = frozenset({"connectors", "tools", "catalog", "public", "accounts", "policy",
-                                 "grants", "requests", "status", "withdraw"})
+                                 "grants", "requests", "status", "withdraw", "watches"})
 
 
 def _safe_json(response: Any) -> Any:

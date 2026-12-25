@@ -1012,6 +1012,6 @@ These entries depend on the installed plugin or service. For ordinary setup, use
 | `META_API_KEY`, `META_MODEL_API_KEY`, `MODEL_API_KEY` | Alternative credential names for the Meta Model API. Use one, not three. |
 | `META_BASE_URL` | Override the Meta Model API endpoint. |
 | `KEENABLE_API_KEY` | Optional credential for Keenable web search and page retrieval. |
-| `CONNECTOR_GATEWAY_URL`, `TOOL_GATEWAY_URL` | Override the trusted origins for hosted connectors and the shared tool gateway, respectively. Leave unset for normal installations. |
+| `CONNECTOR_GATEWAY_URL`, `TOOL_GATEWAY_URL`, `EVENTS_GATEWAY_URL` | Override the trusted origins for hosted connectors, the shared tool gateway and app events, respectively. Leave unset for normal installations. |
 | `HERMES_ANON_API_SECRET` | Deployment-only credential for gated free-tier registration. Not needed for ordinary sign-in. |
 | `HERMES_MOBILE_PUSH_INSTALL_KEY`, `HERMES_MOBILE_PUSH_RELAY_URL` | Mobile connector pairing credential and push relay address. Normally supplied by the app; do not share the key. |

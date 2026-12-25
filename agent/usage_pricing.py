@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
@@ -17,19 +16,6 @@ logger = logging.getLogger(__name__)
 
 _ZERO = Decimal(0)
 _ONE_MILLION = Decimal(1000000)
-
-
-def positive_finite_usd(value: Any) -> Optional[float]:
-    """Return a finite positive USD float, else None (rejects NaN/Inf/negative/non-numeric)."""
-    if value is None:
-        return None
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return parsed if math.isfinite(parsed) and parsed > 0.0 else None
-
-
 _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # Pay-per-token first-party APIs whose models.dev rate card is the vendor's own
 # list price, keyed by billing-route provider -> API domain. A model missing from
@@ -91,6 +77,14 @@ class CanonicalUsage:
     # Messages wire) ``cache_creation.ephemeral_5m/1h_input_tokens``, OpenAI Responses
     # ``cache_write_tokens_details.ttl_30m/12h_tokens``. ``(("1h", 4096),)``; empty = not reported.
     cache_write_by_ttl: tuple[tuple[str, int], ...] = ()
+    # The reply named a cache READ counter, zero included (``cache_usage_reported``): an explicit
+    # ``cached_tokens: 0`` is a cold read, a reply without it cannot tell a hit from a miss (a write counter
+    # alone says nothing about reads). ``cache_write_reported`` is the same for the write counter.
+    cache_reported: bool = field(default=False, compare=False)
+    cache_write_reported: bool = field(default=False, compare=False)
+    # ``prompt_tokens`` is the whole prompt as the provider counted it: the reply named its prompt total,
+    # and that total cannot leave out an unreported write (``prompt_size_reported``).
+    prompt_reported: bool = field(default=False, compare=False)
 
     @property
     def prompt_tokens(self) -> int:
@@ -99,10 +93,6 @@ class CanonicalUsage:
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.output_tokens
-
-    @property
-    def has_tokens(self) -> bool:
-        return self.total_tokens > 0 or self.reasoning_tokens > 0
 
     def __add__(self, other: CanonicalUsage) -> CanonicalUsage:
         """Sum two usage buckets. ``raw_usage`` and ``cache_write_by_ttl`` (single-response
@@ -116,7 +106,8 @@ class CanonicalUsage:
         })
 
 
-_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl"})
+_PER_RESPONSE_FIELDS = frozenset({"raw_usage", "cache_write_by_ttl", "cache_reported", "cache_write_reported",
+                                  "prompt_reported"})
 
 
 @dataclass(frozen=True)
@@ -160,6 +151,8 @@ class CostResult:
     fetched_at: Optional[datetime] = None
     pricing_version: Optional[str] = None
     notes: tuple[str, ...] = ()
+    #: ``(kind, dollars)`` per kind of token used, summing to ``amount_usd``; empty when not priced by token.
+    breakdown: tuple[tuple[str, Decimal], ...] = ()
 
 
 _UTC_NOW = lambda: datetime.now(UTC)
@@ -727,6 +720,14 @@ _CHAT_USAGE_SHAPE = (
 )
 
 
+def has_chat_usage_counts(usage: Any) -> bool:
+    """A Chat usage snapshot: some prompt/completion counter ``normalize_usage`` reads (alias or explicit
+    zero) is present, and every present one is a non-negative int. A parsed ``{}`` is no snapshot."""
+    counts = [n for paths in _CHAT_USAGE_SHAPE[:2] for (key,) in paths
+              if (n := usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)) is not None]
+    return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
+
+
 # Where each wire reports the tier a cache write was granted at: (tier, path).
 _CACHE_WRITE_TIER_PATHS = (
     ("5m", ("cache_creation", "ephemeral_5m_input_tokens")),
@@ -741,6 +742,43 @@ def cache_write_tiers(response_usage: Any) -> tuple[tuple[str, int], ...]:
     return tuple((tier, n) for tier, path in _CACHE_WRITE_TIER_PATHS if (n := _usage_field(response_usage, *path)))
 
 
+def _usage_shape(provider: Optional[str], api_mode: Optional[str]) -> tuple:
+    if (api_mode or "").strip().lower() == "anthropic_messages" or (provider or "").strip().lower() == "anthropic":
+        return _ANTHROPIC_USAGE_SHAPE
+    return _CODEX_USAGE_SHAPE if (api_mode or "").strip().lower() == "codex_responses" else _CHAT_USAGE_SHAPE
+
+
+def _field_present(obj: Any, path: tuple[str, ...]) -> bool:
+    for hop in path:
+        obj = obj.get(hop) if isinstance(obj, dict) else getattr(obj, hop, None)
+        if obj is None:
+            return False
+    return isinstance(obj, (int, float)) and not isinstance(obj, bool)
+
+
+def cache_usage_reported(response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None,
+                         writes: bool = False) -> bool:
+    """The reply names a cache read counter (``writes=True``: a write counter) at all, zero included: an
+    explicit ``cached_tokens: 0`` is a cold read, while a reply with no such field cannot tell a hit from a
+    miss."""
+    _, _, read_paths, write_paths = _usage_shape(provider, api_mode)
+    paths = write_paths if writes else read_paths
+    return bool(response_usage) and any(_field_present(response_usage, path) for path in paths)
+
+
+def prompt_size_reported(response_usage: Any, *, provider: Optional[str] = None,
+                         api_mode: Optional[str] = None) -> bool:
+    """The reply proves its whole prompt size. Chat Completions and Responses totals already include cached
+    reads and writes, so their total field is enough; Anthropic's ``input_tokens`` excludes both, so the
+    size is known only once the read and write counters are named too. An absent total is unknown, never 0."""
+    shape = _usage_shape(provider, api_mode)
+    if not response_usage or not any(_field_present(response_usage, path) for path in shape[0]):
+        return False
+    return shape is not _ANTHROPIC_USAGE_SHAPE or (
+        cache_usage_reported(response_usage, provider=provider, api_mode=api_mode)
+        and cache_usage_reported(response_usage, provider=provider, api_mode=api_mode, writes=True))
+
+
 def normalize_usage(
     response_usage: Any, *, provider: Optional[str] = None, api_mode: Optional[str] = None
 ) -> CanonicalUsage:
@@ -752,13 +790,7 @@ def normalize_usage(
     provider_name = (provider or "").strip().lower()
     mode = (api_mode or "").strip().lower()
     u = response_usage
-
-    if mode == "anthropic_messages" or provider_name == "anthropic":
-        shape = _ANTHROPIC_USAGE_SHAPE
-    elif mode == "codex_responses":
-        shape = _CODEX_USAGE_SHAPE
-    else:
-        shape = _CHAT_USAGE_SHAPE
+    shape = _usage_shape(provider, api_mode)
     prompt_total, output_tokens, cache_read_tokens, cache_write_tokens = (
         _first_nonzero(u, *paths) for paths in shape
     )
@@ -797,6 +829,9 @@ def normalize_usage(
         cache_write_tokens=cache_write_tokens, reasoning_tokens=reasoning_tokens,
         raw_usage=dict(u) if isinstance(u, dict) else (u.model_dump() if callable(getattr(u, 'model_dump', None)) else None),
         cache_write_by_ttl=cache_write_tiers(u),
+        cache_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode),
+        cache_write_reported=cache_usage_reported(u, provider=provider, api_mode=api_mode, writes=True),
+        prompt_reported=prompt_size_reported(u, provider=provider, api_mode=api_mode),
     )
 
 
@@ -832,6 +867,31 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
 
 
+def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str, Decimal], Optional[tuple[str, ...]]]:
+    """``(dollars per kind of token used, None)``, or the notes of the first used kind *entry* has no rate for."""
+    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
+    # threshold the *_above rates apply to the entire request; None falls back.
+    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    charges: dict[str, Decimal] = {}
+    for kind, tokens, rate, rate_above, note in (
+        ("input", usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
+        ("output", usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
+        ("cache_read", usage.cache_read_tokens, entry.cache_read_cost_per_million,
+         entry.cache_read_cost_per_million_above, ("cache-read pricing unavailable for route",)),
+        *(("cache_write", *bucket) for bucket in _cache_write_buckets(usage, entry)),
+    ):
+        if not tokens:
+            continue
+        if above and rate_above is not None:
+            rate = rate_above
+        if rate is None:
+            return {}, note
+        charges[kind] = charges.get(kind, _ZERO) + Decimal(tokens) * rate / _ONE_MILLION
+    if entry.request_cost and usage.request_count:
+        charges["request"] = Decimal(usage.request_count) * entry.request_cost
+    return charges, None
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
     base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -839,6 +899,9 @@ def estimate_usage_cost(
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
+    if isinstance(reported, Mapping):  # a hermes_sdk UsageCost
+        from providers.model import cost_result
+        return cost_result(reported)
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
@@ -865,26 +928,10 @@ def estimate_usage_cost(
     if not entry:
         return _unknown_cost("none")
 
-    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
-    # threshold the *_above rates apply to the entire request; None falls back.
-    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
-    amount = _ZERO
-    for tokens, rate, rate_above, note in (
-        (usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
-        (usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
-        (usage.cache_read_tokens, entry.cache_read_cost_per_million, entry.cache_read_cost_per_million_above,
-         ("cache-read pricing unavailable for route",)),
-        *_cache_write_buckets(usage, entry),
-    ):
-        if above and rate_above is not None:
-            rate = rate_above
-        if rate is None:
-            if tokens:
-                return _unknown_cost(entry.source, *note)
-            continue
-        amount += Decimal(tokens) * rate / _ONE_MILLION
-    if entry.request_cost is not None and usage.request_count:
-        amount += Decimal(usage.request_count) * entry.request_cost
+    charges, missing = _usage_charges(usage, entry)
+    if missing is not None:
+        return _unknown_cost(entry.source, *missing)
+    amount = sum(charges.values(), _ZERO)
 
     notes: list[str] = []
     status: CostStatus = "estimated"
@@ -900,6 +947,7 @@ def estimate_usage_cost(
     return CostResult(
         amount_usd=amount, status=status, source=entry.source, label=label,
         fetched_at=entry.fetched_at, pricing_version=entry.pricing_version, notes=tuple(notes),
+        breakdown=tuple(charges.items()),
     )
 
 

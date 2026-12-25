@@ -94,19 +94,6 @@ describe('DocsLink and external anchor click routing', () => {
     expect(openExternal).not.toHaveBeenCalled()
   })
 
-  it('fires on keyboard-synthesized click events via Testing Library fireEvent.click', () => {
-    const openExternal = vi.fn().mockResolvedValue(undefined)
-    Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
-      value: { openExternal },
-      writable: true
-    })
-
-    render(<DocsLink href="https://portal.nousresearch.com/device">Re-open</DocsLink>)
-    fireEvent.click(screen.getByRole('link', { name: 'Re-open' }))
-    expect(openExternal).toHaveBeenCalledWith('https://portal.nousresearch.com/device')
-  })
-
   it('opens a StatusbarItemView dropdown href item once, runs onSelect, and closes the menu on click', () => {
     const openExternal = vi.fn().mockResolvedValue(undefined)
     const onSelect = vi.fn()

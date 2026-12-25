@@ -29,7 +29,7 @@ import {
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
-import { $sessionControlBySession, refreshSessionControl } from '@/store/session-control'
+import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $retainedTodosBySession } from '@/store/todos'
@@ -244,8 +244,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
 
   const snapshot = controlEntry?.snapshot
   const hasControlContent = actionSessionId
-    ? controlEntry?.error || snapshot?.goal || snapshot?.loop || snapshot?.heartbeat
-    : snapshot?.goal && snapshot.goal.status !== 'done'
+    ? visibleControlError(controlEntry, busy) || snapshot?.goal || snapshot?.loop || snapshot?.heartbeat
+    : snapshot?.goal
 
   if (controlEntry && hasControlContent) {
     sections.push({

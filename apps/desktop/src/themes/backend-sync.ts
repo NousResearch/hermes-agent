@@ -21,7 +21,9 @@ import type { HermesSkin } from '@hermes/shared/skin'
 import { atom } from 'nanostores'
 
 import { readJson, writeJson } from '@/lib/storage'
-import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { $focusedWindowProfile } from '@/store/focused-agent'
+import { normalizeProfileKey } from '@/store/profile'
+import { $connection } from '@/store/session'
 
 import { BUILTIN_THEMES, DEFAULT_SKIN_NAME, RETIRED_SKINS } from './presets'
 import { skinToDesktopTheme } from './skin'
@@ -192,7 +194,7 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
  *  files it can switch back to), and a named-skin apply baseline turns into a stock one, so
  *  switching back repaints while a later `default` report keeps its own baseline. */
 export function retainBackendProfileSkins(reported: ReadonlySet<string>, connectionId?: null | string): void {
-  const active = normalizeProfileKey($activeGatewayProfile.get())
+  const active = $focusedWindowProfile.get()
 
   // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin), except
   // the boot seed's, which no connection owns: the snapshot speaks for that profile too.
@@ -255,9 +257,9 @@ function rememberOwnerSkin(owner: string, name: string, skin: HermesSkin): void 
 /** The owner on screen changed (profile or gateway): its own copies of every skin it reported take
  *  the shared entries, and the built-in-named CSS becomes exactly its own (a name it never reported
  *  carries none). */
-function publishOwnerSkins(profile: null | string = $activeGatewayProfile.get()): void {
+function publishOwnerSkins(): void {
   const css: Record<string, string> = {}
-  const profileKey = normalizeProfileKey(profile)
+  const profileKey = $focusedWindowProfile.get()
   const boot = bootSkinOnScreen()
   const bootSheet = boot?.profile === profileKey && !cacheable(boot.name) ? boot.skin.customCSS?.trim() : ''
 
@@ -287,7 +289,15 @@ function publishOwnerSkins(profile: null | string = $activeGatewayProfile.get())
   }
 }
 
-$activeGatewayProfile.listen(profile => publishOwnerSkins(profile))
+$focusedWindowProfile.listen(publishOwnerSkins)
+// Follow gateway switches here so the connection store need not load chat focus or the theme registry.
+$connection.listen((connection, previous) => {
+  const id = connection?.connectionId ?? null
+
+  if (id !== (previous?.connectionId ?? null)) {
+    activateConnectionSkins(id)
+  }
+})
 
 /** `connectionId` became the active connection: its profiles' skins take the shared entries and the
  *  per-profile fallbacks back, exactly as its own `gateway.ready` left them. */

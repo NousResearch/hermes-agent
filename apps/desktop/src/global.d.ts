@@ -259,7 +259,9 @@ declare global {
       // Desktop only: the Webapp's own source is the gateway serving it.
       transferSource?: (profile?: null | string) => Promise<string>
       saveConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
-      applyConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionConfig>
+      /** Light preflights in selection order. Only the picker can receive a failed pick. */
+      applyConnectionConfig(payload: DesktopConnectionConfigInput & { cloudSelection: DesktopCloudAgent[] }): Promise<DesktopConnectionConfig | { failedPick: number }>
+      applyConnectionConfig(payload: DesktopConnectionConfigInput): Promise<DesktopConnectionConfig>
       testConnectionConfig: (payload: DesktopConnectionConfigInput) => Promise<DesktopConnectionTestResult>
       // Plugin SDK host.setProfileBackend / clearProfileBackend. Main confirms
       // natively; `confirm*` asks first and returns a one-time grant.
@@ -497,6 +499,8 @@ declare global {
       translucencySupported?: boolean
       /** Feature flag: the local-models UI is enabled. */
       localModelsEnabled?: boolean
+      /** Artifact capability, not a restriction on opted-in device tools. */
+      remoteOnlyBackend?: boolean
       /** Dev-only launch flag (`--fresh-install`, unpackaged builds): onboarding treats this launch as a fresh install. */
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
@@ -521,6 +525,10 @@ declare global {
       setArchiveUndoShortcutActive?: (active: boolean) => void
       /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
       onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
+      /** Tell main whether focus sits in a file preview body that owns Edit → Select All. */
+      setPreviewSelectAllActive?: (active: boolean) => void
+      /** Edit → Select All (macOS ⌘A) while this window claimed it: select the focused preview body. */
+      onPreviewSelectAll?: (callback: () => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -761,6 +769,8 @@ declare global {
         newProfile: string
       }) => Promise<{ ok: boolean }>
       dropPreviewSigninsForProfile?: (request: { profile: string }) => Promise<{ ok: boolean }>
+      /** The saved gateway getConnection(profile) dials for this window, before it answers. */
+      getConnectionTarget?: (profile?: null | string) => Promise<null | string>
       setActiveConnectionRoute?: (
         route: {
           connectionId?: null | string
@@ -1483,6 +1493,7 @@ export interface DesktopRegistryConnection {
   // user saved by hand). See electron/cloud-machines-types.ts.
   cloudAccountId?: string
   cloudMachineId?: string
+  portalAgentId?: string
   autoDiscovered?: boolean
 }
 

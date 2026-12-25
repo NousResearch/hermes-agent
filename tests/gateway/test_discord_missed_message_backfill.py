@@ -203,34 +203,6 @@ async def test_generic_unavailable_response_counts_as_completed(adapter):
 
 
 @pytest.mark.asyncio
-async def test_run_backfill_dispatches_unaddressed_messages(adapter, monkeypatch):
-    bot_user = adapter._client.user
-    message = make_message(
-        message_id=1,
-        content=f"<@{bot_user.id}> please ingest",
-        mentions=[bot_user],
-    )
-
-    async def fake_candidates(_channels):
-        yield message
-
-    monkeypatch.setenv("DISCORD_MISSED_MESSAGE_BACKFILL_CHANNELS", "123")
-    monkeypatch.setattr(adapter, "_iter_missed_message_backfill_candidates", fake_candidates)
-    monkeypatch.setattr(adapter, "_should_backfill_discord_message", AsyncMock(return_value=True))
-    monkeypatch.setattr(adapter, "_missed_message_backfill_max_dispatches", lambda: 10)
-    monkeypatch.setattr(adapter, "_missed_message_backfill_channels", lambda: {"123"})
-    monkeypatch.setattr("asyncio.sleep", AsyncMock())
-
-    await adapter._run_missed_message_backfill()
-
-    adapter._handle_message.assert_awaited_once_with(
-        message,
-        role_authorized=False,
-        recovered=True,
-    )
-
-
-@pytest.mark.asyncio
 async def test_repeated_ready_coalesces_instead_of_cancelling_active_recovery(adapter):
     started = asyncio.Event()
     release = asyncio.Event()

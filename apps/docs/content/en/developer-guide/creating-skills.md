@@ -432,7 +432,8 @@ Trust levels:
 
 Hermes can now consume third-party skills from multiple external discovery models:
 - direct GitHub identifiers (for example `openai/skills/k8s`)
-- `skills.sh` identifiers (for example `skills-sh/vercel-labs/json-render/json-render-react`)
 - well-known endpoints served from `/.well-known/skills/index.json`
+
+The `skills.sh` directory and ClawHub are excluded: Hermes refuses to search, browse, install, inspect, or update from them, so skills.sh identifiers (`skills-sh/...`) no longer install. Publish to a GitHub repository instead — a plain `owner/repo/skill` identifier resolves via GitHub.
 
 If you want your skills to be discoverable without a GitHub-specific installer, consider serving them from a well-known endpoint in addition to publishing them in a repo or marketplace.

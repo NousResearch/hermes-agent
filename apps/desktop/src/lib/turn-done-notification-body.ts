@@ -6,7 +6,7 @@
 // from minified release output; this app's own chain never read the title —
 // it was `text.slice(0, 140) || i18n fallback`, whose only real defect was
 // the empty body when the reply was missing and the fallback shipped blank.
-// The title guard test below keeps the title from ever re-entering the chain.
+// The helper takes no title input, so the title cannot re-enter the chain.
 
 export const TURN_DONE_BODY_MAX = 140
 export const TURN_DONE_BODY_FALLBACK = 'Message complete.'

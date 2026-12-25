@@ -434,11 +434,11 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback, turn_run_generation
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, record_final_obligation, send_ledgered_final)
-from gateway.platforms.base_exec_approval import (
-    approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
+    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation, send_ledgered_final)
+from gateway.platforms.base_exec_approval import (  # approval_kind(_scope) / is_schedule_kind / ea_key / ea_t / code_fence: published to adapters
+    approval_expired_text, approval_kind, is_schedule_kind, approval_timeout_seconds, approval_kind_scope, ea_action_labels, ea_default_reason_text, ea_header_text, ea_key, ea_t,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
-    card_shows_whole_command, render_exec_approval)
+    card_shows_whole_command, code_fence, render_exec_approval, ExecApprovalPrompt)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
 from agent.secret_scope import is_multiplex_active
@@ -514,17 +514,17 @@ def get_inbound_media_max_bytes() -> int:
 
 def validate_inbound_media_size(
     size: int, *, media_type: str = "media", max_bytes: Optional[int] = None) -> None:
-    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0``
+    """Raise ``ValueError`` if an inbound payload exceeds the cap (``max_bytes`` of ``0`` or below
     disables it; pass it explicitly to resolve the limit once across an incremental read)."""
     limit = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
-    if limit and size > limit:
+    if limit > 0 and size > limit:
         raise ValueError(f"Inbound {media_type} payload is too large ({size} bytes > {limit} bytes)")
 
 
-async def read_httpx_body_with_limit(response, *, media_type: str, body=None) -> bytes:
-    """Read an httpx streaming body (aiohttp: ``body=resp.content.iter_chunked(n)``) under the media
-    cap: reject an oversized ``Content-Length`` early, then re-check the running total per chunk."""
-    max_bytes = get_inbound_media_max_bytes()
+async def read_httpx_body_with_limit(response, *, media_type: str, body=None, max_bytes: Optional[int] = None) -> bytes:
+    """Read an httpx streaming body (aiohttp: ``body=resp.content.iter_chunked(n)``) under ``max_bytes``
+    (default: the media cap): reject an oversized ``Content-Length`` early, then re-check per chunk."""
+    max_bytes = get_inbound_media_max_bytes() if max_bytes is None else max_bytes
     content_length = response.headers.get("content-length")
     if content_length:
         try:
@@ -1521,28 +1521,6 @@ def coerce_plaintext_gateway_command(event: MessageEvent) -> None:
             return
         if any(pattern.match(text) for pattern in _PLAINTEXT_GATEWAY_RESTART_PATTERNS):
             event.text = "/restart"
-
-
-@dataclass
-class ExecApprovalPrompt:
-    """One exec-approval prompt, ready for a platform to render natively (see
-    ``BasePlatformAdapter.send_exec_approval``). ``actions`` rows are ``(label, choice, style)``
-    with ``choice`` in ``once`` / ``session`` / ``always`` / ``deny`` — the vocabulary
-    ``approval.gate.resolve_gateway_approval`` accepts — and ``style`` in ``primary`` /
-    ``danger`` / ``""``."""
-    chat_id: str
-    session_key: str
-    text: str
-    actions: list[tuple[str, str, str]]
-    command: str
-    description: str
-    smart_denied: bool
-    metadata: Optional[dict[str, Any]] = None
-    request_id: Optional[str] = None  # the ``approval.gate`` request this card answers (and only that one)
-
-    @property
-    def choices(self) -> list[str]:
-        return [choice for _, choice, _ in self.actions]
 
 
 @dataclass
@@ -2680,7 +2658,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             actions = [row for row in actions if row[1] == "deny"]
         return await self._send_exec_approval_prompt(ExecApprovalPrompt(
             chat_id=chat_id, session_key=session_key, metadata=metadata, command=command, description=description,
-            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions))
+            smart_denied=smart_denied, request_id=request_id, text=text, actions=actions, kind=approval_kind()))
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Render ``prompt`` with the platform's native buttons; the default has none."""

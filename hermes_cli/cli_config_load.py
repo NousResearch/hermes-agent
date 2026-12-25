@@ -196,6 +196,9 @@ def _apply_cli_defaults(config: dict[str, Any], user: dict[str, Any]) -> None:
 def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
+
+    For launch only: a local backend's ``TERMINAL_CWD`` becomes the launch directory again. Code that runs
+    during a chat reads ``hermes_cli.config.load_config()``, which has no side effects.
     """
     from collections.abc import Mapping
     from hermes_cli.config_store import ConfigLayer, ConfigStore

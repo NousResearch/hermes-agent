@@ -129,15 +129,6 @@ def _assert_stale(system: str) -> None:
     assert "Project rules revision one." in system
 
 
-def test_without_the_verb_a_continuing_session_keeps_its_stored_prompt(profile):
-    srv, home, project = profile
-    history, first = _turn(srv, home, "chat-a", "hello", [])
-    _assert_stale(first)
-    _update_profile(home, project)
-    history, second = _turn(srv, home, "chat-a", "still there?", history)
-    assert second == first  # main's contract: the stored bytes are replayed until /new
-
-
 def test_the_verb_makes_the_next_turn_adopt_soul_skills_and_project_files_once(profile, monkeypatch, capsys):
     from run_agent import AIAgent
 

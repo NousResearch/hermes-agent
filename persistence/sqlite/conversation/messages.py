@@ -690,18 +690,21 @@ class SQLiteMessageRepository:
             return get_latest_todo_result(holder, session_id, max_chars=max_chars)
 
     def read_session_timeline(self, session_id: SessionId, *, limit: int = 500,
-                              after_row_id: int = 0, count: bool = True) -> SessionTimeline:
+                              after_row_id: int = 0) -> SessionTimeline:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            result = timeline.get_session_timeline(holder, session_id, limit=limit, after_row_id=after_row_id, count=count)
+            result = timeline.get_session_timeline(holder, session_id, limit=limit, after_row_id=after_row_id)
         page = result["pagination"]
         return SessionTimeline(
-            entries=tuple(TimelineEntry(row_id=MessageId(e["row_id"]), preview=e["preview"], timestamp=e["timestamp"],
-                                        first_row_id=MessageId(e["first_row_id"]),
-                                        session_id=SessionId(e["session_id"]), active=bool(e["active"]))
+            entries=tuple(TimelineEntry(row_id=MessageId(e["row_id"]), preview=e["preview"], timestamp=e["timestamp"])
                           for e in result["entries"]),
             limit=page["limit"], after_row_id=page["after_row_id"], returned=page["returned"], total=page["total"],
             has_more=page["has_more"], next_cursor=page["next_cursor"])
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            return tuple(_message_record(row) for row in timeline.get_later_prompts(holder, session_id, message_id, limit=limit))
 
     def read_prompt_page(
         self,

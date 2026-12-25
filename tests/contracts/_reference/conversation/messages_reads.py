@@ -9,6 +9,7 @@ from dataclasses import replace
 
 from persistence import ProfileScope, RowVisibility
 from session_rules.media import ARCHIVE_POINTER_MARKERS
+from session_rules.turns import STEER_DISPLAY_KIND, describe_skill_invocation, steer_display_text
 from persistence.conversation.messages import (
     CONTENT_JSON_PREFIX,
     AnchoredView,
@@ -331,18 +332,33 @@ class MessageReadsMixin(MessageBase):
                 out.append((slot, row, preview))
         return out
 
-    def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0, count: bool = True) -> SessionTimeline:
+    def read_session_timeline(self, session_id: SessionId, *, limit: int = 500, after_row_id: int = 0) -> SessionTimeline:
         scope = self._backend.scope
         prompts = self._timeline_slots(scope, session_id)
         following = [entry for entry in prompts if entry[0] > after_row_id][:limit + 1]
         has_more = len(following) > limit
         page = following[:limit]
         return SessionTimeline(
-            entries=tuple(TimelineEntry(row_id=MessageId(row.id), preview=preview, timestamp=row.epoch, first_row_id=MessageId(slot),
-                                        session_id=session_id, active=row.visibility is RowVisibility.ACTIVE)
-                          for slot, row, preview in page),
-            limit=limit, after_row_id=after_row_id, returned=len(page), total=len(prompts if count else following), has_more=has_more,
+            entries=tuple(TimelineEntry(row_id=MessageId(row.id), preview=preview, timestamp=row.epoch) for _slot, row, preview in page),
+            limit=limit, after_row_id=after_row_id, returned=len(page), total=len(prompts), has_more=has_more,
             next_cursor=page[-1][0] if has_more else None)
+
+    def read_later_prompts(self, session_id: SessionId, message_id: MessageId, *, limit: int) -> tuple[MessageRecord, ...]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        messages: dict[Any, list[_StoredRow]] = {}
+        for row in transcript.rows if transcript else ():
+            messages.setdefault(row.message.message_uid or row.id, []).append(row)
+        after = next((copies[0].id for copies in messages.values() if any(row.id == int(message_id) for row in copies)), None)
+        found = []
+        for first, *_, row in ([*copies, copies[-1]] for copies in messages.values()):
+            if after is None or first.id <= after or row.message.role != "user" or row.visibility is RowVisibility.REWOUND:
+                continue
+            m = row.message
+            words = (steer_display_text({"content": m.content, "api_content": m.api_content}) if m.display_kind == STEER_DISPLAY_KIND
+                     else policy.prompt_text(m.content, m.display_kind, m.compressed_summary))
+            if words:
+                found.append(replace(row.as_record(), content=describe_skill_invocation(words, separator=" ") or words))
+        return tuple(found[:limit])
 
     def read_prompt_page(
         self,

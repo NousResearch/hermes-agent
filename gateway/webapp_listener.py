@@ -363,9 +363,10 @@ def browser_session_token(home, *, rotate: bool = False) -> str:
     """The dashboard session token a Webapp browser holds, kept user-only in *home*.
 
     Created on first use; *rotate* replaces it, which signs every open tab out. A stored token that
-    cannot be read, is not text or is malformed, or that other users could read, is replaced the same
-    way, and its folder is closed to them again (POSIX). Raises :class:`BrowserCredentialError` when
-    no token can be written there."""
+    cannot be read, is not text or is malformed, or that belongs to another user, is replaced the same
+    way (POSIX). A token only group or others can read keeps its value and has its mode closed to 0600,
+    so the browsers bound to it stay signed in; its folder is closed to other users too. Raises
+    :class:`BrowserCredentialError` when no token can be written there."""
     from utils import atomic_write_text
 
     path = Path(home) / TOKEN_PATH
@@ -375,7 +376,12 @@ def browser_session_token(home, *, rotate: bool = False) -> str:
             token = path.read_text(encoding="utf-8-sig").strip()
         except (OSError, ValueError):  # missing, unreadable or not UTF-8: replaced below
             token = ""
-        if _TOKEN_FORMAT.fullmatch(token) and not _readable_by_other_users(path):
+        if _TOKEN_FORMAT.fullmatch(token) and not _owned_by_another_user(path):
+            # A credential other users can read is not a reason to discard it: the
+            # browser, bound to the value (hermes_cli.webapp_sign_in), would be signed
+            # out for a permission bit. Close the file's mode and keep the value, as
+            # its folder is above.
+            _close_file_to_other_users(path)
             return token
     token = secrets.token_urlsafe(32)
     try:
@@ -385,6 +391,33 @@ def browser_session_token(home, *, rotate: bool = False) -> str:
         raise BrowserCredentialError(
             f"could not store the Webapp's browser credential in {path} ({exc.strerror or exc})") from exc
     return token
+
+
+def _owned_by_another_user(path: Path) -> bool:
+    """POSIX: whether *path* belongs to a user other than this process. A file we do not
+    own cannot be safely taken over, so its value is not reused. Windows homes keep their
+    own ACL."""
+    if os.name == "nt":
+        return False
+    try:
+        info = path.stat()
+    except OSError:
+        return False
+    return info.st_uid != os.geteuid()  # windows-footgun: ok — POSIX-only branch
+
+
+def _close_file_to_other_users(path: Path) -> None:
+    """POSIX: make an existing credential file user-only (0600) again. The value is kept:
+    only the mode changes, so the browsers whose login is bound to it stay signed in."""
+    if os.name == "nt":
+        return
+    try:
+        if path.stat().st_mode & 0o077:
+            path.chmod(0o600)
+    except FileNotFoundError:
+        return
+    except OSError as exc:  # best effort: the value is still reused
+        logger.warning("Could not make %s user-only: %s", path, exc)
 
 
 def _readable_by_other_users(path: Path) -> bool:

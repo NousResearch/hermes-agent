@@ -3,8 +3,8 @@
 The gateway keeps the browser credential in ``webapp/session-token`` inside its home so open tabs
 survive a restart. On POSIX the folder is user-only (0700) and the file owner-read/write (0600). A
 folder found open to other users is closed again before the credential is used, and a credential
-file other users could read is treated as exposed: it is replaced, which signs the open tabs out,
-rather than reused. Windows homes keep their own ACL, so this applies to POSIX only. A gateway that
+file other users could read is closed to 0600 and kept, so open tabs stay signed in; one owned by
+another user is replaced. Windows homes keep their own ACL, so this applies to POSIX only. A gateway that
 is not serving the Webapp holds no browser credential in memory: signing out of it replaces the
 stored one, and its answer says that nothing else was closed.
 """
@@ -33,13 +33,22 @@ def _mode(path):
 
 
 @posix_only
-@pytest.mark.parametrize("file_mode", [0o644, 0o640, 0o604])
-def test_a_credential_other_users_could_read_is_replaced(tmp_path, file_mode):
+@pytest.mark.parametrize("file_mode", [0o660, 0o644, 0o640, 0o604])
+def test_a_credential_other_users_could_read_is_kept_and_closed(tmp_path, file_mode):
     path = _store(tmp_path, folder_mode=0o700, file_mode=file_mode)
+    assert webapp.browser_session_token(tmp_path) == STORED
+    assert path.read_text(encoding="utf-8").strip() == STORED
+    assert _mode(path) == 0o600
+
+
+@posix_only
+def test_a_credential_owned_by_another_user_is_replaced(tmp_path, monkeypatch):
+    path = _store(tmp_path, folder_mode=0o700, file_mode=0o600)
+    other = os.geteuid() + 1
+    monkeypatch.setattr(webapp.os, "geteuid", lambda: other)
     token = webapp.browser_session_token(tmp_path)
     assert token != STORED
     assert path.read_text(encoding="utf-8").strip() == token
-    assert _mode(path) == 0o600
 
 
 @posix_only

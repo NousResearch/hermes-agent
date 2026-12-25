@@ -127,7 +127,7 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
 # The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
 # between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
 # sees the same snapshot of a shared root, where before they could straddle a change.
-_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, tuple]]] = contextvars.ContextVar(
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, Any]]] = contextvars.ContextVar(
     "skills_root_sig_memo", default=None)
 
 
@@ -167,7 +167,8 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
 
     Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
     directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
-    that references it. Outside one, every root is walked per call, exactly as before.
+    that references it, and its revoked installs are looked up once per home. Outside one, every
+    root is walked per call, exactly as before.
     """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
@@ -198,8 +199,16 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
         sig.append((key, frozen))
     # A revoked install hides like a disabled skill, with no file under the roots changing.
     home = _skills_dir().parent
-    revoked = skill_revocation.revoked_skills(
-        (Path(root, rel, "SKILL.md") for root, rows in sig for rel, stamp, _names in rows if stamp), home)
+    revoked: dict[str, str] = {}
+    for root, rows in sig:
+        key = ("revoked", str(home), root)  # the answer depends on the home as well as the root
+        found = memo.get(key) if memo is not None else None
+        if found is None:
+            found = skill_revocation.revoked_skills(
+                (Path(root, rel, "SKILL.md") for rel, stamp, _names in rows if stamp), home)
+            if memo is not None:
+                memo[key] = found
+        revoked.update(found)
     lists = (("revoked-lists", skill_revocation.list_version(home)),)
     return (tuple(sig), frozenset(disabled).union(revoked.items(), lists), platform)
 

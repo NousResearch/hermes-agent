@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
+from .common import ApprovalBoundary, ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -151,6 +151,9 @@ class CanonicalPendingPrompt(Result):
     # A clarify question an earlier owner asked before a restart: answering it queues the answer as the
     # person's next input. Absent from an owner that predates it.
     restored: bool | None = None
+    # Approvals: the same execution location and boundary facts as the live approval event.
+    runs_on: str | None = None
+    boundary: ApprovalBoundary | None = None
     # Approvals: which policy asked and what the chat's and profile's saved choices already cover.
     why: str | None = None
     # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed

@@ -25,6 +25,15 @@ _CLI_READS = {
                          "context", "log", "attachments", "assignees", "notify-list"}),
     "cron": frozenset({"list", "status", "runs", "history", "doctor", "incidents"}),
 }
+# Ways to start another agent session, which would run outside this room with no one asking.
+_AGENT_SCRIPTS = frozenset({"hermes-agent", "hermes-acp"})  # the other console scripts
+_AGENT_COMMANDS = frozenset({"chat", "acp"})
+_AGENT_SUBCOMMANDS = {"peer": (["dm"], ["run"]), "webhook": (["test"],)}
+# Top-level flags that start a chat on their own (words are lower-cased before matching).
+_CHAT_FLAGS = ("-z", "--oneshot", "-r", "--resume", "-c", "--continue", "--tui", "--cli")
+_INFO_FLAGS = frozenset({"--version", "-v", "--help", "-h"})
+# Words that may precede a command without being it: a bare ``hermes`` after one is still a chat.
+_WRAPPERS = frozenset({"env", "exec", "nohup", "sudo", "setsid", "timeout", "bash", "sh", "python", "python3"})
 
 
 def _is_room_turn() -> bool:
@@ -81,15 +90,41 @@ def _cli_call_writes(words: list[str]) -> bool:
     return False
 
 
+def _cli_starts_agent(words: list[str], leads: bool) -> bool:
+    """*words* follow the CLI's name. *leads*: the name is the command run, so no subcommand means chat."""
+    from hermes_cli._parser import top_level_value_flag_sets
+
+    value_flags = top_level_value_flag_sets()[0] | {"-p", "--profile"}
+    skip = False
+    for at, word in enumerate(words):
+        if skip:
+            skip = False
+        elif word in _INFO_FLAGS:
+            return False
+        elif word.startswith("--") and word.split("=", 1)[0] in _CHAT_FLAGS or word[:2] in _CHAT_FLAGS:
+            return True
+        elif word.startswith("-"):
+            skip = word in value_flags
+        else:
+            return word in _AGENT_COMMANDS or words[at + 1:at + 2][:1] in _AGENT_SUBCOMMANDS.get(word, ())
+    return leads
+
+
 def _runs_gated_cli(text: str) -> bool:
     # ponytail: textual detection. It sees the CLI spelled out (shell or argv list), not a direct API
     # call, a script file, an alias or a name built at runtime; containment needs an isolated backend.
     text = re.sub(r",\s*", " ", _normalize_command_for_detection(text))
     for segment in re.split(r"[;&|\n]", text):
         words = re.sub(r"[()\[\]{}<>$]", " ", re.sub(r"[\"'`]", "", segment)).lower().split()
-        if any(word.rsplit("/", 1)[-1] in _CLI_NAMES and _cli_call_writes(words[at + 1:])
-               for at, word in enumerate(words)):
-            return True
+        leads = True
+        for at, word in enumerate(words):
+            name = word.rsplit("/", 1)[-1]
+            if name in _CLI_NAMES and (_cli_call_writes(words[at + 1:]) or _cli_starts_agent(words[at + 1:], leads)):
+                return True
+            # Only a leading info flag: words lost their quotes, so one further on may be the query.
+            if name in _AGENT_SCRIPTS and leads and words[at + 1:at + 2] not in (["--help"], ["-h"], ["--version"]):
+                return True
+            leads = leads and (name in _WRAPPERS or "=" in word or word.startswith("-") or word.isdigit())
     return False
 
 

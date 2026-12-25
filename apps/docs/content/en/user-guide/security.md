@@ -246,6 +246,7 @@ In a multi-agent room a request often comes from another agent, so it authorizes
 - every MCP tool, reads included, except those listed in `approvals.room_allow`
 - `manage_connections` and every remote connector tool
 - `terminal`, `execute_code` or `process_manage` input that spells out `hermes kanban` or `hermes cron` with a subcommand that is not a read, or `hermes connectors call`
+- the same three tools' input that starts another agent session, which would run outside the room: `hermes` with no subcommand, `hermes chat`, `-z` / `--oneshot`, `-r` / `--resume`, `-c` / `--continue`, `--tui`, `--cli`, `hermes acp`, `hermes peer dm` / `run`, `hermes webhook test`, `hermes-agent` and `hermes-acp`
 
 ```yaml
 approvals:

@@ -42,6 +42,8 @@ def session_source_for(platform: Optional[str]) -> str:
     explicit = get_session_env("HERMES_SESSION_SOURCE_EXPLICIT", "") == "1"
     if single_query and not explicit and source in UI_TRANSPORT_SOURCES:
         source = ""
+    if source == "bot_room" and platform == "subagent":
+        source = ""  # a room turn's delegated child is still a hidden subagent run
     if single_query and not source and (platform or "cli") == "cli":
         return ONESHOT_SOURCE
     return source or platform or "cli"

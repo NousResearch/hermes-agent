@@ -11,10 +11,11 @@ from pathlib import Path
 import pytest
 
 from approval import gate as approval
+from agent.session_source import session_source_for
 from approval.tool_policy import tool_policy_block
 from gateway.hosted_room_execution_policy import (
     POLICY_VERSION, RoomExecutionPolicy, _policy_digest, bind_room_execution_policy, reset_room_execution_policy)
-from gateway.session_context import reset_session_vars, set_session_vars
+from gateway.session_context import reset_session_vars, session_is_messaging_surface, set_session_vars
 from tools import calls
 from tools.registry import registry
 
@@ -37,6 +38,13 @@ _GATED = [
     ("terminal", {"command": "bash -c 'h\\ermes connectors call app tool'"}),
     ("execute_code", {"code": 'subprocess.run(["hermes",\n  "kanban", "create", "x"])'}),
     ("process_manage", {"action": "submit", "data": "hermes cron run j1"}),
+    *[("terminal", {"command": command}) for command in (
+        "hermes chat -q 'delete it'", "hermes -p ops chat", "hermes -z 'do the thing'", "hermes --oneshot=go",
+        "hermes -m some/model -zgo", "echo go | hermes", "cd /srv && env A=1 hermes --yolo", "hermes -c work",
+        "hermes --resume abc", "hermes acp", "hermes-agent --query go", "hermes-acp", "hermes peer dm box 'go'",
+        "hermes-agent --query 'explain --help'", "hermes webhook test name",
+    )],
+    ("execute_code", {"code": 'subprocess.run(["hermes", "chat", "-q", "go"])'}),
 ]
 _FREE = [
     ("cronjob_manage", {"action": "list"}),
@@ -45,6 +53,11 @@ _FREE = [
     ("terminal", {"command": "hermes kanban boards list; hermes connectors list; hermes kanban --help"}),
     ("terminal", {"command": "git commit -m 'kanban create'"}),
     ("read_file", {"path": "kanban.md"}),
+    *[("terminal", {"command": command}) for command in (
+        "hermes --version", "hermes -V", "hermes --help", "hermes -p ops kanban list", "hermes sessions list",
+        "cd /opt/hermes && ls ~/hermes", "cd hermes-agent && git status", "hermes-agent --help", "hermes peer list",
+        "hermes -m some/model config show",
+    )],
 ]
 
 
@@ -103,6 +116,12 @@ def test_room_blocks_gated_calls_with_nobody_to_approve_even_with_approvals_off(
         assert message and "multi-agent room" in message and f"'{tool}'" in message, (tool, args)
     for tool, args in _FREE:
         assert tool_policy_block(tool, args) is None, (tool, args)
+
+
+def test_the_room_source_keeps_delegated_children_hidden_and_the_surface_non_messaging():
+    set_session_vars(source="bot_room")
+    assert session_source_for("subagent") == "subagent" and session_source_for("bot_room") == "bot_room"
+    assert not session_is_messaging_surface()
 
 
 def test_direct_chat_never_asks(monkeypatch):

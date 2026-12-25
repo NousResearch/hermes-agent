@@ -160,6 +160,16 @@ def scoped_session_key(session_key: str) -> Iterator[None]:
         _SESSION_KEY.reset(token)
 
 
+@contextmanager
+def scoped_session_source(source: str) -> Iterator[None]:
+    """Bind only ``HERMES_SESSION_SOURCE`` and restore the prior value on exit."""
+    token = _SESSION_SOURCE.set(source)
+    try:
+        yield
+    finally:
+        _SESSION_SOURCE.reset(token)
+
+
 def bound_session_key() -> str:
     """The route key bound in THIS context, ``""`` when none is: no ``os.environ`` fallback, so a
     thread that inherited no context never borrows another session's key."""
@@ -296,7 +306,9 @@ def session_is_messaging_surface() -> bool:
     platform = os.getenv("HERMES_PLATFORM") or get_session_env("HERMES_SESSION_PLATFORM", "")
     idents = (platform, get_session_env("HERMES_SESSION_SOURCE", ""))
     idents = (str(v or "").strip().lower() for v in idents)
-    return any(ident and ident not in NON_MESSAGING_SESSION_SURFACES for ident in idents)
+    # ``bot_room`` is bound as the source of a room member's turn. Excluded here only: the set above also
+    # keys delivery decisions by PLATFORM, which a room turn's source must not change.
+    return any(ident and ident != "bot_room" and ident not in NON_MESSAGING_SESSION_SURFACES for ident in idents)
 
 
 def declare_stateless_channel() -> None:

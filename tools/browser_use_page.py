@@ -120,10 +120,13 @@ _SETUP_JS = r"""
     /\b(cc-(number|csc|exp|exp-month|exp-year)|one-time-code|(current|new)-password)\b/i.test(el.getAttribute('autocomplete') || '') ||
     (/^(INPUT|SELECT)$/.test(el.tagName) && !/^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type) &&
       (w => SECRET.some(r => r.test(w)))(words(el)));
+  // What a select has chosen, all of it where it allows several.
+  const chosen = el => { const all = [...el.selectedOptions].map(o => JSON.stringify(cut(o.label, 40)));
+    return (all.slice(0, 6).join(', ') || '""') + (all.length > 6 ? ` and ${all.length - 6} more` : ''); };
   const state = el => { const s = [];
     const hide = secret(el);
     if (hide && el.value) s.push('filled');
-    if (el.tagName === 'SELECT') { if (!hide) s.push('= ' + JSON.stringify(cut(el.selectedOptions[0]?.label, 40)));
+    if (el.tagName === 'SELECT') { if (!hide) s.push((el.multiple ? 'several allowed = ' : '= ') + chosen(el));
       if (el.options.length < 13) s.push('of ' + [...el.options].map(o => cut(o.label, 24)).join(' | '));
       else s.push(el.options.length + ' options'); }
     else if (el.type === 'checkbox' || el.type === 'radio') s.push(el.checked ? 'checked' : 'unchecked');
@@ -280,7 +283,8 @@ _SETUP_JS = r"""
   const focused = el => { let a = document.activeElement;
     for (;;) { let inner = a?.shadowRoot?.activeElement;
       if (!inner && a?.tagName === 'IFRAME') try { inner = a.contentDocument?.activeElement; } catch {}
-      if (!inner) return !!a && climb(a, n => n === el || n.matches(SEL)) === el;
+      // Focus in a frame this one cannot read: what has it there is unknown.
+      if (!inner) return !!a && !/^I?FRAME$/.test(a.tagName) && climb(a, n => n === el || n.matches(SEL)) === el;
       a = inner; } };
   const locked = el => off(el) || el.readOnly;
   // Page handlers run after this call returns: one that opens a dialog would hold the call until it is answered.
@@ -296,6 +300,8 @@ _SETUP_JS = r"""
     if (kind === 'color') return kept === value.toLowerCase() ? {kept} : {error: 'format', kind};
     if (/^(date|time|datetime-local|month|week|number)$/.test(kind)) return kept || !value ? {kept} : {error: 'format', kind};
     if (kind !== 'textarea' && /[\r\n]/.test(value)) return {error: 'line'};
+    // Typed text is cut to maxlength before its blanks go: a stray one would cost the address its end.
+    if (/^(email|url)$/.test(kind) && kept !== value) return {error: 'trim'};
     return el.maxLength >= 0 && kept.length > el.maxLength ? {error: 'length', max: el.maxLength, given: kept.length} : {kept}; };
   // The option a text names, as the page shows it or as this list prints it: blanks made one, a long one cut short.
   const option = (el, value) => {
@@ -309,9 +315,9 @@ _SETUP_JS = r"""
   // After a fill: null if the control holds what was asked for, else what it holds. Pages reformat, shorten and undo.
   const held = (id, value) => {
     const el = find(id); if (!el) return null;
-    if (el.tagName === 'SELECT') { if (el.selectedOptions[0] && option(el, value).o === el.selectedOptions[0]) return null; }
+    if (el.tagName === 'SELECT') { if (option(el, value).o?.selected) return null; }
     else if (field(el) ? el.value === taken(el, value).kept : flat(text(el)) === flat(value)) return null;
-    return secret(el) ? {} : {value: cut(el.tagName === 'SELECT' ? el.selectedOptions[0]?.label : field(el) ? el.value : text(el), 60)}; };
+    return secret(el) ? {} : {value: el.tagName === 'SELECT' ? chosen(el) : cut(field(el) ? el.value : text(el), 60)}; };
   H.fill = (id, value) => {
     const at = reach(id); if (at.error) return at;
     const el = find(id), select = el.tagName === 'SELECT', input = el.tagName === 'INPUT';
@@ -327,7 +333,7 @@ _SETUP_JS = r"""
       const {o, ...no} = option(el, value);
       if (!o) return no;
       if (o.disabled || o.parentElement.disabled) return {error: 'disabled'};
-      el.selectedIndex = o.index; fire(el); return {done: true};
+      o.selected = true; fire(el); return {done: true};  // where several are allowed, the others stay chosen
     }
     if (field(el)) { const t = taken(el, value); if (t.error) return t; }
     if (input && /^(date|time|datetime-local|month|week|color|range)$/.test(el.type)) {
@@ -349,6 +355,7 @@ _ACT_ERRORS = {
     "stale": "is gone: the page changed. Call page_list() for current refs",
     "hidden": "is not visible. Open whatever contains it first, then call page_list()",
     "disabled": "is disabled or read-only",
+    "trim": "was not changed: the field would drop the extra spaces in it. Leave them out",
     "line": "was not changed: it holds one line, and the text has a line break. To submit, use press_key('Enter')",
     "focus": "did not keep the focus: the page moved it elsewhere. Nothing was typed; call page_list() to see the page now",
 }
@@ -432,7 +439,8 @@ class _Page:
         return self._act(f"clicked {ref}", before, self._h.click_at_xy, aim["x"], aim["y"])
 
     def fill_ref(self, ref: str, text: Any) -> str:
-        """Replace a field's text, or choose a select's option by its label. Returns what changed."""
+        """Replace a field's text, or choose a select's option by its label, added to the others where
+        several are allowed. Returns what changed."""
         text = str(text)
         before = {**self._start(), "fill": (ref, text)}
         try:

@@ -122,3 +122,20 @@ it('leaves the native window alone', () => {
 
   expect(images).toHaveLength(0)
 })
+
+it('loads each artwork sheet once and redraws from it on the way back', () => {
+  $portalAgentPhotos.set({})
+  setPortalAgentAvatar('writer', { index: 30 })
+  setPortalAgentAvatar('analyst', { index: 137 })
+  uninstall = installBrowserTabIcon()
+  images[0].onload?.()
+  expect(link.href).toContain('agent-avatars-03')
+
+  $selectedStoredSessionId.set('a')
+  images[1].onload?.()
+  expect(link.href).toContain('agent-avatars-10')
+
+  $selectedStoredSessionId.set('w')
+  expect(link.href).toContain('agent-avatars-03')
+  expect(images).toHaveLength(2)
+})

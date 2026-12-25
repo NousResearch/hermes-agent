@@ -3,14 +3,9 @@ import './agent-orb.css'
 import { useStore } from '@nanostores/react'
 import type { CSSProperties } from 'react'
 
-import avatarSheet from '@/assets/agent-avatars-sheet.avif'
+import { agentAvatarArt, AVATAR_SHEET_GRID } from '@/lib/agent-avatar-art'
 import { cn } from '@/lib/utils'
-import {
-  $portalAgentAvatars,
-  $portalAgentPhotos,
-  PORTAL_AVATAR_GRID,
-  resolvePortalAgentAvatar
-} from '@/store/portal-agent-avatar'
+import { $portalAgentAvatars, $portalAgentPhotos, resolvePortalAgentAvatar } from '@/store/portal-agent-avatar'
 import { $profileColors } from '@/store/profile'
 
 export interface AgentOrbProps {
@@ -62,10 +57,9 @@ export function AgentOrb({
     connectionId
   )
 
-  const row = Math.floor(resolved.index / PORTAL_AVATAR_GRID)
-  const col = resolved.index % PORTAL_AVATAR_GRID
-  const posX = `${(col / (PORTAL_AVATAR_GRID - 1)) * 100}%`
-  const posY = `${(row / (PORTAL_AVATAR_GRID - 1)) * 100}%`
+  const art = agentAvatarArt(resolved.index)
+  const posX = `${(art.column / (AVATAR_SHEET_GRID - 1)) * 100}%`
+  const posY = `${(art.row / (AVATAR_SHEET_GRID - 1)) * 100}%`
   const style: CSSProperties = {
     ...(size ? { height: size, width: size } : {}),
     ['--agent-orb-mask' as string]: resolved.mask.token
@@ -88,7 +82,7 @@ export function AgentOrb({
           <span
             className="portal-agent-orb-art"
             style={{
-              backgroundImage: `url(${avatarSheet})`,
+              backgroundImage: `url(${art.url})`,
               backgroundPosition: `${posX} ${posY}`
             }}
           />

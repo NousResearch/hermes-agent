@@ -11,7 +11,7 @@ export const PORTAL_AVATAR_GRID = 16
 export const DEFAULT_AGENT_AVATAR_INDEX = 30
 
 export interface PortalAgentAvatarConfig {
-  /** 0..255 index into `agent-avatars-sheet.avif`. */
+  /** 0..255 index into the avatar artwork (lib/agent-avatar-art.ts). */
   index?: number
   /** True applies Figma's 17032:1384 inverted duotone pass before the color mask. */
   inverted?: boolean

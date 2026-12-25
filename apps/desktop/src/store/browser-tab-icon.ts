@@ -8,7 +8,7 @@
 
 import { computed } from 'nanostores'
 
-import avatarSheet from '@/assets/agent-avatars-sheet.avif'
+import { agentAvatarArt, AVATAR_SHEET_GRID } from '@/lib/agent-avatar-art'
 import { chatAgentCount } from '@/lib/chat-agent-identity'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -18,7 +18,6 @@ import { $fleetRoster } from './fleet-roster'
 import {
   $portalAgentAvatars,
   $portalAgentPhotos,
-  PORTAL_AVATAR_GRID,
   type ResolvedPortalAgentAvatar,
   resolvePortalAgentAvatar
 } from './portal-agent-avatar'
@@ -75,9 +74,8 @@ function drawAvatar(source: HTMLImageElement, avatar: ResolvedPortalAgentAvatar)
 
     drawSquare(width / 2, height / 2, Math.min(width, height))
   } else {
-    const cell = source.naturalWidth / PORTAL_AVATAR_GRID
-    const column = avatar.index % PORTAL_AVATAR_GRID
-    const row = Math.floor(avatar.index / PORTAL_AVATAR_GRID)
+    const cell = source.naturalWidth / AVATAR_SHEET_GRID
+    const { column, row } = agentAvatarArt(avatar.index)
 
     drawSquare((column + 0.5) * cell, (row + 0.5) * cell, cell / ART_ZOOM)
 
@@ -105,6 +103,9 @@ export function installBrowserTabIcon(): () => void {
   }
 
   let wanted: null | ResolvedPortalAgentAvatar = null
+  // Loaded sub-sheets by URL, so switching back to an agent draws at once. Photos stay out: they
+  // are data URLs of any size.
+  const sheets = new Map<string, HTMLImageElement>()
 
   const unsub = $tabAvatar.subscribe(avatar => {
     // The session list behind the focused agent changes far more often than its avatar does.
@@ -125,10 +126,23 @@ export function installBrowserTabIcon(): () => void {
       return
     }
 
+    const sheetUrl = avatar.image ? null : agentAvatarArt(avatar.index).url
+    const loaded = sheetUrl && sheets.get(sheetUrl)
+
+    if (loaded) {
+      setTabIcon(drawAvatar(loaded, avatar) ?? hermesIcon)
+
+      return
+    }
+
     const image = new Image()
 
     // Only the latest agent's artwork may land, however the loads finish.
     image.onload = () => {
+      if (sheetUrl) {
+        sheets.set(sheetUrl, image)
+      }
+
       if (wanted !== avatar) {
         return
       }
@@ -136,7 +150,7 @@ export function installBrowserTabIcon(): () => void {
       setTabIcon(drawAvatar(image, avatar) ?? hermesIcon)
     }
     image.onerror = () => wanted === avatar && setTabIcon(hermesIcon)
-    image.src = avatar.image ?? avatarSheet
+    image.src = sheetUrl ?? avatar.image!
   })
 
   return () => {

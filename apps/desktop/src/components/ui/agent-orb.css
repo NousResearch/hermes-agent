@@ -22,8 +22,8 @@
   position: absolute;
   inset: 0;
   background-repeat: no-repeat;
-  background-size: 1600% 1600%;
-  /* Clips strictly inside the 2px per-cell anti-bleed margin & antialias rim of agent-avatars-sheet.avif. */
+  background-size: 400% 400%;
+  /* Clips strictly inside the 2px per-cell anti-bleed margin & antialias rim of the avatar sheets (agent-avatar-art.ts). */
   transform: scale(1.07);
   pointer-events: none;
 }

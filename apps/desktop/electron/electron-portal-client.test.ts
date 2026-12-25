@@ -160,9 +160,12 @@ describe('ElectronPortalClient', () => {
     await expect(agentAccess.revokeAgent!('../other')).rejects.toThrow('Invalid agent access')
     expect(await agentAccess.agentsAt(['https://cloud.test', 'https://other.test'])).toEqual(['hosted_1', null])
 
-    expect(await portal({ error: Object.assign(new Error('404'), { statusCode: 404 }) }).agentAccess.read()).toEqual({
-      kind: 'off'
-    })
+    const answering = (statusCode: number) =>
+      portal({ error: Object.assign(new Error(String(statusCode)), { statusCode }) }).agentAccess.read()
+
+    expect(await answering(404)).toEqual({ kind: 'off' })
+    // The Portal could not tell whether limits are on. Saved as 'off', the controls would be hidden.
+    await expect(answering(503)).rejects.toThrow('could not be reached')
   })
 
   it('reports the answer that stands when someone else answered first', async () => {

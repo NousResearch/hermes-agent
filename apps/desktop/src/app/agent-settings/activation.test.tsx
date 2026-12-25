@@ -1,4 +1,5 @@
 import type * as ReactQuery from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -6,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { $apiRequestScope } from '@/api/client'
 import { renameProfile } from '@/hermes'
 import type * as HermesApi from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { selectConnection } from '@/store/connections'
 import type * as ConnectionsStore from '@/store/connections'
@@ -99,9 +101,11 @@ function Harness() {
 
 function mount(entry = destination) {
   render(
-    <MemoryRouter initialEntries={[entry]}>
-      <Harness />
-    </MemoryRouter>
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[entry]}>
+        <Harness />
+      </MemoryRouter>
+    </QueryClientProvider>
   )
 }
 

@@ -1,10 +1,13 @@
 import type * as ReactQuery from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import type { MessagingPlatformsResponse } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -29,6 +32,10 @@ vi.mock('../hooks/use-config-record', () => ({ useHermesConfigRecord: () => ({})
 vi.mock('../capabilities/skills/skills-data', () => ({ useSkillsQuery: () => ({}) }))
 vi.mock('../capabilities/toolsets/toolsets-data', () => ({ useToolsetsQuery: () => ({}) }))
 vi.mock('@/plugins/hermes-bots/roster-actions', () => ({ openRosterBot: vi.fn(async () => true) }))
+
+const wrapper = ({ children }: { children: ReactNode }) => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+)
 
 afterEach(() => {
   cleanup()
@@ -70,7 +77,8 @@ it('opens the canonical chat on its owner, lists no chats, and drops the page wh
   render(
     <MemoryRouter initialEntries={['/settings?agentProfile=research&connection=alpha']}>
       <AgentSettingsView onClose={onClose} owner={{ connectionId: 'alpha', profile: 'research' }} />
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   )
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Chat with agent' })))
   expect(openRosterBot).toHaveBeenCalledWith(
@@ -100,7 +108,8 @@ it.each(['fatal', 'startup_failed', 'retrying', 'gateway_stopped', 'stopped', 'd
     render(
       <MemoryRouter initialEntries={['/settings?agentProfile=default&connection=local']}>
         <AgentSettingsView onClose={vi.fn()} owner={{ connectionId: 'local', profile: 'default' }} />
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper }
     )
     expect(screen.getByRole('alert').textContent).toContain('Telegram')
     expect(screen.getByRole('button', { name: /Chat apps/ }).textContent).toMatch(/Telegram|Not set up/)
@@ -118,7 +127,8 @@ it.each([
   render(
     <MemoryRouter initialEntries={['/settings?agentProfile=default&connection=local']}>
       <AgentSettingsView onClose={vi.fn()} owner={{ connectionId: 'local', profile: 'default' }} />
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper }
   )
   expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.getByRole('button', { name: /Chat apps/ }).textContent).toContain(expected)
@@ -153,7 +163,8 @@ it.each(['local', null] as const)(
     const view = render(
       <MemoryRouter initialEntries={['/settings?agentProfile=analyst&connection=local']}>
         <AgentSettingsView onClose={vi.fn()} owner={{ connectionId: 'local', profile: 'analyst' }} />
-      </MemoryRouter>
+      </MemoryRouter>,
+      { wrapper }
     )
 
     expect(view.container.querySelector('.agent-management-role')?.textContent).toBe('Default agent')

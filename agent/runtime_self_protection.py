@@ -53,8 +53,11 @@ _COMMAND_PREFIXES = frozenset({"sudo", "command", "nohup", "exec", "env", "nice"
 # Shell grammar that stands in front of a command without being one: `{ rm x; }`,
 # `! rm x`, `if rm x; then rm y; else rm z; fi`, `while ...; do rm x; done`.
 _GROUPING_WORDS = frozenset({"{", "!", "if", "then", "elif", "else", "while", "until", "do"})
-# `$PWD` follows the shell's own `cd`: this process's value says nothing about it.
-_SHELL_DIRECTORY_VAR_RE = re.compile(r"\$\{?(?:OLD)?PWD\b")
+# Variables whose value in the shell is not this process's: `$PWD` follows the shell's
+# own `cd`, the environment names are withheld from it and set again by an activation.
+_SHELL_OWN_VARS = frozenset({"PWD", "OLDPWD", "VIRTUAL_ENV", "CONDA_PREFIX"})
+_VAR_REF_RE = re.compile(r"\$\{?(\w+)")
+_VAR_ASSIGN_RE = re.compile(r"(\w+)\+?=")
 
 # Direct-deletion command names (basename, lowercase). `rm` covers POSIX and
 # git-bash; the Windows-native spellings cover cmd (`rd`, `del`, `rmdir /s`)
@@ -267,10 +270,11 @@ def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list
     return commands
 
 
-def _is_absolute_target(word: str, home_fixed: bool) -> bool:
-    """Whether ``word`` names the same path from any directory the shell may be in."""
+def _is_absolute_target(word: str, shell_vars: frozenset[str]) -> bool:
+    """Whether ``word`` names the same path from any directory the shell may be in,
+    without a variable only the shell knows the value of (``shell_vars``)."""
     word = word.strip("\"'")
-    if _SHELL_DIRECTORY_VAR_RE.search(word) or (not home_fixed and (word.startswith("~") or "HOME" in word)):
+    if not shell_vars.isdisjoint(_VAR_REF_RE.findall(word)) or (word.startswith("~") and "HOME" in shell_vars):
         return False  # `HOME=X; rm ~/y`: the line moved home, like `cd` moves `$PWD`
     try:
         return word.startswith("/") or os.path.isabs(os.path.expandvars(os.path.expanduser(word)))
@@ -432,7 +436,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     home_known = re.search(r"\bHOME\b", command) is None  # `HOME=X; cd` goes to X
     parts = _SEGMENT_SEP_SPLIT_RE.split(command)
     operators, offset = _background_operators(command), 0
-    home_fixed = "HOME=" not in command  # else `~` and `$HOME` are not this process's home
+    shell_vars = _SHELL_OWN_VARS.union(_VAR_ASSIGN_RE.findall(command))
     for index in range(0, len(parts), 2):
         segment = parts[index]
         joiner = parts[index + 1] if index + 1 < len(parts) else ""
@@ -441,7 +445,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
         # name the same path from anywhere are judged; the walk below is unchanged.
         for text, unread in _unread_commands(segment, [at - offset for at in inside]):
             hit = _segment_deletes_runtime(text, unread, os.path.basename(unread[0]).lower(), ("",),
-                                           anywhere=False, home_fixed=home_fixed)
+                                           anywhere=False, shell_vars=shell_vars)
             if hit:
                 return hit
         offset += len(segment) + len(joiner)
@@ -461,7 +465,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
             walk.step(*walk.after_directory_change(change), joiner)
             continue
         hit = _segment_deletes_runtime(segment, words, os.path.basename(words[0]).lower(), walk.cwds,
-                                       home_fixed=home_fixed)
+                                       shell_vars=shell_vars)
         if hit:
             return hit
         walk.trusted = False  # this command may have created or removed directories
@@ -557,7 +561,7 @@ def _enterable(path: str) -> bool:
 
 
 def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tuple[str, ...], *,
-                             anywhere: bool = True, home_fixed: bool = True) -> Optional[str]:
+                             shell_vars: frozenset[str], anywhere: bool = True) -> Optional[str]:
     """Protected path one command segment deletes, its relative targets read from each of ``cwds``
     (``anywhere=False``: relative targets are not judged)."""
     closed = _without_group_close(words)
@@ -571,7 +575,7 @@ def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tu
         # `(rm x)` leaves the closing parenthesis on the last word: that reading is judged for a
         # target that needs no directory, since a group may have changed it (`(cd d && rm -rf x)`).
         for spelling, relative in {unclosed: False, word: anywhere}.items():
-            if not relative and not _is_absolute_target(spelling, home_fixed):
+            if not relative and not _is_absolute_target(spelling, shell_vars):
                 continue
             for cwd in cwds:
                 hit = is_protected_path(_resolve_target(spelling, cwd))

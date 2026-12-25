@@ -495,6 +495,8 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
     project.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))  # an ancestor of the install
     monkeypatch.setenv("PWD", str(install))
+    for name in ("VIRTUAL_ENV", "CONDA_PREFIX", "APP_DIR"):
+        monkeypatch.setenv(name, fake_runtime["venv"])
     monkeypatch.chdir(install)
     for command in (
         "rm -rf /tmp/build-$(basename $HOME)",  # the `)` closes the substitution, not a group
@@ -507,11 +509,21 @@ def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_ru
         f"cd {project} && for v in a b; do rm -rf ${{PWD}}/venv; done",
         f"export HOME={project}; make; if true; then find $HOME -type f -delete; fi",
         f"HOME={project}; (rm -rf ~/hermes-agent/venv)",
+        # activation or the line itself sets these; this process's value names the runtime
+        f'cd {project} && . .venv/bin/activate && if true; then rm -rf "$VIRTUAL_ENV"; fi',
+        '(rm -rf "${CONDA_PREFIX}")',
+        f"APP_DIR={project}; make; (rm -rf $APP_DIR)",
         "true & rm ~\x00",  # no account lookup can be made for it: not a path, not an error
     ):
         assert rsp.command_deletes_runtime(command) is None, command
     assert rsp.command_deletes_runtime("(rm -rf ~/hermes-agent/venv)") is not None
     assert rsp.command_deletes_runtime("if true; then rm -rf $HOME/hermes-agent/venv; fi") is not None
+    for command in (  # another variable's name may end in HOME; an unassigned one keeps its value
+        "export HERMES_HOME=/tmp/h; if true; then rm -rf ~/hermes-agent/venv; fi",
+        "export JAVA_HOME=/opt/jdk && (rm -rf $HOME/hermes-agent/venv)",
+        "true & rm -rf $APP_DIR",
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
 
 
 def test_an_ampersand_leaves_what_was_already_detected(fake_runtime, tmp_path, monkeypatch):

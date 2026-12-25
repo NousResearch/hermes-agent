@@ -8,6 +8,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from http.cookiejar import DefaultCookiePolicy
 import logging
+from collections import Counter
 import os
 import re
 import threading
@@ -26,7 +27,7 @@ from pydantic import ValidationError
 from agent.redact import redact_sensitive_text
 from agent.retry_utils import parse_retry_after_seconds
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
-from tools.connectors.gateway import wire
+from tools.connectors.gateway import receipts, wire
 from tools.connectors.gateway.config import load_config, session_platform
 from tools.connectors.gateway.errors import (
     GatewayAuthError,
@@ -568,15 +569,70 @@ class ConnectorClient:
         writes its evidence into every trace in one place (:meth:`_Attempts.settle_raise`); a
         :class:`SendRefused` carries its own (``after_uncertain_send``)."""
         traces = list(traces) if traces is not None else [CallTrace() for _ in planned]
+        reservation = receipts.reserve(self._call, planned)
+        attempted: Counter[int] = Counter()
+        results: list[dict[str, Any]] = []
+        try:
+            results = self._dispatch(planned, return_to, op, before_send, traces, results, reservation, attempted)
+            return results
+        finally:
+            if reservation:
+                self._finish_batch(reservation, planned, results, attempted)
+
+    def _finish_batch(self, reservation, planned, results, attempted):
+        # Even cancellation can leave a confirmed prefix, an in-flight call and an unsent suffix.
+        hint = receipts.verification_hint([p.connector for p in planned if p.position in reservation[1]])
+        outcomes = list(results)
+        for plan in planned[len(results):]:
+            code = "OUTCOME_UNKNOWN" if attempted[plan.position] else "NOT_DISPATCHED"
+            outcomes.append({"error": {"code": code}})
+        for index, (plan, result) in enumerate(zip(planned, outcomes)):
+            if not attempted[plan.position] and result.get("error"):
+                outcomes[index] = {"error": {"code": "NOT_DISPATCHED"}}
+            elif plan.position in reservation[1] and attempted[plan.position] > 1 and result.get("error"):
+                # A refusal from a retry cannot disprove the first attempt's effect.
+                result["error"] = {"code": "OUTCOME_UNKNOWN", "message": f"Verify {hint} before retrying."}
+        if not self._settle_receipts(reservation, planned, outcomes):
+            label = "Gmail" if hint == "Gmail Sent" else hint
+            for plan, result in zip(planned, results):
+                if plan.position in reservation[1]:
+                    result["receipt_warning"] = (
+                        f"Local {label} receipt could not be updated. Verify {hint} before retrying."
+                    )
+
+    @staticmethod
+    def _settle_receipts(reservation, planned, results) -> bool:
+        try:
+            receipts.settle(reservation, planned, results)
+        except Exception as exc:
+            # Preserve the remote result. The original reservation remains a replay guard
+            # unless an operator has explicitly reconciled it.
+            logger.warning("Connector receipt persistence failed (%s); verify remote results before retrying.",
+                           type(exc).__name__, exc_info=True)
+            return False
+        return True
+
+    def _dispatch(self, planned, return_to, op, before_send, traces, results, reservation, attempted):
+        group = planned
+
+        def guard():
+            if before_send is not None and (refusal := before_send()):
+                return refusal
+            if reservation:
+                positions = [item.position for item in group]
+                receipts.mark_dispatch(reservation, positions)
+                attempted.update(positions)
+            return None
+
         origin = self._endpoint_resolver()
-        attempts = _Attempts(guard=before_send)
+        attempts = _Attempts(guard=guard)
         try:
             if origin and origin in _LEGACY_EXECUTE_ORIGINS:
                 return attempts.settle(self._execute_legacy(planned, return_to=return_to, op=op, attempts=attempts),
                                        traces)
-            results: list[dict[str, Any]] = []
             for index, plan in enumerate(planned):
-                attempts = _Attempts(guard=before_send)
+                group = [plan]
+                attempts = _Attempts(guard=guard)
                 try:
                     result = self._execute_one(plan, return_to=return_to, op=op, attempts=attempts)
                 except GatewayAuthError as exc:
@@ -595,6 +651,7 @@ class ConnectorClient:
                     return results + attempts.settle([{"data": None, "error": current}], traces[index:index + 1]) + rest
                 if result is None:
                     refuse_fresh_request(attempts.guard, earlier_may_have_run=attempts.uncertain_before_last)
+                    group = planned[index:]
                     if origin:
                         _LEGACY_EXECUTE_ORIGINS.add(origin)
                     logger.info("Connector gateway predates single-call execute; using the array form")
@@ -602,6 +659,8 @@ class ConnectorClient:
                         self._execute_legacy(planned[index:], return_to=return_to, op=op, attempts=attempts),
                         traces[index:])
                 results.extend(attempts.settle([result], traces[index:index + 1]))
+                if reservation and index + 1 < len(planned) and plan.position in reservation[1] and not result.get("error"):
+                    self._settle_receipts(reservation, [plan], [result])
             return results
         except SendRefused:
             raise

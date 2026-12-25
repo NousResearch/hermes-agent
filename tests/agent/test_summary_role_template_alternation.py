@@ -259,7 +259,9 @@ class TestForcedUserGuardsStillWin:
             stop_for_provider_context=lambda: None,
             take=lambda *_a, **_kw: stale,
         )
-        assert c._take_prepared_summary(messages, compress_start=1, fresh=False, provider_context=False) is None
+        assert c._take_prepared_summary(
+            messages, compress_start=1, compress_end=len(messages), fresh=False, provider_context=False,
+        ) is None
 
     def test_assemble_compressed_never_emits_exempt_tool_rounds_before_merged_user_head(self, compressor):
         """#121880 structural guard: even if _assemble_compressed is invoked directly with

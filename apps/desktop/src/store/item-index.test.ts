@@ -266,6 +266,46 @@ describe('item index', () => {
     expect(values()).toEqual(['/work/a.md'])
   })
 
+  it('discards a v2 snapshot, which may hold JSON-escaped Windows paths, and rebuilds them decoded (#175973)', async () => {
+    window.localStorage.setItem(
+      'hermes:item-index:v1:local',
+      JSON.stringify({
+        v: 2,
+        checkedAt: 1,
+        removed: {},
+        chats: [
+          {
+            s: 'a',
+            p: 'default',
+            c: 'local',
+            ti: 'Chat a',
+            a: 100,
+            u: 1,
+            m: '100:2',
+            i: [{ k: 'file', v: 'C:\\\\work\\\\report.md', h: 'file:///C:/work/report.md', l: 'report.md', t: 1 }]
+          }
+        ]
+      })
+    )
+    getSessionMessages.mockImplementation(async (id: string) => ({
+      session_id: id,
+      messages: [
+        {
+          role: 'tool',
+          timestamp: 500,
+          tool_name: 'write_file',
+          content: JSON.stringify({ bytes_written: 7, files_modified: ['C:\\work\\report.md'] })
+        }
+      ]
+    }))
+
+    serveList([row('a')])
+    await refreshItemIndex()
+
+    expect(getSessionMessages.mock.calls.map(call => call[0])).toEqual(['a'])
+    expect(values()).toEqual(['C:\\work\\report.md'])
+  })
+
   it('keeps a chat that left the list window out of the index across writes', async () => {
     serveList([row('a'), row('b')])
     await refreshItemIndex()

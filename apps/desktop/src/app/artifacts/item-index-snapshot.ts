@@ -9,9 +9,11 @@
  */
 import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
-/** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
- *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 2
+/** v3: a producer tool's Windows paths are read from its decoded report (#175973); a v2 snapshot can
+ *  hold them with every backslash doubled, so it is discarded once and rebuilt. v2: only what the
+ *  agent made is indexed (#164214); a v1 snapshot holds read paths, so it is discarded once and
+ *  rebuilt. */
+export const ITEM_INDEX_VERSION = 3
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */

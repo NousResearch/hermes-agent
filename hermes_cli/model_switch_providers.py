@@ -1627,28 +1627,32 @@ def _extra_headers_from_config(entry: Any) -> dict[str, str]:
     return normalize_extra_headers(entry.get("extra_headers"))
 
 
-def user_alias_table(cfg: Any, reserved: Any = ()) -> dict[str, tuple[str, Any]]:
-    """``{lowercased name: (section, raw entry)}`` for the user's direct aliases, in the ONE precedence
+def user_alias_table(cfg: Any, reserved: Any = (), *, preserve_case: bool = False) -> dict[str, tuple[str, Any]]:
+    """``{name: (section, raw entry)}`` for the user's direct aliases, in the ONE precedence
     every reader uses (``model_switch._load_direct_aliases`` for the live pick, ``alias_credential_on_disk``
     for persistence): a ``model_aliases`` entry with a ``model`` overrides a *reserved* (built-in) name and
     a case-variant spelling listed before it; a ``model.aliases`` entry fills only a name nothing claimed
-    yet, its first spelling winning. ``section`` is ``"model_aliases"`` or ``"model.aliases"``."""
-    table: dict[str, tuple[str, Any]] = {}
+    yet, its first spelling winning. Only the display name keeps its case when requested.
+    Matching and precedence are always case-insensitive."""
+    table: dict[str, tuple[str, str, Any]] = {}
     if not isinstance(cfg, dict):
-        return table
+        return {}
     top = cfg.get("model_aliases")
     for name, entry in (top.items() if isinstance(top, dict) else ()):
         if isinstance(entry, dict) and entry.get("model", ""):
-            table[str(name).strip().lower()] = ("model_aliases", entry)
+            label = str(name).strip()
+            table[label.lower()] = (label, "model_aliases", entry)
     model_cfg = cfg.get("model")
     nested = model_cfg.get("aliases") if isinstance(model_cfg, dict) else None
     for name, value in (nested.items() if isinstance(nested, dict) else ()):
-        key = str(name).strip().lower()
+        label = str(name).strip()
+        key = label.lower()
         if key and key not in table and key not in reserved and (
                 (isinstance(value, dict) and str(value.get("model") or "").strip())
                 or (isinstance(value, str) and value.strip())):
-            table[key] = ("model.aliases", value)
-    return table
+            table[key] = (label, "model.aliases", value)
+    return {(label if preserve_case else key): (section, value)
+            for key, (label, section, value) in table.items()}
 
 
 def named_alias_needs_custom_route(target: str, base_url: str, credential: dict[str, str]) -> bool:

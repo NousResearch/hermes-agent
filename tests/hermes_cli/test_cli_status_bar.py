@@ -55,6 +55,43 @@ def _attach_agent(
 
 
 class TestCLIStatusBar:
+    def test_status_alias_follows_the_live_route(self, tmp_path, monkeypatch):
+        """Fallback can change the provider without changing the model ID (#83665)."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(cli_mod, "_REVERSE_ALIAS_CACHE", None)
+        (tmp_path / "config.yaml").write_text(
+            "model_aliases:\n"
+            "  Local: {provider: local-sub2api, model: shared}\n"
+            "model:\n"
+            "  aliases:\n"
+            "    local-long: local-sub2api/shared\n"
+            "    local: anthropic/shared\n"
+            "    remote: openai-codex/shared\n",
+            encoding="utf-8",
+        )
+        cli_obj = _make_cli("shared")
+        cli_obj.provider = "openai-codex"
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "remote"
+
+        cli_obj.agent = SimpleNamespace(model="shared", provider="custom:local-sub2api")
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "Local"
+        cli_obj.agent.provider = "anthropic"
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "shared"
+        cli_obj.agent.provider = "auto"
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "Local"
+
+    def test_status_alias_uses_the_opened_session_before_the_first_turn(self, monkeypatch):
+        config = {"model": {"aliases": {"fast": "claude/shared"}}}
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+        monkeypatch.setattr(cli_mod, "_REVERSE_ALIAS_CACHE", None)
+        cli_obj = _make_cli("launch-model")
+        cli_obj.provider = "openai-codex"
+        info = {"model": "shared", "provider": "anthropic"}
+        monkeypatch.setattr("hermes_cli.cli_info_mixin.startup_info", lambda cli: info)
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "fast"
+        info["provider"] = "openai-codex"
+        assert cli_obj._get_status_bar_snapshot()["model_short"] == "shared"
+
     def test_session_title_is_right_aligned_after_it_is_queued(self):
         cli_obj = _make_cli()
         cli_obj._pending_title = "weekly-digest"

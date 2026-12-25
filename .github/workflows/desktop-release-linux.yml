@@ -315,6 +315,10 @@ jobs:
             feeds=(apps/desktop/release/*-linux*.yml)
             if [ ${#feeds[@]} -gt 0 ]; then args+=(--include '*-linux*.yml'); fi
           fi
+          # A retry of a red smoke rebuilds with other bytes: keep the staged ones and smoke those again.
+          # This checkout is the release commit, which may predate the flag.
+          usage="$(python -m scripts.releases.handoff --help)"
+          if [[ "$usage" == *--keep-staged* ]]; then args+=(--keep-staged); fi
           python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
             --name "$TARGET" --root apps/desktop/release "${args[@]}"
 

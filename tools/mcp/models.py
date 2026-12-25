@@ -181,6 +181,7 @@ def _server_visible_in_scope(key, scope: Optional[str]) -> bool:
 
 _MISSING = object()
 _DEFAULT_TOOL_TIMEOUT = 300
+_MAX_ASKED_TIMEOUT = 150  # seconds a call's own ``timeoutMs`` can ask for; ``timeout`` may be higher
 _BACKOFF_JITTER = 0.2
 _CREDENTIAL_PATTERN = re.compile(
     r"(?:ghp_[A-Za-z0-9_]{1,255}|sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){0,254}|Bearer\s+\S+"
@@ -196,6 +197,15 @@ def mcp_field(obj, snake: str, camel: str, default=None):
     if value is _MISSING:
         value = getattr(obj, camel, _MISSING)
     return default if value is _MISSING else value
+
+
+def _call_timeout(configured: float, args: Any) -> float:
+    """``configured``, extended to the ``timeoutMs`` a call asks for plus a margin to answer in,
+    up to ``_MAX_ASKED_TIMEOUT``. Never shorter than ``configured``."""
+    asked = args.get("timeoutMs") if isinstance(args, dict) else None
+    if not isinstance(asked, (int, float)) or isinstance(asked, bool) or not 0 < asked < float("inf"):
+        return configured
+    return max(configured, min(min(asked, _MAX_ASKED_TIMEOUT * 1000) / 1000 + 5, _MAX_ASKED_TIMEOUT))
 
 
 def _resolve_tool_timeout(config: dict) -> float:

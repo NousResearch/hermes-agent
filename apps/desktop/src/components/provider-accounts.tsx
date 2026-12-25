@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { capabilityScoped, profileScopeKey, type ProfileScope } from '@/api/client'
+
+import { capabilityScoped, type ProfileScope, profileScopeKey } from '@/api/client'
+
 import { Button } from './ui/button'
 
 type Row = { id: string; label: string; selected: boolean; kind: string }
@@ -24,11 +26,17 @@ function useAccounts({ provider, profile }: Props) {
     async function load() {
       try {
         const result = await window.hermesDesktop.api<Accounts>({ ...{ connectionId, profile: owner, authHost }, path })
-        if (alive && Array.isArray(result?.accounts)) setData(result)
+        if (alive && Array.isArray(result?.accounts)) {
+          setData(result)
+        }
       } catch {
-        if (alive) setError(true)
+        if (alive) {
+          setError(true)
+        }
       } finally {
-        if (alive) setBusy(false)
+        if (alive) {
+          setBusy(false)
+        }
       }
     }
     void load()
@@ -64,7 +72,9 @@ function visible(data: Accounts | undefined, add?: () => void): data is Accounts
 function AccountForm(props: Props) {
   const { provider, addLogin } = props
   const { data, mode, setMode, busy, error, save } = useAccounts(props)
-  if (!visible(data, addLogin)) return null
+  if (!visible(data, addLogin)) {
+    return null
+  }
   const selected = data.accounts.find(row => row.selected)
   const missing = data.pinned && !selected
   const field = 'min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground'
@@ -76,8 +86,8 @@ function AccountForm(props: Props) {
           <select
             className={field + ' flex-1'}
             disabled={busy || !!mode}
-            value={selected?.id ?? (missing ? '' : 'auto')}
             onChange={e => void save({ account: e.target.value })}
+            value={selected?.id ?? (missing ? '' : 'auto')}
           >
             {missing && (
               <option disabled value="">
@@ -93,17 +103,17 @@ function AccountForm(props: Props) {
           </select>
         </label>
         {!mode && selected && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setMode('rename')}>
+          <Button disabled={busy} onClick={() => setMode('rename')} size="sm" variant="ghost">
             Rename
           </Button>
         )}
         {!mode && data.keys && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => setMode('add')}>
+          <Button disabled={busy} onClick={() => setMode('add')} size="sm" variant="outline">
             Add key
           </Button>
         )}
         {!mode && addLogin && (
-          <Button size="sm" variant="outline" disabled={busy} onClick={addLogin}>
+          <Button disabled={busy} onClick={addLogin} size="sm" variant="outline">
             Add login
           </Button>
         )}
@@ -116,34 +126,39 @@ function AccountForm(props: Props) {
             const form = new FormData(event.currentTarget)
             const label = String(form.get('label')).trim()
             const key = String(form.get('key') ?? '').trim()
-            if (!label || (mode === 'add' && !key)) return
-            if (mode === 'add') void save({ provider, label, api_key: key })
-            else if (selected) void save({ account: selected.id, label })
+            if (!label || (mode === 'add' && !key)) {
+              return
+            }
+            if (mode === 'add') {
+              void save({ provider, label, api_key: key })
+            } else if (selected) {
+              void save({ account: selected.id, label })
+            }
           }}
         >
           <input
-            required
-            className={field}
-            name="label"
             aria-label="Account name"
-            placeholder="Account name"
+            className={field}
             defaultValue={mode === 'rename' ? selected?.label : ''}
+            name="label"
+            placeholder="Account name"
+            required
           />
           {mode === 'add' && (
             <input
-              required
+              aria-label="API key"
+              autoComplete="off"
               className={field}
               name="key"
-              type="password"
-              autoComplete="off"
-              aria-label="API key"
               placeholder="API key"
+              required
+              type="password"
             />
           )}
-          <Button size="sm" disabled={busy} type="submit">
+          <Button disabled={busy} size="sm" type="submit">
             Save
           </Button>
-          <Button size="sm" disabled={busy} type="button" variant="ghost" onClick={() => setMode(null)}>
+          <Button disabled={busy} onClick={() => setMode(null)} size="sm" type="button" variant="ghost">
             Cancel
           </Button>
         </form>

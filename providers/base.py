@@ -114,6 +114,39 @@ def _profile_user_agent() -> str:
         return "hermes-cli"
 
 
+def _decode_catalog_body(resp: Any) -> bytes:
+    """Read a catalog response body, undoing transport compression (#176304).
+
+    ``default_headers`` may carry ``Accept-Encoding: gzip`` — the httpx inference
+    path needs it to dodge brotlicffi's SSE decode bug (#28043/#48428/#59556) —
+    but this urllib probe never negotiated decompression itself: a ``Content-Encoding:
+    gzip`` reply reached ``json.loads`` as ``\\x1f\\x8b`` magic bytes, the decode
+    error was swallowed, and the picker silently degraded to the curated list.
+    Decode by the response's own ``Content-Encoding`` so any compressed catalog
+    survives; uncompressed bodies pass through untouched.
+    """
+    body = resp.read()
+    encoding = ""
+    headers = getattr(resp, "headers", None)
+    if headers is not None:
+        try:
+            encoding = str(headers.get("Content-Encoding") or "").lower()
+        except (AttributeError, TypeError):
+            encoding = ""
+    if "gzip" in encoding:
+        import gzip
+        import zlib
+
+        try:
+            return gzip.decompress(body)
+        except (OSError, EOFError, zlib.error):
+            # Labeled gzip but not actually gzipped (some proxies mislabel):
+            # hand the raw bytes back so the JSON parse still gets its chance
+            # instead of failing the whole probe.
+            return body
+    return body
+
+
 _RESOLVE_LOCK = threading.RLock()  # re-entrant: a callback may read another LazyHeaders
 
 
@@ -757,7 +790,7 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                data = json.loads(_decode_catalog_body(resp))
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

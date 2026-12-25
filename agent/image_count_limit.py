@@ -137,8 +137,23 @@ def strip_images_to_count_limit(
     return removed
 
 
-def _route_boundary(agent: Any, key: Any) -> dict[str, int]:
-    return vars(agent).setdefault("_image_count_boundaries", {}).setdefault(key, {})
+def _cap_route_images(agent: Any, key: Any, api_messages: list[dict[str, Any]], limit: int) -> int:
+    """Apply ``limit`` to this request with the route's own retirement boundary. When the newest tool
+    screenshot is among the dropped ones the model never saw it, so the next identical capture must be
+    delivered again instead of answered "screen unchanged" (same rule as ``strip_request_images``)."""
+    from agent.vision_message_prep import _reset_computer_use_dedup  # health: allow PLC0415 -- classifier imports this module
+
+    newest_shot = next(
+        (i for i in range(len(api_messages) - 1, -1, -1)
+         if isinstance(api_messages[i], dict) and api_messages[i].get("role") == "tool"
+         and _image_count(api_messages[i].get("content"))),
+        None,
+    )
+    boundary = vars(agent).setdefault("_image_count_boundaries", {}).setdefault(key, {})
+    removed = strip_images_to_count_limit(api_messages, limit, boundary)
+    if newest_shot is not None and not _image_count(api_messages[newest_shot].get("content")):
+        _reset_computer_use_dedup(agent)
+    return removed
 
 
 def apply_learned_image_count_limit(agent: Any, api_messages: Any) -> int:
@@ -149,7 +164,7 @@ def apply_learned_image_count_limit(agent: Any, api_messages: Any) -> int:
     limit = getattr(agent, "_image_count_limits", {}).get(key)
     if limit is None or not isinstance(api_messages, list):
         return 0
-    return strip_images_to_count_limit(api_messages, limit, _route_boundary(agent, key))
+    return _cap_route_images(agent, key, api_messages, limit)
 
 
 def learn_image_count_limit(agent: Any, api_error: Exception, api_messages: Any) -> tuple[int, int]:
@@ -170,7 +185,7 @@ def learn_image_count_limit(agent: Any, api_error: Exception, api_messages: Any)
         latest = next((m for m in reversed(api_messages) if isinstance(m, dict) and m.get("role") == "user"), {})
         sent = sum(_image_count(m.get("content")) for m in api_messages if isinstance(m, dict))
         limit = max(1, sent // 2, _image_count(latest.get("content")))
-    removed = strip_images_to_count_limit(api_messages, limit, _route_boundary(agent, key))
+    removed = _cap_route_images(agent, key, api_messages, limit)
     if removed:
         limits = vars(agent).setdefault("_image_count_limits", {})  # per agent, so per session
         limits[key] = min(limit, limits.get(key, limit))

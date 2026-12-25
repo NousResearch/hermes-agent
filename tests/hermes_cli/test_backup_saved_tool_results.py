@@ -1,5 +1,6 @@
 """A conversation in state.db points at its saved tool results by path, so a restore has to bring the files too."""
 
+import os
 import sqlite3
 from argparse import Namespace
 from pathlib import Path
@@ -48,3 +49,27 @@ def test_saved_tool_results_survive_backup_and_import(tmp_path, monkeypatch, col
     backup.run_import(Namespace(zipfile=str(fresh), force=True, keep_host=True))
     for rel in kept:
         assert (restored / rel).read_text() == f"full output {rel}\n"
+
+
+def test_restoring_many_results_does_not_flush_each_one(tmp_path, monkeypatch):
+    """A busy home holds over 100,000 results; a disk flush for each made its restore take most of an hour."""
+    from hermes_cli import backup
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(backup, "_revive_gateway_after_import", lambda *a, **k: None)
+    home, out = tmp_path / ".hermes", tmp_path / "out.zip"
+    (home / "cache/pruned").mkdir(parents=True)
+    (home / "config.yaml").write_text("{}")
+    for i in range(60):
+        (home / f"cache/pruned/s{i}_terminal.txt").write_text(f"full output {i}\n")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    backup.run_backup(Namespace(output=str(out)))
+
+    flushed, real = [], os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (flushed.append(fd), real(fd))[1])
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(restored))
+    backup.run_import(Namespace(zipfile=str(out), force=True))
+    assert len(list((restored / "cache/pruned").iterdir())) == 60
+    assert 0 < len(flushed) < 60

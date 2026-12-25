@@ -746,6 +746,9 @@ def _extract_member_atomically(
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
 
+    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
+    each turns their restore into most of an hour, and the archive still has them.
+
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
     crash between the truncate and the write therefore leaves that file empty
@@ -810,7 +813,8 @@ def _extract_member_atomically(
                 with zf.open(member) as src:
                     shutil.copyfileobj(src, dst)
             dst.flush()
-            os.fsync(dst.fileno())
+            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
+                os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))

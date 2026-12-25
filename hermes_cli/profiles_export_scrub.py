@@ -112,7 +112,7 @@ def _mask_config_credentials(text: str) -> str:
     yaml = hermes_yaml.roundtrip_yaml()
     try:
         doc = yaml.load(text)
-    except hermes_yaml.YAMLError:
+    except (ValueError, RecursionError, hermes_yaml.YAMLError):  # ValueError: a scalar it cannot build (2025-02-29)
         return text
     if not isinstance(doc, (dict, list)) or not mask(doc):
         return text

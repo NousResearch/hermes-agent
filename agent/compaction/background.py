@@ -5,12 +5,12 @@ away; this section re-lists the live handles so the model can poll, wait on or k
 instead of losing track or starting duplicates. Rebuilt from the registry every compaction.
 """
 
-import contextlib
 import logging
 from typing import Any
 
 from agent.compaction.attempt import _redact_compaction_text
 from agent.compaction.skills import _LEAN_BACKGROUND_HEADING, without_code_built_sections
+from agent.prompt_cache_scope import compression_lineage
 from agent.redact import redact_derived_text
 
 logger = logging.getLogger(__name__)
@@ -25,12 +25,8 @@ def _session_owner_ids(compressor: Any, session_id: str) -> set[str]:
     """Every id this session's processes can be registered under: the turns' own task ids (cron runs
     and subagents use one that is not the session id), the session id, and its compression ancestors,
     since compaction rotates that id while the process keeps running."""
-    owners = {session_id, *compressor._process_owner_ids}
-    lineage = getattr(compressor._session_db, "get_compression_lineage", None)
-    if callable(lineage):
-        with contextlib.suppress(Exception):  # the current id alone still scopes the list
-            owners.update(lineage(session_id) or ())
-    return owners
+    lineage = compression_lineage(session_id, compressor._session_db, persistence=compressor._persistence)
+    return {session_id, *compressor._process_owner_ids, *(lineage or ())}
 
 
 def _short_command(command: str) -> str:

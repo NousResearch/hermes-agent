@@ -760,8 +760,8 @@ def _bind_turn_identity(
     from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
     agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope
     engine = getattr(agent, "context_compressor", None)
-    if isinstance(engine, CompactionWindowMixin):  # the built-in compressor lists these owners' processes
-        engine._process_owner_ids = agent._process_owner_task_ids
+    if isinstance(engine, CompactionWindowMixin):  # it lists this chat's processes, not every one the agent must close
+        engine._process_owner_ids = {*engine._process_owner_ids, effective_task_id}
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )

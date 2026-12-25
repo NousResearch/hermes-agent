@@ -4,15 +4,17 @@ Source and supported launch settings are frozen per route, never process env.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
 from contextlib import contextmanager, nullcontext
+from functools import partial
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.session import SessionSource
-from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
+from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL, SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -320,10 +322,36 @@ def staged_creation_source(authority, actor, request_id, default):
     return source if isinstance(source, str) else default
 
 
-def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+async def stage_client_session(authority, actor, params, **launch):
+    """``stage_local_session`` for the RPC: the editor's MCP servers start in a worker thread. They take
+    minutes when slow, and a loop held that long stalls every chat until its watchdog exits the gateway."""
+    from gateway.session_local_mcp import PRIVATE_KEY, attach_editor_mcp, rebind_editor_mcp
+    begun = _begin_staging(authority, actor, params, **launch)
+    if isinstance(begun, SessionRef):
+        return begun
+    sid, policy, private_secrets, finish = begun
+    if servers := private_secrets.pop(PRIVATE_KEY, None):
+        policy, _ = await asyncio.to_thread(rebind_editor_mcp, authority, sid, policy, servers)
+        authority._require_admission_open()  # a stop or a profile's retirement may have begun meanwhile
+        attach_editor_mcp(authority, policy, servers)
+    return finish(policy)
+
+
+def stage_local_session(authority, actor, params, **launch):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
-    receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
+    receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop). Starting an
+    editor's MCP servers blocks here (``stage_client_session`` does not)."""
+    begun = _begin_staging(authority, actor, params, **launch)
+    if isinstance(begun, SessionRef):
+        return begun
+    _sid, policy, _private_secrets, finish = begun
+    return finish(policy)
+
+
+def _begin_staging(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
+                   client_local=False, desktop_local=False):
+    """The existing session's ref on an exact retry, else ``(sid, policy, private_secrets, finish)`` where
+    ``finish(policy)`` is the receipt.
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
     ticket minted over the private control socket), never a value the client sends. ``desktop_local``:
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
@@ -376,14 +404,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
         raise AuthorityRefusal('invalid_params', field='request_id',
                                detail='must be a non-empty string of at most 256 characters')
-    from dataclasses import asdict
-    from gateway.session import SessionEntry
-    from gateway.session_lifecycle import _now
     from persistence.authority.bindings import local_session_id
     from gateway.session_local_recovery import restore_local_session
     authority._require_admission_open()
     sid = local_session_id(authority.profile_id, actor.subject, request_id)
-    from gateway.session_policy import bind_launch_key, restore_policy, launch_key
+    from gateway.session_policy import restore_policy, launch_key
     store = authority_persistence(authority)
     if store.sessions.get(sid) is not None:
         saved = store.bindings.receipt(sid)
@@ -419,6 +444,16 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     policy = replace(policy, skills_prompt=skills_prompt)
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
+    finish = partial(_finish_staging, authority, actor, params, sid, request_id, private_secrets, client_key)
+    return sid, policy, private_secrets, finish
+
+
+def _finish_staging(authority, actor, params, sid, request_id, private_secrets, client_key, policy):
+    """The receipt of a new session whose *policy* is settled. Fills the authority's in-memory tables: loop only."""
+    from dataclasses import asdict
+    from gateway.session import SessionEntry
+    from gateway.session_lifecycle import _now
+    from gateway.session_policy import bind_launch_key
     client_request = {k: params[k] for k in ('client_env',) if k in params}
     policy = bind_launch_key(authority, sid, policy, params.get("api_key"), config_secrets=private_secrets,
                              owner_key=client_key is None,  # an overlapping exact retry takes the held one

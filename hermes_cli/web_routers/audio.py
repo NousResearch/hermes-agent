@@ -16,6 +16,7 @@ import json
 import os
 import urllib.parse
 import urllib.request
+import weakref
 from fastapi import APIRouter
 from hermes_cli.dashboard_auth.native_http import grant_home_scope
 from hermes_cli.web_routers._common import client_error, http_failure
@@ -36,10 +37,29 @@ from hermes_cli.web_models import (
 from typing import Any, Dict, Optional
 
 _log = logging.getLogger("hermes_cli.web_server")
-# Some TTS providers cap concurrent synthesis requests (ElevenLabs: 2 on lower tiers).
-# Mobile clients request reply audio in parallel chunks; serialize them so the provider
-# does not reject the extras with HTTP 429 and drop their audio.
-_SPEAK_TTS_SLOT = asyncio.Semaphore(1)
+# Some TTS providers cap concurrent synthesis requests per account (ElevenLabs: 2 on lower
+# tiers). Mobile clients request reply audio in parallel chunks; serialize calls per provider
+# so the provider does not reject the extras with HTTP 429, while a stalled provider does not
+# block another. One semaphore table per event loop: an asyncio primitive is bound to the loop
+# that first waits on it.
+_speak_tts_slots: (
+    "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]]"
+) = weakref.WeakKeyDictionary()
+
+
+def _speak_tts_slot(provider: str) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _speak_tts_slots.get(loop)
+    if slots is None:
+        slots = {}
+        _speak_tts_slots[loop] = slots
+    slot = slots.get(provider)
+    if slot is None:
+        slot = asyncio.Semaphore(1)
+        slots[provider] = slot
+    return slot
+
+
 router = APIRouter()
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
@@ -369,9 +389,10 @@ async def speak_text(payload: TTSSpeakRequest, profile: Optional[str] = None):
     # _config_profile_scope raises 400/404 for a bad profile — pass it
     # through instead of masking it as a 500 synthesis failure.
     with http_failure("Desktop voice TTS failed", 500, "Speech synthesis failed"):
-        from tools.tts_tool import text_to_speech_tool
+        from tools.tts_tool import _get_provider, _load_tts_config, text_to_speech_tool
 
-        async with _SPEAK_TTS_SLOT:
+        provider = await _run_config_scoped(profile, lambda: _get_provider(_load_tts_config()))
+        async with _speak_tts_slot(provider):
             result_json = await _run_config_scoped(profile, lambda: text_to_speech_tool(text))
 
     try:

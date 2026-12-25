@@ -12,8 +12,10 @@ that database itself: it reads it and calls the CLI.
   project_keeper.py status SLUG STATE            active | paused | done (done archives)
   project_keeper.py list                         rebuild PROJECTS.md and print it
 
-The profile is whichever one HERMES_HOME names (default ~/.hermes). The root
-is --root, else <HERMES_HOME>/projects. Stdlib only.
+The profile is whichever one HERMES_HOME names (default ~/.hermes). Like the
+native store, every profile on a host shares <host root>/projects.db and sees only
+the projects attached to it. The root is --root, else <HERMES_HOME>/projects.
+Stdlib only.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 CARD = "PROJECT.md"
@@ -37,17 +40,44 @@ def hermes_home() -> Path:
     return Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").expanduser()
 
 
+def profile_scope() -> tuple[Path, str]:
+    """``(host_root, profile_name)``, the rule of ``hermes_cli.projects_db.shared_projects_root``:
+    ``<root>/profiles/<name>`` belongs to <root>; any other home is its own root."""
+    home = hermes_home()
+    if ".." in home.parts:
+        home = Path(os.path.realpath(home))
+    if home.parent.name == "profiles":
+        return home.parent.parent, home.name
+    return home, "default"
+
+
 def default_root() -> Path:
     return hermes_home() / "projects"
 
 
+def _has_entries(folder: Path) -> bool:
+    try:
+        return any(folder.iterdir())
+    except OSError:
+        return False
+
+
 def sandbox_root() -> Path:
-    """Host side of a container terminal's /workspace, newest first. Folders the
-    agent makes in its sandbox are the projects; the sweep runs on the host."""
-    hits = list((hermes_home() / "sandboxes" / "docker").glob("profile_*/workspace"))
+    """Host side of a container terminal's /workspace. Folders the agent makes in its
+    sandbox are the projects; the sweep runs on the host.
+
+    Layout is ``<sandbox dir>/docker/<task id>/workspace``. The newest non-empty one wins,
+    so an empty probe container never shadows the workspace that holds the work."""
+    custom = os.environ.get("TERMINAL_SANDBOX_DIR")
+    docker = (Path(custom).expanduser() if custom else hermes_home() / "sandboxes") / "docker"
+    hits = [p for p in docker.glob("*/workspace") if p.is_dir()]
+    if custom:  # one directory can serve several profiles: leave the others' containers alone
+        own = re.escape(profile_scope()[1])
+        hits = [p for p in hits if not p.parent.name.startswith("profile_")
+                or re.fullmatch(rf"profile_{own}-[0-9a-f]{{12}}", p.parent.name)]
     if not hits:
-        sys.exit(f"no container workspace under {hermes_home() / 'sandboxes' / 'docker'}: pass --root")
-    return max(hits, key=lambda p: p.stat().st_mtime)
+        sys.exit(f"no container workspace under {docker}: pass --root")
+    return max(hits, key=lambda p: (_has_entries(p), p.stat().st_mtime))
 
 
 def slugify(name: str) -> str:
@@ -58,36 +88,91 @@ def hermes(*args: str) -> subprocess.CompletedProcess:
     exe = os.environ.get("HERMES_BIN") or shutil.which("hermes")
     if not exe:
         sys.exit("hermes CLI not found on PATH. Inside a container terminal, run the sweep from the host instead.")
-    return subprocess.run([exe, *args], capture_output=True, text=True, timeout=120)
+    home = hermes_home()
+    # From the host root the CLI follows a sticky `hermes profile use`; the helper reads "default", so write there too.
+    sticky = home / "active_profile"
+    pin = []
+    if profile_scope()[1] == "default" and sticky.is_file() and sticky.read_text(encoding="utf-8-sig").strip() not in ("", "default"):
+        pin = ["--profile", "default"]
+    return subprocess.run([exe, *pin, *args], capture_output=True, text=True, timeout=120, check=False,
+                          env={**os.environ, "HERMES_HOME": str(home)})
 
 
-def _rows(sql: str) -> list[tuple]:
-    db = hermes_home() / "projects.db"
-    if not db.exists():
-        return []
-    con = sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=10)
+def _query(db: Path, sql: str, params: tuple = ()) -> list[tuple]:
+    con = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=10)
     try:
-        return con.execute(sql).fetchall()
+        return con.execute(sql, params).fetchall()
     finally:
         con.close()
 
 
+def _has_table(db: Path, table: str) -> bool:
+    return bool(_query(db, "select 1 from sqlite_master where type = 'table' and name = ?", (table,)))
+
+
+def _databases() -> list[Path]:
+    """The shared store, plus this profile's pre-sharing file while the store has not imported it."""
+    root, name = profile_scope()
+    shared, own = root / "projects.db", hermes_home() / "projects.db"
+    found = [shared] if shared.is_file() else []
+    if name != "default" and own.is_file() and not (
+        found and _has_table(shared, "project_meta")
+        and _query(shared, "select 1 from project_meta where key = ?", (f"migrated_profile:{name}",))
+    ):
+        found.append(own)
+    return found
+
+
+def _scope(db: Path) -> tuple[str, tuple]:
+    """WHERE clause limiting *db* to the current profile's projects."""
+    root, name = profile_scope()
+    if db != root / "projects.db":
+        return "1", ()  # the profile's own legacy file
+    if not _has_table(db, "project_agents"):
+        return ("1" if name == "default" else "0"), ()  # pre-sharing rows belong to default
+    attached = "exists (select 1 from project_agents a where a.project_id = p.id and a.profile = ?)"
+    if name == "default":  # the CLI backfills unattached rows to default the next time it opens the store
+        attached = f"({attached} or not exists (select 1 from project_agents a where a.project_id = p.id))"
+    return attached, (name,)
+
+
+def projects() -> list[dict]:
+    """This profile's native projects that have a folder, primary folder first."""
+    found: dict[tuple, dict] = {}
+    for db in _databases():
+        where, params = _scope(db)
+        sql = ("select p.id, p.slug, p.name, p.archived, f.path from projects p "
+               f"join project_folders f on f.project_id = p.id where {where} order by f.is_primary desc")
+        for pid, slug, name, archived, path in _query(db, sql, params):
+            project = found.setdefault((db, pid), {"slug": slug, "name": name, "archived": archived, "folders": []})
+            project["folders"].append(os.path.realpath(path))
+    return list(found.values())
+
+
 def registered() -> dict[str, str]:
-    """Real folder path -> project slug, from the native database."""
-    sql = "select f.path, p.slug from projects p join project_folders f on f.project_id = p.id"
-    return {os.path.realpath(path): slug for path, slug in _rows(sql)}
+    """Real folder path -> project slug, for this profile."""
+    known: dict[str, str] = {}
+    for project in projects():
+        for path in project["folders"]:
+            known.setdefault(path, project["slug"])
+    return known
 
 
 def taken_slugs() -> set[str]:
-    return {row[0] for row in _rows("select slug from projects")}
+    """Every slug in the store: slugs are unique across the profiles that share it."""
+    return {row[0] for db in _databases() for row in _query(db, "select slug from projects")}
 
 
 def read_card(folder: Path) -> dict[str, str]:
     meta = {"name": "", "status": "active", "goal": "", "next": ""}
     card = folder / CARD
-    if not card.exists():
+    if os.path.islink(card):
         return meta
-    match = re.match(r"---\n(.*?)\n---", card.read_text(encoding="utf-8", errors="replace"), re.S)
+    try:
+        text = card.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return meta
+    match = re.match(r"---\n(.*?)\n---", text, re.DOTALL)
     for line in (match.group(1).splitlines() if match else []):
         key, sep, value = line.partition(":")
         if sep:
@@ -98,7 +183,7 @@ def read_card(folder: Path) -> dict[str, str]:
 def write_card(folder: Path, name: str, goal: str = "") -> bool:
     """Write a card unless one exists. An existing card is never overwritten."""
     card = folder / CARD
-    if card.exists():
+    if os.path.islink(card) or card.exists():
         return False
     today = dt.date.today().isoformat()
     goal = goal.replace('"', "'").replace("\n", " ")
@@ -110,8 +195,16 @@ def write_card(folder: Path, name: str, goal: str = "") -> bool:
     return True
 
 
-def set_field(folder: Path, key: str, value: str) -> None:
+def writable_card(folder: Path) -> Path:
+    """The card path. A link is refused: a container could aim one at any host file."""
     card = folder / CARD
+    if os.path.islink(card):
+        sys.exit(f"{card} is a symlink: not writing through it")
+    return card
+
+
+def set_field(folder: Path, key: str, value: str) -> None:
+    card = writable_card(folder)
     if not card.exists():
         write_card(folder, folder.name)
     text = card.read_text(encoding="utf-8")
@@ -135,28 +228,53 @@ def register(folder: Path, name: str, description: str = "") -> str:
     result = hermes(*args)
     if result.returncode != 0:
         sys.exit(f"hermes project create failed: {(result.stderr or result.stdout).strip()[:300]}")
-    return slug
+    return registered().get(real, slug)  # the CLI has the last word on the slug
 
 
-def project_dirs(root: Path) -> list[Path]:
-    return sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name not in SKIP_DIRS)
+def project_dirs(root: Path, follow_links: bool = True) -> list[Path]:
+    return sorted(p for p in root.iterdir() if p.is_dir() and (follow_links or not p.is_symlink())
+                  and not p.name.startswith(".") and p.name not in SKIP_DIRS)
 
 
 def last_touched(folder: Path) -> str:
-    stamps = [f.stat().st_mtime for f in folder.rglob("*") if f.is_file() and SKIP_DIRS.isdisjoint(f.parts)]
-    return dt.date.fromtimestamp(max(stamps, default=folder.stat().st_mtime)).isoformat()
+    stamps = []
+    for here, dirs, files in os.walk(folder):  # skips what it cannot read
+        dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
+        stamps += [os.path.getmtime(f) for f in (os.path.join(here, n) for n in files) if os.path.isfile(f)]
+    stamp = max(stamps, default=folder.stat().st_mtime)
+    return time.strftime("%Y-%m-%d", time.localtime(stamp))
 
 
-def build_index(root: Path) -> list[dict[str, str]]:
-    known = registered()
+def build_index(root: Path, sandbox: bool = False) -> list[dict[str, str]]:
+    """Index the folders under *root* and this profile's projects that live elsewhere.
+    A container can read its own workspace, so a sandbox index stays inside it."""
+    native = projects()
+    by_path: dict[str, dict] = {}
+    for project in native:
+        for path in project["folders"]:
+            by_path.setdefault(path, project)
+    listed = {os.path.realpath(f): (f, f"{f.name}/") for f in project_dirs(root, follow_links=not sandbox)}
+    real_root = Path(os.path.realpath(root))
+    for project in [] if sandbox else native:
+        if any(path in listed for path in project["folders"]):
+            continue
+        path = next((p for p in project["folders"] if os.path.isdir(p)), None)
+        if path and Path(path) != real_root:
+            folder = Path(path)
+            inside = real_root in folder.parents
+            listed[path] = (folder, f"{folder.relative_to(real_root)}/" if inside else path)
+
     rows = []
-    for folder in project_dirs(root):
-        meta = read_card(folder)
+    for real, (folder, shown) in listed.items():
+        meta, project = read_card(folder), by_path.get(real)
+        status = meta["status"] if meta["status"] in STATES else "active"
+        if project and project["archived"] and not os.path.exists(folder / CARD):
+            status = "done"
         rows.append({
-            "status": meta["status"] if meta["status"] in STATES else "active",
-            "name": meta["name"] or folder.name,
-            "folder": folder.name,
-            "slug": known.get(os.path.realpath(folder), "-"),
+            "status": status,
+            "name": meta["name"] or (project["name"] if project else folder.name),
+            "folder": shown,
+            "slug": project["slug"] if project else "-",
             "touched": last_touched(folder),
             "next": meta["next"],
         })
@@ -164,8 +282,9 @@ def build_index(root: Path) -> list[dict[str, str]]:
     rows.sort(key=lambda r: STATES.index(r["status"]))
     lines = ["# Projects", "", "Generated by project-keeper. Edit the cards, not this file.", "",
              "| Status | Project | Folder | Last touched | Next step |", "|---|---|---|---|---|"]
-    lines += [f"| {r['status']} | {r['name']} | `{r['folder']}/` | {r['touched']} | {r['next']} |" for r in rows]
-    (root / INDEX).write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lines += [f"| {r['status']} | {r['name']} | `{r['folder']}` | {r['touched']} | {r['next']} |" for r in rows]
+    if not os.path.islink(root / INDEX):
+        (root / INDEX).write_text("\n".join(lines) + "\n", encoding="utf-8")
     return rows
 
 
@@ -194,12 +313,14 @@ def cmd_adopt(root: Path, args) -> str:
         sys.exit(f"not a folder: {folder}")
     name = args.name or folder.name.replace("-", " ").replace("_", " ").title()
     write_card(folder, name, args.goal)
-    return f"adopted: {name}  slug={register(folder, name, args.goal)}  folder={folder}"
+    slug = register(folder, name, args.goal)
+    build_index(root)
+    return f"adopted: {name}  slug={slug}  folder={folder}"
 
 
 def cmd_sweep(root: Path, args) -> str:
     known, new = registered(), []
-    for folder in project_dirs(root):
+    for folder in project_dirs(root, follow_links=not args.sandbox):
         if os.path.realpath(folder) in known:
             continue
         if not any(f.name != CARD for f in folder.iterdir()):
@@ -210,15 +331,16 @@ def cmd_sweep(root: Path, args) -> str:
         except OSError:
             pass  # a folder a container wrote as another user: register it, the card can wait
         new.append(f"{name} ({register(folder, name, read_card(folder)['goal'])})")
-    count = len(build_index(root))
-    return f"sweep: {count} folder(s), {len(new)} new" + (": " + ", ".join(new) if new else "")
+    count = len(build_index(root, sandbox=args.sandbox))
+    return f"sweep: {count} project(s), {len(new)} new" + (": " + ", ".join(new) if new else "")
 
 
 def cmd_log(root: Path, args) -> str:
     folder = find(root, args.slug)
-    if not (folder / CARD).exists():
+    card = writable_card(folder)
+    if not card.exists():
         write_card(folder, folder.name)
-    with open(folder / CARD, "a", encoding="utf-8") as fh:
+    with open(card, "a", encoding="utf-8") as fh:
         fh.write(f"- {dt.date.today().isoformat()}: {args.text}\n")
     return "logged"
 
@@ -227,8 +349,7 @@ def cmd_status(root: Path, args) -> str:
     folder = find(root, args.slug)
     set_field(folder, "status", args.state)
     result = hermes("project", "archive" if args.state == "done" else "restore", args.slug)
-    if root in folder.parents:
-        build_index(root)
+    build_index(root)
     note = "" if result.returncode == 0 else f"  (hermes: {(result.stderr or result.stdout).strip()[:120]})"
     return f"{args.slug}: {args.state}{note}"
 

@@ -275,3 +275,48 @@ def test_dashboard_disable_unwires_the_plugin_in_this_process(saved_list_plugin)
     result = plugins_cmd.dashboard_set_agent_plugin_enabled("zzre", enabled=False)
     assert result["ok"] is True and result["unchanged"] is False
     assert "zzre_tool" not in registry.get_all_tool_names()
+
+
+def _gateway_reloaded(monkeypatch):
+    """A gateway that reswept fine and reports no activation for the changed plugin."""
+    monkeypatch.setattr("hermes_cli.plugins_activation.reload_running_gateway",
+                        lambda: {"reloaded": True, "activations": []})
+
+
+def test_dashboard_disable_with_gateway_reloaded_needs_no_restart(saved_list_plugin, monkeypatch):
+    """The un-wire happened here and the gateway reloaded: the toggle is live, no restart owed."""
+    from hermes_cli.plugins import discover_plugins
+    from tools.registry import registry
+
+    _gateway_reloaded(monkeypatch)
+    discover_plugins()
+    assert "zzre_tool" in registry.get_all_tool_names()
+
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled("zzre", enabled=False)
+
+    assert result["ok"] is True and result["gateway_reloaded"] is True
+    assert result["restart_required"] is False
+    assert "zzre_tool" not in registry.get_all_tool_names()
+
+
+def test_dashboard_disable_reports_restart_when_local_reload_fails(saved_list_plugin, monkeypatch):
+    """Same gateway reply, but this process's resweep raises: the plugin still runs here, so the
+    toggle must not report live success. ``load_and_go_live`` drops ``_go_live``'s failure flag;
+    ``go_live_outcome`` keeps it, and that flag is what forces ``restart_required``."""
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.registry import registry
+
+    _gateway_reloaded(monkeypatch)
+    discover_plugins()
+    assert "zzre_tool" in registry.get_all_tool_names()
+
+    def _raise(force=False):
+        raise RuntimeError("forced discovery failed")
+
+    monkeypatch.setattr(get_plugin_manager(), "discover_and_load", _raise)
+
+    result = plugins_cmd.dashboard_set_agent_plugin_enabled("zzre", enabled=False)
+
+    assert result["ok"] is True and result["gateway_reloaded"] is True
+    assert result["restart_required"] is True
+    assert "zzre_tool" in registry.get_all_tool_names()  # un-wire never happened, and the report says so

@@ -1266,7 +1266,7 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
         # missing; discover_and_load(force=True) is it) — then nudges the running gateway's control
         # socket to resweep too, so hooks fire from the fresh registry in both processes. For a
         # disable the activation summary is None (the plugin did not load); ``restart_required``
-        # survives only when no gateway answered. The hook dispatcher (plugins_dispatch) never
+        # survives when no gateway answered or the local resweep itself failed. The hook dispatcher (plugins_dispatch) never
         # re-reads plugins.enabled/disabled, so this resweep is the only thing that makes a toggle
         # reach per-turn hooks without a restart.
         from hermes_cli.plugins_activation import activate_plugin_now

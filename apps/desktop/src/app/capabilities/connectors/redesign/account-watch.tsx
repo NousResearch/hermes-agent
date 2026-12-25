@@ -6,7 +6,7 @@ import { useI18n } from '@/i18n'
 import { formatClock, formatDayTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
-import { useAccountWatch, useWatchStatus } from '../data/watch'
+import { useAccountWatch, useWatchStatus, type WatchedConnection } from '../data/watch'
 import type { AccountRow } from '../types'
 
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
@@ -25,23 +25,36 @@ function watchedState(row: AwarenessAccount, copy: ConnectionsCopy['watch'], loc
     return copy.paused
   }
 
+  if (row.sign_in) {
+    return copy.signInAgain
+  }
+
   return row.error || (row.last_ok_at ? copy.lastChecked(checkedAt(row.last_ok_at, locale)) : copy.firstCheck)
 }
 
 interface WatchRowProps {
-  account: AccountRow
+  account: WatchedConnection
   disabled: boolean
+  /** The connection is gone: watching it can only be turned off. */
+  lost?: boolean
   name: string
   profile: ProfileScope
 }
 
-function WatchRow({ account, disabled, name, profile, status }: WatchRowProps & { status: AwarenessStatusResult }) {
+function WatchRow({
+  account,
+  disabled,
+  lost = false,
+  name,
+  profile,
+  status
+}: WatchRowProps & { status: AwarenessStatusResult }) {
   const copy = useConnectionsCopy().watch
   const { locale } = useI18n()
   const { note, on, pending, setOn, watched } = useAccountWatch(profile, account, status, copy)
-  const failing = on && watched !== undefined && !watched.paused && Boolean(watched.error)
+  const failing = lost || (on && watched !== undefined && !watched.paused && Boolean(watched.error))
 
-  const description = status.watch_refusal
+  const state = status.watch_refusal
     ? copy.onlyDefaultAgent
     : on
       ? watched
@@ -49,10 +62,14 @@ function WatchRow({ account, disabled, name, profile, status }: WatchRowProps & 
         : copy.firstCheck
       : copy.description
 
+  const description = lost ? copy.lost : state
+
   return (
     <div className="flex items-center gap-3 pb-2" data-slot="account-watch">
       <div className="min-w-0 flex-1">
-        <p className="text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)">{copy.title}</p>
+        <p className="text-[length:var(--portal-type-ui-size)] text-(--portal-text-secondary)">
+          {lost ? name : copy.title}
+        </p>
         <p className={cn(META, failing ? 'text-(--portal-text-danger)' : 'text-(--portal-text-tertiary)')}>
           {description}
         </p>
@@ -82,7 +99,7 @@ function WatchRow({ account, disabled, name, profile, status }: WatchRowProps & 
 
 /** The switch that has Hermes check one connected account. Absent for an app it cannot watch, a sign-in that
  *  is not finished, and a backend that does not know the feature. */
-export function AccountWatchRow(props: WatchRowProps) {
+export function AccountWatchRow(props: WatchRowProps & { account: AccountRow }) {
   const { account, profile } = props
   const status = useWatchStatus(profile)
 
@@ -91,6 +108,41 @@ export function AccountWatchRow(props: WatchRowProps) {
   }
 
   return <WatchRow {...props} status={status} />
+}
+
+interface LostWatchesProps {
+  /** The app's connected accounts. */
+  accounts: readonly AccountRow[]
+  app: string
+  /** The account list has been read, so an account missing from it is gone. */
+  loaded: boolean
+  profile: ProfileScope
+}
+
+/** An app's watched accounts that are not connected any more, for example after a reconnect replaced one. The
+ *  account list has no row for them, so this is where they are seen and stopped. */
+export function LostWatches({ accounts, app, loaded, profile }: LostWatchesProps) {
+  const status = useWatchStatus(profile)
+  const live = new Set(accounts.map(account => account.connection_id))
+
+  if (!loaded) {
+    return null
+  }
+
+  return status?.accounts.map(row =>
+    row.app === app && row.connection_id && !live.has(row.connection_id) ? (
+      <section className="conn-card" key={row.key}>
+        <WatchRow
+          account={{ connection_id: row.connection_id, connector: app }}
+          disabled={false}
+          lost
+          name={row.label}
+          profile={profile}
+          status={status}
+        />
+      </section>
+    ) : null
+  )
 }
 
 /** One line on top of the page while at least one account is watched. */

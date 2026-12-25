@@ -35,6 +35,9 @@ export function useWatchStatus(scope: ProfileScope): AwarenessStatusResult | und
   ).data
 }
 
+/** What names an account here; one a reconnect replaced has no account row any more. */
+export type WatchedConnection = Pick<AccountRow, 'connection_id' | 'connector'>
+
 export interface WatchNote {
   kind: 'error' | 'warning'
   text: string
@@ -52,7 +55,7 @@ function setWrite(key: string, on: boolean | undefined): void {
 /** The cached status with the saved answer in it, for the moment until the re-read answers. */
 function withSaved(
   status: AwarenessStatusResult | undefined,
-  account: AccountRow,
+  account: WatchedConnection,
   saved: AwarenessWatchSetResult
 ): AwarenessStatusResult | undefined {
   if (!status) {
@@ -84,7 +87,7 @@ export interface AccountWatch {
 /** One account's watching: what it is now, and the one write that may be underway for it. */
 export function useAccountWatch(
   scope: ProfileScope,
-  account: AccountRow,
+  account: WatchedConnection,
   status: AwarenessStatusResult,
   copy: { failed: string; signInAgain: string }
 ): AccountWatch {

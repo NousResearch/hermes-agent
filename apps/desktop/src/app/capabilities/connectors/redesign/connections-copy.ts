@@ -218,6 +218,7 @@ export interface ConnectionsCopy {
     /** Between the sentences of the page's status line; empty where the script writes none. */
     joiner: string
     lastChecked: (time: string) => string
+    lost: string
     onlyDefaultAgent: string
     paused: string
     signInAgain: string
@@ -502,6 +503,7 @@ export const en: ConnectionsCopy = {
     firstCheck: 'Not checked yet. The first check can take up to 5 minutes.',
     joiner: ' ',
     lastChecked: time => `Last checked: ${time}`,
+    lost: 'This account is no longer connected, so Hermes cannot check it. If you signed in again, turn watching on for the new account.',
     onlyDefaultAgent: 'Only the default agent can watch accounts. Turn this on there.',
     paused: 'Checks are paused. Turn this off and on again to restart them.',
     signInAgain: 'This account needs signing in again before Hermes can check it.',

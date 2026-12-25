@@ -18,7 +18,7 @@ import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
-import { AccountWatchRow } from './account-watch'
+import { AccountWatchRow, LostWatches } from './account-watch'
 import {
   AccountSection,
   AvailabilitySection,
@@ -331,6 +331,13 @@ export function ConnectionSheet({
                 )}
                 retrying={retrying}
                 waiting={waiting}
+              />
+
+              <LostWatches
+                accounts={accounts}
+                app={card.slug}
+                loaded={hosted.accountsStatus === 'ready'}
+                profile={profile}
               />
 
               <ToolPermissionsCard

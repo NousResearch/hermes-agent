@@ -3930,6 +3930,7 @@
     "redesign.connections.watch.firstCheck",
     "redesign.connections.watch.joiner",
     "redesign.connections.watch.lastChecked",
+    "redesign.connections.watch.lost",
     "redesign.connections.watch.onlyDefaultAgent",
     "redesign.connections.watch.paused",
     "redesign.connections.watch.signInAgain",

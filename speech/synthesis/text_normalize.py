@@ -22,7 +22,13 @@ _MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", flags=re.DOTALL)
 _MD_UNDERSCORE_BOLD_RE = re.compile(r"__(.+?)__", flags=re.DOTALL)
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", flags=re.DOTALL)
-_MD_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!_)_(?!_)(.+?)(?<!_)_(?!_)", flags=re.DOTALL)
+# The body may NOT cross a newline. With DOTALL and ``.+?``, a lone underscore earlier in the
+# document — most often an identifier inside inline code — paired with the CLOSING underscore of a
+# real ``_italic_`` many lines below, and the substitution then deleted every character between
+# them, silently corrupting the text a voice reply reads aloud. Observed: ``code_ref`` spoken as
+# ``coderef``, and a heading plus half a sentence swallowed. Real italic emphasis is inline, so
+# excluding the newline keeps every legitimate case while making a runaway match impossible.
+_MD_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!_)_(?!_)([^_\n]+?)(?<!_)_(?!_)")
 _MD_STRIKE_RE = re.compile(r"~~(.+?)~~", flags=re.DOTALL)
 _MD_HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", flags=re.MULTILINE)
 _MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?", flags=re.MULTILINE)

@@ -7,7 +7,7 @@ import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { $overlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { $composing, $isBlocked, $overlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import { patchUiState, resetUiState } from '../app/uiStore.js'
 import { approvalAnswers } from '../app/useApprovalAnswers.js'
 import { ApprovalPrompt } from '../components/prompts.js'
@@ -53,6 +53,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  $composing.set(false)
   resetUiState()
   resetOverlayState()
 })
@@ -151,39 +152,29 @@ it('a failed queue save keeps the typed instruction in the rendered prompt; Ente
 })
 
 it.each([
-  {
-    drafting: false,
-    keys: ['w', 'h', 'a', 't', ' ', 'i', 's', ' ', '1', '7', '?', '\r'],
-    optional: true,
-    choice: null,
-    tell: 'what is 17?'
-  },
-  { drafting: false, keys: ['1 more thing', '\r'], optional: true, choice: null, tell: '1 more thing' }, // one chunk
-  { drafting: false, keys: ['1'], optional: true, choice: 'once', tell: null },
-  { drafting: false, keys: ['\r'], optional: true, choice: 'once', tell: null },
-  { drafting: true, keys: ['\r'], optional: true, choice: 'deny', tell: null }, // Enter meant for the draft
-  { drafting: false, keys: ['w', '1'], optional: false, choice: 'once', tell: null } // a required card still answers
-])('typing over a job suggestion never allows it: $keys drafting=$drafting optional=$optional', async row => {
+  { draft: '', keys: ['w', 'hat is 17?'], optional: true, choice: null, composer: 'what is 17?' },
+  { draft: '', keys: ['1 more thing'], optional: true, choice: null, composer: '1 more thing' }, // one read
+  { draft: '', keys: ['hello\x1b[13u'], optional: true, choice: null, composer: 'hello' }, // text and Enter in one read
+  { draft: 'what is ', keys: ['1', '\r'], optional: true, choice: null, composer: 'what is ' }, // the composer has the keys
+  { draft: '', keys: ['1'], optional: true, choice: 'once', composer: '' },
+  { draft: '', keys: ['\r'], optional: true, choice: 'once', composer: '' },
+  { draft: 'what is ', keys: ['w', '1'], optional: undefined, choice: 'once', composer: 'what is ' } // required
+])('typing over a job suggestion writes a message and never allows it: $keys after "$draft"', async row => {
   const onChoice = vi.fn()
-  const onTell = vi.fn()
   const stdin = new FakeTty()
+  let composer = row.draft
+  const req = { choices: ['once', 'deny'], command: '', description: 'Schedule "Pack"', kind: 'schedule', optional: row.optional, requestId: 'r1' }
+  patchOverlayState({ approval: req })
+  $composing.set(Boolean(composer))
+  expect($isBlocked.get()).toBe(!(row.draft && row.optional)) // else the message box is on screen
+
+  const onType = (text: string) => {
+    composer += text
+    $composing.set(true)
+  }
 
   const instance = renderSync(
-    <ApprovalPrompt
-      cols={80}
-      drafting={row.drafting}
-      onChoice={onChoice}
-      onTell={onTell}
-      req={{
-        choices: ['once', 'deny'],
-        command: '',
-        description: 'Schedule "Pack"',
-        kind: 'schedule',
-        optional: row.optional,
-        requestId: 'r1'
-      }}
-      t={DEFAULT_THEME}
-    />,
+    <ApprovalPrompt cols={80} onChoice={onChoice} onTell={vi.fn()} onType={onType} req={req} t={DEFAULT_THEME} />,
     {
       patchConsole: false,
       stderr: new PassThrough() as any,
@@ -194,18 +185,10 @@ it.each([
 
   try {
     await settle()
-
-    for (const key of row.keys) {
-      if (key === '\r') {
-        await settle()
-      }
-
-      stdin.send(key)
-    }
-
+    row.keys.forEach(key => stdin.send(key))
     await settle(80)
     expect(onChoice.mock.calls.map(([choice]) => choice)).toEqual(row.choice ? [row.choice] : [])
-    expect(onTell.mock.calls.map(([text]) => text)).toEqual(row.tell ? [row.tell] : [])
+    expect(composer).toBe(row.composer)
   } finally {
     instance.unmount()
     instance.cleanup()

@@ -366,6 +366,7 @@ import { linuxOzoneBackend, resolveHudWindowing } from './hud-windowing'
 import { assertLocalBackendAllowed, INSTALL_STAMP, installShape, isLightVariant } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
+import { createLaunchAtLogin } from './launch-at-login'
 import { launchBuildIdentity } from './launch-build-identity'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
 import { createLaunchedProfileHost } from './launched-profile-host'
@@ -11213,6 +11214,9 @@ const minimizeToTray = createMinimizeToTray({
   isQuittingForHandoff: () => isQuittingForHandoff,
   log: rememberLog
 })
+const launchAtLogin = createLaunchAtLogin({ app, execPath: process.execPath })
+ipcMain.handle('hermes:launch-at-login:get', () => launchAtLogin.get())
+ipcMain.handle('hermes:launch-at-login:set', (_event, on) => launchAtLogin.set(on === true))
 registerLocalGatewayService({ log: rememberLog, resolveBackend: resolveHermesBackend, cwd: resolveHermesCwd, home: HERMES_HOME,
   parentEnv: () => profileBackendParentEnv({ hermesHome: HERMES_HOME, profile: 'default' }), routeFor: id => windowConnectionRoutes.get(id),
   remoteRouteFor })
@@ -16458,6 +16462,14 @@ async function runDesktopUninstall(mode: string): Promise<DesktopUninstallResult
     `[uninstall] launched detached cleanup (${mode}): ${scriptPath} ` +
       `(removesAgent=${modeRemovesAgent(mode)} removesUserData=${modeRemovesUserData(mode)} bundle=${removeBundle || 'none'})`
   )
+
+  if (IS_WINDOWS) {
+    try {
+      launchAtLogin.set(false)
+    } catch (error) {
+      rememberLog(`[uninstall] login item left behind (continuing): ${errorMessage(error)}`)
+    }
+  }
 
   // Give the renderer a beat to show its "uninstalling…" state, then quit so
   // the venv python shim + app bundle unlock and the cleanup script can run.

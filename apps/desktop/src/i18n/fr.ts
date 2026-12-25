@@ -1710,6 +1710,9 @@ export const frOverrides = {
       prestageFailed: 'Impossible d’enregistrer le réglage de préparation en arrière-plan'
     },
     config: {
+      launchAtLoginTitle: 'Démarrer avec Windows',
+      launchAtLoginDesc:
+        'Ouvre Hermes à l’ouverture de votre session Windows. Si Réduire dans la barre d’état est activé, Hermes démarre dans la zone de notification sans ouvrir de fenêtre. Désactivé par défaut ; s’applique uniquement à cet appareil.',
       minimizeToTrayTitle: 'Réduire dans la barre d’état',
       minimizeToTrayDesc:
         'Réduire les fenêtres ou fermer la fenêtre principale les masque dans la zone de notification (barre des menus sur macOS) et Hermes continue de s’exécuter. Utilisez Quitter Hermes dans le menu de la zone de notification ou Cmd+Q pour quitter. Désactivé par défaut ; s’applique uniquement à cet appareil.',

@@ -411,6 +411,12 @@ With the setting enabled and a tray available, closing the main window with **X*
 
 On macOS, the Dock icon hides only when no ordinary Hermes window remains visible. On Linux, a registered StatusNotifier tray host is required; desktops without one keep normal minimize behavior. If the host disappears, hidden windows are restored.
 
+#### Start with Windows
+
+Enable **Settings → Appearance → Window layout → Start with Windows** to open Hermes when you sign in. The setting is off by default and applies only to this device. With **Minimize to tray** on, Hermes starts in the tray without opening a window; click the tray icon to show it. Otherwise it opens its window as usual.
+
+Hermes also appears under **Startup apps** in Task Manager and Windows Settings. Turning it off there turns the setting off too. Microsoft Store installs do not offer this setting. It is separate from starting the gateway at sign-in with `hermes gateway install --start-on-login`.
+
 ### Terminal
 
 A real terminal lives in the right sidebar, next to the file browser:

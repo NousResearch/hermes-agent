@@ -1701,6 +1701,9 @@ export const deOverrides = {
       prestageFailed: 'Hintergrund-Update-Einstellung konnte nicht gespeichert werden'
     },
     config: {
+      launchAtLoginTitle: 'Mit Windows starten',
+      launchAtLoginDesc:
+        'Öffnet Hermes bei der Anmeldung in Windows. Ist „In den Infobereich minimieren“ aktiviert, startet Hermes im Infobereich, ohne ein Fenster zu öffnen. Standardmäßig aus; gilt nur für dieses Gerät.',
       minimizeToTrayTitle: 'In den Infobereich minimieren',
       minimizeToTrayDesc:
         'Beim Minimieren von Fenstern oder Schließen des Hauptfensters werden diese im Infobereich (Menüleiste unter macOS) ausgeblendet und Hermes läuft weiter. Beenden Sie über „Hermes beenden“ im Infobereich-Menü oder mit Cmd+Q. Standardmäßig aus; gilt nur für dieses Gerät.',

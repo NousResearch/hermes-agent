@@ -484,6 +484,14 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:minimize-to-tray:changed', listener)
     }
   },
+  // A Store/MSIX package cannot use the Run key this manages.
+  launchAtLogin:
+    process.platform === 'win32' && !process.windowsStore
+      ? {
+          get: () => ipcRenderer.invoke('hermes:launch-at-login:get'),
+          set: on => ipcRenderer.invoke('hermes:launch-at-login:set', on)
+        }
+      : undefined,
   gatewayService: {
     get: () => ipcRenderer.invoke('hermes:gateway-service:get'),
     set: enabled => ipcRenderer.invoke('hermes:gateway-service:set', enabled),

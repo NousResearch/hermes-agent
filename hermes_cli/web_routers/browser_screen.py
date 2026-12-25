@@ -136,10 +136,8 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
                     held_state["ever"] = True
                 return True
             if lease.epoch < prev_epoch:
-                # Stale queued on_change callback from an earlier epoch we already moved past cleanly
-                # (foreign human leases are already blocked above).
-                if lease.holder != _lease.HUMAN and lease.last_holder_viewer_id not in (None, viewer_id):
-                    return _block("control-taken" if held_state["ever"] else "human-has-control")
+                # Stale queued callback or late thread read from an epoch we already moved past;
+                # foreign human leases are already blocked above, and skipped epochs are blocked below.
                 return True
             if lease.epoch == prev_epoch:
                 held_state["now"] = is_mine
@@ -173,8 +171,10 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         loop.call_soon_threadsafe(_apply_lease_update, lease, True)
 
     def _apply_lease_update(lease, broadcast: bool) -> bool:
+        with lease_state_lock:
+            is_stale = seen_epoch[0] is not None and lease.epoch < seen_epoch[0]
         allowed = _check_lease(lease)
-        if broadcast and allowed and not stop_event.is_set():
+        if broadcast and allowed and not is_stale and not stop_event.is_set():
             payload = {"type": "lease", "lease": _lease.public_view(lease)}
             _schedule_lease_send(payload)
         return allowed
@@ -222,6 +222,9 @@ async def _bridge_browser(ws: WebSocket, info: dict[str, Any]) -> None:
         current = _lease.get(profile_home) if lease is None else lease
         if not _check_lease(current):
             return None
+        with lease_state_lock:
+            if seen_epoch[0] is not None and current.epoch < seen_epoch[0]:
+                return None
         if expected_epoch is not None and current.epoch != expected_epoch:
             return None
         return current.epoch

@@ -202,14 +202,16 @@ def _write(path: Path, lease: BrowserLease) -> None:
 
 
 def _record_observed(key: str, lease: BrowserLease) -> tuple[bool, Optional[int]]:
-    """Update local observed state for *key* and return ``(changed, ended_epoch)``."""
+    """Update local observed state for *key* and return ``(changed, ended_epoch)``.
+    Snapshots older than the highest observed epoch are ignored so a delayed read never
+    rewinds remembered state or falsely ends a newer human lease."""
     state = (lease.holder, lease.epoch, lease.viewer_id)
     ended_epoch: Optional[int] = None
     changed = False
     with _state_lock:
-        if lease.epoch < _notified_ended_epoch.get(key, 0):
-            _notified_ended_epoch[key] = 0
         prev = _observed_state.get(key)
+        if prev is not None and lease.epoch < prev[1]:
+            return False, None
         _observed_state[key] = state
         if prev is not None and prev != state:
             changed = True

@@ -520,3 +520,60 @@ def test_holder_stream_survives_idle_expiry_and_same_viewer_reacquire(tmp_path, 
     sent, closed = asyncio.run(_run())
     assert sent == [b"frame-after-reacquire"]
     assert all(code != 4000 for code, _reason in closed)
+
+
+def test_late_stale_agent_read_does_not_close_new_holder_stream(tmp_path):
+    """A late agent-held lease read from an older epoch (after B released and A acquired)
+    must not close A's stream or authorize sending a stale frame."""
+    import asyncio
+
+    from browser import screen as _bs_screen, screen_lease
+    from hermes_cli.web_routers import browser_screen as browser_ws_router
+
+    async def _run():
+        ws = _FakeWebSocket()
+        orig_stream = _bs_screen.stream_target
+        screen_lease.acquire("viewer-B", profile_key=str(tmp_path), target_id="T1")
+        stale_after_b = screen_lease.release("viewer-B", profile_key=str(tmp_path))
+        live_a = screen_lease.acquire("viewer-A", profile_key=str(tmp_path), target_id="T1")
+        assert live_a.epoch > stale_after_b.epoch
+
+        orig_get = screen_lease.get
+        reads = [0]
+
+        def _get_with_late_stale(profile_key=None, *, now=None):
+            reads[0] += 1
+            # 1st read = initial_lease (live_a), 2nd read = late stale read of B's release, 3rd+ = live_a.
+            if reads[0] == 2:
+                return stale_after_b
+            return orig_get(profile_key, now=now)
+
+        async def _fake_stream(cdp_url, target_id, *, on_frame, stop_event, capture_epoch=None, **kw):
+            stale_cap = capture_epoch() if capture_epoch else None
+            assert stale_cap is None  # stale older epoch must not authorize a frame
+            live_cap = capture_epoch() if capture_epoch else None
+            assert live_cap == live_a.epoch
+            await on_frame(b"frame-live-A", live_cap)
+            stop_event.set()
+
+        _bs_screen.stream_target = _fake_stream
+        screen_lease.get = _get_with_late_stale
+        try:
+            await browser_ws_router._bridge_browser(
+                ws,
+                {
+                    "hermes_home": str(tmp_path),
+                    "viewer_id": "viewer-A",
+                    "target_id": "T1",
+                    "cdp_url": "ws://127.0.0.1:9222/browser",
+                },
+            )
+            return ws.sent_bytes, ws.closed
+        finally:
+            screen_lease.get = orig_get
+            _bs_screen.stream_target = orig_stream
+            screen_lease.release("viewer-A", profile_key=str(tmp_path))
+
+    sent, closed = asyncio.run(_run())
+    assert sent == [b"frame-live-A"]
+    assert all(code != 4000 for code, _reason in closed)

@@ -856,6 +856,8 @@ async def stream_target(
             page_sid_box[0] = sid
             await cdp("Page.enable", session_id=sid)
             with contextlib.suppress(RuntimeError, TimeoutError):
+                await cdp("Emulation.setFocusEmulationEnabled", {"enabled": True}, session_id=sid)
+            with contextlib.suppress(RuntimeError, TimeoutError):
                 await cdp("Target.setDiscoverTargets", {"discover": True})
             ready_ok, ready_epoch = await _current_capture_epoch()
             info_res = await cdp("Target.getTargetInfo", {"targetId": target_id})

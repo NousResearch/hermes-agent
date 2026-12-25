@@ -845,3 +845,27 @@ def test_disk_chromium_endpoints_finds_persistent_shared_profile_for_home(tmp_pa
     )
     monkeypatch.setattr(launcher, "_shared_profiles_root", lambda: shared_root)
     assert browser_screen._disk_chromium_endpoints(str(alpha)) == ["ws://127.0.0.1:12346/devtools/browser/aaa"]
+
+
+def test_stale_lease_read_does_not_end_newer_epoch(tmp_path):
+    """A delayed read of an older epoch must not rewind observed state or fire epoch-end for a newer lease."""
+    from browser import screen_lease
+    from hermes_constants import hermes_home_key
+
+    key = hermes_home_key(tmp_path)
+    ended: list[int] = []
+    unsub = screen_lease.on_epoch_end(lambda k, ep: ended.append(ep) if k == key else None)
+    try:
+        screen_lease.acquire("v1", profile_key=str(tmp_path), target_id="T1")
+        screen_lease.release("v1", profile_key=str(tmp_path))
+        cur = screen_lease.acquire("v2", profile_key=str(tmp_path), target_id="T1")
+        assert cur.epoch == 3
+        ended.clear()
+        stale = screen_lease.BrowserLease(holder=screen_lease.AGENT, epoch=2, last_holder_viewer_id="v1")
+        changed, ended_ep = screen_lease._record_observed(key, stale)
+        assert changed is False
+        assert ended_ep is None
+        assert ended == []
+    finally:
+        unsub()
+        screen_lease.release("v2", profile_key=str(tmp_path))

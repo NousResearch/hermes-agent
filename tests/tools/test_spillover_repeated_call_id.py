@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 
+from tools import results
 from tools.results import extract_persisted_path, get_spillover_dir, maybe_persist_tool_result
 
 
@@ -32,15 +33,14 @@ def test_the_same_result_saved_again_keeps_its_path(tmp_path, monkeypatch):
     paths = [_spill(first), _spill(other), _spill(first), _spill(other)]
 
     assert paths[:2] == paths[2:]
-    assert Path(paths[0]).name == "call_0.txt" and len(list(get_spillover_dir().iterdir())) == 2
+    assert Path(paths[0]).name.startswith("call_0_") and len(list(get_spillover_dir().iterdir())) == 2
 
 
 def test_reused_result_survives_first_cleanup_before_transcript_save(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    old = get_spillover_dir() / "call_0.txt"
-    old.parent.mkdir(parents=True, exist_ok=True)
     body = "reused\n" * 400
-    old.write_bytes(body.encode())
+    old = Path(_spill(body))
+    results._spillover_pruned_homes.clear()
     os.utime(old, (1, 1))
     reused = Path(_spill(body))
     _spill("new\n" * 400, "call_1")

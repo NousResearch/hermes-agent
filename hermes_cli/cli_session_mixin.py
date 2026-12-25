@@ -800,6 +800,9 @@ class CLISessionMixin:
         """Install a rewound history and mirror it onto the agent (flush index reset so the
         next turn re-flushes from the truncated head)."""
         self.conversation_history = truncated
+        if self.session_id:  # the removed turn may hold the result an "unchanged" stub points at
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(self.session_id, session_id=self.session_id)
         agent = self.agent
         if agent is None:
             return

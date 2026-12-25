@@ -19,7 +19,7 @@ from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
-from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
+from agent.compaction.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.prepared_compaction import defer_for_running_prepared
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (

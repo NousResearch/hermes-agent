@@ -116,4 +116,12 @@ MOVES: dict[str, str] = {
     "tools.file_operations_lint": "tools.builtin.files.lint",
     "tools.file_tools": "tools.builtin.files.tool",
     "tools.file_tools_write_guards": "tools.builtin.files.guards",
+    # Moved into agent/compaction by the compaction package move; processes that outlived the update
+    # import these lazily from code they had already loaded (required_names.py pins the callers).
+    "agent.compression_automation": "agent.compaction.compression_automation",
+    "agent.conversation_compression_reply_anchor": "agent.compaction.conversation_compression_reply_anchor",
+    "agent.context_compressor_handoff_drive": "agent.compaction.context_compressor_handoff_drive",
+    "agent.relay_compaction": "agent.compaction.relay_compaction",
+    "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
+    "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
 }

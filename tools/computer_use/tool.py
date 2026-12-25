@@ -1243,7 +1243,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
         if _step_stops(payload):
             done.append(_step_receipt(payload))
-            return stopped_at(i, verdict=payload.get("verdict"))
+            observation_fields = {k: payload[k] for k in ("observation_error", "hint") if k in payload}
+            return stopped_at(i, verdict=payload.get("verdict"), **observation_fields)
         if last:
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
@@ -1450,8 +1451,12 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
-def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
-    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:60]!r} "
+# The screenshot route lists controls as text only, with tighter limits than the `elements` array.
+_PREVIEW_LABEL_CHARS, _PREVIEW_MAX_ROWS = 60, 40
+
+def _format_elements(elements: list[UIElement], max_lines: int = _PREVIEW_MAX_ROWS) -> list[str]:
+    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:_PREVIEW_LABEL_CHARS]!r} "
+           + ("[label cut] " if len(e.label) > _PREVIEW_LABEL_CHARS else "")
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
@@ -1561,10 +1566,15 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
+        native = not _should_route_through_aux_vision()
+        # Only the native result lists controls without the `elements` array, so only there does the preview lose any.
+        if native and not v.elements_file and (len(v.visible) > _PREVIEW_MAX_ROWS or any(
+                len(e.label) > _PREVIEW_LABEL_CHARS for e in v.visible)):
+            v.elements_file = _spill_elements_to_file(cap)
         summary = "\n".join(_capture_summary_lines(v))
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
-        if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+        if native:  # envelope carrying the screenshot (not the elements array, so no truncation note)
             if dedup:
                 _screenshot_dedup_record(*dedup)
             return {
@@ -1588,14 +1598,28 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
             return routed
         # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
         # now break with a provider error, so degrade to text.
+        advice = " Element-index actions still work — drive via the element list above." if v.visible else ""
         lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
-                     "omitted. Element-index actions still work — drive via the element list above.)")
+                     f"omitted.{advice})")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
         hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
                 else "element file unavailable; ")
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
+
+def _missing_observation(payload: dict[str, Any], reason: str, *, ax: bool = False) -> str:
+    """Preserve delivery facts, but do not advise reissuing input on a missing observation."""
+    mode = " in som or vision mode" if ax else ""
+    if payload["verdict"].get("recommended") == "set_value":  # no typed character landed: that advice repeats nothing
+        hint = f"Capture the intended window again{mode} for a fresh element index, then use set_value; do not type again."
+    else:
+        hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
+                "do not repeat delivered input.")
+        if payload["verdict"]["decision"] == "escalate":
+            payload["verdict"]["hint"] = hint
+    return json.dumps({**payload, "observation_error": reason, "hint": hint})
+
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
                           fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
@@ -1617,7 +1641,7 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
-        return _text_response(res)
+        return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
     _remember_capture(backend, cap)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
@@ -1626,7 +1650,13 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]
         resp["action_result"] = payload
         return resp
-    return json.dumps({**json.loads(resp), **payload})  # text capture: merge the action payload in
+    # Judge the visible result: AX can hide pixels; dedup and auxiliary analysis still convey the frame.
+    result = {**json.loads(resp), **payload}
+    if result.get("elements") or result.get("screen_unchanged") or result.get("vision_analysis"):
+        return json.dumps(result)
+    if cap.mode == "ax":
+        return _missing_observation(result, "Follow-up AX capture exposed no controls", ax=True)
+    return _missing_observation(result, "Follow-up capture showed no image or controls")
 
 # ── Cache files (screenshots, element spills, vision temps) ─────────────────
 def _secure_dir_policy(cache_dir) -> None:

@@ -468,11 +468,8 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             launch_signature = await asyncio.to_thread(profile_serve_signature, launch)
             if not self._running or getattr(self, "_draining", False):
                 return False  # shutdown began during the preflight awaits
-            from hermes_constants import hermes_home_key
-            from tools.mcp.models import rekey_unscoped_connections
             from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
             activate_multi_profile_hosting()
-            rekey_unscoped_connections(hermes_home_key(launch))
             self.config.multiplex_profiles = True
             self.config._runtime_profile_homes = (("default", launch),)
             registry = getattr(self, "session_authorities", None)

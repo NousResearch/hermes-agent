@@ -1,0 +1,19 @@
+name: oddiseuswire-esports-odds
+title: "OddiseusWire: Esports Odds API"
+repo: https://github.com/oddiwire/oddiseuswire-mcp
+sha: 91292d3616c73746bb6da7403d717b3df0383ead
+subdir: hermes-plugin
+description: "Esports odds API for Hermes: live and prematch odds for CS2, League of Legends, Dota 2 and Valorant, with no-vig probabilities. Match winner, map winner, handicaps and totals. Works with no key or sign-up, through OddiseusWire's hosted MCP server. The odds tools are read-only and place no bets. The no-key allowance is shared by all Hermes users (5 calls a minute, 42 an hour, 1,000 a day); a free personal key, emailed to you when you ask for one, gives 100 calls a day of your own. Independent service, not affiliated with any odds provider. Disclosure — OddiseusWire owns the service and maintains this plugin. It connects to OddiseusWire's hosted MCP server at oddiwire.com and sends it the tool names and arguments the agent picks (game, match ids, market tier, limits), using a public, rate-limited demo key that ships in the package. If the user agrees to a free key, the agent also sends the email address they chose; the skill and the server enforce asking first, and Hermes itself does not prompt. No code, local files, background processes or telemetry."
+maintainer: oddiwire
+tier: community
+category: tools
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/oddiwire/oddiseuswire-mcp/blob/91292d3616c73746bb6da7403d717b3df0383ead/hermes-plugin/README.md
+version: "1.0.0"
+image: https://raw.githubusercontent.com/oddiwire/oddiseuswire-mcp/91292d3616c73746bb6da7403d717b3df0383ead/hermes-plugin/docs/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

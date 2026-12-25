@@ -1028,6 +1028,7 @@ class AIAgent(
         self._session_messages = []
         self._db_flush_scan_prefix = None
         self._streamed_assistant_text_parts = []
+        self._stream_text_fired = False
         _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
         from agent.conversation_compression import close_context_engine_session_db

@@ -679,30 +679,41 @@ class PluginLoaderMixin:
             # On a deadline worker: the loading thread may already hold _discovery_lock while joining
             # this worker, so never take _discovery_lock from here.
             return False
-        try:
-            home = self.owner_home
-        except PluginHomeMoved:
+        if _rlock_owner(self._discovery_lock) == threading.get_ident():
+            # Current thread already holds _discovery_lock (e.g., settled_plugin_registrations()):
+            # re-arming here would run the subsequent deferred load under the caller's outer hold.
             return False
-        with self._discovery_lock, _plugin_home_scope(home):
-            failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
-            if failed is None or _abandoned_loader_slots_full():
+        if not self._discovery_lock.acquire(blocking=False):
+            # Another thread holds _discovery_lock (sweep, unload, settled_plugin_registrations()):
+            # keep failed-platform lookups non-blocking; a later lookup after release will re-arm.
+            return False
+        try:
+            try:
+                home = self.owner_home
+            except PluginHomeMoved:
                 return False
-            key = manifest_key(failed)
-            with self._registration_lock:
-                attempts, last_rearm = self._platform_auto_rearm.get(key, (0, 0.0))
-                if attempts >= len(_AUTO_REARM_BACKOFF_SECS):
+            with _plugin_home_scope(home):
+                failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
+                if failed is None or _abandoned_loader_slots_full():
                     return False
-                now = time.monotonic()
-                if attempts > 0 and (now - last_rearm) < _AUTO_REARM_BACKOFF_SECS[attempts]:
-                    return False
-                self._platform_auto_rearm[key] = (attempts + 1, now)
-                attempt_num = attempts + 1
-            logger.info(
-                "Re-arming timed-out platform plugin load: %s (attempt %d/%d)",
-                platform_name, attempt_num, len(_AUTO_REARM_BACKOFF_SECS),
-            )
-            self._register_deferred_platform(failed)
-            return True
+                key = manifest_key(failed)
+                with self._registration_lock:
+                    attempts, last_rearm = self._platform_auto_rearm.get(key, (0, 0.0))
+                    if attempts >= len(_AUTO_REARM_BACKOFF_SECS):
+                        return False
+                    now = time.monotonic()
+                    if attempts > 0 and (now - last_rearm) < _AUTO_REARM_BACKOFF_SECS[attempts]:
+                        return False
+                    self._platform_auto_rearm[key] = (attempts + 1, now)
+                    attempt_num = attempts + 1
+                logger.info(
+                    "Re-arming timed-out platform plugin load: %s (attempt %d/%d)",
+                    platform_name, attempt_num, len(_AUTO_REARM_BACKOFF_SECS),
+                )
+                self._register_deferred_platform(failed)
+                return True
+        finally:
+            self._discovery_lock.release()
 
     def _acquire_discovery_for_deferred_load(self, platform_name: str, scope: str) -> bool:
         """Acquire ``_discovery_lock`` before starting a deferred load, unless the thread currently

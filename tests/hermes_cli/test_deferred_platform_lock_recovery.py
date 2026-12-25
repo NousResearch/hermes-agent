@@ -1305,3 +1305,119 @@ def test_targeted_unload_between_loader_check_and_phase1_leaves_nothing_live(
         if not t_load.is_alive() and not t_unload.is_alive():
             _cleanup_manager(manager, platform)
 
+
+def test_contended_discovery_lock_skips_auto_rearm_without_blocking(tmp_path, monkeypatch):
+    """When another thread holds _discovery_lock, failed-platform lookups (timed-out or ImportError)
+    and all_entries() must return immediately without blocking or burning retry budget, then recover
+    on the next lookup once the lock is released."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_contended_rearm"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    slow = "contended_slow"
+    broken = "contended_broken"
+    probe_name, probe = _install_probe(
+        monkeypatch, slow, started=threading.Event(), gate=threading.Event()
+    )
+    slow_manifest = _write_platform_plugin(
+        home, slow, _blocking_then_register_source(probe_name, slow)
+    )
+    broken_manifest = _write_platform_plugin(
+        home, broken, "raise ImportError('missing optional sdk')\n"
+    )
+    manager = _make_manager(home)
+    lock_held = threading.Event()
+    release_lock = threading.Event()
+
+    def _hold_lock() -> None:
+        with manager._discovery_lock:
+            lock_held.set()
+            release_lock.wait(2.0)
+
+    holder = threading.Thread(target=_hold_lock, daemon=True)
+    try:
+        manager._register_deferred_platform(slow_manifest)
+        manager._register_deferred_platform(broken_manifest)
+        assert platform_registry.get(slow) is None
+        assert platform_registry.get(broken) is None
+        probe.gate.set()
+        _wait_workers_exit(slow)
+
+        holder.start()
+        assert lock_held.wait(2.0)
+
+        for label, call in (
+            ("get_timeout", lambda: platform_registry.get(slow)),
+            ("get_import_error", lambda: platform_registry.get(broken)),
+            ("all_entries", platform_registry.all_entries),
+        ):
+            t0 = time.monotonic()
+            result = call()
+            elapsed = time.monotonic() - t0
+            assert elapsed < 0.2, f"{label} blocked on contended _discovery_lock ({elapsed:.3f}s)"
+            if label != "all_entries":
+                assert result is None
+            else:
+                assert all(e.name != slow for e in result)
+
+        assert holder.is_alive()
+        assert probe.loads == 1
+        assert getattr(manager, "_platform_auto_rearm", {}).get(f"{slow}-platform") is None
+
+        release_lock.set()
+        holder.join(2.0)
+        assert not holder.is_alive()
+
+        recovered = platform_registry.get(slow)
+        assert recovered is not None
+        assert recovered.name == slow
+        assert probe.loads == 2
+    finally:
+        probe.gate.set()
+        release_lock.set()
+        holder.join(2.0)
+        _cleanup_manager(manager, slow, broken)
+
+
+def test_discovery_lock_holder_skips_auto_rearm_instead_of_loading_under_lock(
+    tmp_path, monkeypatch
+):
+    """A thread that already holds _discovery_lock (e.g., settled_plugin_registrations()) must not
+    auto-rearm and load a timed-out platform under its outer lock hold; the next lookup after
+    releasing _discovery_lock recovers."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_holder_rearm"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "holder_rearm_plat"
+    probe_name, probe = _install_probe(
+        monkeypatch, platform, started=threading.Event(), gate=threading.Event()
+    )
+    manifest = _write_platform_plugin(
+        home, platform, _blocking_then_register_source(probe_name, platform)
+    )
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        probe.gate.set()
+        _wait_workers_exit(platform)
+        assert probe.loads == 1
+
+        with manager._discovery_lock:
+            assert platform_registry.get(platform) is None
+            assert all(e.name != platform for e in platform_registry.all_entries())
+            assert probe.loads == 1
+            assert getattr(manager, "_platform_auto_rearm", {}).get(f"{platform}-platform") is None
+
+        recovered = platform_registry.get(platform)
+        assert recovered is not None
+        assert recovered.name == platform
+        assert probe.loads == 2
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, platform)
+
+

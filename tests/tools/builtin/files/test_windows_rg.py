@@ -1,6 +1,7 @@
 """Windows local search must keep Git Bash's answers and respect backend boundaries."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -224,3 +225,28 @@ def test_windows_rg_env_checks_snapshot_ignore_exports(tmp_path, monkeypatch):
     # Divergent HOME in snapshot falls back to Git Bash.
     snap.write_text('declare -x HOME="/c/other/home"\n', encoding="utf-8")
     assert search._windows_rg_env(StubEnv(), str(tmp_path)) is None
+
+
+def test_long_line_previews_show_the_match_without_a_shell(workspace, monkeypatch):
+    """The shell route's command for this many files is long enough to go through a file, where a
+    pattern keeps the backslashes doubled for Git Bash's arguments: no preview showed its match."""
+    root, env = workspace
+    (root / "example.txt").unlink()
+    filler = "سلام 😀 x" * 150
+    for i in range(16):
+        (root / f"{i:02}.txt").write_bytes(f"\ufeff{filler}needle{i:02} needle99{filler}\r\n".encode())
+    (root / "rows.txt").write_text(f"needle short\n{filler}needle77{filler}\n" * 2, encoding="utf-8")
+    ops = ShellFileOperations(env)
+
+    def previews(pattern):
+        return {(m.path, m.line_number): m.content for m in ops.search(pattern, str(root), limit=50).matches}
+
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    expected = previews("needle[0-9]")
+    monkeypatch.delenv("HERMES_NATIVE_FILE_READ")
+    with patch.object(env, "execute", wraps=env.execute) as shell:
+        assert previews("needle[0-9]") == expected
+        assert previews(r"needle\d") == expected
+        shell.assert_not_called()
+    shown = {os.path.basename(path)[:2]: text for (path, _), text in expected.items()}
+    assert len(expected) == 18 and all(f"needle{name}" in text for name, text in shown.items() if name != "ro")

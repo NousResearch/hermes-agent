@@ -5,6 +5,7 @@ helpers are pure (no I/O).
 """
 
 import base64
+import contextlib
 import ntpath
 import os
 import posixpath
@@ -588,25 +589,30 @@ _MATCH_WINDOW_ROWS = 20
 
 def _match_window(segment: str, half: int, span: int) -> Optional[str]:
     """The preview from one ``_window_long_matches`` reply (``<match offset in window>`` then the
-    window's bytes in base64, starting ``span`` bytes before the match unless the file starts
-    sooner): the matched line only, ``half`` characters either side of the match start, partial
-    UTF-8 characters at the cut edges dropped. None for an incomplete reply, a line short enough
-    that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
+    window's bytes in base64). None for an incomplete reply, else ``_cut_match_window``."""
     rel, _, b64 = segment.strip().partition("\n")
     try:
         raw = base64.b64decode("".join(b64.split()), validate=True)
     except ValueError:
         return None
-    if not rel.isdigit() or int(rel) > len(raw):
+    return _cut_match_window(raw, int(rel), half, span) if rel.isdigit() else None
+
+
+def _cut_match_window(raw: bytes, rel: int, half: int, span: int) -> Optional[str]:
+    """The preview from a window's bytes, which start ``span`` bytes before the match (at ``rel``)
+    unless the file starts sooner: the matched line only, ``half`` characters either side of the
+    match start, partial UTF-8 characters at the cut edges dropped. None for a line short enough
+    that the head preview already shows all of it, or a window that is not text (NUL bytes)."""
+    if rel > len(raw):
         return None
-    pre, post = raw[:int(rel)], raw[int(rel):]
+    pre, post = raw[:rel], raw[rel:]
     line_start, line_end = pre.rfind(b"\n") + 1, post.find(b"\n")
     before = pre[line_start:].decode("utf-8", "ignore")
     after = (post if line_end < 0 else post[:line_end]).decode("utf-8", "ignore")
-    whole_line = (line_start > 0 or int(rel) < span) and (line_end >= 0 or len(raw) < 2 * span)
+    whole_line = (line_start > 0 or rel < span) and (line_end >= 0 or len(raw) < 2 * span)
     if "\0" in before + after or (whole_line and len(before + after.rstrip("\r")) <= _PREVIEW_CHARS):
         return None
-    lead = "..." if len(before) > half or (line_start == 0 and int(rel) == span) else ""
+    lead = "..." if len(before) > half or (line_start == 0 and rel == span) else ""
     return lead + before[-half:] + after[:2 * half - min(len(before), half)] + "..."
 
 
@@ -1665,6 +1671,8 @@ class Searcher:
         half = (_PREVIEW_CHARS - 6) // 2
         span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
         rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
+        if self._window_long_matches_on_windows(long_rows, rg, pat, half, span):
+            return
         reads = []
         for m in long_rows:
             path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
@@ -1677,6 +1685,35 @@ class Searcher:
             window = _match_window(out, half, span)
             if window:
                 m.content = window
+
+    def _window_long_matches_on_windows(self, long_rows: list[SearchMatch], rg: str, pat: str,
+                                        half: int, span: int) -> bool:
+        """The same reads without Git Bash: one rg per file reports ``line:column:offset`` of each
+        matched line, then one seek per row. False when the search has to stay on the shell, whose
+        long commands go through a file that keeps the backslashes ``Shell.quote`` doubled."""
+        by_path: dict[str, dict[int, SearchMatch]] = {}
+        for m in long_rows:
+            by_path.setdefault(m.path, {})[m.line_number] = m
+        deadline = time.monotonic() + 60
+        for path, rows in by_path.items():
+            windows = self._windows_rg_command(
+                [rg, "-n -b --column -E none --max-columns 64", "-e", pat, "--", self.shell.quote_native(path)])
+            if windows is None:
+                return False
+            # One row per matched line, so the last wanted line is within its own number of rows.
+            found = self._run_rg_native([], max(rows), max(1, int(deadline - time.monotonic())), windows=windows)
+            if found.exit_code in {124, 130}:
+                break
+            args, cwd, _ = windows
+            full = "\\\\?\\" + os.path.normpath(os.path.join(cwd, args[-1]))  # no 260-character limit
+            with contextlib.suppress(OSError), open(full, "rb") as file:
+                for line, column, offset in re.findall(r"^(\d+):(\d+):(\d+):", found.stdout, re.MULTILINE):
+                    if row := rows.get(int(line)):
+                        match = int(offset) + int(column) - 1
+                        start = max(match - span, 0)
+                        file.seek(start)
+                        row.content = _cut_match_window(file.read(2 * span), match - start, half, span) or row.content
+        return True
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

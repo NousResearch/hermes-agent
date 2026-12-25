@@ -599,22 +599,22 @@ def _client_context(ca_path: Optional[str], *, insecure: bool = False,
     return ctx
 
 
-def _global_mtls_context(ca_path: Optional[str], *, insecure: bool) -> Optional[ssl.SSLContext]:
+def _global_mtls_context(ca_path: Optional[str]) -> Optional[ssl.SSLContext]:
     """The context ``agent.mtls`` asks for (its certificate, its private signer), or None when it adds
     nothing to this endpoint. Cached by identity so transport pools stay stable; file stats are part of
     it so a rotated certificate is picked up."""
     if not mtls_settings():
         return None
     spec = _global_cert_spec()
-    private_ca = None if ca_path or insecure else _global_ca_path()
+    private_ca = None if ca_path else _global_ca_path()
     if spec is None and private_ca is None:
         return None
     files = (ca_path, private_ca, os.environ.get("SSL_CERT_FILE"), *(spec[:2] if spec else ()))
-    key = (insecure, spec, files, tuple(_stat_identity(path) for path in files))
+    key = (spec, files, tuple(_stat_identity(path) for path in files))
     with _CA_CONTEXTS_LOCK:
         ctx = _MTLS_CONTEXTS.get(key)
         if ctx is None:
-            ctx = _client_context(ca_path, insecure=insecure, private_ca=private_ca)
+            ctx = _client_context(ca_path, private_ca=private_ca)
             if spec is not None:
                 ctx.load_cert_chain(*spec)
             _MTLS_CONTEXTS[key] = ctx
@@ -647,17 +647,16 @@ def resolve_httpx_verify(
     """
     install_truststore()
 
-    insecure = _coerce_insecure(ssl_verify)
-    ca_path = None if insecure else _explicit_ca_path(ca_bundle)
-    mtls = _global_mtls_context(ca_path, insecure=insecure)
-    if insecure:
+    if _coerce_insecure(ssl_verify):  # before agent.mtls: an unverified server never gets the global identity
         logger.warning(
             "TLS certificate verification DISABLED (ssl_verify: false) for a custom provider endpoint — "
             "this is intended for local development only and is unsafe on any "
             "network you do not fully control."
         )
-        return False if mtls is None else mtls
+        return False
 
+    ca_path = _explicit_ca_path(ca_bundle)
+    mtls = _global_mtls_context(ca_path)
     if mtls is not None:
         return mtls
     if ca_path:
@@ -713,8 +712,9 @@ def build_client_ssl_context(
             "network you do not fully control.",
             base_url or "a custom client endpoint",
         )
-    ctx = _client_context(ca_bundle, insecure=_coerce_insecure(ssl_verify),
-                          private_ca=None if ca_bundle else _global_ca_path())
+    insecure = _coerce_insecure(ssl_verify)
+    ctx = _client_context(ca_bundle, insecure=insecure,
+                          private_ca=None if ca_bundle or insecure else _global_ca_path())
 
     if isinstance(client_cert, tuple):
         ctx.load_cert_chain(*client_cert)

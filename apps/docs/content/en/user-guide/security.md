@@ -1280,7 +1280,7 @@ What the block applies to:
 
 | Surface | Gets the certificate | Precedence |
 |---|---|---|
-| LLM providers (OpenAI-compatible, Gemini native, Anthropic), model metadata, auxiliary calls | Yes, every request | An endpoint's own `ssl_ca_cert` still decides trust |
+| LLM providers (OpenAI-compatible, Gemini native, Anthropic), model metadata, auxiliary calls | Yes, except Vertex and Bedrock Mantle auxiliary calls and some setup-time model discovery | An endpoint's own `ssl_ca_cert` still decides trust; `ssl_verify: false` turns the certificate off |
 | Remote MCP servers (Streamable HTTP and SSE) | Only when the server entry sets no `client_cert` | Per-server `client_cert` / `client_key` always win |
 | Browser, terminal, web tools | No — they have their own TLS stacks | — |
 

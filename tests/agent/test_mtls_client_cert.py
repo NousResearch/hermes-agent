@@ -276,6 +276,11 @@ def test_every_client_stack_presents_the_global_certificate(mtls_server, configu
     assert _mcp(mtls_server, client_cert=(pki["client_cert"], pki["client_key"])) == "hermes-client"
 
 
+def test_unverified_endpoint_gets_no_global_certificate(configure, pki):
+    configure({"cert_file": pki["client_cert"], "key_file": pki["client_key"], "ca_cert": pki["ca"]})
+    assert ssl_verify.resolve_httpx_verify(ssl_verify=False) is False
+
+
 def test_private_signer_adds_to_the_trusted_roots_and_an_endpoint_bundle_replaces_them(
         mtls_server, configure, pki, monkeypatch):
     identity = {"cert_file": pki["client_cert"], "key_file": pki["client_key"]}

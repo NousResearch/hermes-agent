@@ -660,8 +660,8 @@ UNSUPPORTED_PARAM_MARKERS = (
 # using this account" is route gating for the provider-fallback rung) nor the adjective in
 # "... not supported with reasoning models".
 _REASONING_FIELD_TOKEN = re.compile(
-    r"(?<![\w\-/])(?:reasoning_effort|thinking_config|thinking_budget|enable_thinking|thinkingconfig"
-    r"|thinkingbudget|reasoning|thinking|think)(?![\w\-/])(?!\s+models?\b)"
+    r"(?<![\w\-/])(?:reasoning_effort|reasoning_config|thinking_config|thinking_budget|enable_thinking"
+    r"|thinkingconfig|thinkingbudget|reasoning|thinking|think)(?![\w\-/])(?!\s+models?\b)"
 )
 
 # Structured rejection of a reasoning field, read from the stringified body: OpenAI-style
@@ -673,6 +673,15 @@ _REASONING_PARAM_REJECTION = re.compile(
     r"""['"]param['"]\s*:\s*['"](?:reasoning(?:[._]effort)?|thinking(?:_config|_budget)?|enable_thinking)['"]"""
     r"""|invalid_reasoning_effort"""
 )
+
+# A reasoning-off rejection that names no field. NVIDIA's integrate API answers a request
+# carrying a reasoning control with a bare 422 ("input rejected by content safety screening")
+# while the identical request without the reasoning key succeeds (#176318): the wording is the
+# provider's request-body refusal wrapper, not a verdict on the content. A genuine content
+# refusal arrives as the model's content_filter finish reason or one of the verbatim
+# _CONTENT_POLICY_BLOCKED_PATTERNS phrases, so a real moderation 422 worded this way costs one
+# dropped-disable retry before the fallback chain (the trade-off noted in the docstring below).
+_REASONING_FIELD_DISGUISED_MARKERS = ("input rejected by content safety screening",)
 
 
 _REASONING_REQUIRED_MARKERS = (
@@ -731,14 +740,17 @@ def is_reasoning_required_rejection(error_msg: str) -> bool:
 
 
 def is_reasoning_field_rejection(error_msg: str) -> bool:
-    """Provider 400 rejecting a reasoning wire control by name (``reasoning_effort``, ``reasoning``,
-    ``thinking``/``think``): the field token plus either a generic unsupported marker ("Unrecognized
-    request argument supplied: reasoning_effort", #112781) or a standalone "unsupported" next to the
-    field in either word order ("unsupported reasoning_effort"; "reasoning_effort 'none' unsupported;
-    use minimal|low|medium|high|xhigh", #114460). The route default is the right answer for such a
-    model, so both the main loop and the auxiliary ladder retry once without the disable. A body
-    whose structured ``param``/code names the reasoning field (``'param': 'reasoning.effort'``,
-    ``invalid_reasoning_effort``, #100536) is a rejection whatever the message says — even none.
+    """Provider 400/422 rejecting a reasoning wire control by name (``reasoning_effort``,
+    ``reasoning_config``, ``reasoning``, ``thinking``/``think``): the field token plus either a
+    generic unsupported marker ("Unrecognized request argument supplied: reasoning_effort",
+    #112781) or a standalone "unsupported" next to the field in either word order ("unsupported
+    reasoning_effort"; "reasoning_effort 'none' unsupported; use minimal|low|medium|high|xhigh",
+    #114460). The route default is the right answer for such a model, so both the main loop and
+    the auxiliary ladder retry once without the disable. A body whose structured ``param``/code
+    names the reasoning field (``'param': 'reasoning.effort'``, ``invalid_reasoning_effort``,
+    #100536) is a rejection whatever the message says — even none. A body that names no field at
+    all but is the provider's reasoning-off refusal wording ("input rejected by content safety
+    screening", NVIDIA's integrate API 422, #176318) is the same rejection.
 
     Known trade-off: a 400 about a thinking *state* ("Function calling is not supported when
     thinking is enabled") also matches — the marker sits right next to the token, so no proximity
@@ -746,6 +758,8 @@ def is_reasoning_field_rejection(error_msg: str) -> bool:
     spent path takes the fallback chain; the auxiliary ladder already treated it this way."""
     msg = (error_msg or "").lower()
     if _REASONING_PARAM_REJECTION.search(msg):
+        return True
+    if any(marker in msg for marker in _REASONING_FIELD_DISGUISED_MARKERS):
         return True
     token = _REASONING_FIELD_TOKEN.search(msg)
     if token is None:
@@ -1629,12 +1643,20 @@ def _classify_400(c: _Ctx) -> Verdict:
 
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:
-    """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473)."""
+    """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473);
+    a reasoning-field rejection is the same class on 422 as on 400 (NVIDIA's integrate API
+    wraps it in a field-less 422, #176318)."""
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):
         return _V_CONTEXT_OVERFLOW
-    return _first_match(c.msg, _IMAGE_TOOL_RULES) or _V_FORMAT_ERROR
+    verdict = _first_match(c.msg, _IMAGE_TOOL_RULES)
+    if verdict is not None:
+        return verdict
+    if (_REASONING_MANDATORY_PATTERN in c.msg or is_reasoning_field_rejection(c.msg)
+            or is_reasoning_level_rejection(c.msg)):
+        return _V_REASONING_MANDATORY
+    return _V_FORMAT_ERROR
 
 
 # A self-hosted proxy that cannot reach its upstream relays the TCP connect failure with a

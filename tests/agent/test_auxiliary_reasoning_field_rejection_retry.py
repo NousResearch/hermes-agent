@@ -64,6 +64,35 @@ def test_reasoning_effort_rejection_retries_once_without_reasoning_fields(async_
     assert retry["model"] == first["model"]
 
 
+_NVIDIA_SAFETY_422 = (
+    "Error code: 422 - {'error': {'message': 'input rejected by content safety screening'}}"
+)
+
+
+@pytest.mark.parametrize("async_mode", [False, True], ids=["sync", "async"])
+def test_nvidia_content_safety_422_retries_once_without_reasoning_fields(async_mode):
+    """NVIDIA's integrate API answers a request carrying the reasoning-off control with a 422
+    whose message names no field ("input rejected by content safety screening", #176318); the
+    identical request without the reasoning key succeeds. One retry with every reasoning field
+    stripped must land the call instead of failing it with no retry."""
+    client = MagicMock()
+    client.base_url = "https://integrate.api.nvidia.com/v1"
+    rejection = RuntimeError(_NVIDIA_SAFETY_422)
+    rejection.status_code = 422
+    side_effect = [rejection, {"ok": True}]
+    client.chat.completions.create = AsyncMock(side_effect=side_effect) if async_mode else MagicMock(side_effect=side_effect)
+
+    assert _call(async_mode, client) == {"ok": True}
+
+    calls = client.chat.completions.create.call_args_list
+    assert len(calls) == 2
+    first, retry = calls[0].kwargs, calls[1].kwargs
+    assert first["reasoning_effort"] == "none"  # the thinking-off encoding still goes out first
+    assert "reasoning_effort" not in retry
+    assert "reasoning" not in (retry.get("extra_body") or {})
+    assert retry["extra_body"]["response_format"] == {"type": "json_object"}  # unrelated fields survive
+
+
 def test_unrelated_400_does_not_strip_reasoning_fields():
     """A 400 that does not name a reasoning field must not silently drop the thinking-off encoding."""
     client = MagicMock()

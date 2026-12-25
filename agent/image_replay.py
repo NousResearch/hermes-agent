@@ -30,7 +30,10 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import os
 import re
+import stat
+import time
 from pathlib import Path
 from typing import Any, Optional
 from session_rules.turns import _DURABLE_PART_TEXT, _IMAGE_PART_TYPES, _durable_content
@@ -224,25 +227,55 @@ def _split_rebuilt_row(content: str) -> Optional[list[tuple[str, Any]]]:
     return parts
 
 
-def _retained_unchanged(path: Path) -> bool:
-    """This profile's own retained copy of an attachment, its bytes still matching their digest."""
+def _retained_bytes(path: Path) -> Optional[bytes]:
+    """This profile's own retained copy of an attachment, or None unless its bytes still match their digest."""
     from gateway.session_ingress_media import native_inputs_root
 
     try:
-        return (path.parent.parent == native_inputs_root() and not path.is_symlink() and path.is_file()
-                and hashlib.sha256(path.read_bytes()).hexdigest() == path.parent.name)
+        if path.parent.parent != native_inputs_root() or path.is_symlink() or not path.is_file():
+            return None
+        raw = path.read_bytes()
     except OSError:
-        return False
+        return None
+    return raw if hashlib.sha256(raw).hexdigest() == path.parent.name else None
 
 
-def _retained_data_url(ref: str) -> Optional[str]:
-    """Data URL for a retained local image this profile still holds unchanged, else ``None``."""
+# A write in the same clock tick as an earlier one leaves the same change time: a file this young is not kept.
+_SETTLED_NS = 2_000_000_000
+
+
+def _file_state(path: Path) -> Optional[tuple]:
+    """What changes whenever a regular file's bytes or its accepted encodings do (the change time cannot be set
+    back, unlike the modification time); None for a symlink, a directory or a missing file."""
+    from agent.image_routing import _accepted_mimes
+
+    try:
+        st = os.lstat(path)
+    except (OSError, ValueError):
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return st.st_ctime_ns, st.st_mtime_ns, st.st_size, st.st_ino, st.st_dev, st.st_mode, _accepted_mimes()
+
+
+def _retained_data_url(ref: str, held: dict[str, tuple[tuple, str]]) -> Optional[str]:
+    """Data URL for a retained local image this profile still holds unchanged, else ``None``. ``held`` keeps
+    the ones already read, each with the file state it was read at."""
     if not ref:
         return None
-    from agent.image_routing import _file_to_data_url
+    from agent.image_routing import _file_to_data_url, _read_blocked
+    from gateway.session_ingress_media import native_inputs_root
 
     path = Path(ref)
-    return _file_to_data_url(path) if _retained_unchanged(path) else None
+    state = _file_state(path)
+    known = held.get(ref)
+    if known is not None and known[0] == state and path.parent.parent == native_inputs_root() and not _read_blocked(path):
+        return known[1]
+    raw = _retained_bytes(path)
+    url = _file_to_data_url(path, raw) if raw is not None else None
+    if url and state and time.time_ns() - state[0] > _SETTLED_NS and _file_state(path) == state:
+        held[ref] = (state, url)
+    return url
 
 
 def replay_frontier(total: int, keep: int) -> int:
@@ -270,9 +303,12 @@ def _photo_count(content: list) -> int:
     return count
 
 
-def replay_recent_images(api_messages: list[dict[str, Any]], keep: int) -> int:
+def replay_recent_images(api_messages: list[dict[str, Any]], keep: int,
+                         held: Optional[dict[str, tuple[tuple, str]]] = None) -> int:
     """Rebuild retained images at or after ``replay_frontier`` in place on ``api_messages`` (wire
-    copies); images still live in the conversation hold slots too. Returns the number re-attached."""
+    copies); images still live in the conversation hold slots too. Returns the number re-attached. ``held``
+    carries the encoded files from one request of a turn to the next."""
+    held = {} if held is None else held
     slots = 0
     rows: list[tuple[dict[str, Any], list[tuple[str, Any]], int]] = []
     for msg in api_messages:
@@ -289,6 +325,7 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int) -> int:
         slots += sum(1 for kind, _ in parts if kind == "image")
     frontier = replay_frontier(slots, keep)
     attached = 0
+    sent: set[str] = set()
     for msg, parts, slot in rows:
         rebuilt: list[dict[str, Any]] = []
         urls = 0
@@ -296,8 +333,9 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int) -> int:
             if kind == "text":
                 rebuilt.append({"type": "text", "text": value})
                 continue
-            url = _retained_data_url(value[0]) if slot >= frontier else None
+            url = _retained_data_url(value[0], held) if slot >= frontier else None
             slot += 1
+            sent |= {value[0]} if url else set()
             if url:
                 rebuilt.append({"type": "image_url", "image_url": {"url": url, **({"detail": value[1]} if value[1] else {})}})
                 urls += 1
@@ -306,6 +344,8 @@ def replay_recent_images(api_messages: list[dict[str, Any]], keep: int) -> int:
         if urls:
             msg["content"] = rebuilt
             attached += urls
+    for ref in held.keys() - sent:
+        del held[ref]
     return attached
 
 
@@ -336,18 +376,25 @@ def replay_for_agent(agent: Any, api_messages: list[dict[str, Any]]) -> None:
         return
     if (keep := _turn_replay_window(agent)) <= 0:
         return
-    if attached := replay_recent_images(api_messages, keep):
+    held = getattr(agent, "_image_replay_files", None)
+    if held is None:
+        held = agent._image_replay_files = {}  # dropped when the turn ends (``run_conversation``)
+    if attached := replay_recent_images(api_messages, keep, held):
         logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
 
 
 # ── Audio files and videos ─────────────────────────────────────────────────
 
 
+def _texts(content: Any) -> list[str]:
+    if isinstance(content, str):
+        return [content]
+    return [p["text"] for p in content or () if isinstance(p, dict) and isinstance(p.get("text"), str)]
+
+
 def _row_text(content: Any) -> str:
     """A row's text; ``replay_recent_images`` may already have split it around its photos."""
-    if isinstance(content, str):
-        return content
-    return "\n".join(p["text"] for p in content or () if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return "\n".join(_texts(content))
 
 
 def _saved_clips(text: str, takes: dict[str, bool]) -> list[tuple[int, int, str, str, str]]:
@@ -390,7 +437,7 @@ def _rebuild_clip(kind: str, path: str, saved: str) -> Optional[list[dict[str, A
     """The parts the live turn sent for an attached clip, or None when they cannot be made again exactly."""
     from agent.media_input import MediaUnavailable, prepare_audio, prepare_video
 
-    if not _retained_unchanged(Path(path)):
+    if _retained_bytes(Path(path)) is None:
         return None
     try:
         clip = prepare_audio(path) if kind == "audio" else prepare_video(
@@ -417,6 +464,10 @@ def replay_newest_clips(agent: Any, api_messages: list[dict[str, Any]]) -> None:
     from hermes_cli.config import load_config_readonly
 
     users = [m for m in api_messages if m.get("role") == "user"]
+    # A saved clip needs one of these literals on a line of its own, so a chat without either is not split into lines.
+    if not any("[Video frames from " in text or _AUDIO_MARKER in text for m in users
+               for text in _texts(m.get("content"))):
+        return
     if not any(_saved_clips(_row_text(m.get("content")), {"audio": True, "video": True}) for m in users):
         return
     cfg = load_config_readonly()

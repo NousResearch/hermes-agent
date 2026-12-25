@@ -91,14 +91,14 @@ def _part_text(part: Any) -> Optional[str]:
     return text if isinstance(text, str) else None
 
 
-def _real_group_path(content: list, index: int) -> Optional[str]:
+def _real_group_path(content: list, index: int, digest_of: Any = None) -> Optional[str]:
     """Path of the video group whose label is ``content[index]``: the label must be followed by the
     frames ``agent.media_input.prepare_video`` sampled from that file. A label someone wrote is just text,
     also beside an image of their own: it must never open a file they did not attach."""
     from agent.media_input import frames_came_from
 
     path = _group_path(_part_text(content[index]) or "")
-    return path if path and frames_came_from(path, content[index + 1:]) else None
+    return path if path and frames_came_from(path, content[index + 1:], digest_of) else None
 
 
 def replace_video_groups(content: Any) -> tuple[Any, int]:

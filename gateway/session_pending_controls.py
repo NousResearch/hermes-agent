@@ -29,6 +29,7 @@ class PendingControls:
         self.events = events
         self.pending = PromptTable()  # a prompt leaving it is settled for observers
         self.remote_responders = {}
+        self.suggestions = set()  # prompt ids of job suggestions: new input from the person withdraws them
         self.restored = {}  # prompt id -> generation of the restored questions an attach showed
 
     def settle_restored(self, session_id, generation, prompt_id=None):
@@ -48,6 +49,7 @@ class PendingControls:
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
         the original deadline."""
+        from approval.schedule_card import is_optional_card
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -80,6 +82,9 @@ class PendingControls:
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             prompt.update(_stamps(created_at, deadline_at))
+            # A worker started before its frames carried ``pattern_key`` is read by the grant its card offers.
+            if is_optional_card(data) or (data.get('kind') == 'schedule' and 'session' in prompt['choices']):
+                self.suggestions = {*self.suggestions.intersection(self.pending), prompt_id}
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
             return deepcopy(prompt)

@@ -1460,6 +1460,8 @@ class ShellFileOperations(FileOperations):
         if mark in lines and len(lines) >= lines.index(mark) + 4:
             at = lines.index(mark)
             kind, missing, nearest = lines[at + 1:at + 4]
+            if _IS_WINDOWS and self.shell.host_fs:  # Git Bash answers /d/src
+                missing, nearest = msys_drive_to_windows(missing), msys_drive_to_windows(nearest)
             why = (f"{missing} is a file, not a folder." if kind == "file" else
                    f"The folder {missing} does not exist. The nearest folder that does is {nearest}.")
             return ReadResult(error=f"File not found: {path}\n\n{why}", not_found=True,

@@ -7,6 +7,7 @@ the model.
 
 import difflib
 import os
+import posixpath
 import re
 import stat
 import time
@@ -646,6 +647,8 @@ def similar_names(names: list, filename: str, dir_path: str) -> list:
     basename_no_ext = os.path.splitext(filename)[0].lower()
     ext = os.path.splitext(filename)[1].lower()
     lower_name = filename.lower()
+    # The listing came from a shell: a POSIX folder (SSH/Docker from a Windows host) keeps its "/".
+    join = posixpath.join if dir_path.startswith("/") else os.path.join
     scored: list = []  # (score, filepath) — higher is better
     for f in names:
         if not f:
@@ -670,6 +673,6 @@ def similar_names(names: list, filename: str, dir_path: str) -> list:
         if score == 0 and difflib.SequenceMatcher(None, lower_name, lf).ratio() >= 0.8:
             score = 50
         if score > 0:
-            scored.append((score, os.path.join(dir_path, f)))
+            scored.append((score, join(dir_path, f)))
     scored.sort(key=lambda x: -x[0])
     return [fp for _, fp in scored[:5]]

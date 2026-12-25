@@ -1,7 +1,10 @@
 """Read plugin build declarations without importing CLI configuration or plugin code."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
+import contextvars
+import copy
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -30,17 +33,38 @@ def native_manifest_file(plugin_dir: Path) -> Path | None:
 _PARSED_TOML: dict[str, dict] = {}
 _PARSED_MANIFESTS: dict[str, object] = {}
 _PARSED_MAX = 1024
+_IMMUTABLE_PARSED_TYPES = (str, int, float, bool, type(None))
 
 
-def _parsed(cache: dict, text: str, parse):
-    """A copy of ``parse(text)``, parsed once per distinct *text*."""
-    import copy
+def _clone_parsed(value):
+    """Fast copy of plain YAML/TOML structures (dict/list/scalars), falling back to deepcopy."""
+    value_type = type(value)
+    if value_type in _IMMUTABLE_PARSED_TYPES:
+        return value
+    if value_type is dict:
+        return {k: _clone_parsed(v) for k, v in value.items()}
+    if value_type is list:
+        return [_clone_parsed(v) for v in value]
+    return copy.deepcopy(value)
 
+
+def _parsed_readonly(cache: dict, text: str, parse):
+    """Cached ``parse(text)`` shared across read-only internal callers that never mutate or expose it."""
     if text not in cache:
         if len(cache) >= _PARSED_MAX:
             cache.clear()
         cache[text] = parse(text)
-    return copy.deepcopy(cache[text])
+    return cache[text]
+
+
+def _parsed(cache: dict, text: str, parse):
+    """A copy of ``parse(text)``, parsed once per distinct *text*."""
+    return _clone_parsed(_parsed_readonly(cache, text, parse))
+
+
+def _load_toml_readonly(path: Path) -> dict:
+    """Read-only cached ``tomllib.loads`` of *path*; callers must not mutate or return the mapping."""
+    return _parsed_readonly(_PARSED_TOML, path.read_text(encoding="utf-8-sig"), tomllib.loads)
 
 
 def _load_toml(path: Path) -> dict:
@@ -49,11 +73,12 @@ def _load_toml(path: Path) -> dict:
     return _parsed(_PARSED_TOML, path.read_text(encoding="utf-8-sig"), tomllib.loads)
 
 
-def read_native_manifest(path: Path) -> dict:
+def _read_native_manifest_readonly(path: Path) -> dict:
+    """Read-only cached native manifest mapping; callers must not mutate or expose it."""
     import hermes_yaml as yaml
 
     try:
-        data = _parsed(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
+        data = _parsed_readonly(_PARSED_MANIFESTS, path.read_text(encoding="utf-8-sig"), yaml.safe_load)
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise ValueError(f"Could not read plugin manifest {path}: {exc}") from exc
     if data is None:
@@ -61,6 +86,11 @@ def read_native_manifest(path: Path) -> dict:
     if not isinstance(data, dict):
         raise ValueError(f"Plugin manifest must be a mapping: {path}")
     return data
+
+
+def read_native_manifest(path: Path) -> dict:
+    data = _read_native_manifest_readonly(path)
+    return _clone_parsed(data) if data else {}
 
 
 def manifest_version_error(manifest: dict, name: str) -> str | None:
@@ -92,6 +122,7 @@ class PythonDeclaration:
     # The pyproject itself installs something: the plugin as a package, or extras/dependency groups
     # (``uv sync --all-packages`` installs a member's default groups as well as its dependencies).
     pyproject_installs: bool = False
+    _install_requirements: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
     @property
     def external(self) -> bool:
@@ -99,7 +130,7 @@ class PythonDeclaration:
 
     @property
     def install_requirements(self) -> tuple[str, ...]:
-        return () if self.external else applicable_requirements(self.requirements)
+        return self._install_requirements
 
     @property
     def installs_packages(self) -> bool:
@@ -121,8 +152,28 @@ class PythonDeclaration:
         return f"requires Python {self.requires_python}, but Hermes runs on Python {version}"
 
     def __post_init__(self) -> None:
-        if not self.external:
-            applicable_requirements(self.requirements)
+        install = () if self.external else applicable_requirements(self.requirements)
+        object.__setattr__(self, "_install_requirements", install)
+
+
+@lru_cache(maxsize=2048)
+def _applicable_spec(spec: str) -> bool:
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    req = Requirement(spec)
+    return not req.url and canonicalize_name(req.name) != "hermes-agent"
+
+
+@lru_cache(maxsize=2048)
+def _requirement_canonical_name(spec: str) -> str | None:
+    from packaging.requirements import InvalidRequirement, Requirement
+    from packaging.utils import canonicalize_name
+
+    try:
+        return canonicalize_name(Requirement(spec).name)
+    except InvalidRequirement:
+        return None
 
 
 def applicable_requirements(specs: tuple[str, ...] | list[str]) -> tuple[str, ...]:
@@ -132,17 +183,36 @@ def applicable_requirements(specs: tuple[str, ...] | list[str]) -> tuple[str, ..
     would replace that checkout; direct URLs bypass the reviewed package source.
     Markers must survive snapshots built for a different Python or platform.
     """
-    from packaging.requirements import Requirement
-    from packaging.utils import canonicalize_name
-
-    return tuple(spec for spec in specs
-                 if not (req := Requirement(spec)).url and canonicalize_name(req.name) != "hermes-agent")
+    return tuple(spec for spec in specs if _applicable_spec(spec))
 
 
 def unsupported_requirements(specs: tuple[str, ...] | list[str]) -> tuple[str, ...]:
     from packaging.requirements import Requirement
 
     return tuple(spec for spec in specs if Requirement(spec).url)
+
+
+# Set inside :func:`one_declaration_pass`: the declarations read during a single member/stamp pass.
+_DECLARATION_PASS: contextvars.ContextVar[dict[Path, PythonDeclaration] | None] = contextvars.ContextVar(
+    "declaration_pass", default=None,
+)
+
+
+@contextmanager
+def one_declaration_pass() -> Iterator[None]:
+    """Inside this block each plugin dir's declaration is read at most once.
+
+    A single ``Venv.expected_stamp`` pass inspects every selected plugin across
+    ``enabled_member_dirs``, ``select_workspace_members``, ``build_member_dirs`` and
+    ``members_stamp``; sharing the read within the pass avoids 4x redundant file/parse work
+    without caching across calls.
+    """
+    token = _DECLARATION_PASS.set({}) if _DECLARATION_PASS.get() is None else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _DECLARATION_PASS.reset(token)
 
 
 def read_python_declaration(plugin_dir: Path) -> PythonDeclaration:
@@ -155,6 +225,24 @@ def read_python_declaration(plugin_dir: Path) -> PythonDeclaration:
     never initializes a home, discovers code, or depends on the caller's CLI
     import state.
     """
+    shared = _DECLARATION_PASS.get()
+    if shared is not None:
+        cached = shared.get(plugin_dir)
+        if cached is not None:
+            return cached
+        resolved = plugin_dir.resolve()
+        cached = shared.get(resolved)
+        if cached is not None:
+            shared[plugin_dir] = cached
+            return cached
+        declaration = _read_python_declaration_uncached(plugin_dir)
+        shared[plugin_dir] = declaration
+        shared[resolved] = declaration
+        return declaration
+    return _read_python_declaration_uncached(plugin_dir)
+
+
+def _read_python_declaration_uncached(plugin_dir: Path) -> PythonDeclaration:
     native = native_manifest_file(plugin_dir)
     files = [native] if native is not None else []
     manifest = read_native_manifest(native) if native is not None else {}
@@ -177,7 +265,7 @@ def read_python_declaration(plugin_dir: Path) -> PythonDeclaration:
     if text is not None:
         files.append(project)
         if "GENERATED by pm" not in text:
-            document = _parsed(_PARSED_TOML, text, tomllib.loads)
+            document = _parsed_readonly(_PARSED_TOML, text, tomllib.loads)
             metadata = document.get("project")
             if isinstance(metadata, Mapping):
                 specs = metadata.get("dependencies", [])
@@ -234,7 +322,7 @@ def _root_project_name(project_root: Path) -> str | None:
     from packaging.utils import canonicalize_name
 
     try:
-        doc = _load_toml(project_root / "pyproject.toml")
+        doc = _load_toml_readonly(project_root / "pyproject.toml")
     except (OSError, tomllib.TOMLDecodeError):
         return None
     name = doc.get("project", {}).get("name")
@@ -711,7 +799,7 @@ def _pyproject_uv_sources(pyproject: Path | None) -> frozenset[str] | None:
     from packaging.utils import canonicalize_name
 
     try:
-        document = _load_toml(pyproject)
+        document = _load_toml_readonly(pyproject)
     except (OSError, tomllib.TOMLDecodeError):
         return None
     sources = document.get("tool", {}).get("uv", {}).get("sources")
@@ -733,7 +821,7 @@ def _core_declared_extras(project_root: Path | None = None) -> frozenset[str] | 
     if root is None:
         return None
     try:
-        document = _load_toml(root / "pyproject.toml")
+        document = _load_toml_readonly(root / "pyproject.toml")
     except (OSError, tomllib.TOMLDecodeError):
         return None
     optional = document.get("project", {}).get("optional-dependencies")
@@ -746,17 +834,12 @@ def _core_declared_extras(project_root: Path | None = None) -> frozenset[str] | 
 
 def self_references(specs: Iterable[str], own: str) -> list:
     """The requirements among *specs* that name the project *own* itself."""
-    from packaging.requirements import InvalidRequirement, Requirement
-    from packaging.utils import canonicalize_name
+    from packaging.requirements import Requirement
 
     references = []
     for spec in specs:
-        try:
-            requirement = Requirement(spec)
-        except InvalidRequirement:
-            continue  # uv reports it; this pass only decides what to keep.
-        if canonicalize_name(requirement.name) == own:
-            references.append(requirement)
+        if _requirement_canonical_name(spec) == own:
+            references.append(Requirement(spec))
     return references
 
 
@@ -873,7 +956,7 @@ def _pyproject_install_triggers(pyproject: Path | None, *, project_root: Path | 
     if pyproject is None:
         return ()
     try:
-        document = _load_toml(pyproject)
+        document = _load_toml_readonly(pyproject)
     except (OSError, tomllib.TOMLDecodeError):
         return ("pyproject.toml",)
     metadata = document.get("project", {})

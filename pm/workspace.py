@@ -23,8 +23,10 @@ from pm import paths
 from pm.filesystem import long_root
 from pm.package import InstallError
 from pm.plugin_declarations import (
+    _load_toml_readonly,
     manifest_version_error,
     needs_workspace_member,
+    one_declaration_pass,
     read_python_declaration,
     reference_active,
     selected_member_extras,
@@ -102,11 +104,9 @@ def _shared_member_inputs(declaration) -> dict | None:
     the same plugin enabled in many homes is one workspace member. Readme, license files and the
     plugin's code are never read for them.
     """
-    import tomllib
-
     if declaration.pyproject is None:
         return _requirements_inputs(declaration)
-    document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
+    document = _load_toml_readonly(declaration.pyproject)
     project = document["project"]
     uv = document.get("tool", {}).get("uv", {})
     if ("build-system" in document or uv.get("package") is True or project.get("dynamic")
@@ -513,16 +513,17 @@ def enabled_member_dirs(*, proposed_home=None, enabled=None, disabled=None,
     """
     selected = enabled_plugin_dirs(proposed_home=proposed_home, enabled=enabled, disabled=disabled,
                                    skip_invalid_secondary=proposed_home is None)
-    valid: list[Path] = []
-    for path in selected:
-        declaration = read_python_declaration(path)
-        if hermes_fit_error(declaration, ()):
-            continue
-        reason = manifest_version_error(declaration.manifest, path.name)
-        if reason:
-            raise InstallError("venv", reason)
-        valid.append(path)
-    return select_workspace_members(valid, python=python, target_env=target_env)
+    with one_declaration_pass():
+        valid: list[Path] = []
+        for path in selected:
+            declaration = read_python_declaration(path)
+            if hermes_fit_error(declaration, ()):
+                continue
+            reason = manifest_version_error(declaration.manifest, path.name)
+            if reason:
+                raise InstallError("venv", reason)
+            valid.append(path)
+        return select_workspace_members(valid, python=python, target_env=target_env)
 
 
 def build_member_dirs(extras: Iterable[str], python: Path | None = None) -> list[Path]:
@@ -531,17 +532,18 @@ def build_member_dirs(extras: Iterable[str], python: Path | None = None) -> list
     A build passes its interpreter *python*, whose markers the generation (and so the loader)
     sees; PM itself may run under a bootstrap Python."""
     extras = list(extras)
-    target = None
-    if python is not None:
-        selected = enabled_plugin_dirs(skip_invalid_secondary=True)
-        if any(read_python_declaration(path).installs_packages for path in selected):
-            target = _target_environment(python)
-    members = enabled_member_dirs() if target is None else enabled_member_dirs(target_env=target)
-    kept = [path for path in members
-            if not core_requirement_error(read_python_declaration(path), extras, target)]
-    if len(kept) == len(members):
-        return kept
-    return select_workspace_members(kept, python=python, target_env=target)
+    with one_declaration_pass():
+        target = None
+        if python is not None:
+            selected = enabled_plugin_dirs(skip_invalid_secondary=True)
+            if any(read_python_declaration(path).installs_packages for path in selected):
+                target = _target_environment(python)
+        members = enabled_member_dirs() if target is None else enabled_member_dirs(target_env=target)
+        kept = [path for path in members
+                if not core_requirement_error(read_python_declaration(path), extras, target)]
+        if len(kept) == len(members):
+            return kept
+        return select_workspace_members(kept, python=python, target_env=target)
 
 
 def _member_key(identity: Path) -> str:
@@ -707,8 +709,6 @@ def core_requirement_error(declaration, extras: Iterable[str] | None = None,
     a placeholder); with none (``unknown``) nothing is judged. It is read only for a plugin
     that names core: the read walks git, and every plugin passes here at startup.
     """
-    import tomllib
-
     from packaging.markers import default_environment
     from packaging.version import InvalidVersion, Version
 
@@ -717,15 +717,27 @@ def core_requirement_error(declaration, extras: Iterable[str] | None = None,
 
     if declaration.external:
         return None
-    environment = default_environment() if target is None else target
-    specs, installed = list(declaration.requirements), set()
+    specs = list(declaration.requirements)
+    document = None
+    optional = None
     if declaration.pyproject is not None:
-        document = tomllib.loads(declaration.pyproject.read_text(encoding="utf-8-sig"))
-        installed = selected_member_extras(document, _recorded_extras() if extras is None else extras, environment)[0]
-        specs += [spec for name, values in document["project"].get("optional-dependencies", {}).items()
+        document = _load_toml_readonly(declaration.pyproject)
+        optional = document["project"].get("optional-dependencies")
+    if document is None or not optional:
+        raw_pins = [requirement for requirement in self_references(specs, "hermes-agent") if requirement.specifier]
+        if not raw_pins:
+            return None
+        environment = default_environment() if target is None else target
+        pins = [requirement for requirement in raw_pins if reference_active(requirement, ("",), environment)]
+    else:
+        environment = default_environment() if target is None else target
+        installed = selected_member_extras(
+            document, _recorded_extras() if extras is None else extras, environment
+        )[0]
+        specs += [spec for name, values in optional.items()
                   if _extra_key(name) in installed for spec in values]
-    pins = [requirement for requirement in self_references(specs, "hermes-agent")
-            if requirement.specifier and reference_active(requirement, ("", *sorted(installed)), environment)]
+        pins = [requirement for requirement in self_references(specs, "hermes-agent")
+                if requirement.specifier and reference_active(requirement, ("", *sorted(installed)), environment)]
     if not pins:
         return None
     current = running_hermes_version()

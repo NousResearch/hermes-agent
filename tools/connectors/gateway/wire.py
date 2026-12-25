@@ -49,6 +49,9 @@ EXECUTE_ERROR_CODES: dict[str, tuple[ErrorFamily, int]] = {
     "PROVIDER_TIMEOUT": ("backend", 504),
     "POLICY_UNAVAILABLE": ("backend", 503),
     "GATEWAY_ERROR": ("backend", 500),
+    "BACKEND_OFF": ("backend", 409),
+    "DB_OUTCOME_UNKNOWN": ("backend", 409),
+    "FEEDBACK_NOT_CONFIRMED": ("backend", 409),
 }
 
 
@@ -80,27 +83,28 @@ def execute_error_family(code: str, family: Optional[str] = None) -> Optional[st
 
 # Failures that say the gateway never learned what the upstream did with the call: the provider did
 # not answer in time, the gateway itself failed, or it says outside the contract that it does not know.
-OUTCOME_MISSING_CODES = frozenset({"PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN"})
+# IDEMPOTENCY_CONFLICT: each request mints its own key, so a key already used means a copy of this very
+# request was accepted, and the refusal does not say how that copy ended.
+OUTCOME_MISSING_CODES = frozenset({"PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN", "IDEMPOTENCY_CONFLICT"})
 # Backend failures that still settle the call: the provider answered with its own failure or rate
-# limit, or the gateway's policy check, which comes before the call runs, could not be made.
-SETTLED_BACKEND_CODES = frozenset({"PROVIDER_ERROR", "PROVIDER_RATE_LIMITED", "POLICY_UNAVAILABLE"})
+# limit, the gateway's policy check, which comes before the call runs, could not be made, or the
+# service that would run the call is switched off.
+SETTLED_BACKEND_CODES = frozenset({"PROVIDER_ERROR", "PROVIDER_RATE_LIMITED", "POLICY_UNAVAILABLE", "BACKEND_OFF"})
+
+
+def status_proves_refusal(status: int) -> bool:
+    """A 409 can mean either a refusal or a write the service could not confirm."""
+    return 400 <= status < 500 and status != 409
 
 
 def failure_settles_call(code: str, family: Optional[str], status: Optional[int]) -> bool:
-    """Whether an execute failure read whole says how the call ended, so its guidance can stand.
-
-    *status* is the HTTP status of a single-call or route failure, ``None`` for a per-call entry of a
-    2xx array envelope. A complete answer is not enough by itself: a 504 (or any 3xx/5xx) without a
-    failure the contract defines as settled says only that the gateway, or a proxy in front of it,
-    got no answer from upstream. A 4xx refuses the request itself, so the call never ran."""
+    """Whether the failure says how the call ended. Legacy result slots have no HTTP status."""
     if code in OUTCOME_MISSING_CODES:
         return False
-    if status is not None and 400 <= status < 500:
-        return True
     family = execute_error_family(code, family)
-    if family == "product" or code in SETTLED_BACKEND_CODES:
-        return True
-    return status is None and family is None
+    if family == "backend":
+        return code in SETTLED_BACKEND_CODES
+    return family == "product" or status is None or status_proves_refusal(status)
 
 
 class _Wire(BaseModel):
@@ -334,11 +338,13 @@ class ConnectorExecuteSingleRequest(_Wire):
 
 
 # What a model receiving this result must guarantee; absent when the connector asks nothing.
-DataUseRequirement = Literal["no_training", "zero_retention"]
+# Any string parses, so a condition this client does not know never hides that the call ran; the client
+# withholds the data of a result that asks for more than SUPPORTED_DATA_USE.
+SUPPORTED_DATA_USE = frozenset({"no_training", "zero_retention"})
 
 
 class ConnectorDataUse(_Wire):
-    requires: list[DataUseRequirement]
+    requires: list[str]
 
 
 class ConnectorExecuteSingleResult(_Wire):

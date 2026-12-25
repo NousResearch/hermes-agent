@@ -1136,15 +1136,22 @@ class TestTrustWarningSymlinkAware:
 
         assert "outside the trusted" in caplog.text, caplog.text
 
-    @pytest.mark.parametrize("trusted", [True, False])
-    def test_skill_symlinked_into_a_trusted_project_root_is_quiet(self, tmp_path, caplog, monkeypatch, trusted):
-        """A profile skill folder symlinked into a project repo trusted via ``hermes skills trust``
-        stays quiet; the same link into an untrusted repo still warns."""
+    @pytest.mark.parametrize(("trusted", "folder", "quarantined", "quiet"), [
+        (True, ".agents/skills", False, True),
+        (False, ".agents/skills", False, False),
+        (True, "node_modules/pkg", False, False),
+        (True, ".agents/skills", True, False),
+    ])
+    def test_only_a_clean_skill_in_a_trusted_projects_skills_dir_is_quiet(
+            self, tmp_path, caplog, monkeypatch, trusted, folder, quarantined, quiet):
+        """A profile skill folder symlinked into a skills dir of a repo trusted via ``hermes skills trust``
+        stays quiet; an untrusted repo, another folder of the repo or a quarantined skill still warns."""
         import agent.skill_utils as su
         project = tmp_path / "project"
-        real = project / ".agents" / "skills" / "demo"
+        real = project / folder / "demo"
         real.mkdir(parents=True)
         (real / "SKILL.md").write_text("---\nname: demo\ndescription: d.\n---\nbody\n")
+        monkeypatch.setattr(su, "is_quarantined_project_skill", lambda _path: quarantined)
         profile = tmp_path / "profile_skills"
         profile.mkdir()
         try:
@@ -1158,7 +1165,7 @@ class TestTrustWarningSymlinkAware:
         with caplog.at_level("WARNING"):
             self._log("demo", profile / "demo" / "SKILL.md", [profile], profile)
 
-        assert ("outside the trusted" in caplog.text) is not trusted, caplog.text
+        assert ("outside the trusted" not in caplog.text) is quiet, caplog.text
 
 
 class TestDeclaredNameStatCache:

@@ -997,15 +997,13 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
     and/or when common prompt-injection patterns appear. The check is on the RESOLVED path:
     every candidate is built as ``<search_dir>/...`` so a lexical test can never fire, and a
     SKILL.md symlinked to a file outside every root is exactly what this guards against.
-    Project roots trusted via ``hermes skills trust`` (``skills.trusted_project_dirs``) count
-    too, so a profile skill symlinked into a trusted project's skills repo stays quiet."""
+    The skill dirs of projects trusted via ``hermes skills trust`` count too, so a profile skill
+    symlinked into one stays quiet, unless the project scan quarantines it."""
     trusted_dirs = [active_skills_dir.resolve()]
     with suppress(Exception):
         trusted_dirs.extend(d.resolve() for d in all_dirs)
-    with suppress(Exception):
-        trusted_dirs.extend(skill_utils._project_trusted_dirs_from_config())
     warnings = []
-    if not _under_any(skill_md, trusted_dirs):
+    if not _under_any(skill_md, trusted_dirs) and not skill_utils.is_trusted_project_skill(skill_md):
         warnings.append(f"skill file is outside the trusted skills directory (~/.hermes/skills/): {skill_md}")
     if any(p in content.lower() for p in _INJECTION_PATTERNS):
         warnings.append("skill content contains patterns that may indicate prompt injection")

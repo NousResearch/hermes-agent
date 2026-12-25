@@ -11,6 +11,7 @@ Contract: the matches (or counts) are returned AND the skipped path is named in
 """
 
 import os
+import shlex
 
 import pytest
 
@@ -138,14 +139,20 @@ def test_unrecognized_find_diagnostic_is_not_a_permission_error():
     assert not _is_permission_only_error("find: \u2018/r\u2019: No such file or directory")
 
 
-def _shim_grep(tmp_path, monkeypatch, body):
+def _shim_grep(hidden_root, tmp_path, monkeypatch, body):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     shim = bindir / "grep"
     # Only the search itself: the session's own startup runs grep too.
     shim.write_text(f'#!/bin/sh\ncase "$*" in *needle*) ;; *) exit 1;; esac\n{body}\n')
     shim.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    # macOS login shells can put system grep ahead of the inherited PATH.
+    # Select the fixture after shell startup, including for find -exec.
+    ops = _grep_only_ops(hidden_root, monkeypatch)
+    run = ops.shell.run
+    prefix = f'export PATH={shlex.quote(str(bindir))}:"$PATH"; '
+    monkeypatch.setattr(ops.shell, "run", lambda cmd, **kw: run(prefix + cmd, **kw))
+    return ops
 
 
 @pytest.mark.platforms("posix")
@@ -155,12 +162,12 @@ def test_diagnostic_written_in_pieces_never_splits_a_row(
     """find/grep write one message in several writes. A row landing between them was lost
     and a full page then looked like the last one (find says "'grep' terminated by signal
     13" once a page fills, so this hit ordinary searches)."""
-    _shim_grep(tmp_path, monkeypatch, (
+    ops = _shim_grep(hidden_root, tmp_path, monkeypatch, (
         "printf 'grep: ' >&2\n"
         f"printf '%s\\n' '/r/a.txt{suffix}' '/r/b.txt{suffix}'\n"
         "sleep 0.5\n"  # the rows are printed before the message is finished
         "printf '/r/locked: Permission denied\\n' >&2"))
-    result = _grep_only_ops(hidden_root, monkeypatch).search(
+    result = ops.search(
         "needle", path=str(hidden_root), target="content", output_mode=output_mode, limit=1)
 
     shown = result.files or list(result.counts) or [m.path for m in result.matches]
@@ -171,8 +178,7 @@ def test_diagnostic_written_in_pieces_never_splits_a_row(
 
 @pytest.mark.platforms("posix")
 def test_timeout_keeps_diagnostics_already_written(hidden_root, tmp_path, monkeypatch):
-    _shim_grep(tmp_path, monkeypatch, "echo 'grep: /r/locked: Permission denied' >&2\nexec sleep 30")
-    ops = _grep_only_ops(hidden_root, monkeypatch)
+    ops = _shim_grep(hidden_root, tmp_path, monkeypatch, "echo 'grep: /r/locked: Permission denied' >&2\nexec sleep 30")
     run = ops.shell.run
     monkeypatch.setattr(ops.shell, "run", lambda cmd, **kw: run(cmd, **{**kw, "timeout": 2}))
     result = ops.search("needle", path=str(hidden_root), target="content")
@@ -188,9 +194,8 @@ def test_timeout_keeps_diagnostics_already_written(hidden_root, tmp_path, monkey
 ])
 def test_diagnostic_flood_is_bounded_and_still_reported(
         hidden_root, tmp_path, monkeypatch, flood, buried, skipped):
-    _shim_grep(tmp_path, monkeypatch, (
+    ops = _shim_grep(hidden_root, tmp_path, monkeypatch, (
         f"seq 20000 | sed 's|.*|{flood}|' >&2\necho '{buried}' >&2\necho '/r/a.txt:1:needle'\nexit 2"))
-    ops = _grep_only_ops(hidden_root, monkeypatch)
     monkeypatch.setattr(ops.searcher, "_root_under_hidden_dir", lambda path: False)  # plain grep: exit 2 survives
     outputs, run = [], ops.shell.run
     monkeypatch.setattr(ops.shell, "run", lambda cmd, **kw: outputs.append(run(cmd, **kw)) or outputs[-1])

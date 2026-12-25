@@ -107,7 +107,12 @@ async def land_persisted_state(adapter: Any) -> None:
                         ("_telegram_send_cooldown_flush", "flood-window flush")):
         flush = adapter.__dict__.get(attr)
         if flush is not None and not flush.done():
-            await adapter._await_disconnect_step(asyncio.shield(flush), _DISCONNECT_STEP_TIMEOUT, label)
+            try:
+                await adapter._await_disconnect_step(asyncio.shield(flush), _DISCONNECT_STEP_TIMEOUT, label)
+            except Exception as error:
+                # The other persisted state is independent. Do not swallow cancellation. Log the type only:
+                # the text can carry file paths or Telegram request details.
+                logger.error("Telegram %s failed during disconnect (%s); continuing", label, type(error).__name__)
 
 
 class TelegramFloodCooldownMixin:

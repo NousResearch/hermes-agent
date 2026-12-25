@@ -338,9 +338,9 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
 def _profile_alias_lookup() -> Callable[[str], Optional[str]]:
     """``name -> <NAME>`` when *name* is the bound profile's ``<NAME>_<PROFILE>`` spelling, which
     secret-source hydration also applies as ``<NAME>`` (``_profile_alias_target``), else ``None``.
-    That spelling holds ``<NAME>``'s value, so a scrub that judges it by its own name alone leaves
-    the credential in the child under the second name. Upper-folded like every strip-set match;
-    always ``None`` on the default profile. Loops build it once per env."""
+    That spelling is the profile's own ``<NAME>`` credential, so a scrub that judges it by its own
+    name alone leaves the credential in the child under the second name. Upper-folded like every
+    strip-set match; always ``None`` on the default profile. Loops build it once per env."""
     profile = _active_profile_name(get_hermes_home())
     if not profile:
         return lambda name: None

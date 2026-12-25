@@ -15,6 +15,9 @@ import pytest
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from tests.tools._child_env_fixtures import observe_child, observe_terminal
 from terminal_backends import local
+from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
+from terminal_backends.remote_common import resolve_passthrough_env
+from tools.code_execution_env import _scrub_child_env
 
 VALUE = "value-under-a-second-name"
 
@@ -83,10 +86,6 @@ def test_child_env_builders_withhold_the_suffixed_spelling(isolated_home, monkey
 
 
 def test_suffixed_spelling_cannot_be_declared_for_passthrough(isolated_home, monkeypatch):
-    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
-    from terminal_backends.remote_common import resolve_passthrough_env
-    from tools.code_execution_env import _scrub_child_env
-
     _serve_profile(isolated_home, monkeypatch)
     _set(monkeypatch)
     assert sorted(register_env_passthrough(NAMES)) == sorted(WITHHELD)
@@ -108,8 +107,6 @@ def test_hyphenated_profile_name_uses_its_underscore_suffix(isolated_home, monke
 
 def test_default_profile_has_no_suffixed_spelling(isolated_home, monkeypatch):
     """Hydration applies no second name on the default profile, so nothing more is withheld there."""
-    from terminal_backends.env_passthrough import register_env_passthrough
-
     _set(monkeypatch)
     for child in (local._make_run_env({}), local._sanitize_subprocess_env(dict(os.environ)),
                   local.hermes_subprocess_env()):

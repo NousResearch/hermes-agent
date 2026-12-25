@@ -63,7 +63,7 @@ def _is_hermes_provider_credential(name: str) -> bool:
     # Case-folded membership too: the remote-exec env builder resolves each
     # registered name via os.getenv(), which is case-insensitive on Windows, so
     # ``openai_api_key`` would tunnel the real OPENAI_API_KEY into children. The bound profile's
-    # ``<NAME>_<PROFILE>`` spelling holds <NAME>'s value, so it is refused with <NAME>.
+    # ``<NAME>_<PROFILE>`` spelling is its <NAME> credential, so it is refused with <NAME>.
     if _is_withheld_credential_name(name):
         return True
     alias = _profile_alias_lookup()(name)

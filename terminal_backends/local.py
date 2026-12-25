@@ -354,7 +354,7 @@ def _filter_secret_env(
             continue
         if _is_hermes_internal_secret(key) or key.upper() in plugin_strip_folded:
             continue
-        # The bound profile's ``<NAME>_<PROFILE>`` spelling carries <NAME>'s value: withheld with it,
+        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential: withheld with it,
         # and no passthrough or carve-out names the suffixed spelling.
         if (alias := alias_of(key)) and _is_withheld_credential_name(alias, registered):
             continue
@@ -462,7 +462,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
 
     drop_bridge_markers(env)
     for key in list(env):
-        # The bound profile's ``<NAME>_<PROFILE>`` spelling carries <NAME>'s value: same tier as <NAME>.
+        # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential: same tier as <NAME>.
         if (withheld(key) or key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX)
                 or ((alias := alias_of(key)) is not None and withheld(alias))):
             del env[key]
@@ -1541,7 +1541,7 @@ class HostEnvShell(BaseEnvironment):
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
         folded, registered = self._declared_secret_names()
-        alias_of = _profile_alias_lookup()  # the profile-suffixed spelling of a declared name is that name's value
+        alias_of = _profile_alias_lookup()  # the profile-suffixed spelling of a declared name is withheld with it
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered
                 or alias_of(n) in folded}

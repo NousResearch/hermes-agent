@@ -62,6 +62,9 @@ class TurnResult:
     context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
+    # The reply was accepted at the deadline without turn/completed: codex reports a turn's usage before
+    # turn/completed, so a missing reading is unknown, not absent (never the #2153 usage-less signal).
+    completion_unconfirmed: bool = False
 
 
 # Some codex versions stream ``<turn_aborted>`` as raw agentMessage text when an
@@ -633,7 +636,7 @@ class CodexAppServerSession:
                 "codex app-server turn reached deadline after a completed assistant message but before "
                 "turn/completed; accepting the assistant text as the terminal response"
             )
-            turn_complete = True
+            turn_complete = result.completion_unconfirmed = True
 
         if not turn_complete and not result.interrupted:
             self._issue_interrupt(result.turn_id)

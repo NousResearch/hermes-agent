@@ -163,7 +163,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
     estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
-    ``adjudicate=False`` (a compact-only turn, or a stopped/failed turn without usage) accounts the call but
+    ``adjudicate=False`` (a compact-only turn, an estimate-only report, or a stopped, failed or
+    deadline-accepted turn without a real reading) accounts the call but
     neither feeds the compressor, anchors, nor consumes the pending post-compaction verdict: nothing measured
     the compacted thread."""
     from agent.prompt_cache_lifecycle import session_totals_lock
@@ -795,10 +796,12 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     # run_conversation() already bumped _turns_since_memory / _user_turn_count; only _iters_since_skill is ours.
     agent._iters_since_skill = getattr(agent, "_iters_since_skill", 0) + turn.tool_iterations
     _record_codex_app_server_compaction(agent, turn)
-    # A stopped or transiently failed turn without a real reading measured nothing on the thread: it must not
-    # settle the compaction verdict or mark the provider usage-less. An overflow failure is itself the verdict.
-    adjudicate = (_measured_thread(turn) or getattr(turn, "context_window_exceeded", False)
-                  or (not turn.interrupted and turn.error is None))
+    # Only a real reading settles the compaction verdict, and an overflow failure is itself the verdict. A turn
+    # that confirmed completion with no usage at all is the usage-less case (#2153). An estimate-only report
+    # (inputTokens=0) or a stopped, failed or unconfirmed (deadline-accepted) turn measured nothing on the thread.
+    confirmed_usage_less = (not getattr(turn, "token_usage_last", None) and not turn.interrupted
+                            and turn.error is None and not getattr(turn, "completion_unconfirmed", False))
+    adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
     usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill

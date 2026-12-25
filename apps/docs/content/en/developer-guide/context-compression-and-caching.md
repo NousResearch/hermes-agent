@@ -499,8 +499,10 @@ mechanism instead:
   another one; the compaction turn's own usage report describes the old
   history or an estimate, not the compacted thread. A turn that is stopped or
   fails before reporting a real reading (only codex's post-compaction estimate,
-  `inputTokens=0`, counts as none) keeps the wait; a completed turn without
-  usage or a context-window overflow ends it, whether codex types the overflow
+  `inputTokens=0`, counts as none) keeps the wait, as does a completed turn
+  whose last report is that estimate, or a reply accepted at the turn deadline
+  before `turn/completed` arrived (its usage is unknown, not absent); a turn
+  that completes without any usage or a context-window overflow ends it, whether codex types the overflow
   (`contextWindowExceeded`) or only names it in the error text. Replacing the
   thread or session (a retired thread, a prompt or provider change, `/new`)
   drops the wait together with the compaction it was waiting on. Hermes ends

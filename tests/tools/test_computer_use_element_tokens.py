@@ -299,3 +299,60 @@ class TestForegroundElementMovedSinceCapture:
         assert backend.click(element=0, delivery_mode="foreground").ok
         [(_, sent)] = self._inputs(backend)
         assert sent["element_token"] == "s1:0" and len(self.reads) == 1
+
+    # cua-driver 0.82.1 replies. Each one is sent before any input.
+    REFUSED = {
+        "point_owned": {"code": "element_bounds_unavailable", "effect": "none", "element_index": 0,
+                        "reason": "point_owned_by_another_element", "owner": 'push button "Open"'},
+        "destroyed": {"code": "stale_element_token", "effect": "none"},
+        "superseded": {"status": "refused", "refusal": {"code": "stale_element_token", "message": "element_token is stale"}},
+    }
+
+    def _driver_answers(self, structured):
+        """A captured backend whose driver answers the first click with an error carrying *structured*."""
+        rows = [("Button", "Open", self.LEFT), ("Button", "Open", self.RIGHT)]
+        backend = self._backend(*[rows] * 6)
+        driver, answers = backend._session.call_tool.side_effect, [structured]
+        backend._session.call_tool.side_effect = lambda name, args: (
+            {"data": "No click was sent.", "isError": True, "structuredContent": answers.pop()}
+            if name == "click" and answers else driver(name, args))
+        backend.capture(mode="ax")
+        return backend
+
+    @pytest.mark.parametrize("batch", [False, True])
+    @pytest.mark.parametrize("case", REFUSED)
+    def test_driver_target_refusal_requires_a_new_capture(self, case, batch):
+        import json
+        from tools.computer_use.tool import _dispatch
+        backend = self._driver_answers(self.REFUSED[case])
+        click = {"action": "click", "element": 0}
+        out = json.loads(_dispatch(backend, "run_steps", {
+            "delivery_mode": "foreground", "steps": [click, {"action": "type", "text": "x"}]}) if batch
+            else _dispatch(backend, "click", {**click, "delivery_mode": "foreground"}))
+        assert out["verdict"]["decision"] == "verify_fresh_state" and "recommended" not in out["verdict"]
+        if batch:
+            assert (out["completed"], out["failed_step"]) == (0, 1)
+        receipt = out["steps"][0] if batch else out
+        assert receipt["code"] == "stale_element" and receipt["message"] == "No click was sent."
+        assert receipt["meta"] == self.REFUSED[case]  # the driver's own reason stays readable
+        # Another control may be there now: the old index and the old point stay unusable until a new capture.
+        assert not backend.click(element=0, delivery_mode="foreground").ok
+        assert not backend.click(x=398, y=551, delivery_mode="foreground").ok
+        assert [name for name, _ in self._inputs(backend)] == ["click"]
+        backend.capture(mode="ax")
+        assert backend.click(element=0, delivery_mode="foreground").ok
+
+    @pytest.mark.parametrize("structured, recommended", [
+        ({"code": "element_bounds_unavailable", "effect": "none", "reason": "menu_closed"}, None),
+        ({"code": "background_unavailable", "effect": "refused", "escalation": {"recommended": "foreground"}}, "foreground"),
+        ({"status": "refused", "refusal": {"code": "invalid_arguments", "message": "unknown argument"}}, None),
+        (None, None),
+    ])
+    def test_other_driver_errors_keep_the_ladder_and_the_target(self, structured, recommended):
+        import json
+        from tools.computer_use.tool import _dispatch
+        backend = self._driver_answers(structured)
+        out = json.loads(_dispatch(backend, "click", {"element": 0}))
+        assert out["verdict"]["decision"] == "escalate" and out["verdict"].get("recommended") == recommended
+        assert out.get("code") == (structured or {}).get("code")
+        assert backend.click(element=0).ok

@@ -460,20 +460,47 @@ def _homes(hermes_root: Path) -> list[Path]:
 
 def _home_owners(hermes_root: Path) -> list[tuple[Path, bool]]:
     """Every home's real folder and whether a plugin runs it elsewhere. A profile home that is itself a
-    link counts here, though the pass lists no package from it: what resolves into it is still its own."""
+    link counts here, though the pass lists no package from it: what resolves into it is still its own.
+    ``profiles/``, also where it is a link, only leads to the agents: it and a home's link in it are nobody's."""
     profiles = hermes_root / "profiles"
     homes = [hermes_root, *(profiles / name for name in _list_dirs(profiles, follow_links=True))]
-    return [(Path(os.path.realpath(home)), run_elsewhere_for_home(home) is not None) for home in homes]
+    owners = [(Path(os.path.realpath(home)), run_elsewhere_for_home(home) is not None) for home in homes]
+    return [*owners, (owners[0][0] / "profiles", False), (Path(os.path.realpath(profiles)), False)]
+
+
+def _places_on_the_way(path: Path) -> list[Path]:
+    """Where *path* really ends, and where each link followed to get there really is. Never raises: what
+    cannot be read is taken for no link, as ``os.path.realpath`` takes it. Each link is followed once, so
+    a loop ends."""
+    places = [Path(os.path.realpath(path))]
+    pending = [path]
+    while pending:
+        step = pending.pop()
+        for part in (step, *step.parents):
+            try:
+                target = os.readlink(part)
+            except (OSError, ValueError):  # no link, or not readable
+                continue
+            folder = Path(os.path.realpath(part.parent))
+            if folder / part.name not in places:
+                places.append(folder / part.name)
+                pending.append(folder / target)
+    return places
 
 
 def _runs_elsewhere(package_dir: Path, owners: list[tuple[Path, bool]]) -> bool:
     """True when *package_dir*'s desktop half is held by a home that runs elsewhere, whatever home lists
-    it: another agent's link to the package or to the whole ``plugins/`` folder brings the same files. The
-    innermost home that holds the folder decides (the default home holds every profile's); a link to a
-    checkout outside every home is nobody's."""
-    real = Path(os.path.realpath(desktop_source(package_dir) or package_dir))
-    holders = [(len(home.parts), elsewhere) for home, elsewhere in owners if real.is_relative_to(home)]
-    return max(holders, default=(0, False))[1]
+    it: another agent's link to the package or to the whole ``plugins/`` folder brings the same files, and
+    a link kept in such a home picks them, wherever it leads. For each of those places the innermost home
+    that holds it decides (the default home holds every profile's); a checkout outside every home, linked
+    from an agent that runs here, is nobody's."""
+    # desktop_source's rule; Path.is_file raises for an unreadable folder before Python 3.14, this does not.
+    half = package_dir if os.path.isfile(package_dir / "plugin.js") else package_dir / "desktop"
+    for place in _places_on_the_way(half):
+        holders = [(len(home.parts), elsewhere) for home, elsewhere in owners if place.is_relative_to(home)]
+        if max(holders, default=(0, False))[1]:
+            return True
+    return False
 
 
 def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:

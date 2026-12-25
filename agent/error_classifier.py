@@ -56,7 +56,7 @@ class FailoverReason(enum.Enum):
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
-    provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
+    provider_policy_blocked = "provider_policy_blocked"  # Provider refused under its own policy (account, region or content)
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
     content_policy_blocked = "content_policy_blocked"  # Provider safety filter rejected this prompt — deterministic per-request, don't retry unchanged
     guardrail_blocked = "guardrail_blocked"  # Provider-side prompt-injection guardrail (OpenRouter Guardrails) rejected the request payload — account setting, not the key
@@ -354,7 +354,7 @@ _CONTEXT_OVERFLOW_PATTERNS = (
 # ``invalid-argument`` ("Incorrect API key provided"), Google's ``INVALID_ARGUMENT`` with
 # ``details[].reason == API_KEY_INVALID`` ("API key not valid").
 _400_AUTH_PATTERNS = (
-    "incorrect api key provided", "api key not valid", "api_key_invalid",
+    "incorrect api key provided", "api key not valid", "api_key_invalid", "invalid_api_key",
     # LiteLLM proxy without a database: a virtual key it cannot look up, or no key at all (#150575).
     "no connected db", "no api key passed in",
 )
@@ -499,6 +499,10 @@ _AUTH_PATTERNS = (
     # ``chatgpt_account_id`` claim; arrives as a bare ``detail`` string.
     "failed to extract accountid from token",
 )
+
+# Credential advice is a claim: a 403 refusing in a script these lists cannot match is a refusal we
+# cannot read, not a bad key (#159038). Two+ non-Latin letters; curly quotes and dashes are not.
+_NON_LATIN_REFUSAL = re.compile(r"[^\W\d_A-Za-z\u00C0-\u024F]{2,}")
 
 # Empty-response advisories (OpenRouter / nano-gpt). Checked before overflow
 # because the text often mentions "max_tokens" (caused compression spirals).
@@ -1358,6 +1362,12 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
     return _V_REASONING_CONFIGURATION if rejected else None
 
 
+def _has_auth_evidence(c: _Ctx) -> bool:
+    """Whether a 403 body names a credential problem, not merely a refusal (#159038)."""
+    named = {str(_error_payload(c.body).get(k) or "").strip().upper() for k in ("code", "type")}
+    return bool(named & _400_AUTH_ERROR_INFO_REASONS) or any(p in c.msg for p in _400_AUTH_PATTERNS)
+
+
 def _status_403(c: _Ctx) -> Verdict:
     # Billing and WAF verdicts stay decisive even when the body also carries a
     # transient-looking code: a "Budget limit exceeded" or a CDN block page
@@ -1399,6 +1409,10 @@ def _status_403(c: _Ctx) -> Verdict:
         m in c.msg for m in _403_SERVER_ERROR_WRAPPER_MARKERS
     ):
         return _V_OVERLOADED
+    # A 403 whose refusal is written in a script none of these lists can match says nothing about
+    # the credential: an unreadable refusal is a policy block, not a bad key (#159038).
+    if _NON_LATIN_REFUSAL.search(c.msg) and not _has_auth_evidence(c):
+        return _V_POLICY_BLOCKED
     return _V_POLICY_BLOCKED if c.provider_slug in {"nous", "nous-portal", "nousresearch"} else _V_AUTH_FALLBACK  # Nous: bad key = 401
 
 

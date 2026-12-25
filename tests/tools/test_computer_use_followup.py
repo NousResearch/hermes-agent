@@ -74,6 +74,21 @@ def test_missing_followup_gates_escalation_without_losing_outcome(backend, batch
     assert receipt["ok"] and receipt["effect"] == "suspected_noop"
 
 
+def test_failed_aux_frame_is_not_evidence_for_next_click(backend, monkeypatch):
+    monkeypatch.setattr(tool, "_last_screenshot_state", {})
+    monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: True)
+    route = Mock(return_value=None)
+    monkeypatch.setattr(tool, "_route_capture_through_aux_vision", route)
+    frame = CaptureResult("som", 320, 240, png_b64="aW1hZ2U=", window_title="Canvas")
+    backend.capture.return_value = frame
+    backend.click.return_value = ActionResult(True, "click", effect="suspected_noop", escalation={"recommended": "px"})
+    assert json.loads(tool._capture_response(frame, session_id="follow"))["vision_unavailable"]
+    result = follow(backend)
+    assert result["observation_error"] and not result.get("screen_unchanged")
+    assert "re-issue" not in result["verdict"]["hint"]
+    assert route.call_count == 2
+
+
 def test_anchored_program_click_is_delivered(backend, monkeypatch):
     """A window already seen anchors the program; its first click must still reach the driver."""
     monkeypatch.setattr(tool, "_capture_after_mode", lambda: "ax")

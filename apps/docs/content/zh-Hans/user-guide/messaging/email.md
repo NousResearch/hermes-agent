@@ -118,6 +118,11 @@ sudo hermes gateway install --system   # 仅 Linux：开机自启的系统服务
 - **Message-ID** 使用 Agent 的域名生成
 - 回复以纯文本（UTF-8）发送
 
+如果中继服务器需要超过 30 秒才能确认收件，即使它已经接收了邮件，网关也可能报告超时。
+重发前请先查看中继服务器日志。如需延长等待时间，可在 `config.yaml` 中将
+`platforms.email.extra.smtp_send_timeout` 设为正数，单位为秒，例如 `120`。
+该设置适用于网关回复和独立发送时的每次套接字操作，不影响连接和登录超时。
+
 ### 文件附件
 
 Agent 可以在回复中发送文件附件。在响应中包含 `MEDIA:/path/to/file`，该文件将作为附件添加到发出的邮件中。

@@ -183,6 +183,30 @@ def _open_smtp(host: str, port: int, security: str, ctx: ssl.SSLContext, smtp_cl
     return smtp
 
 
+def _send_smtp_message(smtp: smtplib.SMTP, msg: MIMEBase, timeout: Any) -> None:
+    """Allow slow relays to acknowledge DATA without extending connect or login."""
+    if timeout is None or smtp.sock is None:
+        smtp.send_message(msg)
+        return
+
+    sock = smtp.sock
+    previous = sock.gettimeout()
+    try:
+        seconds = float(timeout)
+        if isinstance(timeout, bool) or seconds <= 0:
+            raise ValueError
+        sock.settimeout(seconds)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("[Email] Ignoring invalid smtp_send_timeout (expected positive seconds)")
+
+    try:
+        smtp.send_message(msg)
+    finally:
+        # smtplib closes the socket on disconnect, including a timed-out reply.
+        if smtp.sock is sock:
+            sock.settimeout(previous)
+
+
 def _send_imap_id(imap: imaplib.IMAP4) -> None:
     """Send RFC 2971 IMAP ID: 163/NetEase require it after LOGIN (else every UID command
     returns ``BYE Unsafe Login``); other servers may reject it, so failures are swallowed.
@@ -922,7 +946,7 @@ class EmailAdapter(BasePlatformAdapter):
         smtp = self._connect_smtp()
         try:
             smtp.login(self._address, self._password)
-            smtp.send_message(msg)
+            _send_smtp_message(smtp, msg, (self.config.extra or {}).get("smtp_send_timeout"))
         finally:
             try:
                 smtp.quit()
@@ -1021,7 +1045,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
             msg[key] = value
         server = _open_smtp(smtp_host, smtp_port, smtp_security, _tls_context(smtp_tls_verify, smtp_host), smtplib.SMTP, smtplib.SMTP_SSL)
         server.login(address, password)
-        server.send_message(msg)
+        _send_smtp_message(server, msg, extra.get("smtp_send_timeout"))
         server.quit()
         return {"success": True, "platform": "email", "chat_id": chat_id}
     except Exception as e:

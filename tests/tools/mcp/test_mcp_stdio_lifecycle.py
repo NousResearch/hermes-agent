@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
     get_mcp_status,
@@ -521,7 +521,8 @@ def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatc
     async def with_concurrent_command(*args, **kwargs):
         async with real_client(*args, **kwargs) as streams:
             commands.append(await asyncio.to_thread(
-                subprocess.Popen, [sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True))
+                subprocess.Popen, [sys.executable, "-c", "import sys; sys.stdin.read()"],
+                stdin=subprocess.PIPE, start_new_session=True))
             yield streams
 
     monkeypatch.setattr(connection, "stdio_client", with_concurrent_command)
@@ -535,8 +536,7 @@ def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatc
         assert server._stdio_child_pids == {int(marker.read_text())}
     finally:
         for command in commands:
-            command.kill()
-            command.wait(timeout=10)
+            command.communicate(timeout=10)
 
 
 def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, monkeypatch) -> None:
@@ -700,13 +700,14 @@ def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_stil
     async def stop_while_it_waits() -> threading.Thread:
         queued = queue_mcp_discovery([("default", None)])
         task = asyncio.create_task(_run_queued(queued))
-        for _ in range(200):
-            if (discovery := mcp_startup._mcp_discovery_thread.get(next(iter(queued)))) is not None:
-                break
-            await asyncio.sleep(0.01)
-        task.cancel()  # the stop's background-task cancel; no interrupt came before it
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+        [key] = queued
+        try:
+            discovery = await async_wait_until(lambda: mcp_startup._mcp_discovery_thread.get(key),
+                                               what="boot discovery thread to start")
+        finally:
+            task.cancel()  # the stop's background-task cancel; no interrupt came before it
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
         return discovery
 
     try:

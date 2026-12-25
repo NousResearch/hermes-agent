@@ -114,8 +114,10 @@ async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatc
             return wait_for_mcp_servers(turn)
 
     discovery = asyncio.create_task(gateway_run._discover_gateway_mcp_tools(_Runner(profile_homes[:1]).config))
+    workers = []
     try:
         waiter = asyncio.create_task(asyncio.to_thread(wait))
+        workers.append(waiter)
         assert await asyncio.to_thread(waiting.wait, 10)
         authority.pending_stops["s1"] = 7
         assert await asyncio.wait_for(waiter, timeout=10) is False
@@ -128,6 +130,7 @@ async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatc
             with gateway_run._profile_runtime_scope(profile_homes[0][1]):
                 _load_tools(SimpleNamespace(quiet_mode=True, _emit_status=lambda _: waiting.set()), ["todo"], None)
         builder = asyncio.create_task(asyncio.to_thread(build_agent))
+        workers.append(builder)
         assert await asyncio.to_thread(waiting.wait, 10)
         mcp_startup.interrupt_boot_mcp_discovery()
         # A discovery blocked on another process's lock can outlive shutdown grace.
@@ -136,7 +139,7 @@ async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatc
         assert not discovery.done()
     finally:
         release.set()
-        await asyncio.gather(builder, return_exceptions=True)
+        await asyncio.gather(*workers, return_exceptions=True)
         await discovery
 
 

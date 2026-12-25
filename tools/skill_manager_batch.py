@@ -175,10 +175,12 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
     ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
     snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external | None)
-    for nm in dict.fromkeys(names):  # ordered unique
+    for index, nm in enumerate(dict.fromkeys(names)):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
-        snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
+        # Index, not the locator: "sample-topic/leaf" would create the parent dir that a later
+        # "sample-topic" snapshot then collides with, rejecting a valid batch.
+        snap = snap_root / str(index) if pre_dir is not None and pre_dir.is_dir() else None
         external = None
         if snap is not None and pre_dir is not None:
             try:
@@ -425,8 +427,10 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             for _, publish in pending:
                 publish()
             if rollback_failed:
-                # Keep the snapshots so the operator can still recover by hand.
-                logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
+                # Keep the snapshots so the operator can still recover by hand. Snapshot dirs are
+                # index-named now, so log which locator each index holds.
+                kept = {snap.name: nm for nm, (_, snap, _, _) in snapshots.items() if snap is not None}
+                logger.warning("skill_manage batch rollback failed, snapshots kept at %s (%s)", snap_root, kept)
             else:
                 shutil.rmtree(snap_root, ignore_errors=True)
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or

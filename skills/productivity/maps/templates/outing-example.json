@@ -1,0 +1,52 @@
+{
+  "_comment": "SYNTHETIC EXAMPLE: invented events and example.org links for trying outing_plan.py. Replace with real, sourced search results.",
+  "timezone": "America/New_York",
+  "window": {"start": "2026-10-31T18:00", "end": "2026-11-01T01:00"},
+  "default_buffer_min": 15,
+  "events": [
+    {
+      "id": "jazz",
+      "title": "Early jazz set",
+      "venue": "Example Jazz Club",
+      "start": "2026-10-31T19:00",
+      "duration_min": 90,
+      "availability": "available",
+      "source_url": "https://example.org/jazz-club/listings",
+      "ticket_url": "https://tickets.example.org/jazz-early"
+    },
+    {
+      "id": "comedy",
+      "title": "Late comedy showcase",
+      "venue": "Example Comedy Cellar",
+      "start": "2026-10-31T21:00",
+      "travel_min": 12,
+      "source_url": "https://example.org/comedy/this-week"
+    },
+    {
+      "id": "film",
+      "title": "Midnight-ish classic screening",
+      "venue": "Example Cinema",
+      "start": "2026-10-31T22:45",
+      "duration_min": 150,
+      "travel_min": 20,
+      "availability": "available",
+      "source_url": "https://example.org/cinema/showtimes",
+      "ticket_url": "https://tickets.example.org/film-2245"
+    },
+    {
+      "id": "concert",
+      "title": "Sold-out headline concert",
+      "venue": "Example Arena",
+      "start": "2026-10-31T20:00",
+      "duration_min": 120,
+      "availability": "sold_out",
+      "source_url": "https://example.org/arena/events"
+    },
+    {
+      "id": "afterparty",
+      "title": "Rumoured afterparty",
+      "venue": "somewhere downtown",
+      "start": "2026-11-01T01:30"
+    }
+  ]
+}

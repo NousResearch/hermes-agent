@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 
+import { filterSessionsByProfileScope } from '@/app/chat/sidebar/profile-scope'
+import { buildSessionByAnyId, resolvePinnedSessions } from '@/app/chat/sidebar/session-index'
 import type { HermesConnection } from '@/global'
 import { readKey } from '@/lib/storage'
+import type { SessionInfo } from '@/types/hermes'
 
-import { $pinnedSessionIds, $sidebarSessionOrderIds, $sidebarSessionOrderManual, pinSession } from './layout'
+import {
+  $pinnedSessionIds,
+  $sidebarGrouping,
+  $sidebarSessionOrderIds,
+  $sidebarSessionOrderManual,
+  pinSession,
+  setSidebarGrouping
+} from './layout'
+import { $profileScope } from './profile'
 import { getRememberedSessionId, setConnection, setRememberedSessionId } from './session'
 
 // Two Desktop windows share one renderer origin (and therefore one
@@ -116,6 +127,24 @@ describe('connection-scoped sidebar lists (#77318)', () => {
     expect($pinnedSessionIds.get()).toEqual(['a-1'])
     expect($sidebarSessionOrderIds.get()).toEqual([])
     expect($sidebarSessionOrderManual.get()).toBe(false)
+  })
+
+  it('restores grouped pins from a non-active profile after a gateway round trip', () => {
+    setConnection(remoteA)
+    setSidebarGrouping('profile')
+    pinSession('ops-pin')
+    const rows = [{ id: 'ops-pin', profile: 'ops', title: 'Keep me' }] as SessionInfo[]
+
+    setConnection(remoteB)
+    pinSession('b-pin')
+    setConnection(remoteA)
+
+    expect($sidebarGrouping.get()).toBe('profile')
+    expect($pinnedSessionIds.get()).toEqual(['ops-pin'])
+    const visible = filterSessionsByProfileScope(rows, $profileScope.get())
+    expect(
+      resolvePinnedSessions($pinnedSessionIds.get(), buildSessionByAnyId(visible, [], []), visible, new Set())
+    ).toEqual(rows)
   })
 
   it('scopes the manual session order and its flag per connection', () => {

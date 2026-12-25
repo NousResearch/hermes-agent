@@ -20,6 +20,7 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@staged` | Inject `git diff --staged` (staged changes) |
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
+| `@source:brief.md` | Inject a project source by its label (see below) |
 
 ## Usage Examples
 
@@ -47,9 +48,33 @@ Trailing punctuation (`,`, `.`, `;`, `!`, `?`) is automatically stripped from re
 
 In the interactive CLI, typing `@` triggers autocomplete:
 
-- `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`)
+- `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`, `@source:`)
+- `@source:` lists the sources of the project that owns the current folder (the TUI and the desktop composer offer the same list)
 - `@file:` and `@folder:` trigger filesystem path completion with file size metadata
 - Bare `@` followed by partial text shows matching files and folders from the current directory
+
+## Project Sources
+
+A project can keep a short list of approved sources: individual files picked out of its folders, and
+saved replies. Add and manage them with the CLI:
+
+```bash
+hermes project add-source tracker ~/work/tracker/brief.md ~/work/tracker/notes.txt
+hermes project sources tracker            # origin folder, last change, availability
+hermes project save-reply tracker <session-id> --label build-verdict
+hermes project detach-source tracker notes.txt
+```
+
+In any chat whose folder belongs to that project, `@source:<label>` attaches the source:
+
+- Only labels in the project's list resolve. `@source:` never reads its value as a path, so a file
+  next to an approved one (or `../` tricks) cannot be reached this way.
+- A file source is read when it is attached. A moved or deleted file is reported as missing; no
+  stale copy is served. A path that was swapped for a symlink to another file is refused.
+- A saved reply is an editable text snapshot that records the session and message it came from.
+  Later edits, rewinds or branches of that chat do not change it.
+- Detaching removes the entry only; the file on disk is never deleted.
+- The list is stored per agent profile, next to that profile's projects.
 
 ## Line Ranges
 

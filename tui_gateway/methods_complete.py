@@ -23,10 +23,11 @@ _registry = HandlerRegistry()
 method = _registry.method
 _profile_scoped = _registry.profile_scoped
 
-_BUILTIN_AT_PREFIXES = frozenset({"file", "folder", "url", "git", "diff", "staged"})
+_BUILTIN_AT_PREFIXES = frozenset({"file", "folder", "url", "git", "diff", "staged", "source"})
 _AT_DIRECTIVE_HINTS = [
     ("@diff", "git diff"), ("@staged", "staged diff"), ("@file:", "attach file"),
-    ("@folder:", "attach folder"), ("@url:", "fetch url"), ("@git:", "git log")]
+    ("@folder:", "attach folder"), ("@url:", "fetch url"), ("@git:", "git log"),
+    ("@source:", "project source")]
 def _item(text: str, meta: str, display: str | None = None) -> dict:
     return {"text": text, "display": display if display is not None else text, "meta": meta}
 
@@ -266,6 +267,11 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
     query = word[1:] if is_context else word
     if is_context and not query:
         return _at_root_items()
+    if is_context and query.startswith("source:"):
+        # The manifest is a host-side record: a non-local backend's root names no project here.
+        from hermes_cli.projects_db import source_completions
+        return [_item(f"@source:{value}", meta, value)
+                for value, meta in (source_completions(root, query[len("source:"):]) if local else [])]
     # Plugin `@<prefix>:<query>` runs before the built-in file/folder branching.
     if is_context and ":" in query:
         pfx, _, qval = query.partition(":")

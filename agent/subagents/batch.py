@@ -90,6 +90,15 @@ class _Batch:
         return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
 
 
+def _batch_model_label(child_agents: list[Any]) -> Optional[str]:
+    """The model every child runs on, ``mixed (see each task)`` when tasks run on different models (per-task
+    overrides), None when no child names one."""
+    models = list(dict.fromkeys(m for m in (getattr(c, "model", None) for c in child_agents) if isinstance(m, str) and m))
+    if len(models) > 1:
+        return "mixed (see each task)"
+    return models[0] if models else None
+
+
 def _announce_batch(parent_agent, n_tasks: int, live_deleg_id: Optional[str]) -> None:
     """Announce the batch tag once so interleaved ``[tag n/N]`` lines are attributable."""
     if n_tasks > 1 and live_deleg_id:
@@ -651,9 +660,9 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str], call_task_indexes: Option
 
     abandon_context = contextvars.copy_context() if unit.waves is not None else None
     return dict(
-        # creds["model"] is None when delegation.model is blank (children inherit): report what the child runs on.
-        model=unit.creds["model"] or next(
-            (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
+        # creds["model"] is None when delegation.model is blank (children inherit) or tasks took different routes
+        # (per-task model overrides): report what the children run on; each task's own line names a mixed batch's.
+        model=unit.creds["model"] or _batch_model_label(child_agents),
         interrupt_fn=_interrupt, delegation_id=unit_id,
         never_started=partial(_never_started_unit, unit),  # a waited start the scheduler refused
         # Bound to the dispatcher's context: a released child hands its durable claim back to this profile's store.

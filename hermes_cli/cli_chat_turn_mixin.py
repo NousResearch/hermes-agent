@@ -1056,8 +1056,9 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from agent.markdown_tables import mark_line_breaks
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(mark_line_breaks(response) if _strip else response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),

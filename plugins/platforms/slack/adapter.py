@@ -51,7 +51,7 @@ from gateway.platforms._shared import (
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
     MessageDeduplicator, authorization_ready, clarify_text_with_choices, inline_document_text, skipped_attachment_notice,
-    capped_attachment_notice)
+    capped_attachment_notice, split_table_line_breaks)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -247,7 +247,9 @@ def _align_table(rows: list[str]) -> list[str]:
     parsed = [_split_table_row(r) for r in rows]
     n_cols = max(len(r) for r in parsed)
     parsed = [r + [""] * (n_cols - len(r)) for r in parsed]
-    parsed[1] = ["---"] * n_cols  # placeholder; regenerated below
+    # <br> means nothing inside a Slack code block: a cell's further lines become rows under it.
+    header, *body = split_table_line_breaks([parsed[0], *parsed[2:]])
+    parsed = [header, ["---"] * n_cols, *body]  # placeholder separator; regenerated below
     widths = [max(_disp_width(r[c]) for r in parsed) for c in range(n_cols)]
     out: list[str] = []
     for idx, row in enumerate(parsed):

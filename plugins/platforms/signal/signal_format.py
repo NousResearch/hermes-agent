@@ -69,7 +69,7 @@ def _fence_unfenced_tables(text: str) -> str:
             j = i + 2
             while j < n and "|" in lines[j] and lines[j].strip():
                 j += 1
-            out += ["```", realign_markdown_tables("\n".join(lines[i:j]), _TABLE_WIDTH), "```"]
+            out += ["```", realign_markdown_tables("\n".join(lines[i:j]), _TABLE_WIDTH, line_breaks=True), "```"]
             i = j
             continue
         out.append(lines[i])

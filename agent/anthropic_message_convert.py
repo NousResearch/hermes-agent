@@ -55,11 +55,14 @@ def _text_block_with_citations(text: Any, cits: Any) -> dict[str, Any]:
 
 
 def _parse_tool_args(raw: Any) -> Any:
-    """JSON-decode a tool_call ``arguments`` string; non-strings pass through, bad JSON -> {}."""
+    """JSON-decode a tool_call ``arguments`` string; bad JSON or anything that is not a JSON object -> {}.
+    ``tool_use.input`` must be an object: a stored call whose arguments decode to ``"oops"``, ``[1]`` or
+    ``null`` would otherwise be replayed verbatim and make the provider reject every later turn."""
     try:
-        return json.loads(raw) if isinstance(raw, str) else raw
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
     except (json.JSONDecodeError, ValueError):
         return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def _strip_thinking(blocks: list[Any]) -> list[Any]:

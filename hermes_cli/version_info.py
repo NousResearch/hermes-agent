@@ -451,6 +451,13 @@ def get_code_identity(refresh: bool = False) -> dict:
     }
 
 
+def code_sha() -> str | None:
+    """``get_code_identity()["sha"]`` alone, for one git call: the resolved identity's commit, else
+    :func:`installed_commit_sha`. Caches nothing, so a later full read still resolves every field."""
+    info = _cached_version_info
+    return info.commit if info is not None else installed_commit_sha()
+
+
 def read_checkout_sha() -> str | None:
     """The running install's commit, re-read now: the stamp's, else ``git rev-parse HEAD``.
 

@@ -25,8 +25,8 @@ def _verdict_payload(result) -> dict:
     # The code THIS client (and any gateway it starts) runs, resolved exactly like the owner's
     # ``endpoint.code_sha``: a client that sees them differ is attached to a gateway that
     # outlived ``hermes update`` and must restart it rather than re-attach.
-    from hermes_cli.version_info import get_code_identity
-    payload["client_code_sha"] = get_code_identity().get("sha")
+    from hermes_cli.version_info import code_sha
+    payload["client_code_sha"] = code_sha()
     return payload
 
 

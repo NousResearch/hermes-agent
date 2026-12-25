@@ -5,6 +5,7 @@
 // relaunch waiter then waits for the paused gateways (packageGatewayPauseRecord) before the swap.
 
 import { runAppInstallerChecker } from '../appinstaller-checker'
+import { closeGatewayTicketBridges } from '../local-gateway-python'
 
 import { packageGatewayPauseRecord } from './relaunch-waiter'
 
@@ -68,6 +69,10 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
   return {
     teardown: async () => {
       await deps.teardown()
+      // The app's ticket helper runs the payload's python.exe, so it holds the package like a gateway
+      // does, and nothing but this app ends it. After the backends: a reconnect could start it again.
+      closeGatewayTicketBridges()
+
       if (!wait) {
         await call('pause', ['--owner-pid', String(deps.ownerPid)])
 

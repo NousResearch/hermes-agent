@@ -38,7 +38,10 @@ closes (the agent is released or evicted, the session ends, the user switches
 to another chat, or the compressor is rebound to another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
 ``model_config``), and the next agent of that session loads it once, deleting the
 row, as a ready candidate under the same splice rules (fit checks run against
-the transcript it is restored into). A running pass is cancelled at close. /new
+the transcript it is restored into). A rewind that keeps the agent (the CLI's /undo, /retry and /rewind)
+has the held summary or running pass checked the same way at the next pass hook: one that covers cut
+messages is dropped there, so a fresh pass can be prepared instead of the next compaction refusing the
+stale one and summarising inline. A running pass is cancelled at close. /new
 and /reset discard it and delete any saved copy. Manual, focus,
 overflow-recovery and memory-provider-context compactions always summarise
 fresh; the first compaction that needs provider context stops further passes
@@ -199,6 +202,27 @@ def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identi
     return tuple(_message_identity(msg) for msg in messages[:end])
 
 
+def _output_cap_inputs(agent: Any) -> tuple[Any, ...]:
+    settings = ("api_mode", "provider", "base_url", "model", "max_tokens", "reasoning_config", "request_overrides")
+    values = (getattr(agent, name, None) for name in settings)
+    return tuple(copy.deepcopy(value) if isinstance(value, dict) else value for value in values)
+
+
+def note_output_reserve(agent: Any, reserve: int) -> None:
+    """Remember the output cap a main-turn request carries. Most routes fill in their own when none is
+    configured (Claude's is 64K-128K), so ``agent.max_tokens`` alone understates what the next one needs."""
+    agent._noted_output_reserve = (_output_cap_inputs(agent), reserve)
+
+
+def _next_output_reserve(agent: Any) -> Optional[int]:
+    """The cap the next request will carry. None when that is unknown: no request has gone out with the
+    current settings, or a one-shot cap is waiting for the next one."""
+    if getattr(agent, "_ephemeral_max_output_tokens", None) is not None:
+        return None
+    noted_for, reserve = getattr(agent, "_noted_output_reserve", None) or (None, None)
+    return reserve if noted_for == _output_cap_inputs(agent) else None
+
+
 def defer_for_running_prepared(
     agent: Any,
     messages: list[dict[str, Any]],
@@ -231,14 +255,10 @@ def defer_for_running_prepared(
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
 
-    raw_max = getattr(agent, "max_tokens", None)
-    cap_fn = getattr(agent, "_requested_output_cap_from_api_kwargs", None)
-    reserve = 0
-    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0:
-        cap = cap_fn({"max_tokens": raw_max}) if callable(cap_fn) else raw_max
-        reserve = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else 0
+    reserve = _next_output_reserve(agent)
     if (
-        isinstance(request_tokens, bool)
+        reserve is None
+        or isinstance(request_tokens, bool)
         or not isinstance(request_tokens, int)
         or request_tokens < 0
         or request_exceeds_model_window(agent, request_tokens + reserve) is not False
@@ -397,7 +417,9 @@ class PreparedCompaction:
         self.spliced_attempt_id: Optional[str] = None
         self._boundaries = 0  # discard() calls that dropped something; a wait that spans one was discarded
         self._restored_for: Optional[str] = None  # the session whose saved summary was looked up
-        self._restored_unchecked = False  # a restored candidate not yet checked against the live transcript
+        # The held candidate is not yet checked against the live transcript: it was restored from the
+        # session row, or held across a rewind on this agent (revalidate()).
+        self._unchecked = False
 
     def _count_unspliced(self) -> None:
         """A summary take() handed out that adopt() never spliced (the compaction aborted or no-opped after
@@ -482,7 +504,7 @@ class PreparedCompaction:
             if miss is None and (self._entry is not None or self._pending is not None):
                 miss = _Miss("superseded", "a newer summary is held")
             if miss is None:
-                self._entry, self._restored_unchecked = entry, True
+                self._entry, self._unchecked = entry, True
         if miss is not None or entry is None:
             _record("discarded", reason=getattr(miss, "code", "none"), origin="restored")
             logger.info("prepared compaction: saved summary dropped session=%s reason=%s", session_id, miss)
@@ -492,24 +514,26 @@ class PreparedCompaction:
             entry.compress_end,
         )
 
-    def _check_restored(self, compressor: Any, messages: list[dict[str, Any]]) -> None:
-        """Drop a restored candidate the live transcript no longer matches (rewound, branched, edited), so a new
-        pass can be prepared instead of waiting for a compaction to refuse it."""
-        self._restored_unchecked = False
+    def revalidate(self) -> None:
+        """The live transcript was cut back on this agent (/undo, /retry, /rewind): check the held candidate
+        against it at the next ``maybe_prepare``, as a restored one is. Plans nothing until then."""
+        self._unchecked = True
+
+    def _check_held(self, compressor: Any, messages: list[dict[str, Any]]) -> None:
+        """Drop the held candidate (a completed summary or a running pass) when the live transcript no longer
+        matches the window it covers (rewound, branched, edited), so a new pass can be prepared instead of
+        waiting for a compaction to refuse it and summarise inline. A running pass is cancelled."""
+        self._unchecked = False
         with self._lock:
-            entry = self._entry
-        if entry is None or not entry.restored:
+            entry, pending = self._entry, self._pending
+        window = entry if entry is not None else (pending.window if pending is not None else None)
+        if window is None:
             return
         working = compressor._plan_compaction_window(messages)[0]
-        miss = _mismatch(entry, working, compressor._session_id, entry.compress_start)
-        if miss is None:
-            return
-        with self._lock:
-            if self._entry is not entry:
-                return
-            self._entry = None
-        _record("discarded", reason=miss.code, origin="restored")
-        logger.info("prepared compaction: splice miss session=%s reason=%s (restored)", entry.session_id, miss)
+        miss = _mismatch(window, working, compressor._session_id, window.compress_start)
+        if miss is not None:
+            # Only this thread starts passes, so what is held now is this window (a pass may have published it).
+            self.discard(f"splice miss ({miss})", miss.code)
 
     def stop_for_provider_context(self) -> None:
         """A memory provider supplied summary context: stop preparing summaries that would be discarded."""
@@ -695,8 +719,8 @@ class PreparedCompaction:
             if self._blocked(agent, compressor, origin):
                 return None
             self.restore(compressor)
-            if self._restored_unchecked:
-                self._check_restored(compressor, messages)
+            if self._unchecked:
+                self._check_held(compressor, messages)
             with self._lock:
                 if self._pending is not None or self._entry is not None:
                     return None  # one summary per compaction: later messages join the tail at the splice
@@ -831,6 +855,15 @@ def release_for_agent(agent: Any) -> None:
     prepared = getattr(compressor, "prepared_compaction", None)
     if prepared is not None:
         prepared.save(compressor, "agent released", "agent_released")
+
+
+def revalidate_for_agent(agent: Any) -> None:
+    """*agent*'s transcript was cut back in place (it keeps serving the session): its held summary or running
+    pass is checked against the cut transcript at the next pass hook."""
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if prepared is not None:
+        prepared.revalidate()
 
 
 def save_for_agent(agent: Any) -> None:

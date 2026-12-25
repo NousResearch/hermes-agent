@@ -85,6 +85,25 @@ def _stop_sandbox_gateway(sb: I.Sandbox, *, timeout: float = 30.0) -> None:
         return
 
 
+def _leave_wal(db: Path) -> None:
+    """Switch ``db`` to rollback-journal mode once the last sandbox's gateway has let go of it.
+
+    bwrap returns before the kernel has killed what is left in its PID namespace, and SQLite refuses
+    to leave WAL, without waiting, while another process has the database open.
+    """
+
+    def switched() -> bool:
+        with closing(sqlite3.connect(db)) as conn:
+            try:
+                return conn.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+            except sqlite3.OperationalError as exc:
+                if exc.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                    raise
+                return False
+
+    H.wait_for(switched, timeout=30.0, what="the sandboxed gateway to release state.db")
+
+
 def _turn_and_quiesce(sb: I.Sandbox, provider: FakeLLMServer, marker: str) -> None:
     try:
         P.turn(sb, provider, marker)
@@ -171,8 +190,8 @@ def test_incompatible_downgrade_refuses_before_swap_and_preserves_state_db(insta
     assert current_sha != installed["initial_sha"]
     current_gen = P.selected_generation(sb)
     marker_key = "state_compat.feature.v1.d7a_e2e_only_marker"
+    _leave_wal(db)
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
         conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, '{}')", (marker_key,))
         conn.commit()
     try:
@@ -199,8 +218,7 @@ def test_exclusive_state_db_lock_blocks_state_compat_probe_and_update_cleanly(in
     db = sb.hermes_home / "state.db"
     lock_ready = sb.root / "d7a-sqlite-locked"
     lock_ready.unlink(missing_ok=True)
-    with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
+    _leave_wal(db)
     locker = subprocess.Popen(
         [
             sb.python, "-c",
@@ -263,8 +281,8 @@ def test_corrupt_writer_stamp_refuses_before_swap_and_preserves_state_db(install
     db = sb.hermes_home / "state.db"
     current_sha = I.git("rev-parse", "HEAD", cwd=sb.checkout)
     current_gen = P.selected_generation(sb)
+    _leave_wal(db)
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("PRAGMA journal_mode=DELETE")
         original = conn.execute(
             "SELECT value FROM state_meta WHERE key = 'state_compat.writer.v1'"
         ).fetchone()[0]
@@ -342,13 +360,13 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "            break\n"
         "        time.sleep(0.25)\n"
         "    assert before is not None, 'isolated gateway never became ready'\n"
+        "    models_before = _model_options()  # before conn: the server closes a connection left idle for 5 s\n"
         "    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10.0)\n"
         "    conn.connect()\n"
         "    conn.auto_open = 0\n"
         "    local_port = conn.sock.getsockname()[1]\n"
         "    sock_fd = conn.sock.fileno()\n"
         "    _ping(conn, local_port, sock_fd); pings += 1\n"
-        "    models_before = _model_options()\n"
         "    with up_out.open('w', encoding='utf-8') as fout, up_err.open('w', encoding='utf-8') as ferr:\n"
         "        up = subprocess.Popen([hermes, 'update', '--yes', '--branch', 'main'], stdout=fout, stderr=ferr)\n"
         "        up_deadline = time.monotonic() + 600.0\n"

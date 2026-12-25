@@ -46,12 +46,19 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
+    """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
+    if not turn_compaction_guard.paused:
+        from agent.prepared_compaction import maybe_prepare
+        maybe_prepare(agent, messages, origin="tool-batch")
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
-    truncated_tool_call_retries: Any, current_turn_user_idx: Any,
+    truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
     durability invariant: resume must see the executed block if a destructive tool restarts
@@ -172,12 +179,16 @@ def run_tool_round(
 
     # compression.prepare_ahead (default on): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
-    from agent.prepared_compaction import maybe_prepare
-    maybe_prepare(agent, messages, origin="tool-batch")
+    # Skip once this turn's convergence guard has paused elective compaction so we don't burn an
+    # unused background summary pass.
+    _maybe_prepare_tool_batch(agent, messages, turn_compaction_guard)
 
     from agent.tool_attempts import record_tool_attempts
+    _first_result = len(messages)
     with record_tool_attempts(agent, assistant_msg):
         agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    # The in-turn compaction guard's progress test reads what this round returned (#163542).
+    turn_compaction_guard.observe_tool_rows(messages[_first_result:])
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
@@ -226,7 +237,7 @@ def run_tool_round(
         compression_attempts=compression_attempts,
         max_compression_attempts=max_compression_attempts, effective_task_id=effective_task_id,
         final_response=final_response, turn_exit_reason=_turn_exit_reason,
-        current_turn_user_idx=current_turn_user_idx,
+        current_turn_user_idx=current_turn_user_idx, turn_compaction_guard=turn_compaction_guard,
     )
     messages = _ptc.messages
     active_system_prompt = _ptc.active_system_prompt

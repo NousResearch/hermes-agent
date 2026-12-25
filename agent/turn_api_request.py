@@ -14,7 +14,7 @@ import time
 from typing import Any
 
 from agent.message_sanitization import sanitize_outbound_kwargs, strip_images_for_rejecting_model
-from agent.prepared_compaction import has_deferred_prepared_guard
+from agent.prepared_compaction import has_deferred_prepared_guard, note_output_reserve
 from agent.prompt_cache_lifecycle import cancel_prompt_cache_warming, start_in_flight_prompt_cache_warming
 from agent.prompt_cache_lifecycle.miss import sent_body, stage_request as stage_cache_miss_request
 from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix, observe_request_tools
@@ -159,6 +159,7 @@ def build_request_payload(
     # A model that rejected image content gets text only; history keeps the images.
     strip_images_for_rejecting_model(agent, api_messages)
     observe_request_tools(agent, tools_for_api)
+    one_shot_cap = agent._ephemeral_max_output_tokens is not None  # the build consumes it
     api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)
     if agent.api_mode == "codex_responses":
         from agent.codex_responses_adapter import drops_replay_item_ids
@@ -172,6 +173,7 @@ def build_request_payload(
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
+    planned_reserve = _output_reserve(agent, api_kwargs)
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError, apply_llm_request_middleware
     try:
         _llm_request_mw = apply_llm_request_middleware(
@@ -189,8 +191,10 @@ def build_request_payload(
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)
         _llm_middleware_trace = []
-    if deferred_pressure is not None and _deferred_marker_active(agent):
-        if not deferred_request_fits(agent, api_kwargs, deferred_pressure):
+    if deferred_pressure is not None:
+        if not one_shot_cap:  # middleware may lower the cap of this request only
+            note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
+        if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
             raise RequestDeferred(agent.session_id)
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
@@ -265,6 +269,13 @@ def _deferred_marker_active(agent: Any) -> bool:
 _INPUT_KEYS = ("messages", "input", "instructions", "system", "tools", "toolConfig")
 
 
+def _output_reserve(agent: Any, payload: dict[str, Any]) -> int:
+    """Output tokens the provider sets aside for this request; 0 on an uncapped route."""
+    overrides = payload.get("extra_body") if isinstance(payload.get("extra_body"), dict) else {}
+    caps = (agent._requested_output_cap_from_api_kwargs(part) for part in (sent_body(payload), overrides))
+    return max((cap for cap in caps if cap is not None), default=0)
+
+
 def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     """Whether the request as sent fits the window: ``extra_body`` (where ``request_overrides``
     land) replaces same-named top-level keys on the wire, including ``messages``/``tools`` and the
@@ -276,11 +287,10 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
         return False
     body = sent_body(payload)
-    overrides = payload.get("extra_body") if isinstance(payload.get("extra_body"), dict) else {}
-    caps = (agent._requested_output_cap_from_api_kwargs(part) for part in (body, overrides))
-    reserve = max((cap for cap in caps if cap is not None), default=0)
     wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
-    return wire > 0 and request_exceeds_model_window(agent, max(pressure, wire) + reserve) is False
+    return wire > 0 and request_exceeds_model_window(
+        agent, max(pressure, wire) + _output_reserve(agent, payload)
+    ) is False
 
 
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:

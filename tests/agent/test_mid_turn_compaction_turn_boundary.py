@@ -1,3 +1,4 @@
+from agent.turn_compaction_guard import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -51,7 +52,7 @@ def test_post_tool_compression_reanchors_the_active_user_boundary(monkeypatch):
         effective_task_id="task",
         final_response="",
         turn_exit_reason=None,
-        current_turn_user_idx=0,
+        current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
     )
 
     assert verdict.messages is compressed

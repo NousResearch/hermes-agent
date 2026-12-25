@@ -173,6 +173,9 @@ done`
 /** Internal relaunch env carrying the rollback backup basename for the replacement AppImage to unlink once ready. */
 export const APPIMAGE_ROLLBACK_BACKUP_ENV = 'HERMES_APPIMAGE_ROLLBACK_BACKUP'
 
+/** electron-updater's name; every release's updater sets it on the AppImage it starts. */
+export const APPIMAGE_IN_APP_UPDATE_ENV = 'APPIMAGE_SILENT_INSTALL'
+
 const ROLLBACK_BACKUP_RE = /^\.(.+)\.hermes-rollback-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ROLLBACK_REQUESTED_SUFFIX = '.rollback-requested'
 const DEFAULT_ROLLBACK_MAX_POLLS = 1200

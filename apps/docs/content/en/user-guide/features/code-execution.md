@@ -179,6 +179,7 @@ setting is no longer a separate switch.
 | **Stdout** | 50 KB | Shown head-and-tail inline; the full output is saved to `~/.hermes/cache/exec/` and the path is included in the result |
 | **Stderr** | 10 KB from subprocesses | Included in the output. Past the limit, the start is kept with a notice of how much is missing |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
+| **Tool call size** | About 64 MiB per call | Fixed, not configurable. On the local kernel, one `hermes_tools` call whose JSON-encoded request (tool name and arguments) grows past this before it ends is not read further: the call fails, usually with a connection error, and later calls work. The size is checked between socket reads, so a request up to one read (64 KiB) larger can still be served |
 
 The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:
 

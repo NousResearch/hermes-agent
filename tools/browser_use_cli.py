@@ -1248,8 +1248,8 @@ _HEADER_VISION = (
 )
 
 _TEXT_FIRST = (
-    "page_info() for state, js() for reading/extracting DOM text, fill_input(selector, text) for inputs, and "
-    "js(\"document.querySelector('…').click()\") for clicks."
+    "page_list() to read the page and its controls, click_ref(ref) and fill_ref(ref, text) to act on them, and js() for "
+    "extracting data."
 )
 
 # The non-native header states a transport fact (screenshots do not ride back inside THIS
@@ -1279,11 +1279,12 @@ _HELPERS_DIGEST = (
     "navigates the current tab, wait_for_load() after navigation, page_info() summarizes the current page "
     "state, js(expr) evaluates a JS expression and returns its value (js('document.title'); wrap function "
     "bodies as js('(() => {...})()') — a bare '() => {...}' returns the function itself, uncalled), "
-    "fill_input(selector, text) types into inputs, click_at_xy(x, y) clicks viewport coordinates, "
-    "capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is raw CDP — "
-    "cdp('Accessibility.getFullAXTree')['nodes'] lists every element's role/name/backendDOMNodeId (filter "
-    "in Python before printing; it is thousands of nodes), then cdp('DOM.getBoxModel', backendNodeId=n) "
-    "gives click coordinates. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
+    "page_list(find='') returns the page's visible text and controls in order, each control with a ref (kfdqw12 button \"Save\"); "
+    "click_ref('kfdqw12') and fill_ref('kfdqw13', text) (also picks a select's option by label) act with real input and "
+    "return what changed, so print that instead of listing again; refs last across calls until the page "
+    "navigates or redraws the control. fill_input(selector, text) types by CSS selector, click_at_xy(x, y) clicks viewport "
+    "coordinates, capture_screenshot() saves and prints a screenshot path, cdp('Domain.method', **kwargs) is "
+    "raw CDP. ensure_real_tab() recovers from a stale/internal tab. Login walls: never guess "
     "credentials; see the vault note below if present, otherwise stop and ask the user."
 )
 

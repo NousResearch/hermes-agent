@@ -180,11 +180,13 @@ def _is_deployment_token(token: str) -> bool:
     return callable(matches) and bool(matches(token))
 
 
-def gave_native_app(request: Request, session, renewal: str = "") -> str | None:
+def gave_native_app(
+        request: Request, session, renewal: str = "", *, reads_body: bool = False) -> tuple[str | None, bool]:
     """Record that this listener just gave *session*'s tokens to a native app's sign-in, so they work
-    on their own on the gateway's Webapp behind the gate (:func:`token_works_alone`)."""
+    on their own on the gateway's Webapp behind the gate (:func:`token_works_alone`). Returns the login
+    and whether a client that reads its id from the body (*reads_body*) has ever held it."""
     if not applies(request):
-        return
+        return None, False
     now = int(time.time())
     given = ((session.access_token, int(session.expires_at or 0) or now + REFRESH_TOKEN_LIFETIME),
              (session.refresh_token, now + REFRESH_TOKEN_LIFETIME))
@@ -198,12 +200,16 @@ def gave_native_app(request: Request, session, renewal: str = "") -> str | None:
         pairs = {_digest(token): _Record(expires, login) for token, expires in given if token}
         if any(key in records and records[key].login != login for key in pairs):
             raise HTTPException(409, "Provider returned a token already in use")
+        # Noted as one more record of the login, under its id, which no token's digest can equal: v1.1.0
+        # drops a record with a third field, but keeps this one through a rollback.
+        if login and (reads_body or login in records):
+            pairs[login] = _Record(max(r.expires for r in pairs.values()), login)
         records.update(pairs)
         for key in [key for key, record in records.items() if record.expires <= now]:
             del records[key]
         if home is not None:
             _write(home / RECORD_PATH, records)
-        return login
+        return login, login in pairs
 
 
 def _digest(token: str) -> str:

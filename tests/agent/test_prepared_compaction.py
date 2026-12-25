@@ -30,6 +30,7 @@ from agent import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prepared_compaction import PreparedCompaction
+from hermes_cli.cli_session_mixin import CLISessionMixin
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -638,6 +639,67 @@ def test_a_held_candidate_starts_no_further_pass_however_far_the_prompt_grows(mo
     monkeypatch.setattr(cc, "_plan_compaction_window", lambda m: plans.append(1) or plan(m))
     assert pc.maybe_prepare(_agent(cc, cc.threshold_tokens - 1), _grow(msgs, 30, size=2600), origin="test") is None
     assert plans == [] and len(cc.calls) == 1 and cc.prepared_compaction._entry is first
+
+
+class _RewindingCLI(CLISessionMixin):
+    """The real /undo of a CLI that keeps its agent across the rewind (no session store)."""
+
+    def __init__(self, agent, history):
+        self.agent, self.conversation_history, self._session_db, self.session_id = agent, history, None, "S1"
+
+
+def _undo_into(cli, end):
+    user_rows = [i for i, m in enumerate(cli.conversation_history) if m["role"] == "user"]
+    cli.undo_last(n=sum(1 for i in user_rows if i >= end - 2), prefill=False)
+
+
+@pytest.mark.parametrize("held", ["completed", "running"])
+def test_undo_on_a_kept_agent_replaces_a_held_candidate_that_covers_cut_messages(held):
+    """/undo into the prepared window: the next pass hook drops the stale summary (or cancels the stale pass)
+    and prepares the cut transcript, so the threshold compaction splices instead of summarising inline."""
+    cc = _compressor()
+    msgs = _messages(30)
+    for i, msg in enumerate(msgs):
+        msg["message_uid"] = f"uid-{i}"
+    agent = _agent(cc)
+    if held == "completed":
+        end = _prepare(cc, msgs).compress_end
+    else:
+        cc.gate = threading.Event()
+        stale = pc.maybe_prepare(agent, msgs, origin="test")
+        end = cc.prepared_compaction._pending.window.compress_end
+    cli = _RewindingCLI(agent, msgs)
+    _undo_into(cli, end)
+    live = _grow(cli.conversation_history, 14, tag="after-undo")
+    for i, msg in enumerate(live):
+        msg.setdefault("message_uid", f"new-uid-{i}")
+    fresh = pc.maybe_prepare(agent, live, origin="test")
+    assert fresh is not None, "a fresh pass replaces the stale candidate"
+    if held == "running":
+        stale.join(5.0)
+        assert not stale.is_alive(), "the stale pass was cancelled"
+        cc.gate.set()
+    fresh.join(5.0)
+    compressed = cc.compress(copy.deepcopy(live), current_tokens=cc.threshold_tokens + 1)
+    workers = [c["worker"] for c in cc.calls]
+    assert False not in workers, "no inline summary"
+    assert f"Summary v{len(workers)}" in _summary_row(compressed)["content"], "the fresh pass's summary spliced"
+
+
+def test_undo_that_cuts_only_the_tail_keeps_the_candidate_and_later_hooks_do_not_replan(monkeypatch):
+    cc = _compressor()
+    msgs = _messages(30)
+    first = _prepare(cc, msgs)
+    agent = _agent(cc)
+    _RewindingCLI(agent, msgs).undo_last(n=1, prefill=False)
+    live = msgs[:-2]
+    plans, plan = [], cc._plan_compaction_window
+    monkeypatch.setattr(cc, "_plan_compaction_window", lambda m: plans.append(1) or plan(m))
+    assert pc.maybe_prepare(agent, live, origin="test") is None
+    checked = len(plans)
+    assert pc.maybe_prepare(agent, live, origin="test") is None
+    assert checked <= 1 and len(plans) == checked, "at most one check per rewind, none on later hooks"
+    assert cc.prepared_compaction._entry is first and len(cc.calls) == 1
 
 
 def test_failed_pass_backs_off_without_touching_live_failure_state(tmp_path, monkeypatch):

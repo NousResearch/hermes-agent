@@ -26,9 +26,10 @@ from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 DB_ROW_SNAPSHOT = "_db_row_snapshot"
 CANONICAL_ROW = "_canonical_row"
 # Set on a batch row, never a live dict, for a known durable UID or a retry of a locally reserved
-# tool-batch UID. The writer still checks the active row and payload; a copied UID proves nothing.
+# UID. The writer still checks the active row and payload; a copied UID proves nothing.
 RESTORED_FROM_STORE = "_restored_from_store"
-# Set beside it, on a batch row only, while the reserved tool-batch write it retries is unacknowledged.
+# Set beside it, on a batch row only, while the reserved write it retries is unacknowledged (any batch:
+# the name predates tool-free reservations and stays, being the store's wire key).
 TOOL_WRITE_RETRY = "_tool_write_retry"
 REPAIR_BOOKKEEPING_FIELDS = frozenset({DB_ROW_SNAPSHOT, CANONICAL_ROW, RESTORED_FROM_STORE, TOOL_WRITE_RETRY})
 

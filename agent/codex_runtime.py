@@ -844,7 +844,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
         return _turn_result(
-            _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
+            _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
+            error=str(exc) or type(exc).__name__,
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)

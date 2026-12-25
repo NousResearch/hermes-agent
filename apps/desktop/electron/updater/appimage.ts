@@ -22,6 +22,8 @@ export interface AppImageStrategyDeps {
   /** The feed directory, to name the new AppImage when this one cannot be replaced. */
   feedUrl: string | null
   canReplace?: (appImage: string) => boolean
+  /** Unpack the downloaded AppImage's payload ahead of the restart. Never rejects: its first launch can do it. */
+  unpackDownload?: (file: string) => Promise<void>
   /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
@@ -123,6 +125,15 @@ export class AppImageStrategy implements UpdaterStrategy {
     if (this.prepared?.version !== info.version) {
       this.prepared = null
       const files = await this.deps.updater.downloadUpdate()
+
+      if (files.length === 1 && this.deps.unpackDownload) {
+        if (this.applying) {
+          this.deps.emitProgress({ stage: 'prepare', message: 'Unpacking the update.', percent: null })
+        }
+
+        await this.deps.unpackDownload(files[0])
+      }
+
       this.prepared = { version: info.version, files }
     }
 
@@ -175,6 +186,7 @@ export class AppImageStrategy implements UpdaterStrategy {
 
     try {
       if (this.preparing) {
+        this.deps.emitProgress({ stage: 'prepare', message: 'Preparing the update.', percent: null })
         await this.preparing.catch(() => null)
       }
 

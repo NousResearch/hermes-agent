@@ -373,10 +373,12 @@ class InMemoryMaintenance:
         cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        tail = self._pinned_tail()
         with authority_state(self._backend, self._scope).transaction() as staged:
             ghosts = [
                 sid for sid, row in staged.scope.get("sessions", {}).items()
                 if row["source"] == GHOST_SESSION_SOURCE and row["title"] is None and row["ended_at"] is not None and row["started_at"] < cutoff
+                and not (row.get("pinned") or sid in tail)
                 and not (sid in transcripts and transcripts[sid].rows)
                 and sessions._ledger_idle(staged.authority, sid)
             ]

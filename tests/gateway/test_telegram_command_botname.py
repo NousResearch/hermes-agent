@@ -71,11 +71,58 @@ def test_command_menu_form_keeps_its_arguments(text, command, args):
 
 
 @pytest.mark.parametrize("text, expected", [
+    ("@hermes_bot, summarize this", "summarize this"),
+    ("@hermes_bot @hermes_bot: summarize this", "summarize this"),
+    ("thanks @hermes_bot", "thanks"),
+    ("thanks @hermes_bot @hermes_bot", "thanks"),
+    ("Shazam rate-limits hard, but @hermes_bot copes", "Shazam rate-limits hard, but Hermes copes"),
+    ("ask @HERMES_BOT, she knows", "ask Hermes, she knows"),
+    ("@hermes_bot did @hermes_bot already answer?", "did Hermes already answer?"),
+    ("короче шазам рейтлимитит люто, но @hermes_bot вивозе", "короче шазам рейтлимитит люто, но Hermes вивозе"),
+    ("@hermes_bot", "@hermes_bot"),
+    ("😀 @hermes_bot 2", "😀 2"),
+    ("see /new@hermes_bot/log.txt now", "see /new/log.txt now"),
+    ("mail admin@hermes_bot.example today", "mail admin.example today"),
+    ('He said "@hermes_bot" is broken', 'He said "Hermes" is broken'),
+    ("I think (@hermes_bot) is right", "I think (Hermes) is right"),
+    ("каже, що «@hermes_bot» зламалась", "каже, що «Hermes» зламалась"),
+    ("so far…@hermes_bot copes", "so far…Hermes copes"),
+])
+def test_mid_sentence_mention_becomes_the_display_name(text, expected):
+    adapter = _make_adapter(require_mention=True)
+    adapter._bot = SimpleNamespace(id=999, username="hermes_bot", first_name="Hermes")
+    assert adapter._clean_bot_trigger_text(text) == expected
+
+
+def test_mid_sentence_mention_without_a_display_name_keeps_the_handle():
+    adapter = _make_adapter(require_mention=True)
+    assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
+
+
+def test_unreadable_display_name_keeps_the_handle():
+    """PTB raises for ``username`` and ``first_name`` alike before ``initialize()``. The handle is still known
+    once a message has shown it (``_note_bot_username``), so only the name is missing."""
+    class _Uninitialized:
+        @property
+        def username(self):
+            raise RuntimeError("Bot is not properly initialized")
+
+        first_name = username
+
+    adapter = _make_adapter(require_mention=True)
+    adapter._note_bot_username("hermes_bot")
+    for bot in (_Uninitialized(), SimpleNamespace(first_name=None)):
+        adapter._bot = bot
+        assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
+        assert adapter._clean_bot_trigger_text("thanks @hermes_bot") == "thanks"
+
+
+@pytest.mark.parametrize("text, expected", [
     ("@hermes_bot /new@hermes_bot/log.txt", "/new/log.txt"),
     ("/new@hermes_bot/log.txt", "/new /log.txt"),
     ("@hermes_bot /new@alice/log.txt is missing", "/new@alice/log.txt is missing"),
     ("/file.txt is missing", "/file.txt is missing"),
-    ("/file-name.txt mentions @hermes_bot here", "/file-name.txt mentions here"),
+    ("/file-name.txt mentions @hermes_bot here", "/file-name.txt mentions @hermes_bot here"),
     ("@hermes_bot , @ops_bot are you both listening?", "@hermes_bot , @ops_bot are you both listening?"),
     ("@hermes_bot", "@hermes_bot"),
     ("@hermes_bot, summarize this", "summarize this"),

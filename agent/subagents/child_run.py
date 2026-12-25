@@ -593,13 +593,6 @@ def _defer_close_after_timeout(child: Any, child_future: Any, *, cleanup: Any = 
     _resweep_timer.daemon = True
     _resweep_timer.start()
 
-def worker_exit_event(child: Any) -> Optional[threading.Event]:
-    """Set once the child's conversation worker has exited AND its teardown tail ran; None when the child never went
-    through ``_ChildRun.cleanup``. A timed-out run returns while its worker still unwinds (the close is deferred to
-    the worker's exit), so a launch slot must be held on this, not on the returned entry."""
-    exited = getattr(child, "_delegate_worker_exit", None)
-    return exited if isinstance(exited, threading.Event) else None
-
 def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
     """Lease a credential from the child's pool (if any) and bind it; ``(pool, lease_id)``. The bound entry must
     serve the child's endpoint: on a mixed same-provider pool the least-leased pick may target another host, so it is
@@ -1398,28 +1391,22 @@ class _ChildRun:
             tool_schemas._last_resolved_tool_names = list(saved_tool_names)
 
         _detach_child(self.parent_agent, child)
-        exited = threading.Event()  # the worker and this whole tail are done (see worker_exit_event)
-        with _quiet(None):
-            child._delegate_worker_exit = exited
 
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
-            try:
-                self.close_resources()
-                if _child_sid := getattr(child, "session_id", None):
-                    from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
-                    _release_fence(_child_sid)
-                with _quiet("Durable subagent stop record failed: %s"):
-                    from agent.subagents.resumable import record_stop, release_unstarted
-                    record_stop(self, self.final_entry)
-                    release_unstarted(child)  # a continue that failed before record_start: its claim goes back
-                if self.subagent_id:
-                    _mark_subagent_resumable(self.subagent_id, retained)
-                # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
-                with _quiet("Late subagent cost settlement failed", exc_info=True):
-                    settle_child_cost(child)
-            finally:
-                exited.set()
+            self.close_resources()
+            if _child_sid := getattr(child, "session_id", None):
+                from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                _release_fence(_child_sid)
+            with _quiet("Durable subagent stop record failed: %s"):
+                from agent.subagents.resumable import record_stop, release_unstarted
+                record_stop(self, self.final_entry)
+                release_unstarted(child)  # a continue that failed before record_start: its claim goes back
+            if self.subagent_id:
+                _mark_subagent_resumable(self.subagent_id, retained)
+            # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+            with _quiet("Late subagent cost settlement failed", exc_info=True):
+                settle_child_cost(child)
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)

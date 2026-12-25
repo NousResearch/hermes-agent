@@ -18,10 +18,10 @@ from tools import web_tools_truncate
 
 class TestImageConversion:
     def test_unterminated_image_syntax_is_linear(self):
-        for bomb in ("![" * 20_000, "data:image/" * 20_000):
+        for bomb in ("![" * 40_000, "data:image/" * 40_000):
             started = time.perf_counter()
             assert web_tools_truncate.convert_base64_images_to_links(bomb) == bomb
-            assert time.perf_counter() - started < 1.0
+            assert time.perf_counter() - started < 2.0
 
     def test_markdown_base64_image_keeps_alt_drops_blob(self):
         blob = "A" * 5000

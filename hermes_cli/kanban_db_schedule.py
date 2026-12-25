@@ -16,6 +16,9 @@ from typing import Any, Optional
 
 from hermes_time import get_timezone
 
+# ``unblocked`` payload reason when a park's own timer woke it (an operator's unblock carries none).
+SCHEDULED_WAKE_REASON = "scheduled deadline elapsed"
+
 # The marker grammar ``kanban_schedule`` documents. Explicit rather than
 # permissive: a near-miss spelling must never turn a timed park into one nobody
 # wakes, and a stated time must never be cut down to its date (that would wake
@@ -147,7 +150,7 @@ def wake_due_scheduled(conn: sqlite3.Connection, now: int) -> int:
             "consecutive_failures = 0, last_failure_error = NULL WHERE id = ?", (landing, task_id),
         )
         _kb._append_event(conn, task_id, "unblocked", {
-            "reason": "scheduled deadline elapsed", "status": landing,
+            "reason": SCHEDULED_WAKE_REASON, "status": landing,
             "deadline": row["scheduled_until"],
         })
     return len(rows)

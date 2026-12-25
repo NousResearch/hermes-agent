@@ -415,9 +415,13 @@ def test_expired_provider_reset_overrides_long_quota_streak(kanban_home, monkeyp
         )
         resets_at = _run_metadata(conn, run_id)["quota_resets_at"]
 
-        # At a four-run streak the fallback would be 40 minutes. The provider's 2-minute
-        # reset has passed, so the normal dispatcher should be eligible now.
+        # At a four-run streak the fallback would be 40 minutes. The provider's 2-minute reset
+        # wins over that guess, but a card that keeps hitting the limit still waits the base
+        # cooldown: a reset seconds away on every 429 must not mean a worker on every tick.
+        ended_at = conn.execute("SELECT ended_at FROM task_runs WHERE id=?", (run_id,)).fetchone()["ended_at"]
         monkeypatch.setattr(kb.time, "time", lambda: resets_at + 1)
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+        monkeypatch.setattr(kb.time, "time", lambda: ended_at + 301)
         assert kbd.check_respawn_guard(conn, tid) is None
 
 
@@ -915,3 +919,34 @@ def test_worker_log_offset_reads_only_the_current_attempts_slice(kanban_home, mo
         kbd._record_worker_exit(71042, _exited_status(RATE_LIMIT))
         kbd.detect_crashed_workers(conn)
         assert "quota_resets_at" not in _run_metadata(conn, r3)
+
+
+@pytest.mark.parametrize("reason", [None, "topped up"])
+def test_a_deliberate_unblock_releases_the_hold(kanban_home, monkeypatch, reason):
+    """Topping up changes no route: block + unblock retries now, a timer wake keeps holding."""
+    monkeypatch.setattr(kb, "_pid_alive", lambda _pid: False)
+    monkeypatch.setenv("HERMES_KANBAN_CRASH_GRACE_SECONDS", "0")
+    monkeypatch.setenv("HERMES_KANBAN_RATE_LIMIT_COOLDOWN_SECONDS", "300")
+
+    with kbc.connect() as conn:
+        host = kb._claimer_id().split(":", 1)[0]
+        tid = kb.create_task(conn, title="topped up", assignee="fixer")
+        _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w", pid=71050, last_output=_reset_message(hours_ahead=6))
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+
+        # A park waking on its own timer says nothing about quota.
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='scheduled', scheduled_until=1 WHERE id=?", (tid,))
+        kb.recompute_ready(conn)
+        assert kb.get_task(conn, tid).status == "ready"
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"
+
+        assert kb.block_task(conn, tid, reason=reason)
+        assert kb.unblock_task(conn, tid)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+        # Still out of quota: the retry's own wall starts a fresh hold.
+        _seed_rate_limited_run(
+            conn, tid, claimer=f"{host}:w2", pid=71051, last_output=_reset_message(hours_ahead=6))
+        assert kbd.check_respawn_guard(conn, tid) == "rate_limit_cooldown"

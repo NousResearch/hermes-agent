@@ -369,6 +369,23 @@ def _rate_limit_route_changed(
     return False
 
 
+def _unblocked_since_limit(conn: sqlite3.Connection, task_id: str, run_id: int) -> bool:
+    """True when someone unblocked the card after ``run_id`` was booked as rate-limited.
+
+    That is the "I topped up, retry now" action: provider, model and agent all stay the same, so
+    no other signal lifts the hold. Ordered by event id (timestamps tie within a second); a
+    ``scheduled`` park waking on its own timer says nothing about quota and does not count.
+    """
+    from hermes_cli.kanban_db_schedule import SCHEDULED_WAKE_REASON
+
+    rows = conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'unblocked' AND id > ("
+        "SELECT MAX(id) FROM task_events WHERE task_id = ? AND run_id = ? AND kind = 'rate_limited')",
+        (task_id, task_id, run_id),
+    )
+    return any(_kb._json_dict(row["payload"]).get("reason") != SCHEDULED_WAKE_REASON for row in rows)
+
+
 def _rate_limit_streak(
     conn: sqlite3.Connection, task_id: str, *, route: Optional[tuple[Any, Any, Any]] = None,
     limit: int = 12,
@@ -400,15 +417,17 @@ def rate_limit_hold(
 ) -> Optional[str]:
     """``"rate_limit_cooldown"`` while a provider-wall run's next attempt is still held, else None.
 
-    Lifted immediately if the operator switched the task's agent, provider, or model. Temporary
-    failures (timeouts, 5xx server errors, overload) stay on the flat ``base_cooldown``. Quota and
-    billing failures honour a recorded reset instant (releasing immediately once passed) and
+    Lifted immediately if the operator switched the task's agent, provider, or model, or unblocked
+    the card. Temporary failures (timeouts, 5xx server errors, overload) stay on the flat
+    ``base_cooldown``. Quota and billing failures honour a recorded reset instant (releasing once it
+    passed, but a card that keeps hitting the limit never retries faster than ``base_cooldown``) and
     otherwise double per consecutive quota-wall run up to ``rate_limit_max_cooldown_seconds``.
     """
     ended_at = _kb._to_epoch(latest_run["ended_at"])
     if ended_at is None:
         return None
-    if _rate_limit_route_changed(conn, task_id, latest_run):
+    if (_rate_limit_route_changed(conn, task_id, latest_run)
+            or _unblocked_since_limit(conn, task_id, int(latest_run["id"]))):
         return None
     meta = _kb._json_dict(latest_run["metadata"])
     meta_reason = meta.get("failure_reason")
@@ -422,15 +441,17 @@ def rate_limit_hold(
         )
         if is_temp:
             return "rate_limit_cooldown" if (now - ended_at) < base_cooldown else None
+    streak = _rate_limit_streak(conn, task_id, route=_run_route_key(latest_run))
     if resets_at is not None:
         horizon = _resolve_rate_limit_reset_max_seconds()
         if now >= resets_at:
-            return None
+            # A per-minute limit announces a reset seconds away on every 429; once the retry hit it
+            # again, honouring only that would spawn a worker on every tick.
+            return "rate_limit_cooldown" if streak > 1 and (now - ended_at) < base_cooldown else None
         if 0 < resets_at - now <= horizon:
             return "rate_limit_cooldown"
     hold = base_cooldown
     ceiling = _resolve_rate_limit_max_cooldown_seconds()
-    streak = _rate_limit_streak(conn, task_id, route=_run_route_key(latest_run))
     for _ in range(max(0, streak - 1)):
         if hold >= ceiling:
             break

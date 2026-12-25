@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Callable
 
 import pytest
@@ -315,6 +316,17 @@ def test_session_for_origin_disambiguates_by_sender(backend, scope_a):
     store_a.sessions.end(SessionId("gr-o-b"), "idle")
     # A single candidate resolves even for a non-matching sender.
     assert store_a.routing.session_for_origin(platform=SRC, chat_id="300", user_id="carol") == "gr-o-a"
+
+
+def test_session_for_origin_weighs_all_ids_of_one_chat_together(backend, scope_a):
+    store_a = backend.open(scope_a)
+    _keyed(backend, scope_a, "gr-o-old", "telegram:oold", chat_id="310", user_id="alice")
+    _tick()
+    _keyed(backend, scope_a, "gr-o-new", "telegram:onew", chat_id="311", user_id="bob")
+    find = partial(store_a.routing.session_for_origin, platform=SRC, chat_id=("311", "310"))
+    assert (find(user_id="alice"), find(user_id="bob")) == ("gr-o-old", "gr-o-new")
+    assert find(user_id="carol") is None and find() is None
+    assert store_a.routing.session_for_origin(platform=SRC, chat_id=()) is None
 
 
 def test_session_for_origin_folds_ascii_only_and_strips_users_for_ambiguity(backend, scope_a):

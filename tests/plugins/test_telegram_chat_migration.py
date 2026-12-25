@@ -1,9 +1,12 @@
 """A group that became a supergroup: one conversation, and settings under either id apply to it."""
 
+import asyncio
 import contextlib
+import json
 import subprocess
 import sys
 from dataclasses import replace
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -23,12 +26,16 @@ from gateway.profile_routing import match_profile_route, parse_profile_routes
 from gateway.run import GatewayRunner, _get_channel_override
 from gateway.session import SessionSource, build_session_key
 from gateway.session_ingress_context import _runtime_profile
+from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from gateway.telegram_identity import conversation_key, migrated_chats
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.telegram_chat_migration import learn_chat_migration
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
 from plugins.platforms.telegram.telegram_network import build_ptb_requests
 from tests.fakes.platforms.telegram_moving_group import NEW, OLD, STRANGER, SUPERGROUP, MovingGroupStandin
+from tests.fixtures.storage_seed import seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
+from tests.waiting import async_wait_until
 
 
 def _update(chat_id, *, tap=False, **fields):
@@ -119,17 +126,35 @@ def test_a_route_written_again_under_the_new_id_replaces_the_old_one():
         assert _runtime_profile(runner, source, None, "default", {}, False) == profile
 
 
-def test_resume_and_delivery_mirror_know_the_chat_by_both_ids(monkeypatch):
+def test_resume_knows_the_chat_by_both_ids():
     _adapter()
     old, new, other = (SessionSource(platform=Platform.TELEGRAM, chat_id=str(c), chat_type="group", user_id="5")
                        for c in (OLD, NEW, STRANGER))
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.config = GatewayConfig()
     assert runner._same_origin_chat(new, old) and not runner._same_origin_chat(other, old)
-    looked_up = []
-    monkeypatch.setattr(mirror, "_find_session_id", lambda _platform, chat_id, **_kw: looked_up.append(chat_id))
-    mirror.mirror_to_session("telegram", str(OLD), "report")
-    assert set(looked_up) == {str(OLD), str(NEW)}
+
+
+@pytest.mark.parametrize("target", [OLD, NEW])
+@pytest.mark.parametrize("in_index", [False, True])
+def test_a_sent_message_is_saved_in_its_own_members_conversation(target, in_index, monkeypatch, tmp_path):
+    """Alice still talks under the old id, Bob is alone under the new one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    _adapter()
+    index = tmp_path / "sessions.json"
+    monkeypatch.setattr(mirror, "_SESSIONS_INDEX", index)
+    rows = [("alice", OLD), ("bob", NEW)]
+    if in_index:
+        index.write_text(json.dumps({user: {"session_id": user, "origin": {
+            "platform": "telegram", "chat_id": str(chat), "user_id": user}} for user, chat in rows}), encoding="utf-8")
+    else:
+        for user, chat in rows:
+            seed_session(storage_handle(tmp_path / "home"), user, "telegram", user_id=user,
+                         session_key=f"agent:main:telegram:group:{chat}:{user}", chat_id=str(chat), chat_type="group")
+    find = partial(mirror._find_session_id, "telegram", str(target))
+    assert (find(user_id="alice"), find(user_id="bob")) == ("alice", "bob")
+    # Two members and no match: refused, as in a chat with one id.
+    assert find(user_id="carol") is None and find() is None
 
 
 @contextlib.asynccontextmanager
@@ -193,6 +218,26 @@ async def test_a_message_id_is_only_used_in_the_chat_it_came_from(known_first):
         assert [v.text for v in st.visible(NEW)] == ["member post 1", "answer, done"]
         assert await adapter.delete_message(str(OLD), str(answer.message_id))
         assert [v.text for v in st.visible(NEW)] == ["member post 1"] and not st.touched_posts()
+
+
+@pytest.mark.asyncio
+async def test_a_long_final_reply_keeps_its_beginning_when_the_preview_stayed_behind():
+    """Rich messages raise the stream's length limit, so a final that cannot go out as one is split by the edit."""
+    async with _connected() as (st, adapter):
+        adapter._rich_messages_enabled = True
+        consumer = GatewayStreamConsumer(adapter, str(OLD), StreamConsumerConfig(edit_interval=0.01, buffer_threshold=1))
+        run = asyncio.create_task(consumer.run())
+        consumer.on_delta("the beginning ")
+        await async_wait_until(lambda: st.visible(OLD), what="the preview")
+        consumer.cfg.edit_interval, consumer.cfg.buffer_threshold = 600, 10**6  # the next edit is the final one
+        st.upgrade()
+        rest = "and more words " * 400 + "the end"
+        consumer.on_delta(rest)
+        consumer.finish()
+        await run
+        shown = "".join(v.text for v in st.visible(NEW)).replace("member post 1", "")
+        assert "".join(shown.split()) == "".join(f"the beginning {rest}".split())
+        assert not st.touched_posts()
 
 
 def test_two_processes_saving_different_groups_keep_both():

@@ -2,21 +2,30 @@
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { $connection } from '@/store/session'
+import type { SessionInfo, SessionMessage } from '@/types/hermes'
 
-import { type ArtifactRecord, openArtifactRecord } from './artifact-utils'
+import { collectArtifactsForSession, openArtifactRecord } from './artifact-utils'
 
-function artifact(value: string): ArtifactRecord {
+function session(): SessionInfo {
   return {
-    id: `s:${value}`,
-    kind: 'file',
-    value,
-    href: `file://${value}`,
-    label: value.split('/').pop() || value,
-    sessionId: 'artifact-session',
-    profile: 'default',
-    sessionTitle: 'Fixture',
-    timestamp: 1
+    ended_at: null,
+    id: 'artifact-session',
+    input_tokens: 0,
+    is_active: false,
+    last_active: 1000,
+    message_count: 1,
+    model: null,
+    output_tokens: 0,
+    preview: null,
+    source: null,
+    started_at: 1000,
+    title: 'Fixture',
+    tool_call_count: 0
   }
+}
+
+function message(content: string): SessionMessage {
+  return { role: 'assistant', timestamp: 1, content }
 }
 
 function connection(mode: 'local' | 'remote', connectionId: string) {
@@ -28,10 +37,18 @@ function connection(mode: 'local' | 'remote', connectionId: string) {
     mode,
     connectionId,
     profile: 'default',
-    baseUrl: 'http://localhost',
-    token: '',
+    baseUrl: 'http://gateway.example',
+    token: mode === 'remote' ? 'secret-token' : '',
     wsUrl: ''
   }
+}
+
+function realRecord(content: string) {
+  const [record] = collectArtifactsForSession(session(), [message(content)])
+
+  expect(record).toBeDefined()
+
+  return record!
 }
 
 afterEach(() => {
@@ -46,8 +63,10 @@ it('fetches a remote-owned file through its own gateway from a local window', as
   vi.stubGlobal('hermesDesktop', { saveGatewayFile, openExternal })
   $connection.set(connection('local', 'local'))
 
+  const record = realRecord('Saved to /opt/data/plans/neurotech-report.html')
+
   await openArtifactRecord(
-    artifact('/opt/data/plans/neurotech-report.html'),
+    record,
     { owner: { connectionId: 'hermes', profile: 'default' }, profile: 'default', sessionId: 'artifact-session' },
     'Open failed'
   )
@@ -67,8 +86,16 @@ it('opens a local-owned file on this disk even from a remote window', async () =
   vi.stubGlobal('hermesDesktop', { saveGatewayFile, openExternal })
   $connection.set(connection('remote', 'hermes'))
 
+  const record = realRecord('Saved to /home/ted/report.html')
+
+  // The index built this record under the remote window's ambient mode: its
+  // stored href targets the remote gateway, which is the defect under test.
+  expect(record.href).toBe(
+    'http://gateway.example/api/files/download?path=%2Fhome%2Fted%2Freport.html&token=secret-token'
+  )
+
   await openArtifactRecord(
-    artifact('/home/ted/report.html'),
+    record,
     { owner: { connectionId: 'local', profile: 'default' }, profile: 'default', sessionId: 'artifact-session' },
     'Open failed'
   )

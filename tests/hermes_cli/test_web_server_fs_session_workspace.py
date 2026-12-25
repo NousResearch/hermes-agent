@@ -510,3 +510,27 @@ def test_save_rewrites_a_file_that_cannot_be_renamed_over(client, sandboxes, mon
     assert saved.status_code == 200, saved.text
     assert (shared / "note.txt").read_text(encoding="utf-8") == "edited"
     assert sorted(entry.name for entry in shared.iterdir()) == ["clip.mp4", "note.txt"]  # no staged file left
+
+
+@pytest.mark.platforms("posix")
+def test_save_lands_when_the_file_is_given_back_to_an_owner_we_may_not_chmod_for(client, sandboxes, monkeypatch):
+    """A server that may change a file's owner but may not chmod a file it no longer owns (a container
+    with CAP_CHOWN and without CAP_FOWNER) still saves another user's file, with its mode."""
+    shared = sandboxes["shared"]
+    (shared / "note.txt").chmod(0o1640)  # no set-id bit: those are all a refused chmod may cost
+    fchmod, given_away = os.fchmod, set()
+
+    def owners_only(fd, mode):
+        if os.fstat(fd).st_ino in given_away:
+            raise PermissionError(1, "Operation not permitted")
+        return fchmod(fd, mode)
+
+    monkeypatch.setattr(os, "fchown", lambda fd, uid, gid: given_away.add(os.fstat(fd).st_ino))
+    monkeypatch.setattr(os, "fchmod", owners_only)
+    saved = client.post("/api/fs/write-text", json={"path": "/workspace/note.txt", "content": "edited"})
+
+    assert saved.status_code == 200, saved.text
+    note = shared / "note.txt"
+    assert (note.read_text(encoding="utf-8"), stat.S_IMODE(note.stat().st_mode)) == ("edited", 0o1640)
+    assert note.stat().st_ino in given_away
+    assert sorted(entry.name for entry in shared.iterdir()) == ["clip.mp4", "note.txt"]  # no staged file left

@@ -5,14 +5,9 @@ from __future__ import annotations
 
 from typing import Optional
 
-# A positive server-type verdict ("ollama"/"llamacpp"/"vllm"/"lm-studio") describes which software
-# answers a URL, which only changes on a server swap under the same base_url. The 5-minute probe TTL
-# turned every >=5-min idle gap (the normal first-message-of-the-session rhythm) into a re-run of the
-# serial fingerprint waterfall: a 404 burst per cold window, up to each leg's 2 s connect timeout
-# off-LAN. Verdicts persist for a day, but a disk hit is REVALIDATED with the one leg that certified
-# it, so a swap self-heals on next use at one request per cold window, not five. Runtime-window
-# values (ollama_num_ctx) keep the short TTL: a restart with a new --max-model-len must show fast.
-# A revalidation does not extend the day: the full waterfall runs again a day after it last ran.
+# Which software answers a URL only changes on a server swap, so a positive verdict lasts a day from
+# the waterfall that found it. Past 300 s a disk hit is revalidated with the one leg that certified
+# it: a swap self-heals at one request per cold window instead of the whole waterfall.
 SERVER_TYPE_DISK_TTL_SECONDS = 86400.0
 
 
@@ -36,10 +31,9 @@ def _json_object_has(r, key: str) -> bool:
 
 
 def _revalidate(name, server_url, lmstudio_url, base_url, api_key) -> str:
-    """"match", "mismatch" (404 on every path, or a 200 without the certified body: another
-    server answers the leg) or "unreachable" (any other status or error, e.g. 401/429/5xx or a
-    TLS setup error: the durable verdict survives it). A connect timeout marks the host blackholed, as the
-    waterfall does, so the other probes of this process skip it."""
+    """"match", "mismatch" (404 on every path, or a 200 without the certified body) or
+    "unreachable" (any other status or error: the verdict survives it). A connect timeout
+    blackholes the host, as the waterfall does."""
     import httpx
 
     from agent import model_metadata_http
@@ -86,10 +80,9 @@ def _drop_disk_verdict(server_url) -> None:
 
 
 def revalidated_disk_server_type(server_url, lmstudio_url, base_url, api_key) -> tuple[Optional[str], float]:
-    """``(verdict, backdate)``: the disk verdict for *server_url* if it still holds, else None (the
-    caller runs the full waterfall, which rewrites the entry), and how many seconds to backdate its
-    in-process cache entry. An unconfirmed verdict (server unreachable) is backdated so it lasts
-    only the failure TTL, and a swap behind a restart shows within minutes, not an hour."""
+    """``(verdict, backdate)``: the disk verdict if it still holds, else None (the caller runs the
+    waterfall), and how far to backdate its in-process cache entry: an unreachable server's verdict
+    lasts only the failure TTL, so a swap behind a restart shows within minutes."""
     from agent.model_metadata import (
         _ENDPOINT_PROBE_FAILURE_TTL_SECONDS, _ENDPOINT_PROBE_TTL_SECONDS,
         _LOCAL_PROBE_DISK_TTL_SECONDS, _local_probe_disk_get, _local_probe_disk_put,

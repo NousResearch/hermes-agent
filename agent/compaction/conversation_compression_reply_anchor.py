@@ -16,9 +16,12 @@ from session_rules.turns import (
     coalesce_tool_call_id,
     is_compaction_summary_message,
     message_uid_or_none,
+    split_user_originated_turn,
     tool_call_id_variants,
     tool_result_id_variants,
 )
+from agent.compaction.conversation_compression_scaffolding import request_behind_summary
+from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
@@ -243,6 +246,15 @@ def _insert_missing_reply_slice(
             continue
         for anchor in anchors:
             anchor[_DB_PERSISTED_MARKER] = True
+        if (
+            index < len(compressed) and (request := request_behind_summary(compressed[index]))
+            and (summary := split_user_originated_turn(compressed[index])[0])
+        ):
+            # Summary and request share the row that opens the transcript. A reply in front of it would lead with an
+            # assistant row, which strict providers reject (#144167): put the reply between the two instead.
+            stamp_data_use(summary, sorted(data_use_requirement([compressed[index]])))
+            compressed[index:index + 1] = [summary, request]
+            index += 1
         compressed[index:index] = anchors
         if cand_start > start and skip_reason:
             _log_skip_reason(skip_reason, session_id)

@@ -48,7 +48,7 @@ from agent.compaction.context_compressor_prompt_rules import (
     format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
 )
 from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
-from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding, request_behind_summary
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -4094,8 +4094,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @classmethod
     def _has_merged_inflight_replay(cls, message: Any) -> bool:
-        """Recognize the active request on a handoff, including after DB reload (content-only)."""
-        return _turns.carrier_restates_inflight_request(message)
+        """Recognize the active request on a handoff, framed or as typed, including after DB reload (content-only)."""
+        return _turns.carrier_restates_inflight_request(message) or request_behind_summary(message) is not None
 
     @classmethod
     def _find_inflight_user_task(
@@ -4157,9 +4157,9 @@ Write only the summary body. Do not include any preamble or prefix."""
             if _content_text_for_contains(msg.get("content")).strip():
                 # Final answer already delivered — replaying the ask would
                 # hand the model finished work as a fresh instruction.
-                return None
-            # Empty assistant row (a bare reasoning/stub turn): keep looking.
-        return messages[last_user_idx]
+                return None  # an empty assistant row (a bare reasoning/stub turn) keeps the scan going
+        task = messages[last_user_idx]
+        return task if _turns.carrier_restates_inflight_request(task) else request_behind_summary(task) or task
 
     def _reappend_inflight_user_task(
         self,

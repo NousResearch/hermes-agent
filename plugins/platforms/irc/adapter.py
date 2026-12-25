@@ -216,7 +216,9 @@ class IRCAdapter(BasePlatformAdapter):
         if not self._writer or self._writer.is_closing():
             return SendResult(success=False, error="Not connected")
         # As in _standalone_send: a target is one word, so none of these may end or split the line.
-        if any(ch in str(chat_id) for ch in ("\r", "\n", "\x00", " ")):
+        # Outer spaces are dropped first: a saved home channel such as "#ops " has always been delivered.
+        chat_id = str(chat_id).strip(" ")
+        if not chat_id or any(ch in chat_id for ch in ("\r", "\n", "\x00", " ")):
             return SendResult(success=False, error="chat_id contains illegal IRC characters")
         for line in self._split_message(content, chat_id):
             try:

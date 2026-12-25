@@ -713,6 +713,7 @@ def test_a_corrupt_stored_reference_reads_as_moved():
     instead of raising JSONDecodeError, IndexError or AttributeError out of a policy refresh (#174804)."""
     from gateway.session_policy_credentials import PREFIX, secrets_moved
     assert secrets_moved(None, {}, {'mcp_servers'}) is False
+    assert secrets_moved(None, {('mcp_servers', 'docs', 'env'): {'DOCS_TOKEN': 'x'}}, {'mcp_servers'}) is True
     assert secrets_moved('mem-ref', {'k': 'v'}, {'k'}) is False
     assert secrets_moved(PREFIX + json.dumps({'entries': []}), {}, {'mcp_servers'}) is False
     corrupt = (
@@ -796,6 +797,38 @@ async def test_a_corrupt_stored_reference_refuses_the_refresh_instead_of_a_decod
             await commit_refresh(cold, SessionRef(cold.profile_id, sid), mcp_only=True)
         assert refused.value.reason == 'launch_credentials_unavailable'
         assert refused.value.field == 'config_secret_ref'
+    finally:
+        await viewer.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_a_session_without_a_stored_reference_binds_new_profile_secrets(tmp_path, monkeypatch):
+    """A session created while the profile had no secret for its MCP section stores ``config_secret_ref=None``.
+    Adding that secret later moves the refreshed policy so the next refresh re-binds it instead of leaving the
+    MCP server without its token (``secrets_moved(None, nonempty)`` is True, as before #174804)."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_policy_refresh import commit_refresh
+    from gateway.session_policy_credentials import PREFIX
+    home = _home(monkeypatch)
+    no_secrets = ('model: {default: m1, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
+                  'agent: {reasoning_effort: high}\nplatform_toolsets: {cli: [terminal]}\nterminal: {backend: local}\n'
+                  'mcp_servers: {docs: {command: docs-mcp, env: null}}\n')
+    (home / 'config.yaml').write_text(no_secrets)
+    store, first = await _owner_authority(home, 'first')
+    owner = _connect(first)
+    sid = (await _call(owner, 'session.create', request_id='s', source='cli', cwd=str(tmp_path)))['session_id']
+    await owner.close()
+    assert _stored_policy(store, sid).config_secret_ref is None
+    (home / 'config.yaml').write_text(CONFIG)
+    store.close_all_db_handles()
+    store, cold = await _owner_authority(home, 'cold')
+    viewer = _connect(cold)
+    try:
+        assert await commit_refresh(cold, SessionRef(cold.profile_id, sid), mcp_only=True) is True
+        refreshed = _stored_policy(store, sid)
+        assert refreshed.config_secret_ref is not None and refreshed.config_secret_ref.startswith(PREFIX)
+        assert refreshed.config(cold)['mcp_servers']['docs']['env'] == {'DOCS_TOKEN': 'mcp-token'}
     finally:
         await viewer.close()
         store.close_all_db_handles()

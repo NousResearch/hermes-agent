@@ -377,22 +377,25 @@ def _check_scope(authority, source, policy, home, skip):
 
 def secrets_moved(ref, secrets, sections):
     """Whether *secrets* (the private values of *sections*, as the profile has them now) differ from the ones
-    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False; an
-    unreadable stored reference freezes nothing to compare, so it counts as moved."""
+    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False. A
+    session with no stored reference (*ref* is None) froze nothing, so refreshed secrets for its sections count
+    as moved and the refresh binds them. An unreadable stored reference freezes nothing to compare, so it
+    counts as moved too."""
     if ref is None:
-        return False
-    if not isinstance(ref, str):
+        entries = []
+    elif not isinstance(ref, str):
         return True
-    if not ref.startswith(PREFIX):
+    elif not ref.startswith(PREFIX):
         return False
-    try:
-        entries = _reference_source(ref)['entries']
-        frozen = {tuple(path): fingerprint for path, fingerprint in entries if path[0] in sections}
-    except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
-        # A corrupt stored reference cannot say what was frozen. Counting it as moved lets the refresh
-        # reach the controlled launch_credentials_unavailable refusal recover_config_secrets raises for
-        # that reference, instead of leaking JSONDecodeError out of the caller (#174804).
-        return True
+    else:
+        try:
+            entries = _reference_source(ref)['entries']
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
+            # A corrupt stored reference cannot say what was frozen. Counting it as moved lets the refresh
+            # reach the controlled launch_credentials_unavailable refusal recover_config_secrets raises for
+            # that reference, instead of leaking JSONDecodeError out of the caller (#174804).
+            return True
+    frozen = {tuple(path): fingerprint for path, fingerprint in entries if path[0] in sections}
     return frozen != {path: _fingerprint(value) for path, value in secrets.items()}
 
 

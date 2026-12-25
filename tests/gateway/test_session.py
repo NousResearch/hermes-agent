@@ -707,6 +707,42 @@ class TestSlackWorkspaceSessionKeys:
         assert recovered.session_key == "agent:main:slack:channel:T_ALPHA:C123:1700000000.000001"
         assert session_row(restarted.persistence, "legacy-db-session")["session_key"] == recovered.session_key
 
+    @pytest.mark.parametrize(
+        ("recorded_scope", "adopted"),
+        [("T_ALPHA", True), (None, True), (..., True), ("T_BETA", False)],
+        ids=["same-workspace", "no-recorded-workspace", "unreadable-origin", "other-workspace"],
+    )
+    def test_legacy_dm_row_in_db_is_recovered_only_for_its_own_workspace(
+        self, tmp_path, recorded_scope, adopted
+    ):
+        # Given a pre-workspace DM row whose recorded origin names recorded_scope
+        source = SessionSource(
+            platform=Platform.SLACK,
+            chat_id="D123",
+            chat_type="dm",
+            user_id="U123",
+            scope_id="T_ALPHA",
+        )
+        legacy_key = "agent:main:slack:dm:D123"
+        peer = dict(source="slack", user_id="U123", session_key=legacy_key, chat_id="D123", chat_type="dm")
+        original = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+        seed_session(original.persistence, "legacy-dm-session", "slack", **{k: v for k, v in peer.items() if k != "source"})
+        origin_json = "{" if recorded_scope is ... else json.dumps(
+            replace(source, scope_id=recorded_scope, guild_id=None).to_dict())
+        original.persistence.routing.record_session_peer("legacy-dm-session", origin_json=origin_json, **peer)
+        original.append_to_transcript("legacy-dm-session", {"role": "user", "content": "legacy context"})
+        original.close_all_db_handles()
+        restarted = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+
+        # When
+        routed = restarted.get_or_create_session(source)
+
+        # Then
+        assert routed.session_key == "agent:main:slack:dm:T_ALPHA:D123"
+        assert (routed.session_id == "legacy-dm-session") is adopted
+        expected_key = routed.session_key if adopted else legacy_key
+        assert session_row(restarted.persistence, "legacy-dm-session")["session_key"] == expected_key
+
 
 class TestWhatsAppIdentifierPublicHelpers:
     """Contract tests for the public WhatsApp identifier helpers.

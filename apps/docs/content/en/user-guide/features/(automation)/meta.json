@@ -12,6 +12,7 @@
     "../goals",
     "../heartbeat",
     "../loops",
+    "../watch-accounts",
     "../code-execution",
     "../hooks",
     "../batch-processing"

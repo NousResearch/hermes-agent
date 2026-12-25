@@ -1949,14 +1949,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
             ],
         },
-        # Remote connector discovery/lifecycle through the Nous tool gateway.
-        # The flag is the user's off switch; availability additionally requires
-        # the portal sign-in every managed tool gates on.
-        # watch: accounts Hermes checks for new items (`hermes connectors watch`); empty = none.
+        # Remote connectors through the Nous tool gateway: enabled is the user's off switch (availability also
+        # needs the portal sign-in); watch lists the accounts checked for new items (`hermes connectors watch`).
         "connectors": {"enabled": True, "watch": []},
     },
-    # Watched accounts (`hermes connectors watch`): local times and the most alerts in one day.
-    "awareness": {"quiet_start": "22:00", "quiet_end": "07:00", "digest_at": "07:30", "max_alerts_per_day": 12},
     "logging": {  # File logging to ~/.hermes/logs/: agent.log captures INFO+, errors.log WARNING+.
         "level": "INFO",       # minimum level for agent.log: DEBUG, INFO, WARNING
         "max_size_mb": 5,      # max size per log file before rotation

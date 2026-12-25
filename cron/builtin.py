@@ -11,10 +11,12 @@ from __future__ import annotations
 import importlib
 from typing import Any, Optional
 
+from agent.message_metadata import DATA_USE
 from agent.redact import redact_sensitive_text
 
-# name -> "module:function", called with (job, cancel_event) and returning the pre-check's output.
-_CHECKS = {"awareness": "awareness.check:run_check"}
+# name -> module with ``run_check(job, cancel_event)``, the pre-check's output, and ``run_data_use(execution_id)``,
+# what the apps that output came from require of the model reading it.
+_CHECKS = {"awareness": "awareness.check"}
 
 
 def validate_builtin(name: Optional[str]) -> Optional[str]:
@@ -30,5 +32,14 @@ def pre_check_source(job: dict) -> Optional[str]:
 
 def run_builtin(job: dict, cancel_event: Any = None) -> tuple[bool, str]:
     """The check's output. An exception propagates: the fire fails without starting the agent."""
-    module, _, function = _CHECKS[validate_builtin(job["builtin"]) or ""].partition(":")
-    return True, redact_sensitive_text(getattr(importlib.import_module(module), function)(job, cancel_event))
+    return True, redact_sensitive_text(_module(job).run_check(job, cancel_event))
+
+
+def builtin_turn_fields(job: dict) -> dict[str, Any]:
+    """``run_conversation`` arguments for this run: its prompt carries the apps' data-use requirements."""
+    requires = _module(job).run_data_use(str(job.get("execution_id") or "")) if job.get("builtin") else ()
+    return {"persist_user_display_metadata": {DATA_USE: sorted(requires)}} if requires else {}
+
+
+def _module(job: dict) -> Any:
+    return importlib.import_module(_CHECKS[validate_builtin(job["builtin"]) or ""])

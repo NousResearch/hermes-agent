@@ -345,7 +345,7 @@ print('then', js(values))
         out = page("""
 fields = {'<input>': ['Alexandra', ' a  b ', 'a\\nb', ''], '<input maxlength=4>': ['Alexandra', 'Alex', '\U0001f600\U0001f600', '\U0001f600\U0001f600x', 'a\\n'],
   '<textarea maxlength=4></textarea>': ['a\\r\\nbc', 'a\\nbcd', 'abcde'], '<input type=search maxlength=2>': ['abc', 'ab'], '<input type=tel maxlength=3>': ['1234', '123'],
-  '<input type=url>': ['http://a.b/c', 'x\\ny'], '<input type=email>': ['a@b.c'], '<input type=password maxlength=3>': ['abcd', 'abc'],
+  '<input type=url>': ['http://a.b/c', 'x\\ny'], '<input type=email maxlength=5>': ['a@b.c', ' x@y.z', 'x@y.z '], '<input type=url maxlength=12>': [' http://a.b/c'], '<input type=password maxlength=3>': ['abcd', 'abc'],
   '<input type=number min=0 max=10 step=2>': ['15', '3', '1.50', '1e2', '1,5', 'x', ''],
   '<input type=range min=0 max=10 step=2>': ['9', '15', '-1', '8', '8.0', 'x', ''], '<input type=range min=-1 max=1 step=any>': ['0.25', '1.01', ''],
   '<input type=range min=0 max=1 step=0.1>': ['0.3', '0.35'], '<input type=color>': ['#ABCDEF', 'red', '#abc'],
@@ -368,13 +368,30 @@ print('checked')
         assert out["success"] and "WRONG" not in out["output"] and "checked" in out["output"], (out["output"], out.get("stderr"))
         assert out["output"].count("filled ") == 28, out["output"]
 
+    def test_choosing_in_a_list_that_allows_several_keeps_the_others(self, page):
+        out = page("""
+js("document.body.innerHTML = `<select id=s multiple aria-label=Tags><option selected>Red<option>Green<option selected>Blue</select>`; window.edits = 0; s.onchange = () => edits++")
+print(page_list()); print(fill_ref(ref('Tags'), 'green')); print('kept', js("[...s.selectedOptions].map(o => o.label).join()"), js('edits'))
+""")["output"]
+        assert '"Tags" several allowed = "Red", "Blue"' in out and "kept Red,Green,Blue 1" in out, out
+        assert re.search(r'changed: \w+ select "Tags" several allowed = "Red", "Green", "Blue"', out) and "but the page" not in out, out
+
+    def test_text_never_goes_to_a_frame_that_took_the_focus(self, page):
+        out = page("""
+js("document.body.innerHTML = `<div contenteditable=true aria-label=Editor onfocus='f.focus()'>Body <iframe id=f sandbox='allow-scripts' srcdoc='<input autofocus>'></iframe></div>`")
+import time; time.sleep(0.5)
+try: print('FILLED', fill_ref(ref('Editor'), 'x'))
+except RuntimeError as e: print(e)
+""")["output"]
+        assert "FILLED" not in out and "did not keep the focus" in out, out
+
     def test_a_value_the_page_changes_afterwards_is_reported(self, page):
         out = page("""
 js("document.body.innerHTML = `<input aria-label=Phone oninput=\\"this.value='(' + this.value + ')'\\"><input aria-label=Fixed value=keep oninput=\\"this.value='keep'\\">"
    "<input type=password aria-label=Password oninput=\\"this.value='other1'\\"><select aria-label=Plan onchange='this.selectedIndex=0'><option>Free<option>Pro</select><input aria-label=Plain>`")
 for name, value in (('Phone', '555'), ('Fixed', 'new'), ('Password', 'hunter2'), ('Plan', 'Pro'), ('Plain', 'ok')): print('--', fill_ref(ref(name), value))
 """)["output"].split("--")
-        assert "holds '(555)'" in out[1] and "holds 'keep'" in out[2] and "holds 'Free'" in out[4], out
+        assert "holds '(555)'" in out[1] and "holds 'keep'" in out[2] and "holds '\"Free\"'" in out[4], out
         assert "it is not what was given" in out[3] and "other1" not in out[3] and "but the page" not in out[5], out
 
     def test_an_option_and_a_text_are_found_as_they_are_printed(self, page):

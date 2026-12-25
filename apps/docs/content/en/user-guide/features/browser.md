@@ -53,7 +53,7 @@ The helpers:
 | `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
 | `page_list(find='')` | The page's visible text and its buttons, links and fields in order, each control with a ref such as `kfdqw12`. |
 | `click_ref(ref)` | Click a ref with the mouse. Returns what changed: controls, notices, the URL, new tabs, an open dialog. |
-| `fill_ref(ref, text)` | Replace a field's text or pick a select's option by label. Returns what changed. |
+| `fill_ref(ref, text)` | Replace a field's text or pick a select's option by label (added to the others where several are allowed). Returns what changed. |
 | `fill_input(selector, text)` | Type into an input by CSS selector. |
 | `click_at_xy(x, y)` | Click viewport coordinates. |
 | `capture_screenshot()` | Save a screenshot and print its path. |

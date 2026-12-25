@@ -553,6 +553,21 @@ def _is_wrapper_dir_in_path() -> bool:
     return str(_get_wrapper_dir()) in os.environ.get("PATH", "").split(os.pathsep)
 
 
+def _wrapper_dir_path_hint(platform: str | None = None) -> list[str]:
+    """How to put the wrapper dir on PATH, in the user's own shell's terms:
+    the user ``Path`` variable on Windows, bash/zsh config elsewhere."""
+    if (platform or sys.platform) == "win32":
+        return [
+            "  Add it to your user Path environment variable, e.g. in PowerShell:",
+            f'    [Environment]::SetEnvironmentVariable("Path", "$env:Path;{_get_wrapper_dir()}", "User")',
+            "  Then open a new terminal.",
+        ]
+    return [
+        "  Add to your shell config (~/.bashrc or ~/.zshrc):",
+        '    export PATH="$HOME/.local/bin:$PATH"',
+    ]
+
+
 def create_wrapper_script(name: str, target: Optional[str] = None) -> Optional[Path]:
     """Create ``~/.local/bin/<name>`` activating profile *target* (default: *name*), so a
     custom alias can point at a differently-named profile without a post-hoc rewrite."""

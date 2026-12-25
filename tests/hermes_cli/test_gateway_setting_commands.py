@@ -117,3 +117,18 @@ def test_toolsets_is_the_gateway_sessions_report_printed_as_is(monkeypatch, caps
     assert gateway_setting_commands.run(SimpleNamespace(session_id="local-s"), "toolsets", "/toolsets") is True
     assert conn.calls == [("slash.exec", {"session_id": "local-s", "command": "toolsets"})]
     assert "\n  (*) mcp-zeta           [11 tools]" in capsys.readouterr().out
+
+
+def test_gateway_reply_markdown_is_stripped_before_printing(monkeypatch, capsys):
+    """Gateway replies are Markdown (messaging surfaces render it); the classic
+    CLI prints plain text, so markers must not leak through (#175996 item 4)."""
+    class _Reply(_Conn):
+        def call(self, method, **params):
+            self.calls.append((method, params))
+            return {"type": "exec", "output": "**Busy** input mode: `queue`"}
+    monkeypatch.setattr("hermes_cli.gateway_side.connection_for", lambda cli: _Reply())
+    cli = SimpleNamespace(session_id="local-s", busy_input_mode="interrupt")
+    assert gateway_setting_commands.run(cli, "busy", "/busy queue") is True
+    out = capsys.readouterr().out
+    assert "Busy input mode: queue" in out
+    assert "**" not in out and "`" not in out

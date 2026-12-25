@@ -82,7 +82,13 @@ def run(cli, canonical, cmd):
         return True
     if reply is STOPPED:
         return True
-    for line in str((reply or {}).get("output") or "").splitlines():
+    output = str((reply or {}).get("output") or "")
+    if canonical not in _VERBATIM:
+        # Gateway replies are Markdown for messaging surfaces; this terminal
+        # prints plain text, so the markers would show literally.
+        from hermes_cli.cli_render import _strip_markdown_syntax
+        output = _strip_markdown_syntax(output)
+    for line in output.splitlines():
         _cprint(f"  {line}" if line and canonical not in _VERBATIM else line)
     mirror = GATEWAY_SETTINGS[canonical]
     if mirror is not None:

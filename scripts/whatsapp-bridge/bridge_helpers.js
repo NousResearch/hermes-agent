@@ -23,6 +23,15 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
+// Self-chat rejects happen before content and media processing. Keep their
+// diagnostic useful without persisting third-party routing identifiers.
+export function createSelfChatRejectionEvent() {
+  return {
+    event: 'ignored',
+    reason: 'self_chat_mode_rejects_non_self',
+  };
+}
+
 function unwrapMessageEnvelopes(content) {
   let cur = content;
   // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel

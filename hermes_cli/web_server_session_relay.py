@@ -602,6 +602,11 @@ class SessionRelay:
         from hermes_cli.web_server_display_relay import relay_display
         await relay_display(self, ws, ticket)
 
+    async def relay_browser(self, ws: Any, ticket: str) -> None:
+        """The accepted ``/api/browser/ws`` viewer piped to the gateway that minted ``ticket``."""
+        from hermes_cli.web_server_display_relay import _BROWSER_PATH, relay_display
+        await relay_display(self, ws, ticket, path=_BROWSER_PATH, query_key="browser_ticket")
+
     async def _pipe(
         self,
         ws: Any,

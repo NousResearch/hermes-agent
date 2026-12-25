@@ -793,12 +793,12 @@ async def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False
     """Chat ``messages`` -> ``(system_prompt, conversation_messages, error_response_or_None)``.
 
     System messages -> ephemeral system prompt layered ON TOP of core, flattened to text
-    (Anthropic rejects images there, OpenAI text models ignore them)."""
+    (Anthropic rejects images there, OpenAI text models ignore them). Two passes: every sync
+    check runs first, so a rejected request materializes nothing (no download, no cache write)."""
     from gateway.platforms.api_server import _multimodal_validation_error, _normalize_chat_content
     from gateway.platforms.api_server_files_store import FilesStore
-    files_store, seen = FilesStore(), {}
     system_prompt = None
-    conversation_messages: list[dict[str, str]] = []
+    normalized: list[tuple[int, str, Any]] = []
     for idx, msg in enumerate(messages):
         role = msg.get("role", "")
         raw_content = msg.get("content", "")
@@ -814,53 +814,61 @@ async def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False
                 content = _normalize_with_file_ids(raw_content, allow_audio=allow_audio and role == "user")
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
-            content, err = await _materialize_parsed(
-                content, role=role, param=f"messages[{idx}].content", files_store=files_store, seen=seen)
-            if err is not None:
-                return None, None, err
-            conversation_messages.append({"role": role, "content": content})
+            normalized.append((idx, role, content))
+    files_store, seen = FilesStore(), {}
+    conversation_messages: list[dict[str, str]] = []
+    for idx, role, content in normalized:
+        content, err = await _materialize_parsed(
+            content, role=role, param=f"messages[{idx}].content", files_store=files_store, seen=seen)
+        if err is not None:
+            return None, None, err
+        conversation_messages.append({"role": role, "content": content})
     return system_prompt, conversation_messages, None
 
 
 async def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
-    """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``."""
+    """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``.
+
+    Two passes: all sync validation first, materialization only when the whole input is valid."""
     from gateway.platforms.api_server import _error_response, _multimodal_validation_error
     from gateway.platforms.api_server_files_store import FilesStore
+    if isinstance(raw_input, str):
+        return [{"role": "user", "content": raw_input}], None
+    if not isinstance(raw_input, list):
+        return None, _error_response("'input' must be a string or array", 400)
+    normalized: list[tuple[int, Any, Any]] = []
+    for idx, item in enumerate(raw_input):
+        if isinstance(item, str):
+            normalized.append((idx, "user", item))
+        elif _is_reasoning_input_item(item):
+            continue
+        elif isinstance(item, dict):
+            try:
+                content = _normalize_with_file_ids(
+                    item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
+            except ValueError as exc:
+                return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
+            normalized.append((idx, item.get("role", "user"), content))
     files_store, seen = FilesStore(), {}
     input_messages: list[dict[str, Any]] = []
-    if isinstance(raw_input, str):
-        input_messages = [{"role": "user", "content": raw_input}]
-    elif isinstance(raw_input, list):
-        for idx, item in enumerate(raw_input):
-            if isinstance(item, str):
-                input_messages.append({"role": "user", "content": item})
-            elif _is_reasoning_input_item(item):
-                continue
-            elif isinstance(item, dict):
-                try:
-                    content = _normalize_with_file_ids(
-                        item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
-                except ValueError as exc:
-                    return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
-                content, err = await _materialize_parsed(
-                    content, role=item.get("role", "user"), param=f"input[{idx}].content",
-                    files_store=files_store, seen=seen)
-                if err is not None:
-                    return None, err
-                input_messages.append({"role": item.get("role", "user"), "content": content})
-    else:
-        return None, _error_response("'input' must be a string or array", 400)
+    for idx, role, content in normalized:
+        content, err = await _materialize_parsed(
+            content, role=role, param=f"input[{idx}].content", files_store=files_store, seen=seen)
+        if err is not None:
+            return None, err
+        input_messages.append({"role": role, "content": content})
     return input_messages, None
 
 
 async def _parse_conversation_history(raw_history: Any) -> tuple:
-    """Explicit Responses ``conversation_history`` -> ``(history, error_response_or_None)``."""
+    """Explicit Responses ``conversation_history`` -> ``(history, error_response_or_None)``.
+
+    Two passes: all sync validation first, materialization only when the whole history is valid."""
     from gateway.platforms.api_server import _error_response, _multimodal_validation_error
     from gateway.platforms.api_server_files_store import FilesStore
-    files_store, seen = FilesStore(), {}
-    conversation_history: list[dict[str, Any]] = []
     if not isinstance(raw_history, list):
         return None, _error_response("'conversation_history' must be an array of message objects", 400)
+    normalized: list[tuple[int, str, Any]] = []
     for i, entry in enumerate(raw_history):
         if _is_reasoning_input_item(entry):
             continue
@@ -870,12 +878,16 @@ async def _parse_conversation_history(raw_history: Any) -> tuple:
             entry_content = _normalize_with_file_ids(entry["content"])
         except ValueError as exc:
             return None, _multimodal_validation_error(exc, param=f"conversation_history[{i}].content")
+        normalized.append((i, str(entry["role"]), entry_content))
+    files_store, seen = FilesStore(), {}
+    conversation_history: list[dict[str, Any]] = []
+    for i, role, entry_content in normalized:
         entry_content, err = await _materialize_parsed(
-            entry_content, role=str(entry["role"]), param=f"conversation_history[{i}].content",
+            entry_content, role=role, param=f"conversation_history[{i}].content",
             files_store=files_store, seen=seen)
         if err is not None:
             return None, err
-        conversation_history.append({"role": str(entry["role"]), "content": entry_content})
+        conversation_history.append({"role": role, "content": entry_content})
     return conversation_history, None
 
 

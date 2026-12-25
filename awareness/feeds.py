@@ -8,6 +8,7 @@ offering the same feed tools uses the same adapters.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -234,10 +235,14 @@ def _event(event: Mapping[str, Any], now: datetime) -> Optional[Item]:
     begins = str(start.get("dateTime") or start.get("date") or original.get("dateTime") or original.get("date") or "")
     status = str(event.get("status") or "")
     # An answer to an invitation changes none of these, so it is not a new change.
-    item_id = f"{event.get('id')}:{event.get('sequence', 0)}:{begins}:{status}"
+    told = "" if status == "cancelled" else json.dumps([event.get(key) for key in ("summary", "location", "description")])
+    item_id = (f"{event.get('id')}:{event.get('sequence', 0)}:{begins}:{status}:"
+               f"{hashlib.sha256(told.encode()).hexdigest()[:12]}")
     organizer = _dict(event.get("organizer"))
     if organizer.get("self") or _dict(event.get("creator")).get("self"):
         return Item(item_id, {}, skip="own event")
+    if status == "cancelled" and not organizer and not event.get("summary"):
+        return Item(item_id, {}, skip="cancelled, without details")
     if not begins and status != "cancelled":
         return None
     end = _dict(event.get("end"))
@@ -252,6 +257,21 @@ def _event(event: Mapping[str, Any], now: datetime) -> Optional[Item]:
         "text": clean_body(str(event.get("description") or ""))}, at=_epoch(event.get("updated")))
 
 
+def _with_series(read: Reader, event: dict[str, Any], known: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Google sends a cancelled occurrence without title or organizer: take them from its series."""
+    series_id = str(event.get("recurringEventId") or "")
+    if event.get("status") != "cancelled" or not series_id or event.get("summary") or event.get("organizer"):
+        return event
+    if series_id not in known:
+        try:
+            known[series_id] = read("GOOGLECALENDAR_EVENTS_GET", calendar_id="primary", event_id=series_id)
+        except ConnectorReadError as exc:
+            if exc.code == "TIMEOUT":
+                raise
+            known[series_id] = {}
+    return {**{key: known[series_id].get(key) for key in ("summary", "organizer", "creator", "location")}, **event}
+
+
 def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
     """Every event edited since the cursor, unexpanded: a series is one item, however long it runs."""
     now = datetime.now(UTC)
@@ -261,6 +281,7 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
         "updatedMin": max(state["floor"], _iso(datetime.fromisoformat(state["since"]) - _CLOCK_SLACK))}
     started, token = state.get("started") or _iso(now), state.get("page")
     items: list[Item] = []
+    series: dict[str, dict[str, Any]] = {}
     for _ in range(_MAX_PAGES):
         try:
             page = read("GOOGLECALENDAR_EVENTS_LIST", **query, pageToken=token)
@@ -273,7 +294,7 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
             return googlecalendar(read, json.dumps({"floor": week_ago, "since": week_ago, "restarted": True}), since)
         if not cursor:
             return Page([], json.dumps(state))
-        items += [item for event in _list(page.get("items")) if (item := _event(event, now))]
+        items += [item for event in _list(page.get("items")) if (item := _event(_with_series(read, event, series), now))]
         token = page.get("nextPageToken")
         if not token:
             return Page(items, json.dumps({"floor": state["floor"], "since": started}))

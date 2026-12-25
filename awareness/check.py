@@ -69,9 +69,13 @@ def limits() -> Limits:
 
 def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], cancelled: Callable[[], bool],
                    day: str) -> None:
+    """Read each account until *stop*. Running out of time is nobody's fault: an account not reached goes first
+    next time, one cut short goes last, and neither counts as failing."""
     rows = {account.key: store.account_row(account.key) for account in accounts}
     # The longest unread first, so one slow account cannot keep using up the check's time.
     for account in sorted(accounts, key=lambda a: rows[a.key].get("last_check_at") or 0):
+        if stop():
+            return
         row = rows[account.key]
         page = error = None
         try:
@@ -90,6 +94,8 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
                 continue
             if page is not None:
                 store.commit_check(account.key, page, day)
+            elif stop():
+                store.note_cut_short(account.key)
             else:
                 store.record_failure(account.key, error or "")
 
@@ -114,7 +120,7 @@ def _shown(value: str) -> str:
 
 
 def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, Any]]) -> str:
-    labels = {account.key: account.label for account in consent.watched()}
+    labels = consent.names(consent.watched())
     full = _DIGEST_ITEMS if mode == "digest" else _ALERT_ITEMS
     listed = []
     for item in batch[:full]:

@@ -57,6 +57,15 @@ def test_a_hosted_account_is_stored_by_its_connection_id(monkeypatch):
     assert consent.set_watching("gmail/work", False)[1] is True  # turning off needs no sign-in
 
 
+def test_a_replaced_account_can_be_told_apart_and_turned_off(apps):
+    save_config({"tools": {"connectors": {"watch": ["gmail@ca_1", "gmail@ca_2"]}}})
+    assert [row["label"] for row in status()["accounts"]] == ["gmail@ca_1", "gmail@ca_2"]
+    with pytest.raises(consent.WatchRefused, match="gmail@ca_1, gmail@ca_2"):
+        consent.set_watching("gmail", False)
+    assert consent.set_watching("gmail@ca_1", False)[1] is True
+    assert [a.key for a in consent.watched()] == ["gmail@ca_2"]
+
+
 def test_a_named_profile_cannot_watch(apps, tmp_path, monkeypatch):
     home = tmp_path / ".hermes" / "profiles" / "helper"
     home.mkdir(parents=True)

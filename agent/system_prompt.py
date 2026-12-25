@@ -20,13 +20,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
-from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
+from agent.model_guidance.follow_through import (
+    FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS, UNATTENDED_FOLLOW_THROUGH_GUIDANCE,
+)
 from agent.prompt_builder import (
-    DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
+    DEFAULT_AGENT_IDENTITY, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
-    TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
+    drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
@@ -659,6 +661,13 @@ def _identity_parts(agent: Any, ctx_len: Optional[int]) -> tuple[list[str], bool
     return ([_soul_content], True) if _soul_content else ([DEFAULT_AGENT_IDENTITY], False)
 
 
+def _wants_follow_through(agent: Any) -> bool:
+    """``agent.tool_use_enforcement``: "auto" matches FOLLOW_THROUGH_MODELS, true/false force, a list gives substrings.
+    ``agent.execution_guidance`` gated a second block that this one replaced; an explicit true or list there still opts in."""
+    return (_model_gate(agent._tool_use_enforcement, agent.model, FOLLOW_THROUGH_MODELS)
+            or _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, ()))
+
+
 def _guidance_parts(agent: Any) -> list[str]:
     """Universal + tool-aware + model-gated guidance blocks, each gated by its config.yaml key."""
     parts: list[str] = []
@@ -678,23 +687,15 @@ def _guidance_parts(agent: Any) -> list[str]:
     from agent.oneshot_footprint import agent_is_oneshot
     if getattr(agent, "platform", None) != "cron" and not agent_is_oneshot(agent):
         parts.append(STEER_CHANNEL_NOTE)
-    # agent.tool_use_enforcement / agent.execution_guidance: "auto" (default)
-    # matches the hardcoded model lists; true/false force; a list gives custom
-    # model-name substrings.  Execution guidance is an independent gate so
-    # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
-    _model = (agent.model or "").lower()
-    # Follow-through only where a person is asking: a saved cron "check nginx" or a delegated check must not turn into a
-    # repair. Unattended GPT falls back to the general block, unattended Claude to none.
-    attended = getattr(agent, "platform", None) not in ("cron", "subagent") and not getattr(agent, "_delegate_depth", 0) > 0
-    follow_models = FOLLOW_THROUGH_MODELS if attended else ()
-    if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS + follow_models):
-        follows = any(g in _model for g in follow_models)
-        parts.append(FOLLOW_THROUGH_GUIDANCE if follows else TOOL_USE_ENFORCEMENT_GUIDANCE)
+    if _wants_follow_through(agent):
+        _model = (agent.model or "").lower()
+        unattended = getattr(agent, "platform", None) in ("cron", "subagent") or getattr(agent, "_delegate_depth", 0) > 0
+        if not unattended:
+            parts.append(FOLLOW_THROUGH_GUIDANCE)
+        elif "claude" not in _model:  # unattended Claude never had a block and was not measured with one
+            parts.append(UNATTENDED_FOLLOW_THROUGH_GUIDANCE)
         if any(g in _model for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
-    if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):
-        from agent.prompt_builder import execution_guidance_text
-        parts.append(execution_guidance_text(agent.valid_tool_names))
     return parts
 
 

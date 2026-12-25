@@ -347,77 +347,38 @@ def test_stored_prompt_stamped_for_another_session_is_not_restored(monkeypatch, 
     assert not _stored_prompt_matches_runtime(_make_agent(session_id="child-sid", **fields), parent_prompt)
 
 
-class TestExecutionGuidanceInjection:
-    """Injection gate for OPENAI_MODEL_EXECUTION_GUIDANCE via
-    ``agent.execution_guidance`` (auto/true/false/list).
+class TestFollowThroughBlock:
+    """One block steers how far a model carries work: attended text, a narrower unattended text, or none."""
 
-    Background — Composio agentic-eval traces (2026-08): the block was
-    historically fenced to gpt/codex/grok AND nested inside the
-    tool-use-enforcement branch, so DeepSeek/Kimi/Qwen-class models
-    received no execution discipline at all. The gate is now independent
-    of tool_use_enforcement and defaults to a broader family list.
-    """
+    OLD = ("# Tool-use enforcement", "# Execution discipline")
+    ATTENDED, UNATTENDED = "is a request to fix it", "Do not widen it"
 
-    def _prompt(self, model, execution_guidance="auto", *,
-                tool_use_enforcement=False,
-                valid_tool_names=("terminal", "read_file"), **fields):
-        agent = _make_agent(
-            valid_tool_names=list(valid_tool_names),
-            model=model,
-            _tool_use_enforcement=tool_use_enforcement,
-            _execution_guidance=execution_guidance, **fields,
-        )
-        return _stable_prompt(agent)
+    def _block(self, model, tool_use_enforcement="auto", execution_guidance="auto", *, valid_tool_names=("terminal",), **fields):
+        stable = _stable_prompt(_make_agent(
+            valid_tool_names=list(valid_tool_names), model=model,
+            _tool_use_enforcement=tool_use_enforcement, _execution_guidance=execution_guidance, **fields))
+        assert not any(old in stable for old in self.OLD)
+        assert stable.count("# Following through") == (self.ATTENDED in stable) + (self.UNATTENDED in stable)
+        return "attended" if self.ATTENDED in stable else "unattended" if self.UNATTENDED in stable else None
 
-    def test_independent_of_tool_use_enforcement(self):
-        # The gate must not require tool-use enforcement to be on.
-        stable = self._prompt("deepseek/deepseek-v4-flash",
-                              tool_use_enforcement=False)
-        assert "Execution discipline" in stable
-        assert "Tool-use enforcement" not in stable
+    def test_default_follows_the_model_and_whether_a_person_is_asking(self):
+        for model in ("openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "x-ai/grok-4.7", "moonshotai/kimi-k3", "mistral/large"):
+            assert self._block(model) == "attended", model
+            # Nobody is there to stop a repair: a saved check stays a check.
+            for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(_delegate_depth=1)):
+                assert self._block(model, **unattended) == "unattended", (model, unattended)
+        assert self._block("anthropic/claude-opus-5.6") == "attended"
+        assert self._block("anthropic/claude-opus-5.6", platform="cron") is None
+        assert self._block("nvidia/nemotron-3.5-super-vl") is None
+        assert self._block("openai/gpt-6.3-astra", valid_tool_names=()) is None
 
-    def test_follow_through_reaches_gpt_and_claude_only_where_a_person_is_asking(self):
-        def blocks(model, **kw):
-            stable = self._prompt(model, **{"tool_use_enforcement": "auto", **kw})
-            return "# Following through" in stable, "# Tool-use enforcement" in stable
-
-        gpt, claude = "openai/gpt-6.3-astra", "anthropic/claude-opus-5.6"
-        assert blocks(gpt) == blocks(claude) == (True, False)
-        assert blocks("google/gemini-3-pro") == blocks("x-ai/grok-5") == (False, True)
-        for off in (dict(tool_use_enforcement=False), dict(valid_tool_names=())):
-            assert blocks(gpt, **off) == blocks(claude, **off) == (False, False)
-        # Nobody is there to stop a repair: a saved check stays a check.
-        for unattended in (dict(platform="cron"), dict(platform="subagent"), dict(_delegate_depth=1)):
-            assert blocks(gpt, **unattended) == (False, True), unattended
-            assert blocks(claude, **unattended) == (False, False), unattended
-
-    def test_claude_does_not_get_guidance_by_default(self):
-        assert "Execution discipline" not in self._prompt(
-            "anthropic/claude-opus-4.8")
-
-
-    def test_config_false_suppresses(self):
-        assert "Execution discipline" not in self._prompt(
-            "openai/gpt-5.5", execution_guidance=False)
-        assert "Execution discipline" not in self._prompt(
-            "deepseek/deepseek-v4-pro", execution_guidance="off")
-
-    def test_config_true_forces_for_any_model(self):
-        assert "Execution discipline" in self._prompt(
-            "anthropic/claude-opus-4.8", execution_guidance=True)
-
-    def test_config_list_matches_substring(self):
-        stable = self._prompt("mycorp/custom-llm-7b",
-                              execution_guidance=["custom-llm", "gpt"])
-        assert "Execution discipline" in stable
-
-    def test_config_list_non_match_suppresses(self):
-        assert "Execution discipline" not in self._prompt(
-            "openai/gpt-5.5", execution_guidance=["deepseek"])
-
-    def test_no_tools_no_guidance(self):
-        assert "Execution discipline" not in self._prompt(
-            "deepseek/deepseek-v4-pro", valid_tool_names=())
+    def test_both_config_keys_keep_working(self):
+        gpt, other = "openai/gpt-6.3-astra", "mycorp/custom-llm-7b"
+        assert self._block(gpt, False) is None and self._block(gpt, ["qwen"]) is None
+        assert self._block(other, True) == self._block(other, ["custom-llm"]) == "attended"
+        # The key of the removed second block: an explicit opt-in still counts, "auto" and false add nothing.
+        assert self._block(other, False, True) == self._block(other, "auto", ["custom-llm"]) == "attended"
+        assert self._block(gpt, False, "auto") is None and self._block(gpt, "auto", False) == "attended"
 
 
 class TestNamedProfileHintIntegration:

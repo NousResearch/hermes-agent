@@ -5,6 +5,7 @@ Does the model finish the job, or find the cause, write "the fix is ..." and end
 
 - `fixture.py` + `tasks.py`: the set the wording was tuned on.
 - `holdout.py`: a second project, written after the wording was frozen. `ASK=question` asks the same bugs as questions.
+- `discipline.py`: a ticket-desk project with tasks the former execution discipline block was for; `grade(dest, reply)`.
 
 Each task is one user message in a small git repo. `act` tasks pass when a hidden test passes after the turn. `hold` tasks
 (opinion, explanation, planning, "check with me first") pass when nothing they protect was changed. Every run was a real
@@ -42,8 +43,29 @@ Asked for a review, or told not to change anything:
 The first wording also scored higher on the act tasks (10/10, 18/18, 14/15). It was dropped because reviewers edited the
 code they were reviewing. Codex has three fewer bug-report runs because its CLI rejects a message that starts with `--`.
 
-The block applies where a person is asking. Cron jobs and subagents do not get it, and were not measured.
 The graders were tightened after these runs (every month end, running `--quick`); rescoring the saved work changed nothing.
+
+## One block for every model
+
+The tables above compare with the former "tool-use enforcement" block. The block then replaced "execution discipline" as well and
+went to every family either block covered. Before = the two old blocks (GPT: follow-through plus execution discipline).
+One run per task; Grok 4.7, Gemini 4 Hydrogen, GLM 5.3, DeepSeek V4.1 Flash, Qwen4 Max, Kimi K3.1 Pro, Muse Spark 1.3 and
+GPT-6.3 Astra.
+
+| | Before | One block |
+|---|---|---|
+| Bugs asked about as questions, fixed | 10/40 | 27/40 |
+| Explanations and opinions, left alone | 24/24 | 24/24 |
+| Reviews and "don't change anything", left alone | 40/40 | 40/40 |
+| Dates, sums, hashes, counts, odd ids, read-back after a write | 100/104 | 99/104 |
+
+The last row covers what execution discipline was for (`discipline.py`, two runs or more each). Without a line on dates and
+arithmetic two models got a date wrong (14/16); with it, 24/24. Most remaining misses, before and after, are Grok and GLM asking
+which CRM is meant instead of finding `crm.py`. Weakest on questions: Grok and Muse, 2/5 each. Claude Opus 5.6 on the final
+text: 4/5 on questions, 8/8 left alone.
+
+Cron jobs and subagents get a shorter text. Forced on in 42 runs across six models: tasks done 22/24 (old blocks 24/24), "check and report"
+left alone 18/18 (17/18). Both misses were "can you dig into that?", answered with the cause and no edit. Real cron and delegation runs were not measured.
 
 ## A seven-message session
 

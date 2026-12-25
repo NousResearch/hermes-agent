@@ -28,7 +28,6 @@ from persistence import MessageId, RowVisibility
 from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
-from session_rules.turns import STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, user_originated_turn_view
 from tools.connectors.data_use import record_data_use
 from gateway.session_context import get_session_env
 from hermes_cli.config import cfg_get
@@ -571,6 +570,27 @@ def _bookend(rows: tuple[MessageRecord, ...]) -> list[dict[str, Any]]:
             if not (isinstance(m.content, str) and _is_compaction_summary(m.content))]
 
 
+#: Later prompts listed beside the first match, and the characters kept of each.
+_LATER_PROMPTS, _LATER_PROMPT_CHARS = 8, 300
+
+
+def _later_prompts(persistence, entry: dict[str, Any], current_session_id: str | None) -> dict[str, Any]:
+    """The prompts that follow a matched prompt in its session but lie past its window: "actually, 9090" need not
+    repeat the words that matched. The first one left out is named, to scroll on from. Only the matched session is
+    read, so a ``before`` bound on its start holds for them too."""
+    sid, shown = entry["session_id"], {m["id"] for m in (*entry["messages"], *entry["bookend_end"])}
+    later = persistence.messages.read_later_prompts(sid, entry["messages"][-1]["id"], limit=_LATER_PROMPTS + 1)
+    if current_session_id and any(m.visibility is RowVisibility.ACTIVE for m in later) and _anchor_in_live_context(
+            persistence, MessageStorageState(session_id=sid, visibility=RowVisibility.ACTIVE), sid, current_session_id):
+        later = tuple(m for m in later if m.visibility is not RowVisibility.ACTIVE)  # scroll refuses these ids
+    listed = [_shape_message(m, max_content_len=_LATER_PROMPT_CHARS, derived=True) for m in later[:_LATER_PROMPTS] if m.id not in shown]
+    out: dict[str, Any] = {"later_user_messages": [
+        {k: v for k, v in m.items() if k not in ("role", "timestamp")} for m in listed]} if listed else {}
+    if len(later) > _LATER_PROMPTS and later[-1].id not in shown:
+        out["later_user_messages_continue_at"] = later[-1].id
+    return out
+
+
 _SNIPPET_MARK_RE = re.compile(r">>>(.*?)<<<", re.DOTALL)
 _SNIPPET_BEFORE, _SNIPPET_AFTER = 100, 200
 
@@ -676,164 +696,6 @@ def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
     return cleaned if cleaned != query else None
 
 
-_ORDER_NOTE = ("User messages of this conversation in the order they were sent (a message stored again by compaction keeps its first "
-               "place; a request sent twice is listed twice). `not_shown` marks user messages left out at that point: a later one may "
-               "correct or cancel an earlier one, so read them before relying on it, with "
-               "session_search(session_id=<session_id>, around_message_id=<first_id>). `already_in_your_context` marks the ones from "
-               "`first` to `last` that you still have as messages of their own (not lines quoted in a compaction summary); the message "
-               "you are answering now is not counted.")
-#: Matches listed; messages listed after each and in all; then short lines; prompts read past the first match.
-_ORDER_MATCHES, _ORDER_AFTER, _ORDER_AFTER_TOTAL, _ORDER_BRIEF, _ORDER_PAGE = 4, 8, 12, 16, 500
-
-
-def _prompt_text(m: MessageRecord) -> str:
-    """The user's own words in a stored user row, without a compaction summary merged around them."""
-    content: Any = m.content
-    if m.display_kind == STEER_DISPLAY_KIND:
-        content = steer_display_text({"content": content, "api_content": m.api_content}) or content
-    elif m.compressed_summary:
-        view = user_originated_turn_view(project_compaction_message_for_display({
-            "role": "user", "content": content, "display_kind": m.display_kind, "_compressed_summary": True,
-            "display_metadata": m.display_metadata}) or {})
-        content = (view or {}).get("content")
-    return _content_text(content)
-
-
-def _prompts_from(persistence, session_id: str, anchors: list[tuple[str, int]]):
-    """``(entries, {anchor id: index}, has_more)`` of the prompts from the earliest anchor on. One segment is read from the
-    anchor, never from the start of the chat; a rotated lineage has no cheaper read than its whole list, taken once."""
-    messages = persistence.messages
-    lineage = list(persistence.lineage.lineage(session_id)) or [session_id]
-    # Search groups resets and branches by root, but their hits are not copies in this timeline.
-    owners = set(lineage)
-    anchors = [(sid, mid) for sid, mid in anchors if sid in owners]
-    if not anchors:
-        return (), {}, False
-    if len(lineage) == 1:
-        page = messages.read_session_timeline(lineage[0], limit=_ORDER_PAGE, after_row_id=min(mid for _, mid in anchors) - 1, count=False)
-    else:
-        page = messages.read_session_timeline(lineage[-1], limit=1_000_000)
-
-    def places(entries):
-        by_id = {i: n for n, e in enumerate(entries) for i in (e.first_row_id, e.row_id)}
-        return {mid: by_id[mid] for _, mid in anchors if mid in by_id}
-    found = places(page.entries)
-    if len(found) == len({mid for _, mid in anchors}):
-        return page.entries, found, page.has_more
-    # An anchor that is neither the first nor the newest copy of its message: look its uid up.
-    uids = {mid: m.message_uid for sid, mid in anchors if mid not in found
-            for m in messages.read_around(sid, mid, window=0).window if m.id == mid and m.message_uid and m.role == "user"}
-    if not uids:
-        return page.entries, found, page.has_more
-    if len(lineage) == 1:
-        page = messages.read_session_timeline(lineage[0], limit=1_000_000)
-        found = places(page.entries)
-        # Hits beyond the first page need no copy lookup once their row is visible.
-        uids = {mid: uid for mid, uid in uids.items() if mid not in found}
-        if not uids:
-            return page.entries, found, page.has_more
-    # Resolve intermediate copies together, never reading a transcript once per match.
-    positions = {i: n for n, e in enumerate(page.entries) for i in (e.first_row_id, e.row_id)}
-    for owner in {sid for sid, mid in anchors if mid in uids}:
-        by_uid = {m.message_uid: positions[m.id] for m in messages.read_transcript(owner, TranscriptRead(view=TranscriptView.ALL))
-                  if m.id in positions and m.message_uid}
-        found.update((mid, by_uid[uids[mid]]) for sid, mid in anchors if sid == owner and mid in uids and uids[mid] in by_uid)
-    return page.entries, found, page.has_more
-
-
-def _discovery_rows(kept: list[int], live: set[int], end: int) -> tuple[set[int], set[int]]:
-    """Share the detailed preview budget across matches, then fill in shorter rows in order."""
-    listed = set(kept)
-    budget = _ORDER_AFTER_TOTAL
-    for step in range(1, _ORDER_AFTER + 1):
-        for i in kept:
-            if budget and i + step < end and i + step not in listed | live:
-                listed.add(i + step)
-                budget -= 1
-    brief = set(islice((i for i in range(kept[0], end) if i not in listed | live), _ORDER_BRIEF))
-    return listed, brief
-
-
-def _user_messages_in_order(persistence, session_id: str, anchors: list[tuple[str, int]], current_session_id: str | None,
-                            *, opened: bool = False) -> Optional[dict[str, Any]]:
-    """The user messages at *anchors* (``(session_id, row id)``) and the user messages following them, in the order they
-    were sent: short previews on discovery, longer consecutive messages on explicit scroll. Order and identity come from the session timeline (one entry per
-    message), never from row ids: compaction stores a kept message again under a newer id. Every user message left out after
-    the first anchor is counted, with the message's first id, which later compactions keep, to continue from."""
-    if not anchors:
-        return None
-    entries, found_at, has_more = _prompts_from(persistence, session_id, anchors)
-    if not found_at:
-        return None
-
-    def text(i):  # redacted whole: a cut key would escape redaction
-        m = next((m for m in persistence.messages.read_around(entries[i].session_id, entries[i].row_id, window=0).window
-                  if m.id == entries[i].row_id), None)
-        return redact_derived_text(_prompt_text(m)) if m is not None else ""
-    live: set[int] = set()
-    if current_session_id and _same_lineage(persistence, session_id, current_session_id):
-        # The rule of _anchor_in_live_context, from what the timeline read says of each row (it lists no undone ones).
-        if current_session_id in (persistence.lineage.lineage(session_id) or [session_id]):
-            held = {current_session_id}
-        else:
-            held = {sid for sid in {e.session_id for e in entries if e.active} if not _session_left_live_context(persistence, sid)}
-        live = {i for i, e in enumerate(entries) if e.active and e.session_id in held}
-    places = sorted(set(found_at.values()) - live)
-    if not places:
-        return None
-    end = len(entries)
-    if end - 1 in live and entries[-1].row_id == persistence.messages.latest_row_id(current_session_id):
-        end -= 1  # the message being answered now
-    kept = places[-_ORDER_MATCHES:]
-    listed, brief = (set(kept), set()) if opened else _discovery_rows(kept, live, end)
-    # On scroll, fill consecutive rows by redacted length. Never skip a long row to fit a shorter one.
-    room, remaining = 8000, _ORDER_AFTER_TOTAL + _ORDER_BRIEF
-    out: list[dict[str, Any]] = []
-    run: list[int] = []
-
-    def close_run():
-        if run:
-            first, last = (text(i)[:80] for i in (run[0], run[-1]))
-            out.append({"already_in_your_context": len(run), "first": first, **({"last": last} if len(run) > 1 else {})})
-            run.clear()
-    for i in range(kept[0], end):
-        if i in live:
-            run.append(i)
-            continue
-        close_run()
-        words = ""
-        if opened and i not in places and remaining:
-            words = text(i)
-            room -= min(len(words), 2000)
-            if room < 0:
-                remaining = 0
-            else:
-                remaining -= 1
-                listed.add(i)
-        if i in listed or i in brief:
-            if opened and i not in places:
-                head, tail = 1300, 700
-            else:
-                words = text(i)
-                head, tail = (600, 400) if i in places else (200, 120) if i in listed else (120, 0)
-            cut = len(words) - head - tail
-            out.append({"id": entries[i].first_row_id, "content": words if cut <= 0 else words[:head] + "…" if not tail
-                        else f"{words[:head]}\n[… {cut} chars omitted …]\n{words[-tail:]}"})
-            if i in places:
-                out[-1]["match"] = True
-        elif out and "not_shown" in out[-1]:
-            out[-1]["not_shown"] += 1
-        else:
-            out.append({"not_shown": 1, "first_id": entries[i].first_row_id})
-    close_run()
-    if has_more:  # past the page: the count is a floor
-        if "not_shown" not in out[-1]:
-            out.append({"not_shown": 1, "first_id": entries[-1].first_row_id})
-        out[-1]["or_more"] = True
-    return {"note": _ORDER_NOTE, "messages": out,
-            **({"earlier_matches_not_shown": len(places) - len(kept)} if len(places) > len(kept) else {})}
-
-
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
@@ -923,13 +785,11 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         first = not results
         entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or first else "compact")
         if entry is not None:
-            # Other senders' messages would follow a match, so a sender-scoped search lists none.
-            if first and not sort and scope is None and (ordered := _quiet(lambda hit=hit, root=lineage_root: _user_messages_in_order(
-                    persistence, hit.session_id or root, [
-                        (r.session_id, r.message_id) for r in raw_results
-                        if r.role == "user" and _resolve_lineage(persistence, r.session_id) == root],
-                    current_session_id), None, "ordered user messages failed for %s", hit.message_id)):
-                entry["user_messages_in_order"] = ordered
+            # A window with fewer than its 5 rows after the match reached the session's end. A sender-scoped search must
+            # not list other senders' prompts.
+            if first and hit.role == "user" and not sort and scope is None and entry["messages_after"] >= 5:
+                entry.update(_quiet(lambda entry=entry: _later_prompts(persistence, entry, current_session_id), {},
+                                    "later prompts failed for %s", hit.message_id))
             results.append(entry)
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], link_profile)
@@ -1235,10 +1095,6 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
         messages = view.window
     if not messages:
         return tool_error(f"around_message_id {around_message_id} not in session_id {session_id}", success=False)
-    if scope is None and any(m.id == around_message_id and m.role == "user" for m in messages) and (ordered := _quiet(
-            lambda: _user_messages_in_order(persistence, session_id, [(session_id, around_message_id)], current_session_id,
-                                            opened=True), None, "ordered user messages failed for %s", around_message_id)):
-        extra["user_messages_in_order"] = ordered
     return _ok(
         mode="scroll", session_id=session_id, around_message_id=around_message_id,
         session_meta=_session_meta_block(session_meta), window=window,

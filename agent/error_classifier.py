@@ -1402,6 +1402,8 @@ def _status_403(c: _Ctx) -> Verdict:
     reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
+    if throttled := _throttle_behind_auth_status(c):
+        return throttled
     if c.code in _403_TRANSIENT_CODES:
         return _V_OVERLOADED
     if _explicit_error_code_field(c.body) == "server_error" and any(
@@ -1423,6 +1425,18 @@ def _status_404(c: _Ctx) -> Verdict:
     # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
     # unknown so the real error surfaces instead of a silent misreported fallback.
     return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
+
+
+# A gateway can answer a throttle with an auth status and name the real cause only in the body. The
+# structured code/type is the proof; wording alone is not, since a key refusal may mention limits.
+_THROTTLE_CODES = frozenset({"rate_limit_exceeded", "rate_limit_error", "usage_limit_reached"})
+
+
+def _throttle_behind_auth_status(c: _Ctx) -> Optional[Verdict]:
+    """The 429 verdict for a 401/403 whose ``error.code`` or ``error.type`` names a limit."""
+    err = _error_payload(c.body)
+    named = {str(err.get(key) or "").strip().lower() for key in ("code", "type")} | {c.code}
+    return _status_429(c) if named & _THROTTLE_CODES and c.code not in _BILLING_ERROR_CODES else None
 
 
 def _status_429(c: _Ctx) -> Verdict:
@@ -1695,7 +1709,7 @@ def _status_401(c: _Ctx) -> Verdict:
     wrapped = _WRAPPED_STATUS_RE.search(c.msg)
     if wrapped:
         return _WRAPPED_STATUS_VERDICTS.get(wrapped.group(1), _V_SERVER_ERROR)
-    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _V_AUTH_ROTATE
+    return _V_OVERLOADED if "too many concurrent requests" in c.msg else _throttle_behind_auth_status(c) or _V_AUTH_ROTATE
 
 
 # 401 not retryable on its own (rotation/refresh run first, then the client-error abort path) EXCEPT

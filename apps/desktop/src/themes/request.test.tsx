@@ -2,6 +2,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
 
 import { __resetBackendSkinSync } from './backend-sync'
 import { modePref, skinPref, ThemeProvider, useTheme } from './context'
@@ -64,6 +65,36 @@ describe('requestTheme', () => {
 
     expect(ctx.mode).toBe('dark')
     expect(modePref.resolve('default')).toBe('dark')
+  })
+
+  it('keeps a request with the chat that received it if focus moves before the next paint', () => {
+    const home = 'saved-home-chat'
+    const work = 'saved-work-chat'
+    setSessionOwnerHint(home, { connectionId: 'local', profile: 'home', targetProfile: 'home' })
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    skinPref.assign('home', 'noir')
+    modePref.assign('home', 'light')
+    skinPref.assign('work', 'mono')
+    modePref.assign('work', 'light')
+
+    try {
+      $selectedStoredSessionId.set(home)
+      renderProbe()
+      act(() => {
+        requestTheme('midnight')
+        requestMode('dark')
+        $selectedStoredSessionId.set(work)
+      })
+
+      expect(skinPref.resolve('work')).toBe('mono')
+      expect(modePref.resolve('work')).toBe('light')
+      expect(skinPref.resolve('home')).toBe('midnight')
+      expect(modePref.resolve('home')).toBe('dark')
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(home)
+      forgetSessionOwnerHintsForSession(work)
+    }
   })
 
   it('refuses a name that does not resolve, leaving the appearance untouched', () => {

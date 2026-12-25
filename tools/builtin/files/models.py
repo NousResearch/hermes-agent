@@ -110,6 +110,7 @@ class SearchMatch:
     line_number: int
     content: str
     mtime: float = 0.0  # Modification time for sorting
+    is_context: bool = False  # neighbouring nonmatch, omitted from tool output
 
 
 @dataclass

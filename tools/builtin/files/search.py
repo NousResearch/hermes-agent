@@ -562,7 +562,13 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         if context > 0:
             parsed = _parse_search_context_line(line)
             if parsed:
-                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS]))
+                matches.append(SearchMatch(path=parsed[0], line_number=parsed[1], content=parsed[2][:_PREVIEW_CHARS],
+                                           is_context=True))
+    if context > 0:
+        # A context row quoting ``10:32:11`` parses as a match in ``<file>-<n>-...10``: not a file to re-read.
+        paths = {m.path for m in matches}
+        for m in matches:
+            m.is_context = m.is_context or any(m.path[:s.start()] in paths for s in re.finditer(r"-\d+-", m.path))
     total = len(matches)
     return SearchResult(
         matches=matches[offset:offset + limit], total_count=total,
@@ -1428,8 +1434,10 @@ class Searcher:
             # can take quadratic time on a log stored as one long line. Only locate literals.
             if context == 0 and re.fullmatch(r"[\w /:=@,-]+", pattern.removeprefix("(?i)")):
                 find_match = " ".join(self._grep_cmd(["grep", "-nobF"], pattern, "content", 0))
+                # One bounded scan per row (grep -m1 ends it at the first hit); column 1: -o offsets are the match's own.
                 self._window_long_matches(
-                    result, lambda p: f"{find_match} {self.shell.quote(p)} 2>/dev/null | cut -d: -f1,2")
+                    result, lambda p, rows: f"for n in {' '.join(map(str, rows))}; do {find_match} {self.shell.quote(p)}"
+                                            " 2>/dev/null | grep -m1 \"^$n:\"; done | sed 's/:/:1:/'")
         else:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
@@ -1505,40 +1513,47 @@ class Searcher:
             "so the regex can match across line boundaries."
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
-        if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
-            find_match = (f"{self._quote_executable(rg_executable)} -n -o -b -E none --max-columns 64"
+        if not multiline:
+            find_match = (f"{self._quote_executable(rg_executable)} -n -b --column -E none --max-columns 64"
                           f" -e {self.shell.quote(pattern, translate_path=False)} --")
             self._window_long_matches(  # rg is native
-                result, lambda p: f"{find_match} {self.shell.quote_native(p)} 2>/dev/null")
+                result, lambda p, rows: f"{find_match} {self.shell.quote_native(p)} 2>/dev/null"
+                                        f" | grep -a -m{len(rows)} -E '^({'|'.join(map(str, rows))}):'")
         return result
 
-    def _window_long_matches(self, result: SearchResult, find_match: Callable[[str], str]) -> None:
+    def _window_long_matches(self, result: SearchResult, find_match: Callable[[str, list[int]], str]) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
         JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
-        row: ``find_match(path)``, the engine that found the row (rg ``-n -o -b -E none`` or grep
-        ``-nob``, the caller's pattern unchanged, columns capped), reports the first
-        match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
-        the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
-        around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
-        into U+FFFD. Nothing buffers the whole line and Python never evaluates the pattern. Rows
-        whose window does not come back keep their head preview."""
-        long_rows = [m for m in result.matches if len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
+        row. ``find_match(path, line_numbers)`` is a shell pipeline over the engine that found the
+        rows (the caller's pattern unchanged) printing at most one ``line:column:offset`` per
+        wanted line; offset plus column is the first match's absolute byte offset in the file's
+        RAW bytes (no BOM transcoding, so it is the one ``tail -c`` seeks), and
+        ``tail -c | head -c`` streams the bytes around it, base64-wrapped so a cut multibyte
+        character is trimmed here instead of turning into U+FFFD. Nothing buffers the whole line
+        and Python never evaluates the pattern. Context rows hold no match and are never re-read.
+        Rows whose window does not come back keep their head preview."""
+        long_rows = [m for m in result.matches if not m.is_context and len(m.content) >= _PREVIEW_CHARS][:_MATCH_WINDOW_ROWS]
         if not long_rows:
             return
         half = (_PREVIEW_CHARS - 6) // 2
         span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
-        reads = []
+        by_path: dict[str, dict[int, SearchMatch]] = {}
         for m in long_rows:
-            path = self.shell.quote(m.path)
-            reads.append(
-                f"o=$({find_match(m.path)} | grep -m1 '^{m.line_number}:'"
-                f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
-                f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
+            by_path.setdefault(m.path, {})[m.line_number] = m
+        reads = [
+            f"{find_match(path, list(rows))} | while IFS=: read -r n c b _; do"
+            f" case \"$c$b\" in ''|*[!0-9]*) continue;; esac; o=$((b + c - 1)); s=$((o > {span} ? o - {span} : 0));"
+            f" echo \"@$n:$((o - s))\"; tail -c +$((s + 1)) -- {self.shell.quote(path)} 2>/dev/null"
+            f" | head -c {2 * span} | base64; done"
+            for path, rows in by_path.items()]
         segments, _, _ = self.shell.fenced_read(*reads)
-        for m, out in zip(long_rows, segments or ()):
-            window = _match_window(out, half, span)
-            if window:
-                m.content = window
+        for rows, out in zip(by_path.values(), segments or ()):
+            for reply in out.split("@")[1:]:  # "@" is outside the base64 alphabet
+                number, _, segment = reply.partition(":")
+                row = rows.get(int(number)) if number.isdigit() else None
+                window = _match_window(segment, half, span) if row else None
+                if row and window:
+                    row.content = window
 
     def _grep_cmd(self, head: list[str], pattern: str, output_mode: str, context: int,
                   file_glob: Optional[str] = None) -> list[str]:

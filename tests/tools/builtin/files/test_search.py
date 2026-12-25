@@ -436,6 +436,37 @@ def test_grep_does_not_rescan_long_lines_with_an_unbounded_regex(tmp_path, monke
     assert result.error is None and len(result.matches) == 1
 
 
+def test_context_search_previews_the_match_and_scans_each_file_once(tmp_path):
+    if shutil.which("rg") is None:
+        pytest.skip("rg not installed")
+    clock = '{"t": "10:32:11", "m": "' + "c" * 900 + '"}\n'
+    (tmp_path / "archive.log").write_text(
+        clock + "".join("q" * 3000 + f"needle {i}" + "z" * 900 + "\n" + clock for i in range(12)), encoding="utf-8")
+    env = _BashRecordingEnv(str(tmp_path))
+    commands = []
+    execute = env.execute
+    env.execute = lambda command, **kw: commands.append(command) or execute(command, **kw)
+    ops = ShellFileOperations(env)
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
+
+    rows = ops.search("needle", path=str(tmp_path), target="content", context=1).matches
+    previews = [m.content for m in rows if m.content.startswith("...")]
+    assert [f"needle {i}z" in p for i, p in enumerate(previews)] == [True] * 12
+    assert all(len(m.content) <= 500 and "\n" not in m.content for m in rows)
+    assert not any("needle" in m.content for m in rows if not m.content.startswith("..."))
+    assert sum(cmd.count(" -E none ") for cmd in commands) == 1
+
+
+def test_grep_previews_every_long_row_of_a_file_with_repeated_matches(tmp_path):
+    _require_grep_offsets()
+    (tmp_path / "events.log").write_text(
+        "".join("q" * 3000 + f"needle {i}" + " needle" * 50 + "z" * 900 + "\n" for i in range(12)), encoding="utf-8")
+    ops = ShellFileOperations(_BashRecordingEnv(str(tmp_path)))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd in {"grep", "find"}
+    rows = ops.search("needle", path=str(tmp_path), target="content").matches
+    assert [f"needle {i} " in m.content for i, m in enumerate(rows)] == [True] * 12
+
+
 def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     if shutil.which("rg") is None:

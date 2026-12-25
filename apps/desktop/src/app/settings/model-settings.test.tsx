@@ -8,6 +8,7 @@ import { I18nProvider, resolveTranslations } from '@/i18n'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
+import { deferred } from '@/test/deferred'
 
 import { ModelSettings } from './model-settings'
 import { SettingsOwnerContext } from './profile-scope'
@@ -110,15 +111,15 @@ afterEach(() => {
 function renderModelSettings(scopeProfile?: string, agentLayout = false) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 
-  return render(
-    // The aux-task deep-link highlight reads useSearchParams, so the page
-    // needs a router context in tests (the app provides HashRouter at root).
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <ModelSettings agentLayout={agentLayout} scopeProfile={scopeProfile} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  )
+  return render(<ModelSettings agentLayout={agentLayout} scopeProfile={scopeProfile} />, {
+    // Keep the real router/query context when a pinned page is rerendered for another profile.
+    // The aux-task deep-link highlight reads useSearchParams, so the page needs a router here.
+    wrapper: ({ children }) => (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      </MemoryRouter>
+    )
+  })
 }
 
 describe('ModelSettings profile scope', () => {
@@ -544,6 +545,190 @@ describe('ModelSettings', () => {
         reasoning_effort: 'high'
       })
     )
+  })
+
+  it('refreshes the provider catalog before choosing an auxiliary model', async () => {
+    getGlobalModelOptions
+      .mockResolvedValueOnce({
+        providers: [
+          {
+            name: 'Local Gateway',
+            slug: 'custom:work',
+            models: ['cached-model'],
+            authenticated: true,
+            is_user_defined: true
+          }
+        ]
+      })
+      .mockResolvedValueOnce({
+        providers: [
+          {
+            name: 'Local Gateway',
+            slug: 'custom:work',
+            models: ['cached-model', 'live-model'],
+            authenticated: true,
+            is_user_defined: true
+          }
+        ]
+      })
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'vision', provider: 'custom:work', model: 'cached-model', base_url: '' }]
+    })
+
+    await renderModelSettings()
+
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledWith({ refresh: true }, undefined))
+
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Change' }))[0])
+
+    const auxiliaryModelSelect = screen.getByRole('combobox', { name: 'Vision model' })
+    expect(auxiliaryModelSelect).toBeTruthy()
+    fireEvent.click(auxiliaryModelSelect!)
+
+    expect(await screen.findByRole('option', { name: 'live-model' })).toBeTruthy()
+  })
+
+  it.each([
+    ['active', 'success'],
+    ['active', 'failure'],
+    ['pinned', 'success'],
+    ['pinned', 'failure']
+  ] as const)(
+    'keeps the new profile catalog after the %s profile switch and a late %s from its old auxiliary refresh',
+    async (mode, outcome) => {
+      const staleCatalog = {
+        providers: [{ name: 'Old A', slug: 'old-a', models: ['old-a-model'], authenticated: true }]
+      }
+
+      const freshCatalog = {
+        providers: [{ name: 'Profile B', slug: 'nous', models: ['model-b'], authenticated: true }]
+      }
+
+      const pendingA = deferred<typeof staleCatalog>()
+      const pendingB = deferred<typeof freshCatalog>()
+      getGlobalModelOptions
+        .mockResolvedValueOnce({
+          providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }]
+        })
+        .mockReturnValueOnce(pendingA.promise)
+        .mockResolvedValueOnce(freshCatalog)
+        .mockReturnValueOnce(pendingB.promise)
+      getGlobalModelInfo
+        .mockResolvedValueOnce({ provider: 'nous', model: 'hermes-4' })
+        .mockResolvedValueOnce({ provider: 'nous', model: 'model-b' })
+
+      const view = renderModelSettings(mode === 'pinned' ? 'alpha' : undefined)
+      const refreshButton = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+      await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
+      fireEvent.click(refreshButton)
+      expect(getGlobalModelOptions).toHaveBeenLastCalledWith({ refresh: true }, mode === 'pinned' ? 'alpha' : undefined)
+      expect(refreshButton).toHaveProperty('disabled', true)
+
+      if (mode === 'pinned') {
+        view.rerender(<ModelSettings scopeProfile="beta" />)
+      } else {
+        await act(async () => profileSwitchHandler?.())
+      }
+
+      await waitFor(() => expect(screen.getAllByRole('combobox')[0].textContent).toContain('Profile B'))
+      await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
+      fireEvent.click(refreshButton)
+      expect(getGlobalModelOptions).toHaveBeenLastCalledWith({ refresh: true }, mode === 'pinned' ? 'beta' : undefined)
+
+      await act(async () => {
+        if (outcome === 'success') {
+          pendingA.resolve(staleCatalog)
+        } else {
+          pendingA.reject(new Error('Old profile failed'))
+        }
+      })
+      expect(screen.queryByText('Old profile failed')).toBeNull()
+      expect(screen.getAllByRole('combobox')[0].textContent).toContain('Profile B')
+      // A's finally must not clear B's in-flight indicator or re-enable another refresh.
+      expect(refreshButton).toHaveProperty('disabled', true)
+      fireEvent.click(screen.getAllByRole('combobox')[0])
+      expect(screen.queryByRole('option', { name: 'Old A' })).toBeNull()
+      expect(screen.getByRole('option', { name: 'Profile B' })).toBeTruthy()
+      fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+
+      await act(async () => pendingB.resolve(freshCatalog))
+      await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
+    }
+  )
+
+  it('keeps the catalog usable when an auxiliary refresh fails and allows a retry', async () => {
+    getGlobalModelOptions
+      .mockResolvedValueOnce({
+        providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }]
+      })
+      .mockRejectedValueOnce(new Error('Catalog unavailable'))
+      .mockResolvedValueOnce({
+        providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4', 'new-model'], authenticated: true }]
+      })
+    renderModelSettings('research')
+    const refreshButton = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    await waitFor(() => expect(refreshButton).toHaveProperty('disabled', false))
+    fireEvent.click(refreshButton)
+    await screen.findByText('Catalog unavailable')
+    expect(screen.getAllByRole('combobox')[0].textContent).toContain('Nous')
+    expect(refreshButton).toHaveProperty('disabled', false)
+    fireEvent.click(refreshButton)
+    await waitFor(() => expect(screen.queryByText('Catalog unavailable')).toBeNull())
+    expect(getGlobalModelOptions).toHaveBeenLastCalledWith({ refresh: true }, 'research')
+  })
+
+  it('keeps newly found models when Set to main reloads the page during a refresh', async () => {
+    const catalog = (...models: string[]) => ({
+      providers: [
+        { name: 'Local Gateway', slug: 'custom:work', models, authenticated: true, is_user_defined: true },
+        { name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }
+      ]
+    })
+
+    const live = deferred<ReturnType<typeof catalog>>()
+    const reload = deferred<ReturnType<typeof catalog>>()
+    getGlobalModelOptions
+      .mockResolvedValueOnce(catalog('cached-model'))
+      .mockReturnValueOnce(live.promise)
+      .mockReturnValueOnce(reload.promise)
+    getAuxiliaryModels.mockResolvedValue({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'vision', provider: 'custom:work', model: 'cached-model', base_url: '' }]
+    })
+
+    renderModelSettings()
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[1])
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalledTimes(3))
+    await act(async () => live.resolve(catalog('cached-model', 'live-model')))
+    await act(async () => reload.resolve(catalog('cached-model')))
+
+    const change = screen.getAllByRole('button', { name: 'Change' })[0]
+    await waitFor(() => expect(change).toHaveProperty('disabled', false))
+    fireEvent.click(change)
+    fireEvent.click(screen.getByRole('combobox', { name: 'Vision model' }))
+    expect(await screen.findByRole('option', { name: 'live-model' })).toBeTruthy()
+  })
+
+  it('leaves an unrelated load error in place while refreshing models', async () => {
+    getAuxiliaryModels.mockRejectedValueOnce(new Error('Auxiliary settings unavailable'))
+    getGlobalModelOptions
+      .mockResolvedValueOnce({ providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }] })
+      .mockRejectedValueOnce(new Error('Catalog unavailable'))
+    renderModelSettings()
+
+    const refresh = await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels })
+    await screen.findByText('Auxiliary settings unavailable')
+    fireEvent.click(refresh)
+    await screen.findByText('Catalog unavailable')
+    expect(screen.getByText('Auxiliary settings unavailable')).toBeTruthy()
+
+    fireEvent.click(refresh)
+    await waitFor(() => expect(screen.queryByText('Catalog unavailable')).toBeNull())
+    expect(screen.getByText('Auxiliary settings unavailable')).toBeTruthy()
   })
 
   it('assigns an auxiliary task to the main model via setModelAssignment', async () => {
@@ -1372,6 +1557,23 @@ describe('ModelSettings code-skew 503', () => {
     expect(screen.getByRole('button', { name: 'Restart backend' })).toBeTruthy()
     expect(screen.queryByText(/hermes:api/)).toBeNull()
     expect(screen.queryByText(/systemctl/)).toBeNull()
+  })
+
+  it('keeps the restart button when an overlapping model refresh fails', async () => {
+    const catalog = { providers: [{ name: 'Nous', slug: 'nous', models: ['hermes-4'], authenticated: true }] }
+    const live = deferred<typeof catalog>()
+    getGlobalModelOptions.mockResolvedValueOnce(catalog).mockReturnValueOnce(live.promise)
+    setModelAssignment.mockRejectedValueOnce(skewError)
+
+    renderModelSettings()
+    fireEvent.click(await screen.findByRole('button', { name: resolveTranslations('en').shell.modelMenu.refreshModels }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Set to main' })[0])
+    await screen.findByRole('button', { name: 'Restart backend' })
+    await act(async () => live.reject(new Error('Catalog unavailable')))
+
+    expect(await screen.findByText('Catalog unavailable')).toBeTruthy()
+    expect(screen.getByText(/running old code after an update/i)).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Restart backend' })).toBeTruthy()
   })
 
   it('recycles the Desktop-owned backend and reloads the catalog', async () => {

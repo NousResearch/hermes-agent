@@ -66,6 +66,7 @@ import {
   AuxTaskRouteSummary,
   useAuxTaskRows
 } from './aux-task-rows'
+import { AuxiliaryModelActions } from './auxiliary-model-actions'
 import { CONTROL_TEXT } from './constants'
 import { getNested, setNested } from './helpers'
 import { ModelSelect, withActive } from './model-select'
@@ -75,6 +76,7 @@ import { useSettingsRequestScope } from './profile-scope'
 import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
+import { useModelCatalog } from './use-model-catalog'
 
 // Skeleton mirror of the Model settings DOM so the page keeps its shape while
 // the provider/model catalog loads, instead of collapsing to a centered
@@ -264,21 +266,11 @@ function mayDiscoverModels(row: ModelOptionProvider | undefined): boolean {
 function refreshEmptyProviderModels(
   slug: string,
   providers: readonly ModelOptionProvider[],
-  scopeProfile: ProfileScope | undefined,
-  isCurrentEpoch: () => boolean,
-  apply: (providers: ModelOptionProvider[]) => void
+  discover: () => Promise<void>
 ): void {
-  if (!mayDiscoverModels(providers.find(p => catalogProviderMatches(p, slug)))) {
-    return
+  if (mayDiscoverModels(providers.find(p => catalogProviderMatches(p, slug)))) {
+    discover().catch(() => {})
   }
-
-  getGlobalModelOptions({ refresh: true }, scopeProfile)
-    .then(options => {
-      if (isCurrentEpoch()) {
-        apply(options.providers || [])
-      }
-    })
-    .catch(() => {})
 }
 
 // User-driven provider switch for the main picker: a provider's model list is
@@ -290,15 +282,11 @@ function refreshEmptyProviderModels(
 // restore semantics.
 function switchProviderFor(
   providers: readonly ModelOptionProvider[],
-  scopeProfile: ProfileScope | undefined,
-  profileEpoch: { current: number },
-  setCatalogProviders: (rows: ModelOptionProvider[]) => void,
+  discover: () => Promise<void>,
   setSelectedProvider: Dispatch<SetStateAction<string>>,
   setSelectedModel: Dispatch<SetStateAction<string>>
 ) {
   return (slug: string) => {
-    const epoch = profileEpoch.current
-
     setSelectedProvider((prev: string) => {
       if (prev === slug) {
         return prev
@@ -309,7 +297,7 @@ function switchProviderFor(
       return slug
     })
 
-    refreshEmptyProviderModels(slug, providers, scopeProfile, () => profileEpoch.current === epoch, setCatalogProviders)
+    refreshEmptyProviderModels(slug, providers, discover)
   }
 }
 
@@ -595,17 +583,19 @@ interface AuxiliaryModelsSectionProps {
   auxiliaryTaskLabel: (key: string) => string
   editingAuxTask: null | string
   endpointForProvider: (provider: string) => object
+  loading: boolean
   mainModel: { model: string; provider: string } | null
   onApplyDraft: (task: string) => void
   onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
   onBeginEdit: (task: string) => void
   onDismissStale: () => void
+  onRefresh: () => void
   onReset: () => void
   onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
   onSetEditing: (task: null | string) => void
   persistentStaleAux: readonly StaleAuxAssignment[]
-  providerOptions: readonly ModelOptionProvider[]
   providers: readonly ModelOptionProvider[]
+  refreshing: boolean
   showMain: boolean
   staleAuxDismissed: boolean
   subpage?: string
@@ -623,17 +613,19 @@ function AuxiliaryModelsSection({
   auxRows,
   editingAuxTask,
   endpointForProvider,
+  loading,
   mainModel,
   onApplyDraft,
   onAssign,
   onBeginEdit,
   onDismissStale,
+  onRefresh,
   onReset,
   onSetDraft,
   onSetEditing,
   persistentStaleAux,
-  providerOptions,
   providers,
+  refreshing,
   showMain,
   staleAuxDismissed,
   subpage,
@@ -642,16 +634,23 @@ function AuxiliaryModelsSection({
   const { t } = useI18n()
   const m = t.settings.model
   const portal = usePortalShell()
+  const providerOptions = providers.length ? providers : NO_PROVIDERS
+
+  const actions = (
+    <AuxiliaryModelActions
+      applying={applying}
+      canReset={!!mainModel}
+      loading={loading}
+      onRefresh={onRefresh}
+      onReset={onReset}
+      portal={portal}
+      refreshing={refreshing}
+    />
+  )
 
   return (
     <SettingsGroup
-      action={
-        portal ? (
-          <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="secondary">
-            {m.resetAllToMain}
-          </Button>
-        ) : undefined
-      }
+      action={portal ? actions : undefined}
       description={portal ? m.auxiliaryDesc : undefined}
       title={subpage === undefined ? m.auxiliaryTitle : undefined}
     >
@@ -659,9 +658,7 @@ function AuxiliaryModelsSection({
         <>
           <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
             {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
-            <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="textStrong">
-              {m.resetAllToMain}
-            </Button>
+            {actions}
           </div>
           <p className="mb-2 text-xs text-muted-foreground">{m.auxiliaryDesc}</p>
         </>
@@ -803,6 +800,47 @@ function AuxiliaryModelsSection({
   )
 }
 
+function modelErrorMessage(err: unknown, fallback: string, restartRequired: string): string {
+  return isCodeSkewRestartRequired(err) ? restartRequired : readableError(err, fallback).message
+}
+
+interface ModelErrorNoticeProps {
+  catalogError: unknown
+  onRestart: () => void
+  pageError: string
+  pageNeedsRestart: boolean
+  restarting: boolean
+}
+
+/** The page's own error and the model list's. Either can stand alone, so retrying one never hides the other. */
+function ModelErrorNotice({ catalogError, onRestart, pageError, pageNeedsRestart, restarting }: ModelErrorNoticeProps) {
+  const { t } = useI18n()
+  const m = t.settings.model
+  const messages = new Set(pageError ? [pageError] : [])
+
+  if (catalogError) {
+    messages.add(modelErrorMessage(catalogError, m.loadFailed, m.restartRequired))
+  }
+
+  if (messages.size === 0) {
+    return null
+  }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
+      {[...messages].map(message => (
+        <span key={message}>{message}</span>
+      ))}
+      {((pageError && pageNeedsRestart) || isCodeSkewRestartRequired(catalogError)) && (
+        <Button disabled={restarting} onClick={onRestart} size="sm" variant="textStrong">
+          {restarting && <Loader2 className="size-3.5 animate-spin" />}
+          {restarting ? m.restartingBackend : m.restartBackend}
+        </Button>
+      )}
+    </div>
+  )
+}
+
 export function ModelSettings({
   onMainModelChanged,
   scopeProfile: requestedProfile,
@@ -827,7 +865,11 @@ export function ModelSettings({
   const [skewRestart, setSkewRestart] = useState(false)
   const [restartingBackend, setRestartingBackend] = useState(false)
   const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
-  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
+  // Every profile-scoped async here captures this and bails before writing back, so a request in flight across
+  // a profile switch can't paint profile A's models/providers into profile B (or fire onMainModelChanged for A).
+  const profileEpoch = useRef(0)
+  const catalog = useModelCatalog(scopeProfile, profileEpoch)
+  const { cancelRefresh, discover: discoverModels, keySaved, load: loadCatalog, providers: catalogProviders } = catalog
   // Slugs typed into any picker ride along as rows of their provider, so a
   // model added from the composer is selectable here too.
   const customModels = useStore($customModels)
@@ -862,22 +904,10 @@ export function ModelSettings({
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [activating, setActivating] = useState(false)
 
-  // Every profile-scoped async here captures this and bails before writing back,
-  // so a request in flight when the user switches profiles can't paint profile
-  // A's models/providers into profile B (or fire onMainModelChanged for A).
-  const profileEpoch = useRef(0)
-  useEffect(
-    () => () => {
-      profileEpoch.current += 1
-    },
-    []
-  )
-
   const setCaughtError = useCallback(
     (err: unknown, fallback: string) => {
-      const skew = isCodeSkewRestartRequired(err)
-      setSkewRestart(skew)
-      setError(skew ? m.restartRequired : readableError(err, fallback).message)
+      setSkewRestart(isCodeSkewRestartRequired(err))
+      setError(modelErrorMessage(err, fallback, m.restartRequired))
     },
     [m.restartRequired]
   )
@@ -894,9 +924,9 @@ export function ModelSettings({
         // hits the configured provider, which can be unreachable) must not
         // block the config-backed sections — auxiliary and MOA are fast
         // config-file reads — behind a single all-or-nothing Promise.all.
-        const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] = await Promise.allSettled([
+        const [modelInfoResult, catalogResult, auxiliaryModelsResult, moaModelsResult] = await Promise.allSettled([
           getGlobalModelInfo(scopeProfile),
-          getGlobalModelOptions(undefined, scopeProfile),
+          loadCatalog(),
           getAuxiliaryModels(scopeProfile),
           getMoaModels(scopeProfile)
         ])
@@ -918,7 +948,6 @@ export function ModelSettings({
         }
 
         const modelInfo = settledValue(modelInfoResult)
-        const modelOptions = settledValue(modelOptionsResult)
         const auxiliaryModels = settledValue(auxiliaryModelsResult)
         // MOA has always been optional-on-failure; keep it out of the banner.
         const moaModels = moaModelsResult.status === 'fulfilled' ? moaModelsResult.value : null
@@ -938,9 +967,8 @@ export function ModelSettings({
           }
         }
 
-        if (modelOptions) {
-          setCatalogProviders(modelOptions.providers || [])
-        }
+        // Shows its own failure too, apart from the ones collected here.
+        settledValue(catalogResult)?.show()
 
         setAuxiliary(auxiliaryModels)
         setMoa(moaModels)
@@ -966,12 +994,19 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [loadCatalog, m.loadFailed, scopeProfile, setCaughtError]
   )
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- counts scopes to drop late responses, not an atom mirror
   useEffect(() => {
     void refresh()
-  }, [refresh])
+
+    // A pinned page changes scope without a gateway profile switch, so drop the old scope's requests here too.
+    return () => {
+      profileEpoch.current += 1
+      cancelRefresh()
+    }
+  }, [cancelRefresh, refresh])
 
   // A profile switch swaps the backend under the mounted panel — reload for the
   // new profile (bumping the epoch first so any in-flight A request is discarded).
@@ -983,6 +1018,7 @@ export function ModelSettings({
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
+    cancelRefresh()
     void refresh({ replaceSelection: true })
     reloadMoaStatus()
   })
@@ -992,16 +1028,8 @@ export function ModelSettings({
 
   // User-driven switch: never carries the old provider's model over (#59063).
   const switchProvider = useMemo(
-    () =>
-      switchProviderFor(
-        providers,
-        scopeProfile,
-        profileEpoch,
-        setCatalogProviders,
-        setSelectedProvider,
-        setSelectedModel
-      ),
-    [providers, scopeProfile]
+    () => switchProviderFor(providers, discoverModels, setSelectedProvider, setSelectedModel),
+    [discoverModels, providers]
   )
 
   // MoA reference/aggregator slots must never be the moa virtual provider —
@@ -1259,6 +1287,7 @@ export function ModelSettings({
 
     try {
       await setEnvVar(keyEnv, apiKeyDraft.trim(), scopeProfile, { providerSetup: true })
+      keySaved()
       setApiKeyDraft('')
 
       // Pick a sensible default for the freshly-activated provider (mirrors
@@ -1273,13 +1302,18 @@ export function ModelSettings({
         nextModel = ''
       }
 
-      const options = await getGlobalModelOptions(undefined, scopeProfile)
+      const { options, show } = await loadCatalog()
 
       if (profileEpoch.current !== epoch) {
         return
       }
 
-      setCatalogProviders(options.providers || [])
+      show()
+
+      if (!options) {
+        return
+      }
+
       reloadMoaStatus()
       const refreshedRow = options.providers?.find(p => p.slug === slug)
       const fallbackModel = refreshedRow?.models?.[0] ?? ''
@@ -1289,7 +1323,7 @@ export function ModelSettings({
     } finally {
       setActivating(false)
     }
-  }, [apiKeyDraft, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
+  }, [apiKeyDraft, keySaved, loadCatalog, m.loadFailed, reloadMoaStatus, scopeProfile, selectedProviderRow, setCaughtError])
 
   // OAuth / external providers can't be activated with a pasted key — hand off
   // to the shared onboarding flow scoped to this provider's real sign-in. The
@@ -1502,16 +1536,14 @@ export function ModelSettings({
     return <ModelSettingsSkeleton subpage={subpage} />
   }
 
-  const errorNotice = error && (
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-destructive">
-      <span>{error}</span>
-      {skewRestart && (
-        <Button disabled={restartingBackend} onClick={() => void recycleStaleBackend()} size="sm" variant="textStrong">
-          {restartingBackend && <Loader2 className="size-3.5 animate-spin" />}
-          {restartingBackend ? m.restartingBackend : m.restartBackend}
-        </Button>
-      )}
-    </div>
+  const errorNotice = (
+    <ModelErrorNotice
+      catalogError={catalog.error}
+      onRestart={() => void recycleStaleBackend()}
+      pageError={error}
+      pageNeedsRestart={skewRestart}
+      restarting={restartingBackend}
+    />
   )
 
   const staleAux = { applying, onReset: () => void resetAuxiliaryModels(), taskLabel: auxiliaryTaskLabel }
@@ -1582,17 +1614,19 @@ export function ModelSettings({
             auxRows={auxRows}
             editingAuxTask={editingAuxTask}
             endpointForProvider={endpointForProvider}
+            loading={loading}
             mainModel={mainModel}
             onApplyDraft={task => void applyAuxiliaryDraft(task)}
             onAssign={(task, route) => void assignAuxiliary(task, route)}
             onBeginEdit={beginAuxiliaryEdit}
             onDismissStale={dismissPersistentAux}
+            onRefresh={() => void catalog.refresh()}
             onReset={() => void resetAuxiliaryModels()}
             onSetDraft={setAuxDraft}
             onSetEditing={setEditingAuxTask}
             persistentStaleAux={persistentStaleAux}
-            providerOptions={providerOptions}
             providers={providers}
+            refreshing={catalog.refreshing}
             showMain={showMain}
             staleAuxDismissed={staleAuxDismissed}
             subpage={subpage}

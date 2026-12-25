@@ -183,6 +183,11 @@ loudly and ignored — it never blocks startup, but the admin should check
   agent from setting a different value inside its own subprocess shell. v1 is a
   management-convenience boundary against a normal user, not an un-escapable
   sandbox.
+- **Variables the managed config names as credentials stay out of the agent's
+  commands.** A variable that the managed `config.yaml` uses as a credential
+  (`key_env`, a field such as `api_key: ${VAR}`, a remote MCP server header) is
+  withheld from terminal commands and MCP servers in every profile, the same as
+  one named by a profile's own `config.yaml`.
 
 The following are intentionally **out of scope for v1** and may come later:
 

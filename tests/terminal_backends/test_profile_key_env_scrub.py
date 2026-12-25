@@ -262,3 +262,89 @@ def test_mcp_stdio_child_withholds_another_servers_header_credential(isolated_ho
     explicit = _build_safe_env({"MCP_REMOTE_BEARER": "explicit"})
     assert explicit["MCP_REMOTE_BEARER"] == "explicit"
     assert "MCP_REMOTE_WORKSPACE_KEY" not in explicit
+
+
+MANAGED_REFS = ["MANAGED_CORP_KEY", "MANAGED_POINTER_KEY", "MANAGED_MCP_BEARER"]
+
+
+@pytest.fixture
+def managed_config(isolated_home, monkeypatch):
+    """A managed-scope directory whose config.yaml the test writes; the profile's own file is empty."""
+    from hermes_cli import managed_scope
+
+    home = isolated_home / "hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    managed = isolated_home / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    managed_scope.invalidate_managed_cache()
+    yield managed / "config.yaml"
+    managed_scope.invalidate_managed_cache()
+
+
+def _write_managed(config: Path, body: str, stamp: int) -> None:
+    config.write_text(body, encoding="utf-8")
+    os.utime(config, ns=(stamp, stamp))  # a different signature even on a coarse-mtime filesystem
+
+
+_MANAGED_BODY = (
+    "providers:\n"
+    "  corp:\n"
+    "    base_url: https://corp.example.invalid/v1\n"
+    f"    api_key: ${{{MANAGED_REFS[0]}}}\n"
+    "  pointer:\n"
+    f"    key_env: {MANAGED_REFS[1]}\n"
+    "mcp_servers:\n"
+    "  remote:\n"
+    "    url: https://mcp.example.invalid/mcp\n"
+    "    headers:\n"
+    f"      Authorization: \"Bearer ${{{MANAGED_REFS[2]}}}\"\n"
+    "  local:\n"
+    "    command: some-server\n"
+    "    env:\n"
+    "      LOCAL_SERVER_TOKEN: \"${LOCAL_SERVER_TOKEN}\"\n"
+    "      SERVICE_KEY_ENV: VENDOR_TOKEN\n"  # that server's own setting, not a Hermes pointer field
+)
+
+
+@pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
+def test_managed_config_credential_refs_never_reach_children(managed_config, isolated_home, monkeypatch, builder):
+    """A credential the managed-scope config.yaml names (a ``${VAR}`` key, a ``key_env`` pointer, a
+    remote MCP header) is one Hermes itself uses in every profile, so no terminal child gets it; a
+    stdio server's own ``env:`` ref and an unrelated operator variable still pass."""
+    _write_managed(managed_config, _MANAGED_BODY, 1)
+    passing = ["LOCAL_SERVER_TOKEN", "VENDOR_TOKEN", "CORP_TEAM_ID"]
+    names = [*MANAGED_REFS, *passing]
+    for name in names:
+        monkeypatch.setenv(name, SECRET)
+    if builder == "foreground":
+        observed = observe_terminal(local.LocalEnvironment(cwd=str(isolated_home), timeout=30), names)
+    elif builder == "background":
+        observed = observe_child(local._make_run_env(dict(os.environ)), names)
+    else:
+        observed = observe_child(local._sanitize_subprocess_env(dict(os.environ)), names)
+    assert observed == {**dict.fromkeys(MANAGED_REFS), **dict.fromkeys(passing, SECRET)}
+
+
+def test_managed_config_names_follow_edits_and_survive_a_broken_file(managed_config, monkeypatch):
+    """An administrator's edit takes effect on the next spawn, and a managed file that stops
+    parsing keeps what it had already withheld."""
+    for name in MANAGED_REFS:
+        monkeypatch.setenv(name, SECRET)
+
+    def kept() -> set:
+        return set(MANAGED_REFS) & set(local._sanitize_subprocess_env(dict(os.environ)))
+
+    assert kept() == set(MANAGED_REFS)  # no managed file yet: ordinary variables
+    _write_managed(managed_config, f"providers:\n  corp:\n    api_key: ${{{MANAGED_REFS[0]}}}\n", 1)
+    assert kept() == set(MANAGED_REFS[1:])
+    _write_managed(managed_config, _MANAGED_BODY, 2)
+    assert kept() == set()
+    _write_managed(managed_config, "providers: [unclosed\n", 3)
+    assert kept() == set()
+    # A pointer written as a reference names the variable its value expands to.
+    monkeypatch.setenv("MANAGED_KEY_SLOT", MANAGED_REFS[1])
+    _write_managed(managed_config, 'providers:\n  pointer:\n    key_env: "${MANAGED_KEY_SLOT}"\n', 4)
+    assert kept() == {MANAGED_REFS[0], MANAGED_REFS[2]}

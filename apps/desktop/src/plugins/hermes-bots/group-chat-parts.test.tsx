@@ -246,3 +246,53 @@ describe('approval card (#91706)', () => {
     }
   })
 })
+
+// Typing lag in long rooms (#152114, #168079): a controlled React <textarea> rewrites its child
+// text node on every keystroke, and that childList mutation makes Chromium re-run every `:has()`
+// rule up the ancestor chain (a whole-document style recalc per key). The composer stays
+// uncontrolled; outside changes reach the DOM through `.value` only.
+describe('GroupMentionInput keystroke cost', () => {
+  afterEach(() => cleanup())
+
+  it('never rewrites the textarea child node while typing', async () => {
+    const { input } = await mount('draft')
+    const records: MutationRecord[] = []
+    const observer = new MutationObserver(list => records.push(...list))
+    observer.observe(input, { characterData: true, childList: true, subtree: true })
+
+    for (const text of ['draft!', 'draft! a', 'draft! ab', 'draft! abc']) {
+      fireEvent.change(input, { target: { value: text } })
+    }
+
+    await Promise.resolve()
+    observer.disconnect()
+    expect(input.value).toBe('draft! abc')
+    expect(records.filter(record => record.type !== 'attributes')).toEqual([])
+  })
+
+  it('applies outside value changes (send clears, reply tags) to the DOM', async () => {
+    const { GroupMentionInput } = await import('./group-chat-parts')
+
+    function Harness() {
+      const [value, setValue] = useState('')
+
+      return (
+        <>
+          <GroupMentionInput aria-label="Message Core" members={MEMBERS} onChange={setValue} value={value} />
+          <button onClick={() => setValue('')} type="button">clear</button>
+          <button onClick={() => setValue(current => `@alpha ${current}`)} type="button">tag</button>
+        </>
+      )
+    }
+
+    render(<Harness />)
+    const input = screen.getByLabelText('Message Core') as HTMLTextAreaElement
+
+    fireEvent.change(input, { target: { value: 'hello' } })
+    expect(input.value).toBe('hello')
+    fireEvent.click(screen.getByRole('button', { name: 'tag' }))
+    expect(input.value).toBe('@alpha hello')
+    fireEvent.click(screen.getByRole('button', { name: 'clear' }))
+    expect(input.value).toBe('')
+  })
+})

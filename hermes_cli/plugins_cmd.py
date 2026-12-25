@@ -1108,11 +1108,14 @@ def _discover_all_plugins(*, for_maintenance: bool = False) -> _PluginInventory:
     seen: dict = {}
     broken: dict = {}
     inventory = _PluginInventory()
-    # memory/, context_engine/, computer_use/, model-providers/ and config_backends/ load through dedicated
-    # paths, not the PluginManager opt-in surface, so listing them as toggleable plugins would mislead.
+    # memory/, context_engine/, computer_use/, model-providers/, config_backends/ and cron_providers/
+    # load through dedicated paths, not the PluginManager opt-in surface, so listing them as
+    # toggleable plugins would mislead. This is the loader's own bundled top-level skip set, so the
+    # two cannot drift.
     from hermes_cli.plugins import discover_entrypoint_manifests, get_bundled_plugins_dir
+    from hermes_cli.plugin_identity import BUNDLED_OWN_DISCOVERY
     for base, source, skip in (
-        (get_bundled_plugins_dir(), "bundled", {"memory", "context_engine", "computer_use", "model-providers", "config_backends"}),
+        (get_bundled_plugins_dir(), "bundled", set(BUNDLED_OWN_DISCOVERY)),
         (_plugins_dir(), "user", set()),
     ):
         _scan_level(base, source, skip, "", 0, seen, broken, inventory.errors)

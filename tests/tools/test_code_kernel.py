@@ -1124,3 +1124,17 @@ class TestCellStdoutSpill(unittest.TestCase):
         self.assertIn("stdout_spill_path", result)  # host spill of the clipped head
         self.assertIn("Only the first part", result["warning"])
         self.assertIn(result["stdout_spill_path"], result["warning"])
+
+
+def test_runner_popen_patch_keeps_shell_quoting_and_class(monkeypatch):
+    from tools.code_kernel import RUNNER_CELL_SOURCE
+
+    monkeypatch.setenv("HERMES_T_VAR", "expanded")
+    monkeypatch.setattr(subprocess, "Popen", subprocess.Popen)  # restored on teardown
+    exec(RUNNER_CELL_SOURCE, {"os": os, "_CAPTURE_LIMIT": 10**6, "__builtins__": __builtins__})
+    out = subprocess.run("echo '$HERMES_T_VAR'", shell=True, capture_output=True, text=True).stdout
+    assert out.strip() == "$HERMES_T_VAR"
+    assert isinstance(subprocess.Popen, type)
+    assert isinstance(subprocess.Popen(["true"]), subprocess.Popen)
+    tilde = subprocess.run(["echo", "~"], capture_output=True, text=True).stdout.strip()
+    assert tilde == os.path.expanduser("~")

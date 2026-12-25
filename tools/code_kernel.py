@@ -134,6 +134,68 @@ def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
 
+# --- argv expansion (measured failure #2319) ---------------------------------
+# A cell ran subprocess.run(["~/.hermes/hermes-agent/venv/bin/python", "-m",
+# "pytest", ...]) and died with FileNotFoundError on a path that looked right:
+# there is no shell in a subprocess call, so the `~` is never expanded. Cells
+# write commands by habit; the kernel pays the difference. Popen is the single
+# funnel (run/call/check_call/check_output all go through it), so wrapping it
+# once fixes every call site in local and remote kernels alike.
+
+def _expand_home(value):
+    """Expand a leading `~` only — a path marker, never intended as data."""
+    if isinstance(value, str) and value.startswith("~"):
+        return os.path.expanduser(value)
+    return value
+
+
+def _expand_path(value):
+    """Expand `~` and $VAR — used for the program path and cwd, which are
+    always paths, so shell-style expansion there is never a surprise.
+
+    ORDER MATTERS (measured with proof #2319): variables first, `~` second. The
+    reverse leaves a literal `~` whenever the variable's VALUE is a tilde path
+    (`$HERMES_PY = ~/bin/python`), which is exactly the FileNotFoundError the
+    wrapper exists to prevent. `os.path.expandvars` already recurses through
+    nested variables, so one pass in this order is enough."""
+    if isinstance(value, str) and value:
+        return os.path.expanduser(os.path.expandvars(value))
+    return value
+
+
+_ARGV_MARKER = "_hermes_argv_expanded"
+
+
+def _install_argv_expansion():
+    """Make subprocess expand `~`/`$VAR` in argv and cwd. Idempotent: the
+    marker on the wrapper means the live (already-patched) Popen is reused, so
+    re-sourcing the runner never double-wraps."""
+    try:
+        import subprocess as _subprocess
+    except Exception:
+        return
+    if getattr(_subprocess.Popen, _ARGV_MARKER, False):
+        return
+
+    class _Popen(_subprocess.Popen):
+        # A subclass, not a function: isinstance()/subclassing of Popen keep working.
+        def __init__(self, args=None, *rest, **kwargs):
+            # shell=True hands the string to a shell, which expands (and quotes) itself.
+            if isinstance(args, (list, tuple)) and not kwargs.get("shell"):
+                args = ([_expand_path(args[0])] if args else []) + [
+                    _expand_home(item) for item in list(args)[1:]]
+            elif isinstance(args, str) and not kwargs.get("shell"):
+                args = _expand_path(args)
+            if kwargs.get("cwd"):
+                kwargs["cwd"] = _expand_path(kwargs["cwd"])
+            super().__init__(args, *rest, **kwargs)
+
+    setattr(_Popen, _ARGV_MARKER, True)
+    _subprocess.Popen = _Popen
+
+
+_install_argv_expansion()
+
 _MODULE_RECORDS = {}
 _STDLIB_PREFIX = os.path.dirname(os.__file__) + os.sep
 _INSTALLED_MARKERS = (os.sep + "site-packages" + os.sep, os.sep + "dist-packages" + os.sep)

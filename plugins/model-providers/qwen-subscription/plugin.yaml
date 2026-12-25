@@ -1,0 +1,5 @@
+name: qwen-subscription-provider
+kind: model-provider
+version: 1.0.0
+description: Qwen Plus/Pro subscription (current Qwen CLI login)
+author: Nous Research

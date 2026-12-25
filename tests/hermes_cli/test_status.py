@@ -1,7 +1,17 @@
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli.status import show_status
 import subprocess
+
+
+@pytest.fixture(autouse=True)
+def _isolate_subscription_status(monkeypatch):
+    """The status snapshot fetches the Qwen Plus getter; mock it so no test in this module
+    reads the real ~/.qwen/subscription_credentials.json (the getter is refresh-capable)."""
+    import hermes_cli.auth as auth_mod
+    monkeypatch.setattr(auth_mod, "get_qwen_subscription_auth_status", lambda *a, **k: {}, raising=False)
 
 
 def test_show_status_all_does_not_print_keenable_key_value(monkeypatch, capsys, tmp_path):

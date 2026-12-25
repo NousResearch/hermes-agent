@@ -208,16 +208,19 @@ def _declared_web_backends(plugin_dir: Path) -> set[str]:
     return {name.strip().lower() for name in names if isinstance(name, str) and name.strip()}
 
 
-def _removed_web_backends(manifests: list, path: Path, *, unlink: bool) -> set[str]:
-    """Read declarations before removal, including children of a category or category link."""
-    names: set[str] = set()
+def _web_backend_declarations(manifests: list, removed: Path) -> list[tuple[Path, set[str]]]:
+    """Snapshot declarations before removal, preserving each discovered path."""
+    declarations: list[tuple[Path, set[str]]] = []
     for manifest in manifests:
         if manifest.path:
             found = Path(manifest.path)
-            removed = found.is_relative_to(path) if unlink else _deleted_with(found, path)
-            if removed:
-                names.update(_declared_web_backends(found))
-    return names
+            # Only an indirect path can break outside the removed tree. Skip
+            # unrelated declarations so a simple unlink need not load plugins.
+            if not found.is_relative_to(removed) and found == found.resolve():
+                continue
+            if names := _declared_web_backends(found):
+                declarations.append((found, names))
+    return declarations
 
 
 def _lost_web_backends(names: set[str], active: set[str]) -> set[str]:
@@ -246,15 +249,14 @@ def _lost_web_backends(names: set[str], active: set[str]) -> set[str]:
     return names - remaining
 
 
-def _registered_web_backends(path: Path) -> tuple[set[str], set[str]]:
-    """Split active provider IDs by whether their owner belongs to the removed installation."""
+def _registered_web_backends() -> list[tuple[Path | None, set[str]]]:
+    """Snapshot active provider IDs and their owners' discovered paths."""
     from hermes_cli.plugins import discover_plugins, get_plugin_manager, settled_plugin_registrations
 
     # Entry points and native plugins need not declare their providers. Load only
     # enabled plugins through normal discovery, including in a fresh CLI process.
     discover_plugins()
-    removed: set[str] = set()
-    remaining: set[str] = set()
+    owners: list[tuple[Path | None, set[str]]] = []
     with settled_plugin_registrations():
         manager = get_plugin_manager()
         for key, registrations in manager._ownership_ledger.items():
@@ -266,11 +268,30 @@ def _registered_web_backends(path: Path) -> tuple[set[str], set[str]]:
             if not providers:
                 continue
             manifest = loaded.manifest
-            if manifest.source != "entrypoint" and manifest.path and _deleted_with(Path(manifest.path), path):
-                removed.update(providers)
-            else:
-                remaining.update(providers)
-    return removed, remaining
+            path = Path(manifest.path) if manifest.source != "entrypoint" and manifest.path else None
+            owners.append((path, providers))
+    return owners
+
+
+def _web_backends_after_removal(
+    declarations: list[tuple[Path, set[str]]], registrations: list[tuple[Path | None, set[str]]],
+) -> set[str]:
+    """Find declared providers that disappeared, accounting for surviving registrations."""
+    # Keep the original paths: resolve() hides intermediate links, and unlinking
+    # a category alias must not make its direct installation count as removed.
+    # Check plugin files too: Windows may leave a stripped directory behind.
+    def available(path: Path) -> bool:
+        return any((path / name).is_file() for name in ("plugin.yaml", "plugin.yml", "plugin.json", "__init__.py"))
+
+    removed = {name for path, names in declarations if not available(path) for name in names}
+    active: set[str] = set()
+    surviving: set[str] = set()
+    for path, names in registrations:
+        if path is None or available(path):
+            surviving.update(names)
+        else:
+            active.update(names)
+    return _lost_web_backends(removed - surviving, active)
 
 
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
@@ -293,17 +314,15 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     removal_path = link if unlink else installed
     if not force:
         _refuse_remove_while_running(name, removal_path, entries, manifests)
-    web_backends = _removed_web_backends(manifests, removal_path, unlink=unlink)
-    active: set[str] = set()
-    if web_backends:
-        active, surviving = _registered_web_backends(removal_path)
-        web_backends -= surviving
+    web_declarations = _web_backend_declarations(manifests, link if unlink else target.resolve())
+    web_registrations = _registered_web_backends() if web_declarations else []
     if unlink:
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         link.unlink()
         return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            {link.name} - remaining, web_backends=_lost_web_backends(web_backends, active))}
+            {link.name} - remaining,
+            web_backends=_web_backends_after_removal(web_declarations, web_registrations))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -339,7 +358,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(
         aliases, mcp_servers=owned_mcp_servers,
-        web_backends=_lost_web_backends(web_backends, active))}
+        web_backends=_web_backends_after_removal(web_declarations, web_registrations))}
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

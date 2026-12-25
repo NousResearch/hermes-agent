@@ -17,6 +17,7 @@ import errno
 import json
 import logging
 import os
+import sys
 import threading
 from typing import Any, Callable, Optional, Protocol, runtime_checkable
 
@@ -77,7 +78,25 @@ def _raise_unless_peer_gone(exc: Exception, what: str) -> None:
         return
     if not isinstance(exc, OSError) or exc.errno not in _PEER_GONE_ERRNOS:
         raise exc
-    logger.debug("StdioTransport %s peer gone: %s", what, exc)
+    logger.debug("%s peer gone: %s", what, exc)
+
+
+def write_stderr(message: str) -> None:
+    """Write one diagnostic line to stderr, tolerating a peer that closed the pipe.
+
+    The gateway's stderr is a pipe to the TUI parent. When that parent goes away the write
+    fails with BrokenPipeError or ValueError("I/O operation on closed file.") — the PEER is
+    gone, not the host, so the diagnostic is dropped instead of taking the gateway down
+    (upstream #68614). Genuine host faults (UnicodeEncodeError from a misconfigured locale,
+    ENOSPC, EACCES) still propagate, so a real problem is never mistaken for a closed peer.
+    """
+    stream = sys.stderr
+    if stream is None:  # no stderr at all (pythonw): nothing to write to, nothing to lose
+        return
+    try:
+        print(message, file=stream, flush=True)
+    except (OSError, ValueError) as exc:
+        _raise_unless_peer_gone(exc, "stderr write")
 
 
 def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
@@ -128,7 +147,7 @@ class StdioTransport:
             try:
                 stream.write(line)
             except Exception as e:
-                _raise_unless_peer_gone(e, "write")
+                _raise_unless_peer_gone(e, "StdioTransport write")
                 return False
             # A flush that *raises* peer-gone means the dispatcher should exit cleanly; one that *hangs*
             # on a half-closed pipe holds the lock until it returns — ``_DISABLE_FLUSH`` skips it entirely.
@@ -136,7 +155,7 @@ class StdioTransport:
                 try:
                     stream.flush()
                 except Exception as e:
-                    _raise_unless_peer_gone(e, "flush")
+                    _raise_unless_peer_gone(e, "StdioTransport flush")
                     return False
         return True
 

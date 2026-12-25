@@ -482,6 +482,7 @@
  "tests/tui_gateway/test_multi_client_fanout.py": 32,
  "tests/tui_gateway/test_protocol.py": 32,
  "tests/tui_gateway/test_session_control.py": 16,
+ "tests/tui_gateway/test_stderr_peer_gone.py": 8,
  "tests/tui_gateway/test_tui_gateway_server.py": 64,
  "tests/e2e/core/chaos/test_agent_turn_liveness.py": 32,
  "tests/e2e/core/chaos/test_gateway_multiprofile_loop_io.py": 16,

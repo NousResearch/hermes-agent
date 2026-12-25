@@ -3,10 +3,8 @@
 import argparse
 
 from hermes_cli.subcommands.computer_use_screen import build_screen_parser
-import pytest
 
 
-@pytest.mark.platforms("linux")
 def test_screen_stop_hands_back_even_when_the_desktop_has_already_exited():
     from bots.desktop import lease
 
@@ -18,7 +16,6 @@ def test_screen_stop_hands_back_even_when_the_desktop_has_already_exited():
     assert lease.get().holder == lease.AGENT
 
 
-@pytest.mark.platforms("linux")
 def test_screen_stop_refuses_while_a_human_holds_unless_forced(monkeypatch):
     """Same door as display.stop: a runbook or stray `screen stop` must not yank a live takeover."""
     from bots.desktop import lease, runtime

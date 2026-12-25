@@ -294,7 +294,10 @@ def _(rid, params: dict) -> dict:
     if viewer_id is not None and not params.get("force") and (refused := _foreign_viewer_id(rid, viewer_id)) is not None:
         return refused
     # Same atomicity as display.stop: the "is a human holding?" decision happens inside the transition.
-    lease = _bd_lease.release(viewer_id, unless_human=viewer_id is None and not params.get("force"))
+    try:
+        lease = _bd_lease.release(viewer_id, unless_human=viewer_id is None and not params.get("force"))
+    except (RuntimeError, OSError) as e:  # an unreadable screen.json or a lease that cannot be written
+        return _err(rid, _DISPLAY_ERR, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     if viewer_id is None and lease.holder == _bd_lease.HUMAN:
         return _err(rid, _DISPLAY_ERR, "viewer_id required to release another viewer's lease (or pass force: true)",
                     data={"code": "viewer_mismatch"})

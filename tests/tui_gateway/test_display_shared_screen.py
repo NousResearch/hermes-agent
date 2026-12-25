@@ -226,6 +226,64 @@ def test_profile_delete_does_not_stop_or_release_shared_takeover(monkeypatch, tm
     assert lease.get(profile_key=str(b)).holder == lease.HUMAN
 
 
+def test_profile_delete_never_stops_a_provider_screen_it_was_not_bound_to(monkeypatch, tmp_path, clean_lease):
+    """A provider may claim a profile whose screen was never opened. Deleting that profile must not reach
+    provider.stop(): the machine behind it can be shared."""
+    from bots.desktop import runtime
+    from hermes_cli import profiles
+
+    a = tmp_path / "never-opened"
+    a.mkdir()
+    stopped = []
+
+    class Provider:
+        name = display_name = "fake"
+
+        def stop(self):
+            stopped.append(True)
+            return True
+
+    monkeypatch.setattr(runtime, "screen_provider", lambda: (Provider(), str(a)))
+    monkeypatch.setattr(runtime, "is_supported_host", lambda: True)
+    profiles._stop_bot_desktop(a)
+    assert stopped == []
+
+
+def test_release_rpc_reports_an_unreadable_binding(clean_lease):
+    from tui_gateway import server
+
+    path = lease._binding_path(None)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{torn", encoding="utf-8")
+    try:
+        response = server.handle_request(
+            {"jsonrpc": "2.0", "id": 9, "method": "display.lease.release", "params": {"force": True}})
+    finally:
+        path.unlink()
+    assert "screen binding is unknown" in response["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_an_eviction_in_this_process_closes_the_viewer_without_waiting_for_the_poll(monkeypatch):
+    from hermes_cli.web_routers import display
+
+    monkeypatch.setattr(display, "_EVICTION_POLL_S", 3600.0)
+    closed = []
+
+    class Socket:
+        async def close(self, *, code, reason):
+            closed.append(code)
+
+    evicted, polled = asyncio.Event(), asyncio.Event()
+    loop = asyncio.get_running_loop()
+    watcher = asyncio.create_task(display._watch_eviction(
+        Socket(), evicted, lambda: loop.call_soon_threadsafe(polled.set)))
+    await polled.wait()  # the first disk read is done, so only the event can end the wait now
+    evicted.set()
+    await asyncio.wait_for(watcher, timeout=10)
+    assert closed == [4000]
+
+
 def test_unserved_profile_keeps_hint_with_provider_registered(monkeypatch):
     from bots.desktop import runtime, screen_registry
     from agent.prompt_builder import _bot_screen_hint

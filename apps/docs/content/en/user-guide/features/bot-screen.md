@@ -200,10 +200,12 @@ across gateway processes too.
 
 A provider's `screen_id` of `None` means a private screen. `"host"` is reserved
 by core for the machine Hermes runs on; a provider showing that real desktop
-must return `HOST_SCREEN`. Without such a provider, Bot Screen is core's own
-headless desktop, not a takeover path to the host's real desktop. If a provider
-shows a VM but you want the agent's computer use to run inside that VM too,
-choose the `ssh` or `docker` terminal backend for the profile. Otherwise
+must return exactly `"host"`. A takeover of the host screen also pauses every
+other profile whose agent drives that desktop (`computer_use`, or a browser
+window visible on it), even one with no provider. Without such a provider,
+Bot Screen is core's own headless desktop, not a takeover path to the host's
+real desktop. If a provider shows a VM but you want the agent's computer use to
+run inside that VM too, choose the `ssh` or `docker` terminal backend for the profile. Otherwise
 `computer_use` still works where the profile's terminal is placed, not
 magically inside the screen provider's VM.
 

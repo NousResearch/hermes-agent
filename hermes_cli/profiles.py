@@ -59,7 +59,7 @@ _CLONE_ALL_STRIP: list[str] = [
     # lease. Copied verbatim, `screen stop` on the clone would kill the source's X server. Browser user data
     # stays, but Chromium's process markers must not let the clone attach to the source's live browser.
     "bot-desktop/launcher.pid", "bot-desktop/env", "bot-desktop/rfb.sock",
-    "bot-desktop/lease.json", "bot-desktop/lease.lock",
+    "bot-desktop/lease.json", "bot-desktop/lease.lock", "bot-desktop/screen.json",
     "bot-desktop/browser-profile/DevToolsActivePort",
     "bot-desktop/browser-profile/SingletonLock",
     "bot-desktop/browser-profile/SingletonCookie",
@@ -1638,7 +1638,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
             return
         if not runtime.is_supported_host():
             return
-        if runtime.stop():
+        if runtime.stop(still_due=lambda: True):  # core's own screen only: a provider's may be shared
             print("✓ Bot Desktop stopped")
             lease.release()
     except Exception as e:

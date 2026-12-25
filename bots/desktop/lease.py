@@ -312,17 +312,6 @@ def same_screen(a: str, b: str) -> bool:
     return bool(left and right and left.screen and right.screen and left.screen == right.screen)
 
 
-def host_takeover_recorded() -> bool:
-    """Return whether the host lease exists, failing closed on an unreadable directory."""
-    try:
-        _shared_path(HOST_SCREEN).stat()
-        return True
-    except FileNotFoundError:
-        return False
-    except OSError:
-        return True
-
-
 def _records(profile_key: Optional[str], *, host: bool = False) -> tuple[Lease, dict[str, Lease]]:
     """The profile's private record and the shared ones that apply (its screen's, then the host's when
     ``host``), keyed by screen name. Raises RuntimeError when the binding is unknown or keeps changing.

@@ -93,7 +93,6 @@ def test_host_and_admission_records(tmp_path):
     assert lease.agent_admission(providerless, drives_host=False).epoch
     with pytest.raises(lease.HumanHasControl):
         lease.agent_admission(providerless, drives_host=True)
-    assert lease.host_takeover_recorded()
 
 
 def test_bind_carries_private_takeover_and_refuses_leaving_held_shared(tmp_path):

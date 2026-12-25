@@ -74,7 +74,12 @@ and skipped; a raising `serves()` from the owner is an error for that profile.
 `screen_id(profile_key)` names the screen, not the profile. `None` means a private screen for that
 profile. The exact string `"host"` means the machine Hermes runs on. Every other non-empty string is
 namespaced by core as `"<provider name>:<id>"`. Profiles that resolve to the same screen name share
-one takeover and one lease, including across Hermes processes.
+one takeover and one lease, including across Hermes processes. Keep `screen_id` cheap and local, like
+`serves`: core asks it before agent screen actions, not only when the pane is open.
+
+The shared record lives in the gateway lock directory, which belongs to one OS user. Processes that run
+as different users, or with a different `HERMES_GATEWAY_LOCK_DIR` or `XDG_STATE_HOME`, do not see each
+other's takeovers.
 
 | Profile | `screen_id` | Effective screen | Effect of Take Over |
 |---|---|---|---|
@@ -139,9 +144,10 @@ The lease is core's, and it is enforced by *provenance*, not by which tool is ca
 holds it, everything that reaches their screen or the browser core launched for the profile is
 refused: the viewer's input never passes `RfbClientFilter`, `computer_use` against the profile's
 screen is refused, pane capture and `display.thumbnail` are suppressed, and the browser tools
-(`browser_exec`, the `browser_vault` page operations) are refused when they drive the local browser —
-`browser.session.shares_bot_desktop_browser()` keys on the session, not on the transport, and a
-command whose run a takeover interrupts mid-flight loses its result.
+(`browser_exec`, the `browser_vault` page operations) are refused when they drive the local browser on
+that screen. On a shared or host screen that means a browser whose window is visible there; a headless
+one keeps running. `browser.session.shares_bot_desktop_browser()` keys on the session, not on the
+transport, and a command whose run a takeover interrupts mid-flight loses its result.
 
 A browser an operator attached with `browser.cdp_url` — another container, a cloud provider session, a
 browser someone else started — is a *different* browser to core: `browser_exec` and `browser_cdp`

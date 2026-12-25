@@ -484,6 +484,35 @@ def test_an_owner_that_is_not_registered_leaves_core_in_charge_and_the_binding_a
         runtime.agent_admission()
 
 
+def _break_registry(monkeypatch):
+    def broken():
+        raise RuntimeError("plugin discovery failed")
+
+    monkeypatch.setattr(screen_registry, "list_providers", broken)
+
+
+def test_a_failed_registry_lookup_is_an_error_for_a_bound_profile(home, monkeypatch, core_untouched):
+    """The binding says a plugin owns this screen, so core must not report or start its own instead."""
+    lease.bind_screen("fake-screen", "fake-screen:vm")
+    _break_registry(monkeypatch)
+
+    status = runtime.status()
+    assert status.running is False and "plugin discovery failed" in (status.blocker or "")
+    for call in (runtime.start, runtime.stop):
+        with pytest.raises(runtime.ScreenUnavailable, match="plugin discovery failed"):
+            call()
+    assert core_untouched == []
+    with pytest.raises(lease.HumanHasControl, match="plugin discovery failed"):
+        runtime.agent_admission()
+    assert lease.binding() == lease.ScreenBinding("fake-screen", "fake-screen:vm")
+
+
+def test_a_failed_registry_lookup_leaves_an_unbound_profile_on_core(home, monkeypatch):
+    _break_registry(monkeypatch)
+    assert runtime.screen_provider() is None
+    assert runtime.status().blocker is None
+
+
 def test_core_start_does_not_take_over_when_its_own_checks_fail(home, monkeypatch):
     lease.bind_screen("uninstalled", "uninstalled:vm1")
     monkeypatch.setattr(runtime, "is_supported_host", lambda: False)

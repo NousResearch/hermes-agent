@@ -22,7 +22,9 @@ the event loop for every pointer move.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -42,6 +44,7 @@ _CLOSE_BAD_TICKET = 4401
 _CLOSE_NOT_ALLOWED = 4403
 _CLOSE_PROTOCOL = 1003
 _LEASE_REFRESH_S = 0.25
+_EVICTION_POLL_S = 1.0
 
 
 def _should_evict(held: dict, lease, viewer_id: str) -> bool:
@@ -76,7 +79,8 @@ async def _watch_eviction(ws, evicted: asyncio.Event, refresh) -> None:
         if evicted.is_set():
             await ws.close(code=_CLOSE_CONTROL_TAKEN, reason="control-taken")
             return
-        await asyncio.sleep(1.0)
+        with contextlib.suppress(asyncio.TimeoutError):  # a takeover in this process ends the wait at once
+            await asyncio.wait_for(evicted.wait(), timeout=_EVICTION_POLL_S)
 
 
 def _consume_display_ticket(ws: WebSocket) -> Optional[dict]:
@@ -204,11 +208,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     # and by a file re-read at most every _LEASE_REFRESH_S, so another process's takeover still lands.
     allowed: dict[str, Any] = {"input": held["ever"], "at": loop.time()}
 
-    def _refresh_allowed(lease=None) -> None:
-        if lease is None:
-            lease = _lease.get(profile_key=profile_home)
-        evict = _apply_lease_to_viewer(held, allowed, lease, viewer_id)
-        allowed["at"] = loop.time()
+    refresh_lock = threading.Lock()
+
+    def _refresh_allowed() -> None:
+        # Runs on the loop, the eviction poll's thread and the notifier's. Read and apply are one step, so
+        # a slower thread cannot put an older lease back over a newer one.
+        with refresh_lock:
+            evict = _apply_lease_to_viewer(held, allowed, _lease.get(profile_key=profile_home), viewer_id)
+            allowed["at"] = loop.time()
         if evict:
             loop.call_soon_threadsafe(evicted.set)
 
@@ -222,7 +229,7 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
             return
         # Close the input gate synchronously with the lease notification; scheduling this on
         # the event loop leaves a window in which the next client frame could pass.
-        _refresh_allowed(lease)
+        _refresh_allowed()
     unsubscribe = _lease.on_change(_on_lease)
 
     rfb_filter = RfbClientFilter(_may_send_input)

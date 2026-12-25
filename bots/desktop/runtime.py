@@ -798,7 +798,10 @@ def screen_provider():
     try:
         if not screen_registry.list_providers():  # ty: ignore[missing-attribute]  # bound by _registry.export(globals())
             return None
-    except Exception:
+    except Exception as exc:
+        # Not the same as "nothing registered": a profile bound to a provider's screen has an owner.
+        if _provider_bound():
+            raise ScreenUnavailable(f"The plugin that serves this profile's screen could not be looked up: {exc}") from exc
         logger.warning("Bot Screen provider lookup failed; using core behaviour", exc_info=True)
         return None
     try:

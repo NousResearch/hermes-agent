@@ -1,24 +1,33 @@
 """A group that became a supergroup: one conversation, and settings under either id apply to it."""
 
+import contextlib
+import subprocess
+import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("telegram.ext", reason="python-telegram-bot required")
 
-from telegram import Update
+from telegram import Bot, Update
+from telegram.error import TelegramError
+from telegram.request import HTTPXRequest
 
+from gateway import mirror
 from gateway.config import ChannelOverride, GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.base import resolve_channel_prompt
 from gateway.platforms.event import MessageType
 from gateway.profile_routing import match_profile_route, parse_profile_routes
 from gateway.run import GatewayRunner, _get_channel_override
-from gateway.session import SessionSource
+from gateway.session import SessionSource, build_session_key
 from gateway.session_ingress_context import _runtime_profile
+from gateway.telegram_identity import conversation_key, migrated_chats
 from plugins.platforms.telegram.adapter import TelegramAdapter
-from plugins.platforms.telegram.telegram_chat_migration import apply_chat_migration
+from plugins.platforms.telegram.telegram_chat_migration import learn_chat_migration
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt, tap_matches_prompt
-
-OLD, NEW, STRANGER = -4012345678, -1002012345678, -1002099999999
+from plugins.platforms.telegram.telegram_network import build_ptb_requests
+from tests.fakes.platforms.telegram_moving_group import NEW, OLD, STRANGER, SUPERGROUP, MovingGroupStandin
 
 
 def _update(chat_id, *, tap=False, **fields):
@@ -30,14 +39,12 @@ def _update(chat_id, *, tap=False, **fields):
 
 def _adapter(**extra):
     adapter = TelegramAdapter(PlatformConfig(enabled=True, token="1:t", extra=extra))
-    apply_chat_migration(adapter, _update(OLD, migrate_to_chat_id=NEW))
+    learn_chat_migration(_update(OLD, migrate_to_chat_id=NEW))
     return adapter
 
 
-def _inbound(adapter, chat_id, **fields):
-    update = _update(chat_id, text="hi", **fields)
-    apply_chat_migration(adapter, update)
-    return update.message
+def _inbound(chat_id, **fields):
+    return _update(chat_id, text="hi", **fields).message
 
 
 @pytest.mark.parametrize("listed", [OLD, NEW])
@@ -48,25 +55,31 @@ def test_settings_under_either_id_apply_and_admit_only_this_group(listed, config
         group_topics=[{"chat_id": configured, "topics": [{"name": "Ops", "thread_id": 12, "skill": "ops"}]}],
         channel_prompts={str(configured): "be brief"})
     forum = {"id": NEW, "type": "supergroup", "is_forum": True}
-    topic = _inbound(adapter, NEW, chat=forum, message_thread_id=12, is_topic_message=True)
-    assert topic.chat.id == OLD  # still the conversation it was
+    topic = _inbound(NEW, chat=forum, message_thread_id=12, is_topic_message=True)
     assert adapter._should_process_message(topic)
     event = adapter._build_message_event(topic, MessageType.TEXT)
     assert (event.source.chat_topic, event.auto_skill, event.channel_prompt) == ("Ops", "ops", "be brief")
+    assert event.source.chat_id == str(NEW)  # its message ids are the new chat's ...
+    assert f":{OLD}:" in adapter._event_session_key(event)  # ... and the conversation the old one's
     # The other topics keep the mention rule, and no other chat gains anything.
     assert not adapter._should_process_message(
-        _inbound(adapter, NEW, chat=forum, message_thread_id=13, is_topic_message=True))
+        _inbound(NEW, chat=forum, message_thread_id=13, is_topic_message=True))
     stranger = {"id": STRANGER, "type": "supergroup", "is_forum": True}
     assert not adapter._should_process_message(
-        _inbound(adapter, STRANGER, chat=stranger, message_thread_id=12, is_topic_message=True))
+        _inbound(STRANGER, chat=stranger, message_thread_id=12, is_topic_message=True))
 
 
-def test_a_conversation_already_running_under_the_new_id_goes_on_there():
-    adapter = _adapter(allowed_chats=[str(OLD)])
-    origin = SimpleNamespace(platform=Platform.TELEGRAM, chat_id=str(NEW))
-    adapter._session_store = SimpleNamespace(list_sessions=lambda: [SimpleNamespace(origin=origin)])
-    message = _inbound(adapter, NEW)
-    assert message.chat.id == NEW and str(NEW) in adapter._telegram_allowed_chats()
+def test_each_conversation_goes_on_where_it_already_runs():
+    """Alice was answered in the new chat before Hermes knew it was the old one; Bob was not."""
+    _adapter()
+
+    def key(user, chat_id=NEW):
+        source = SessionSource(platform=Platform.TELEGRAM, chat_id=str(chat_id), chat_type="group", user_id=user)
+        return conversation_key(source, {build_session_key(replace(source, chat_id=str(NEW), user_id="alice"))},
+                                build_session_key)
+
+    assert str(NEW) in key("alice") and key("bob") == key("bob", OLD)
+    assert str(STRANGER) in key("bob", STRANGER)
 
 
 @pytest.mark.parametrize("configured", [OLD, NEW])
@@ -98,10 +111,104 @@ def test_a_route_written_again_under_the_new_id_replaces_the_old_one():
         assert _runtime_profile(runner, source, None, "default", {}, False) == profile
 
 
+def test_resume_and_delivery_mirror_know_the_chat_by_both_ids(monkeypatch):
+    _adapter()
+    old, new, other = (SessionSource(platform=Platform.TELEGRAM, chat_id=str(c), chat_type="group", user_id="5")
+                       for c in (OLD, NEW, STRANGER))
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.config = GatewayConfig()
+    assert runner._same_origin_chat(new, old) and not runner._same_origin_chat(other, old)
+    looked_up = []
+    monkeypatch.setattr(mirror, "_find_session_id", lambda _platform, chat_id, **_kw: looked_up.append(chat_id))
+    mirror.mirror_to_session("telegram", str(OLD), "report")
+    assert set(looked_up) == {str(OLD), str(NEW)}
+
+
+@contextlib.asynccontextmanager
+async def _connected():
+    """An adapter on a real PTB bot whose group can move."""
+    st = MovingGroupStandin()
+    st.start()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token=st.token, extra={}))
+    request, _updates = build_ptb_requests(HTTPXRequest, fallback_ips=[], proxy_url=None)
+    adapter._bot = Bot(st.token, base_url=st.api_base, request=request)
+    await adapter._bot.initialize()
+    try:
+        yield st, adapter
+    finally:
+        await adapter._bot.shutdown()
+        st.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_code_card_left_in_the_old_chat_still_takes_its_code():
+    """Telegram shows a reply to a message from before the move as one to another chat, without an id."""
+    async with _connected() as (st, adapter):
+        got = []
+        await adapter.send_vault_code_prompt(str(OLD), "login.example.com", "", user_id="5",
+                                             submit=lambda code: not got.append(code), timeout_s=60)
+        st.upgrade()
+        learn_chat_migration(_update(OLD, migrate_to_chat_id=NEW))
+
+        def reply(user, text):
+            return Update.de_json({"update_id": 2, "message": {
+                "message_id": 9, "date": 1800000000, "chat": SUPERGROUP, "text": text,
+                "from": {"id": user, "is_bot": False, "first_name": "H"},
+                "external_reply": {"origin": {"type": "user", "date": 1800000000, "sender_user": st._bot_user()}}}}, None).message
+
+        assert not await adapter.consume_vault_code_reply(reply(6, "not mine"))
+        assert await adapter.consume_vault_code_reply(reply(5, "954145")) and got == ["954145"]
+        assert not st.touched_posts()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known_first", [True, False])
+async def test_a_message_id_is_only_used_in_the_chat_it_came_from(known_first):
+    """The new chat has another member's post under the number of our old message."""
+    async with _connected() as (st, adapter):
+        before = await adapter.send(str(OLD), "bubble")
+        st.upgrade()
+        if known_first:
+            learn_chat_migration(_update(OLD, migrate_to_chat_id=NEW))
+        assert not (await adapter.edit_message(str(OLD), before.message_id, "changed", finalize=True)).success
+        assert not await adapter.delete_message(str(OLD), before.message_id)
+        assert not await adapter._set_reaction(str(OLD), before.message_id, "x")
+        for call in (adapter._bot.copy_message, adapter._bot.forward_message):
+            with pytest.raises(TelegramError):
+                await call(chat_id=OLD, from_chat_id=OLD, message_id=int(before.message_id))
+        with pytest.raises(TelegramError):
+            await adapter._bot.pin_chat_message(chat_id=OLD, message_id=int(before.message_id))
+        answer = await adapter.send(str(OLD), "answer", reply_to=before.message_id)
+        assert answer.success and [v.text for v in st.visible(NEW)] == ["member post 1", "answer"]
+        # Callers copy ids with str() and still name the old chat: our own new message stays reachable.
+        assert (await adapter.edit_message(str(OLD), str(answer.message_id), "answer, done", finalize=True)).success
+        assert [v.text for v in st.visible(NEW)] == ["member post 1", "answer, done"]
+        assert await adapter.delete_message(str(OLD), str(answer.message_id))
+        assert [v.text for v in st.visible(NEW)] == ["member post 1"] and not st.touched_posts()
+
+
+def test_two_processes_saving_different_groups_keep_both():
+    code = ("import sys; from gateway.telegram_identity import remember_migration\n"
+            "print('ready', flush=True); sys.stdin.readline()\n"
+            "for n in range(40): remember_migration(-int(sys.argv[1]) - n, -1002000000000 - int(sys.argv[1]) - n)")
+    procs = [subprocess.Popen([sys.executable, "-c", code, start], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True) for start in ("1000", "2000")]
+    for proc in procs:
+        assert proc.stdout.readline() == "ready\n"
+    for proc in procs:
+        proc.stdin.write("go\n")
+        proc.stdin.flush()
+    for proc in procs:
+        proc.communicate()
+    assert len(migrated_chats()) == 80
+
+
+def test_channel_prompt_keeps_its_published_keywords():
+    extra = {"channel_prompts": {"parent": "from parent"}}
+    assert resolve_channel_prompt(extra, channel_id="thread", parent_id="parent") == "from parent"
+
+
 @pytest.mark.asyncio
 async def test_a_tap_on_a_prompt_sent_through_the_old_id_is_accepted():
-    sent = SimpleNamespace(chat_id=NEW, message_id=7)  # Telegram answers with the chat's real id
-    prompt = ClarifyPrompt.from_sent("session", sent, str(OLD))
-    tap = _update(NEW, tap=True)
-    apply_chat_migration(_adapter(), tap)
-    assert await tap_matches_prompt(tap.callback_query, "x", prompt, "denied")
+    prompt = ClarifyPrompt.from_sent("session", SimpleNamespace(chat_id=NEW, message_id=7))
+    assert await tap_matches_prompt(_update(NEW, tap=True).callback_query, "x", prompt, "denied")

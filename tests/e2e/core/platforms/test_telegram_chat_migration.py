@@ -7,25 +7,25 @@ names the old id with the Bot API's own ``migrate_to_chat_id`` body.
 
 from __future__ import annotations
 
+import contextlib
+import sqlite3
+
 import pytest
 
 import hermes_yaml as yaml
 from tests.e2e.core.platforms import _contract as C
 from tests.e2e.core.platforms._drv_telegram import TelegramDriver
 from tests.e2e.core.platforms._helpers import Director, GatewayUnderTest
-from tests.fakes.fake_llm_provider import FakeLLMServer
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text
 from tests.fakes.platforms._standin import wait_until
+from tests.fakes.platforms.telegram_moving_group import GROUP, MOVED, NEW, OLD, SUPERGROUP, MovingGroupStandin
+from tests.fakes.platforms.telegram_moving_group import STRANGER as CLAIMANT
 
 pytestmark = [
     pytest.mark.spawns_gateway_lookalike,
     pytest.mark.platforms("posix"),
 ]
 
-OLD, NEW, CLAIMANT = -4012345678, -1002012345678, -1002099999999
-GROUP = {"id": OLD, "type": "group", "title": "Team"}
-SUPERGROUP = {"id": NEW, "type": "supergroup", "title": "Team"}
-MOVED = {"ok": False, "error_code": 400, "parameters": {"migrate_to_chat_id": NEW},
-         "description": "Bad Request: group chat was upgraded to a supergroup chat"}
 CHAT_METHODS = ("sendMessage", "sendRichMessage", "sendPhoto", "sendDocument", "sendChatAction",
                 "editMessageText", "setMessageReaction", "deleteMessage")
 
@@ -137,6 +137,123 @@ def test_settings_added_under_the_new_id_apply_to_the_same_group(tmp_path) -> No
         gw.stop()
         llm.stop()
         drv.stop()
+
+
+class _Rig:
+    """A gateway whose allowlisted group (old id only) moves, with other members' posts in the new chat."""
+
+    def __init__(self, tmp_path, config=None, upgrade_after=0) -> None:
+        self.drv = TelegramDriver()
+        self.st = self.drv.standin = MovingGroupStandin(upgrade_after)
+        self.director = Director()
+        self.llm = FakeLLMServer(self.director)
+        self.drv.start()
+        self.llm.start()
+        cfg = C.merge(self.drv.gateway_config(), {"platforms": {"telegram": {"extra": {
+            "require_mention": False, "reactions": True, "allowed_chats": [str(OLD)],
+            "group_allowed_chats": [str(OLD)]}}}})
+        self.gw = GatewayUnderTest(tmp_path / "rig", llm_base_url=self.llm.base_url, config=C.merge(cfg, config or {}),
+                                   env=self.drv.gateway_env(), ready=self.drv.connected)
+        self.writer = int(self.drv.other_user_id)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.gw.stop()
+        self.llm.stop()
+        self.drv.stop()
+
+    def shown(self, chat_id, text):
+        wait_until(lambda: any(text in v.text for v in self.st.visible(chat_id)), f"{text!r} in {chat_id}",
+                   on_timeout=lambda: self.st.describe() + self.gw.tail())
+
+
+def test_a_reply_streaming_while_the_group_moves_is_whole_and_touches_no_other_message(tmp_path) -> None:
+    """The preview and the user's message stay in the old chat; both numbers are someone else's post in the new."""
+    answer = "first words " + "and more words " * 12 + "last words"
+    streaming = {"streaming": {"enabled": True, "edit_interval": 0.3},
+                 "display": {"platforms": {"telegram": {"streaming": True}}}}
+    with _Rig(tmp_path, streaming, upgrade_after=1) as rig:
+        rig.director.script("long", Text(answer, delay_per_chunk=0.05))
+        rig.gw.start()
+        rig.st._inbound(GROUP, rig.writer, text="tell me [in:long]")
+        rig.shown(NEW, "last words")
+        rig.gw.wait_idle()
+        assert [v.text for v in rig.st.visible(NEW) if "words" in v.text] == [answer]
+        assert not rig.st.touched_posts()
+        # In the moved group everything about new messages works, edits of a streaming reply included.
+        rig.director.script("next", Text(answer, delay_per_chunk=0.05))
+        sent = rig.st._inbound(SUPERGROUP, rig.writer, text="again [in:next]")["message"]["message_id"]
+        wait_until(lambda: [v.text for v in rig.st.visible(NEW)].count(answer) == 2, "the second answer",
+                   on_timeout=lambda: rig.st.describe() + rig.gw.tail())
+        rig.gw.wait_idle()
+        ok = [c for c in rig.st.calls if not c.faulted and str(c.params.get("chat_id")) == str(NEW)]
+        assert any(c.method == "editMessageText" for c in ok)
+        assert any(c.method == "setMessageReaction" and str(c.params["message_id"]) == str(sent) for c in ok)
+        assert not rig.st.touched_posts()
+
+
+def test_text_after_the_move_waits_for_media_sent_before_it(tmp_path) -> None:
+    with _Rig(tmp_path) as rig:
+        st = rig.st
+        rig.gw.start()
+        st.files["f1"], st.file_paths["f1"], st.hold_files = b"the plan", "documents/plan.txt", True
+        st._inbound(GROUP, rig.writer, caption="the plan [in:media]", document={
+            "file_id": "f1", "file_unique_id": "u1", "file_name": "plan.txt", "mime_type": "text/plain", "file_size": 8})
+        wait_until(lambda: st.calls_of("getFile"), "the download", on_timeout=rig.gw.tail)
+        st.upgrade()
+        st._inbound(GROUP, rig.writer, migrate_to_chat_id=NEW)
+        st._inbound(SUPERGROUP, rig.writer, text="is it good? [in:text]")
+        with contextlib.suppress(AssertionError):  # an overtaking text answers while the file is held
+            wait_until(lambda: rig.director.requests.get("text"), "the text", timeout=4)
+        st.hold_files = False
+        rig.shown(NEW, "reply to text")
+        assert "the plan [in:media]" in str(rig.director.requests["text"][0]["messages"])
+
+
+_ASK_CODE = """
+import gateway.run
+
+def register(ctx):
+    async def ask(raw_args):
+        adapter = next(iter(gateway.run._gateway_runner_ref().adapters.values()))
+        sent = await adapter.send_vault_code_prompt(
+            raw_args.split()[0], "login.example.com", "", user_id=raw_args.split()[1],
+            submit=lambda code: bool(open(__file__ + ".got", "w").write(code)), timeout_s=60)
+        return f"asked {sent.success}"
+    ctx.register_command("askcode", ask)
+"""
+
+
+@pytest.mark.parametrize("asked_in", [NEW, OLD])
+def test_a_vault_code_replied_in_a_moved_group_never_reaches_the_conversation(tmp_path, asked_in) -> None:
+    """Also for a prompt sent through the old id, by a turn that began before the move."""
+    code = "954145"
+    with _Rig(tmp_path, {"plugins": {"enabled": ["askcode"]}}) as rig:
+        st, plugin = rig.st, rig.gw.hermes_home / "plugins" / "askcode"
+        plugin.mkdir(parents=True)
+        (plugin / "plugin.yaml").write_text("name: askcode\nversion: 1.0.0\ndescription: test\n", encoding="utf-8")
+        (plugin / "__init__.py").write_text(_ASK_CODE, encoding="utf-8")
+        rig.gw.start()
+        st._inbound(GROUP, rig.writer, text="hello [in:hello]")
+        rig.shown(OLD, "reply to hello")
+        st.upgrade()
+        st._inbound(GROUP, rig.writer, migrate_to_chat_id=NEW)
+        command = f"/askcode {asked_in} {rig.writer}"
+        st._inbound(SUPERGROUP, rig.writer, text=command, entities=[{"type": "bot_command", "offset": 0, "length": 8}])
+        rig.shown(NEW, "login.example.com")
+        card = next(v.message_id for v in st.visible(NEW) if "login.example.com" in v.text)
+        reply = st._inbound(SUPERGROUP, rig.writer, text=code, reply_to_message={
+            "message_id": int(card), "date": 1800000000, "chat": SUPERGROUP, "from": st._bot_user(), "text": "code"})
+        st._inbound(SUPERGROUP, rig.writer, text="done [in:done]")
+        rig.shown(NEW, "reply to done")
+        assert (plugin / "__init__.py.got").read_text(encoding="utf-8") == code
+        assert any(str(c.params["message_id"]) == str(reply["message"]["message_id"]) for c in st.calls_of("deleteMessage"))
+        assert not [t for t, reqs in rig.director.requests.items() if code in str(reqs)]
+        rig.gw.stop()
+        with sqlite3.connect(rig.gw.db_path) as db:
+            assert not [row for row in db.iterdump() if code in row]
 
 
 def test_standalone_send_and_upload_follow_the_group_and_remember_it(tmp_path) -> None:

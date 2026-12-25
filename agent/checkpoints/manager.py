@@ -60,7 +60,7 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
-from agent.checkpoints.outcomes import Take, safe_restore_report
+from agent.checkpoints.outcomes import GIT_TIMED_OUT, Take, safe_restore_report, unreadable_objects
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -569,7 +569,7 @@ def _run_git(
             )
         return ok, stdout, stderr
     except subprocess.TimeoutExpired:
-        msg = f"git timed out after {timeout}s: {' '.join(cmd)}"
+        msg = f"{GIT_TIMED_OUT} {timeout}s: {' '.join(cmd)}"
         logger.error(msg, exc_info=True)
         return False, "", msg
     except FileNotFoundError as exc:
@@ -958,23 +958,25 @@ def _not_taken(error: str) -> Take:
     return Take(error=error)
 
 
-def _undo_gap(store: Path, working_dir: str, undo: Take) -> Optional[str]:
+_NOT_SNAPSHOTTED = "Could not snapshot the current files first; rollback was not performed"
+
+
+def _undo_gap(store: Path, working_dir: str, undo: Take, clean_tip: Optional[str]) -> Optional[str]:
     """Why ``undo`` cannot bring the current files back byte-for-byte, or None when it can.
 
     A readable commit can still name a lost tree, an unchanged take can report the tip without
-    reading every subtree, and ``add -A`` keeps an existing object without reading it, so a
-    truncated or corrupt blob survives every later take. ``--verify-objects`` reads and hashes each
-    object; git reports an empty file or a hash mismatch on stderr while exiting 0 (2.43 and 2.47),
-    so any stderr also counts as unverified.
+    reading every subtree, and ``add -A`` keeps an existing object without reading it, so every
+    object is read back. ``clean_tip`` already read back whole, so only what is new since it is read
+    here; all of ``undo`` when there is none or it is gone (a missing ``^tip`` reads as damage).
     """
     if undo.commit is None:
         return undo.error or "no snapshot was taken"
-    ok, _out, err = _run_git(
-        ["rev-list", "--objects", "--no-walk", "--quiet", "--verify-objects", undo.commit],
-        store, working_dir, timeout=_GIT_TIMEOUT * 2)
-    if ok and not err:
+    if undo.commit == clean_tip:
         return None
-    return f"the checkpoint store is damaged: {err or 'git rev-list --verify-objects failed'}"
+    since = [f"^{clean_tip}"] if clean_tip and _run_git(
+        ["cat-file", "-e", f"{clean_tip}^{{commit}}"], store, working_dir, allowed_returncodes={1, 128})[0] else []
+    bad = unreadable_objects(_run_git, store, working_dir, [undo.commit, *since], _GIT_TIMEOUT * 2)
+    return bad.why if bad else None
 
 
 class CheckpointManager:
@@ -1360,13 +1362,24 @@ class CheckpointManager:
         if refusal := host_feature_refusal("checkpoints", "Checkpoint restore"):
             return {"success": False, "error": refusal}
 
+        # Read the latest checkpoint back before taking the lock, which never waits: reading the
+        # whole project under it cost every other session its snapshot. Under the lock the undo
+        # check then reads only what is new since. Damage here may be in files the undo no longer
+        # uses, so it only means the locked check reads everything; a timeout would recur there.
+        store = _store_path()
+        abs_dir = str(_normalize_path(working_dir))
+        tip = _ref_tip(store, abs_dir, _ref_name(_project_hash(abs_dir))) if (store / "HEAD").exists() else None
+        bad = unreadable_objects(_run_git, store, abs_dir, [tip], _GIT_TIMEOUT * 2) if tip else None
+        if bad and bad.timed_out:
+            return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {bad.why}"}
         try:
             with store_lock(_resolve_checkpoint_base()):
-                return self._restore(working_dir, commit_hash, file_path, safe)
+                return self._restore(working_dir, commit_hash, file_path, safe, None if bad else tip)
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}
 
-    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
+    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool,
+                 clean_tip: Optional[str]) -> dict:
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
@@ -1510,10 +1523,9 @@ class CheckpointManager:
             oversized=_dir_file_count(abs_dir, fresh=True) > _MAX_FILES,
             prune=False,
         )
-        gap = _undo_gap(store, abs_dir, undo)
+        gap = _undo_gap(store, abs_dir, undo, clean_tip)
         if gap:
-            return {"success": False,
-                    "error": f"Could not snapshot the current files first; rollback was not performed: {gap}"}
+            return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {gap}"}
 
         dir_hash = _project_hash(abs_dir)
         index_file = _index_path(store, dir_hash)

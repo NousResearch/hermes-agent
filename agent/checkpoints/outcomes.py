@@ -1,7 +1,15 @@
-"""What a checkpoint take vouches for and what a safe restore reports."""
+"""What a checkpoint take vouches for, whether its objects read back, and what a safe restore reports."""
 
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
+
+# How ``_run_git`` reports a timeout, so a slow check is never read as a damaged store.
+GIT_TIMED_OUT = "git timed out after"
+
+# git translates its "error:"/"fatal:" prefixes ("Fehler:"), and reports an empty or hash-mismatched
+# object only through such a line while exiting 0 (2.43, 2.47), so the check reads git's C messages.
+_C_MESSAGES = {"LC_ALL": "C", "LANGUAGE": ""}
 
 
 @dataclass(frozen=True)
@@ -17,6 +25,35 @@ class Take:
     commit: Optional[str] = None
     created: bool = False
     error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    """Why a snapshot's objects could not be shown to read back whole."""
+
+    why: str
+    timed_out: bool = False
+
+
+def unreadable_objects(run_git: Callable, store: Path, cwd: str, revs: list[str],
+                       timeout: int) -> Optional[Unreadable]:
+    """None when every object ``revs`` reach (``^R`` excludes what R reaches) reads back whole.
+
+    ``--verify-objects`` reads and hashes each object: an existence check passes a truncated or
+    corrupt blob that ``add -A`` keeps without reading. Only git's error and fatal lines describe the
+    store; other stderr (GIT_TRACE output, a wrapper's notice) does not.
+    """
+    ok, _out, err = run_git(["rev-list", "--objects", "--no-walk", "--quiet", "--verify-objects", *revs],
+                            store, cwd, timeout=timeout, extra_env=_C_MESSAGES)
+    if err.startswith(GIT_TIMED_OUT):
+        return Unreadable(f"checking the snapshot took longer than {timeout}s; the checkpoint store is "
+                          "not known to be damaged, so try again", timed_out=True)
+    damage = [line for line in err.splitlines() if line.startswith(("error:", "fatal:"))]
+    if damage:
+        return Unreadable("the checkpoint store is damaged: " + "; ".join(damage))
+    if not ok:
+        return Unreadable(f"could not check the snapshot: {err or 'git rev-list --verify-objects failed'}")
+    return None
 
 
 def safe_restore_report(restored: list[str], skipped: list[str], kept_oversize: list[str],

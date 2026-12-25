@@ -269,3 +269,134 @@ def test_refusal_names_damaged_object(mgr, work_dir):
     assert not result["success"], result
     # git names the object by its loose path (`8c/1384…`) or its full id.
     assert "store is damaged" in result["error"] and sha[2:] in result["error"], result
+
+
+def test_damage_only_in_edits_since_latest_checkpoint_refuses(mgr, work_dir):
+    # The latest checkpoint reads back whole, but the unsaved edit restores older content whose blob
+    # is damaged; ``add -A`` keeps that blob without reading it, so only the undo point names it.
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    _damage_object(work_dir, f"{older}:main.py", zlib.compress(b"blob 3\x00v9\n"))
+    (work_dir / "main.py").write_bytes(b"v1\n")
+    before = _snapshot(work_dir)
+
+    result = mgr.restore(str(work_dir), older)
+
+    assert not result["success"], result
+    assert "store is damaged" in result["error"], result
+    assert _snapshot(work_dir) == before
+
+
+@pytest.mark.parametrize("variable", ["GIT_TRACE", "GIT_TRACE2"])
+def test_git_tracing_does_not_block_a_healthy_rollback(mgr, work_dir, monkeypatch, variable):
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    (work_dir / "main.py").write_bytes(b"v3 unsaved\n")
+    before = _snapshot(work_dir)
+    monkeypatch.setenv(variable, "1")
+
+    result = mgr.restore(str(work_dir), older)
+
+    assert result["success"], result
+    _assert_refused_or_recoverable(mgr, work_dir, before, result)
+
+
+def _translating_git_env(not_a_repo: Path) -> dict:
+    for name in ("de_DE.UTF-8", "de_DE.utf8", "de_AT.utf8", "de_CH.utf8"):
+        env = {**os.environ, "LC_ALL": name, "LANGUAGE": "de", "GIT_CEILING_DIRECTORIES": str(not_a_repo.parent)}
+        probe = subprocess.run(["git", "-C", str(not_a_repo), "rev-parse", "HEAD"],
+                               capture_output=True, text=True, env=env, check=False)
+        if probe.stderr and not probe.stderr.startswith(("error:", "fatal:")):
+            return {"LC_ALL": name, "LANGUAGE": "de"}
+    pytest.skip("no locale in which git translates its messages")
+
+
+def test_damage_reported_in_a_translated_locale_still_refuses(mgr, work_dir, monkeypatch, tmp_path):
+    # git reports an empty object only as an "error:" line with exit 0, and translates that prefix.
+    older, latest = _two_checkpoints(mgr, work_dir)
+    _damage_object(work_dir, f"{latest}:main.py", b"")
+    (tmp_path / "not-a-repo").mkdir()
+    for key, value in _translating_git_env(tmp_path / "not-a-repo").items():
+        monkeypatch.setenv(key, value)
+    before = _snapshot(work_dir)
+
+    result = mgr.restore(str(work_dir), older)
+
+    assert not result["success"], result
+    assert _snapshot(work_dir) == before
+
+
+@pytest.mark.platforms("posix")
+def test_a_slow_check_is_reported_as_a_timeout_not_damage(mgr, work_dir, monkeypatch, tmp_path):
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    real_git = manager.resolve_usable_git(os.environ)
+    slow = tmp_path / "slow-git"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *--verify-objects*) sleep 5;; esac\nexec "{real_git}" "$@"\n')
+    slow.chmod(0o755)
+    monkeypatch.setattr(manager, "resolve_usable_git", lambda env=None: str(slow))
+    monkeypatch.setattr(manager, "_GIT_TIMEOUT", 1)
+    before = _snapshot(work_dir)
+
+    result = mgr.restore(str(work_dir), older)
+
+    assert not result["success"], result
+    assert "longer than 2s" in result["error"] and "store is damaged" not in result["error"], result
+    assert _snapshot(work_dir) == before
+
+
+def test_another_session_checkpoints_and_keeps_its_write_while_rollback_reads_the_store(
+        mgr, work_dir, monkeypatch):
+    """Reading a whole project back takes seconds; the store lock never waits, so holding it then
+    made every other session skip its snapshot, and a write that followed was lost to the checkout."""
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    (work_dir / "main.py").write_bytes(b"v3 unsaved\n")
+    other = CheckpointManager(enabled=True, max_snapshots=50)
+    seen = []
+    real_run_git = manager._run_git
+
+    def run_git(args, *a, **kw):
+        if "--verify-objects" in args and not seen:
+            other.new_turn()
+            seen.append(other.ensure_checkpoint(str(work_dir), "other session"))
+            (work_dir / "README.md").write_bytes(b"other session's edit\n")
+        return real_run_git(args, *a, **kw)
+
+    monkeypatch.setattr(manager, "_run_git", run_git)
+    result = mgr.restore(str(work_dir), older)
+    monkeypatch.setattr(manager, "_run_git", real_run_git)
+
+    assert seen == [True], "the other session's checkpoint was skipped"
+    assert result["success"], result
+    undo = mgr.list_checkpoints(str(work_dir))[0]["hash"]
+    assert mgr.restore(str(work_dir), undo)["success"]
+    assert (work_dir / "README.md").read_bytes() == b"other session's edit\n"
+    assert (work_dir / "main.py").read_bytes() == b"v3 unsaved\n"
+
+
+def test_latest_checkpoint_collected_during_the_check_falls_back_to_a_full_check(work_dir, monkeypatch):
+    # Another session prunes (max 1 snapshot) and gc collects the checkpoint read back before the
+    # lock; reading "only what is new since" it would then name a missing commit, not damage.
+    mgr = CheckpointManager(enabled=True, max_snapshots=1)
+    older = _checkpoint(mgr, work_dir, "older")
+    (work_dir / "main.py").write_bytes(b"v2\n")
+    tip = _checkpoint(CheckpointManager(enabled=True, max_snapshots=50), work_dir, "latest")
+    store = _store_path()
+    real_run_git = manager._run_git
+    assert real_run_git(["update-ref", "refs/test/rollback-target", older], store, str(work_dir))[0]
+    gone = []
+
+    def run_git(args, *a, **kw):
+        out = real_run_git(args, *a, **kw)
+        if "--verify-objects" in args and not gone:
+            (work_dir / "README.md").write_bytes(b"# other session\n")
+            mgr.new_turn()
+            assert mgr.ensure_checkpoint(str(work_dir), "other session")
+            for step in (["reflog", "expire", "--expire=now", "--all"], ["gc", "--prune=now", "--quiet"]):
+                assert real_run_git(step, store, str(work_dir))[0]
+            gone.append(not real_run_git(["cat-file", "-e", tip], store, str(work_dir),
+                                         allowed_returncodes={1, 128})[0])
+        return out
+
+    monkeypatch.setattr(manager, "_run_git", run_git)
+    result = mgr.restore(str(work_dir), older)
+
+    assert gone == [True]
+    assert result["success"], result

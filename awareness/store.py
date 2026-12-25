@@ -37,10 +37,14 @@ CREATE TABLE IF NOT EXISTS runs (
 """
 
 
+def _create(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+
+
 def _open() -> sqlite3.Connection:
     path = get_hermes_home() / "cron" / "awareness.db"
     _ensure_cron_dir(path.parent)
-    return open_db(path, db_label="cron/awareness.db", initialize=lambda conn: conn.executescript(_SCHEMA))
+    return open_db(path, db_label="cron/awareness.db", initialize=_create)
 
 
 @contextmanager

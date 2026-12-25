@@ -241,7 +241,7 @@ def _event(event: Mapping[str, Any], now: datetime) -> Optional[Item]:
 def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
     """Every event edited since the cursor, unexpanded: a series is one item, however long it runs."""
     now = datetime.now(UTC)
-    state = json.loads(cursor) if cursor else {"floor": _iso(now), "since": _iso(now)}
+    state: dict[str, Any] = json.loads(cursor) if cursor else {"floor": _iso(now), "since": _iso(now)}
     query = state.get("query") or {
         "calendarId": "primary", "singleEvents": False, "showDeleted": True, "maxResults": 100 if cursor else 1,
         "updatedMin": max(state["floor"], _iso(datetime.fromisoformat(state["since"]) - _CLOCK_SLACK))}
@@ -251,6 +251,8 @@ def googlecalendar(read: Reader, cursor: Optional[str], since: float) -> Page:
         try:
             page = read("GOOGLECALENDAR_EVENTS_LIST", **query, pageToken=token)
         except ConnectorReadError as exc:
+            if token and token == state.pop("page", None):  # a kept page may expire: ask again from the first
+                return googlecalendar(read, json.dumps(state), since)
             if not _GONE.search(str(exc)) or state.get("restarted"):
                 raise
             week_ago = _iso(now - timedelta(days=7))  # changes before it are no longer kept

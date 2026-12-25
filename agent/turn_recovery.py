@@ -1591,8 +1591,7 @@ def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]
             "Codex response.output is empty after stream backfill "
             "(status=%s, incomplete_details=%s, model=%s). %s",
             getattr(response, "status", None), getattr(response, "incomplete_details", None),
-            getattr(response, "model", None),
-            f"api_mode={agent.api_mode} provider={agent.provider}",
+            getattr(response, "model", None), f"api_mode={agent.api_mode} provider={agent.provider}",
         )
         return True, ["response.output is empty"]
     if agent.api_mode == "anthropic_messages":

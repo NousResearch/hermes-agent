@@ -1550,6 +1550,53 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
 
+    def rotate_denied_subscription(self, *, endpoint_url: str, **failure: Any) -> Optional[PooledCredential]:
+        """Reserve another Claude login before benching the denied one. No refresh or client I/O here."""
+        model = failure.get("model")
+        with self._lock, self._store_synced(counters=True):
+            def usable(entry):
+                # A refresh grant is not a usable bearer: pre-request renewal can fail and keep the old key.
+                # Leave renewal to normal selection. DirectSDK login references need no expiry stamp.
+                if entry.expires_at_ms is not None:
+                    try:
+                        return int(entry.expires_at_ms) > int(time.time() * 1000)
+                    except (TypeError, ValueError, OverflowError):
+                        return False
+                if entry.expires_at is None:
+                    return True
+                expiry = _parse_absolute_timestamp(entry.expires_at)
+                return expiry is not None and expiry > time.time()
+
+            # Store sync reconciles health and order, not token pairs. A peer may already have renewed one.
+            if self.provider == "anthropic" and self._store_seen is not None:
+                for entry in self._entries:
+                    if entry.auth_type == AUTH_TYPE_OAUTH and not usable(entry):
+                        self._sync_entry_from_pool_store(entry)
+            listed, _ = self._available_entries(clear_expired=True, model=model, new_selection=True)
+            failed = self._identify_failed_entry(failure.get("credential_id"), failure.get("api_key_hint"))
+            if failed is None or failed.auth_type != AUTH_TYPE_OAUTH or not failed.runtime_api_key:
+                return None
+            failed_id, failed_key = failed.id, failed.runtime_api_key
+
+            def alternatives(rows):
+                # A paid key, another endpoint or an alias of the failed login is not a replacement.
+                return [e for e in _serving(rows, endpoint_url) if e.auth_type == AUTH_TYPE_OAUTH
+                        and e.id != failed_id and e.runtime_api_key != failed_key and usable(e)]
+
+            available = alternatives(listed)
+            while available:
+                picked = self._record_pick(self._strategy_pick(available), available)
+                # A write can adopt a newer row or drop one, and an expiry can pass during the write.
+                live = alternatives(self._still_available({picked.id}, model))
+                if live:
+                    self._mark_failed_entry(**failure)
+                    self._current_id = picked.id
+                    return live[0]
+                self._current_id = None
+                remaining = {e.id for e in available if e.id != picked.id}
+                available = alternatives(self._still_available(remaining, model))
+            return None
+
     def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
         """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's
         token refresh runs outside the pool lock."""

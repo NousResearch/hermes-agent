@@ -593,7 +593,7 @@ def recover_with_credential_pool(
     if effective_reason is None:
         effective_reason = _STATUS_TO_FAILOVER_REASON.get(status_code)
 
-    def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False) -> bool:
+    def _rotate_and_swap(default_status: int, label: str, *, bench: bool = False, rotate=None) -> bool:
         """Rotate away from the failed credential; True when a new entry was swapped in."""
         rotate_status = status_code if status_code is not None else default_status
         kwargs = {
@@ -611,7 +611,7 @@ def recover_with_credential_pool(
         model = getattr(agent, "model", None)
         if isinstance(model, str) and model.strip():
             kwargs["model"] = model
-        next_entry = pool.mark_exhausted_and_rotate(**kwargs)
+        next_entry = (rotate or pool.mark_exhausted_and_rotate)(**kwargs)
         if next_entry is None:
             return False
         if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None)):

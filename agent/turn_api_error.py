@@ -16,6 +16,7 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
+from agent.credential_auth_recovery import claude_subscription_denied
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
 from agent.route_verdicts import count_failed_route_attempt, route_visit
 from agent.turn_retry_state import RouteAttemptTally
@@ -136,6 +137,10 @@ def handle_api_error(
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
     )
+    # A provider fallback would also replay the text that subscription rotation refuses to repeat.
+    if (getattr(agent, "_current_streamed_assistant_text", "") and classified.is_auth
+            and claude_subscription_denied(agent.provider, status_code, error_context)):
+        classified.should_fallback = False
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
         classified.reason.value, classified.status_code,

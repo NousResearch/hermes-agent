@@ -405,8 +405,8 @@ def test_long_text_the_check_can_read_is_judged_whole(sink, approvals):
     """Cut into windows, the first part of this text would end inside the quoted word, and a part
     that ends there is refused as malformed whatever the approval settings."""
     approvals(mode="off")
-    text = f"echo {'x' * (2 * MAX_KEPT_CHARS - 14)}\ngrep 'needle' file\n"
-    assert text.index("needle") < 2 * MAX_KEPT_CHARS < text.index("' file")
+    text = f"echo {'x' * (MAX_KEPT_CHARS - 14)}\ngrep 'needle' file\n"
+    assert text.index("needle") < MAX_KEPT_CHARS < text.index("' file")
 
     assert sink.call("write", text)["status"] == "ok"
 
@@ -418,7 +418,7 @@ def test_flagged_text_anywhere_in_long_text_is_found(sink, person):
     command starts three characters before the end of the first one."""
     someone = person("deny")
     text = f"{'w ' * 2045}   {FLAGGED} {'w ' * 600}"
-    assert text.index(FLAGGED) == 2 * MAX_KEPT_CHARS - 3
+    assert text.index(FLAGGED) == MAX_KEPT_CHARS - 3
 
     refused = sink.call("submit", text)
     assert sink.call("write", "after")["status"] == "ok"
@@ -470,11 +470,11 @@ def test_unfinished_text_longer_than_the_kept_limit_is_judged_when_it_passes_it(
     someone = person("deny")
     filler = "x" * MAX_KEPT_CHARS
 
-    refused = sink.call("write", f"{FLAGGED} {filler}")
+    refused = sink.call("write", f"{FLAGGED}; {filler}")
     assert sink.call("write", "after")["status"] == "ok"
 
     assert refused["status"] == "blocked"
-    assert someone.asked == [f"{FLAGGED} {filler}"]
+    assert someone.asked == [f"{FLAGGED}; {filler}"]
     sink.wait_seen(b"after")
 
 
@@ -487,9 +487,39 @@ def test_a_line_longer_than_the_kept_limit_is_judged_in_overlapping_parts(sink, 
     sink.wait_seen(f"{piece * 4}{sink.enter}".encode())
     assert sent == ["ok"] * 4 and someone.asked == []
 
-    assert sink.call("write", f"{piece}{piece}; {FLAGGED[:10]}")["status"] == "ok"
+    assert sink.call("write", f"{piece * 3}; {FLAGGED[:10]}")["status"] == "ok"
     refused = sink.call("submit", FLAGGED[10:])
 
     assert refused["status"] == "blocked"
     assert len(someone.asked) == 1 and someone.asked[0].endswith(f"; {FLAGGED}")
     assert len(someone.asked[0]) <= MAX_KEPT_CHARS
+
+
+def test_an_unfinished_line_the_check_can_read_is_judged_whole_when_it_ends(sink, person, approvals):
+    """Its first part is longer than half of what the check reads, and what follows the command
+    word arrives with the line end: judged from the middle on, the line would say nothing."""
+    someone = person("once")
+    approvals(mode="off", deny=["touch *"])
+    padding = " " * 2048
+    assert sink.call("write", f"rm -rf {padding}")["status"] == "ok"
+    hardline = sink.call("write", "/\n")
+    assert sink.call("write", f"\ntouch {padding}")["status"] == "ok"
+
+    denied = sink.call("write", "marker\n")
+
+    assert hardline["status"] == "blocked" and "hardline" in hardline["error"]
+    assert denied["status"] == "blocked" and "deny rule" in denied["error"]
+    assert someone.asked == []
+    sink.wait_seen(f"rm -rf {padding}\ntouch {padding}".encode())
+
+
+def test_a_quoted_line_sent_in_parts_arrives_when_the_whole_line_passes(sink, approvals):
+    """Its closing quote comes with the last part: judged before that, or from its middle on, the
+    line has an unmatched quote, which the check refuses whatever the approval settings."""
+    approvals(mode="off")
+    line = f"grep '{'x' * 2200}' file\n"
+
+    sent = [sink.call("write", part)["status"] for part in (line[:1106], line[1106:2150], line[2150:])]
+
+    assert sent == ["ok", "ok", "ok"]
+    sink.wait_seen(line.encode())

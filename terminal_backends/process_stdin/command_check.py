@@ -21,10 +21,10 @@ end-of-input character and an end-of-input sent to a PTY are judged but drop not
 on reading the same line after each.
 
 At most ``MAX_KEPT_CHARS`` of an unfinished line are kept. Text that would pass that is judged as
-if the line ended there and its last half stays as the start of the next judgment, so a longer
-line is judged in overlapping parts. Text too long for the command check to read (it refuses
-such text unread) is judged in overlapping windows of ``_WINDOW_CHARS``, all of them before
-anything is written, so that input is never refused for its length alone.
+if the line ended there and its last ``MAX_KEPT_CHARS // 2`` characters stay as the start of the
+next judgment, so a longer line is judged in overlapping parts. Text too long for the command
+check to read (it refuses such text unread) is judged in overlapping windows of ``_WINDOW_CHARS``,
+all of them before anything is written, so that input is never refused for its length alone.
 
 Not modelled: what a terminal or a line editor makes of control characters and editing keys, state
 a program keeps from one line to the next, and input a program acts on before a line ends.
@@ -38,10 +38,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-# The longest text the command check reads whatever it holds (longer text needs a command
-# separator). Kept text is at most half of it, so kept text plus an ordinary call fits one judgment.
+# The longest text without a command separator that the command check reads. An unfinished line is
+# kept whole up to it: cut any shorter, a line the check could have read is judged in parts, none
+# of which says what the line says.
 _WINDOW_CHARS = 4096
-MAX_KEPT_CHARS = _WINDOW_CHARS // 2
+MAX_KEPT_CHARS = _WINDOW_CHARS
 _EOF = "\x04"  # Ctrl-D: a terminal in canonical mode hands the typed text to the reader, as close does
 
 

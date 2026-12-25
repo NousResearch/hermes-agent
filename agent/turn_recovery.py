@@ -1423,8 +1423,8 @@ def log_api_error_attempt(
 
 
 _ZAI_POLICY_NOTES = {
-    "zai_coding_overload_long": " (Z.AI Coding overload adaptive long backoff)",
-    "zai_coding_overload_short": " (Z.AI Coding overload short retry)",
+    "zai_coding_overload_long": " (Z.AI Coding throttle adaptive long backoff)",
+    "zai_coding_overload_short": " (Z.AI Coding throttle short retry)",
 }
 
 

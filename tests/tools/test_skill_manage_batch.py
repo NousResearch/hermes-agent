@@ -7,6 +7,7 @@ Any failure rolls the skill directory back to its pre-batch state.
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -394,6 +395,195 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(os.path.exists(skill_md))
         content = open(skill_md).read()
         self.assertIn("Step ONE.", content)
+
+    def _fail_after_edits(self, *ops):
+        return self._call("probe", [*ops, {"action": "write_file", "file_path": "bad/nope.md", "file_content": "x"}])
+
+    def test_rollback_while_a_process_works_inside_the_skill(self):
+        """Windows can't move a folder that is some process's working directory."""
+        self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "write_file", "file_path": "scripts/a.py", "file_content": "a"},
+            {"action": "write_file", "file_path": "references/gone.md", "file_content": "g"}])
+        probe = Path(self.home, "skills", "probe")
+        holder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], cwd=probe / "scripts")
+        try:
+            r = self._fail_after_edits(
+                {"action": "patch", "old_string": "Step 1.", "new_string": "Step ONE."},
+                {"action": "write_file", "file_path": "scripts/a.py", "file_content": "CHANGED"},
+                {"action": "remove_file", "file_path": "references/gone.md"},
+                {"action": "write_file", "file_path": "assets/new.md", "file_content": "n"})
+        finally:
+            holder.kill()
+            holder.wait()
+        self.assertIn("all touched skills rolled back", r["error"])
+        self.assertEqual((probe / "SKILL.md").read_text(encoding="utf-8"), SK.format(n="probe"))
+        self.assertEqual((probe / "scripts/a.py").read_text(encoding="utf-8"), "a")
+        self.assertEqual((probe / "references/gone.md").read_text(encoding="utf-8"), "g")
+        self.assertFalse((probe / "assets").exists())
+        self.assertEqual([n for n in os.listdir(probe.parent) if "rollback" in n], [])
+
+    def _with_unmovable_skill(self, *ops):
+        """Runs a failing batch where the OS refuses to move the skill folder, on any platform."""
+        real_rename = Path.rename
+
+        def refuse(path, dst):
+            if path.name == "probe":
+                raise PermissionError(13, "in use")
+            return real_rename(path, dst)
+
+        with patch.object(Path, "rename", refuse):
+            return self._fail_after_edits(*ops)
+
+    def test_in_place_rollback_names_a_file_it_cannot_restore(self):
+        import tools.skill_manager_batch as smb
+        self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "write_file", "file_path": "references/locked.md", "file_content": "L"}])
+        real_write = smb.atomic_write_bytes
+
+        def locked(path, *a, **k):
+            if str(path).endswith("locked.md"):
+                raise PermissionError(13, "file is locked")
+            return real_write(path, *a, **k)
+
+        with patch.object(smb, "atomic_write_bytes", side_effect=locked):
+            r = self._with_unmovable_skill(
+                {"action": "patch", "old_string": "Step 1.", "new_string": "Step ONE."},
+                {"action": "write_file", "file_path": "references/locked.md", "file_content": "X"})
+        self.assertIn("ROLLBACK FAILED", r["error"])
+        self.assertIn("locked.md: ", r["error"])
+        snap = Path(r["error"].split("snapshot preserved at '")[1].split("'")[0])
+        self.addCleanup(shutil.rmtree, snap.parent, ignore_errors=True)
+        self.assertEqual((snap / "references/locked.md").read_text(encoding="utf-8"), "L")
+        # Every other file is back.
+        self.assertEqual(Path(self.home, "skills/probe/SKILL.md").read_text(encoding="utf-8"), SK.format(n="probe"))
+
+    def _in_place_rollback(self, during_batch, *ops):
+        """``during_batch`` stands in for the program at work in the folder: it runs after the snapshot."""
+        real_from = self.smt._skill_manage_from
+        hooks = [during_batch]
+
+        def act_then_run(payload, **kw):
+            while hooks:
+                hooks.pop()()
+            return real_from(payload, **kw)
+
+        with patch.object(self.smt, "_skill_manage_from", side_effect=act_then_run):
+            return self._with_unmovable_skill(
+                {"action": "patch", "old_string": "Step 1.", "new_string": "Step ONE."}, *ops)
+
+    def _probe_and_outside(self):
+        self._call("probe", [
+            {"action": "create", "content": SK.format(n="probe")},
+            {"action": "write_file", "file_path": "references/a.md", "file_content": "a"}])
+        outside = Path(self.home, "outside")
+        outside.mkdir()
+        (outside / "keep.md").write_text("mine", encoding="utf-8")
+        return Path(self.home, "skills", "probe"), outside
+
+    def _link_dir(self, link, target, junction):
+        if junction:
+            if sys.platform != "win32":
+                self.skipTest("junctions are Windows-only")
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+            return
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+
+    def _check_links_are_not_followed(self, junction):
+        probe, outside = self._probe_and_outside()
+        old, new = probe / "assets", probe / "node_modules"
+        self._link_dir(old, outside, junction)
+
+        def program():
+            self._link_dir(new, outside, junction)
+            (outside / "keep.md").write_text("edited meanwhile", encoding="utf-8")
+            (outside / "added.md").write_text("new", encoding="utf-8")
+
+        r = self._in_place_rollback(program)
+        self.assertIn("all touched skills rolled back", r["error"])
+        self.assertEqual((outside / "keep.md").read_text(encoding="utf-8"), "edited meanwhile")
+        self.assertEqual((outside / "added.md").read_text(encoding="utf-8"), "new")
+        self.assertFalse(os.path.lexists(new))
+        self.assertTrue(os.path.samefile(old, outside))
+        self.assertEqual((probe / "SKILL.md").read_text(encoding="utf-8"), SK.format(n="probe"))
+
+    def test_in_place_rollback_does_not_follow_symlinks(self):
+        self._check_links_are_not_followed(junction=False)
+
+    def test_in_place_rollback_does_not_follow_junctions(self):
+        self._check_links_are_not_followed(junction=True)
+
+    def test_in_place_rollback_puts_a_replaced_link_back(self):
+        probe, outside = self._probe_and_outside()
+        link = probe / "templates"
+        self._link_dir(link, outside, junction=False)
+
+        def program():
+            link.unlink()
+            link.mkdir()
+            (link / "keep.md").write_text("batch", encoding="utf-8")
+
+        r = self._in_place_rollback(program)
+        self.assertIn("all touched skills rolled back", r["error"])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((outside / "keep.md").read_text(encoding="utf-8"), "mine")
+
+    def test_in_place_rollback_survives_a_change_of_letter_case(self):
+        probe, _ = self._probe_and_outside()
+        for before, after in (("a.md", "A.md"), ("A.md", "a.md")):
+            r = self._in_place_rollback(
+                lambda a=after, b=before: os.rename(probe / "references" / b, probe / "references" / a))
+            self.assertIn("all touched skills rolled back", r["error"])
+            self.assertEqual(os.listdir(probe / "references"), [before])
+            self.assertEqual((probe / "references" / before).read_text(encoding="utf-8"), "a")
+            os.rename(probe / "references" / before, probe / "references" / after)
+
+    def test_in_place_rollback_restores_an_external_skill_md_despite_a_locked_file(self):
+        import tools.skill_manager_batch as smb
+        probe, outside = self._probe_and_outside()
+        real = outside / "SKILL.md"
+        shutil.move(probe / "SKILL.md", real)
+        try:
+            (probe / "SKILL.md").symlink_to(real)
+        except OSError:
+            self.skipTest("symlinks unavailable")
+        real_write = smb.atomic_write_bytes
+
+        def locked(path, *a, **k):
+            if str(path).endswith("a.md"):
+                raise PermissionError(13, "file is locked")
+            return real_write(path, *a, **k)
+
+        with patch.object(smb, "atomic_write_bytes", side_effect=locked):
+            r = self._in_place_rollback(
+                lambda: (probe / "references/a.md").write_text("X", encoding="utf-8"))
+        self.assertIn("ROLLBACK FAILED", r["error"])
+        self.assertIn("a.md", r["error"])
+        self.addCleanup(shutil.rmtree, Path(r["error"].split("snapshot preserved at '")[1].split("'")[0]).parent,
+                        ignore_errors=True)
+        self.assertEqual(real.read_text(encoding="utf-8"), SK.format(n="probe"))
+
+    def test_an_interrupted_rollback_keeps_the_snapshot(self):
+        import tools.skill_manager_batch as smb
+        self._probe_and_outside()
+        made = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def record(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        with patch.object(tempfile, "mkdtemp", side_effect=record), \
+                patch.object(smb, "_rollback", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self._fail_after_edits({"action": "patch", "old_string": "Step 1.", "new_string": "Step ONE."})
+        snap = next(Path(d) for d in made if Path(d).name.startswith("skill_batch_"))
+        self.addCleanup(shutil.rmtree, snap, ignore_errors=True)
+        self.assertEqual((snap / "probe/SKILL.md").read_text(encoding="utf-8"), SK.format(n="probe"))
 
     def test_single_op_path_unchanged(self):
         self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])

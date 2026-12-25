@@ -219,13 +219,12 @@ def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]
     """Visible busy ack for a follow-up queued behind a turn still in setup (the in-process busy
     path and the durable FIFO's admission alike). Fresh setup stays silent (the historical
     race-avoidance); past ``session_stall_timeout`` (0 disables) the user gets the same class of
-    notice as a stalled running turn, debounced to one per 30 s. Never to a known bot peer."""
-    import os
+    notice as a stalled running turn, debounced to one per 30 s. Never to a known bot peer, nor where
+    ``busy_ack_enabled`` is off (globally or for this platform)."""
     import time
     from gateway.bot_peer_notices import automatic_notices_allowed
     from gateway.run import _AGENT_PENDING_SENTINEL, _float_env
-    if (os.environ.get("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true").lower() != "true"
-            or not automatic_notices_allowed(source)):
+    if not automatic_notices_allowed(source):
         return None
     timeout = _float_env("HERMES_SESSION_STALL_TIMEOUT", 300)
     state = runner._peek_session_state(session_key)
@@ -236,6 +235,9 @@ def pending_setup_busy_notice(runner, session_key: str, source) -> Optional[str]
     age = now - started
     if age < timeout or now - float(state.turn.busy_ack_ts or 0.0) < 30:
         return None
+    with runner._profile_scope_for_source(source):  # a routed profile's own setting decides
+        if not runner._busy_ack_enabled(source, session_key):
+            return None  # hidden: never starts the debounce window
     state.turn.busy_ack_ts = now
     return t("gateway.busy.setup_waiting", minutes=max(1, int(age // 60)))
 

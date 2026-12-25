@@ -49,7 +49,9 @@ def _marker_file(directory):
     return marker
 
 
-def managed(directory):
+def managed(directory, plugins=None):
+    """The marker of the provider-managed skill at ``directory``, else None. ``plugins`` stands in for
+    :func:`installed_plugins` where a caller checks many skills against one scan of them."""
     marker = _marker_file(directory)
     if marker is None:
         return None
@@ -68,7 +70,7 @@ def managed(directory):
         # Only a plugin whose manifest declares the capability can own a skill. Installed is enough
         # (disabled or offline providers keep their skills managed as unavailable); any other installed
         # plugin named by a marker, bundled ones included, leaves the folder an ordinary local skill.
-        owner = installed_plugins().get(data['plugin_id'])
+        owner = (plugins or installed_plugins)().get(data['plugin_id'])
         return data if owner is not None and 'skills.catalog' in owner.capabilities else None
     except (OSError, ValueError, UnicodeError):
         return dict(message='Unreadable catalog marker. Repair this skill before editing.')

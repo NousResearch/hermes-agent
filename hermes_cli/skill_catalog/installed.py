@@ -1,9 +1,10 @@
 """Optional provider metadata joined to stock installed rows by on-disk skill path."""
+import functools
 import logging
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
-from hermes_cli.skill_catalog.provenance import managed
+from hermes_cli.skill_catalog.provenance import installed_plugins, managed
 from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.service import pages
 from hermes_cli.skill_catalog.validation import CatalogError
@@ -26,15 +27,18 @@ def extend_installed_rows(rows, discover=None):
     """``discover`` (the hub routes' scoped plugin lookup) runs once, only when some row is
     provider-managed, before provider data is read: a fresh process lists a consented provider's
     skills as installed instead of unavailable until a hub route happens to load it."""
-    from tools.skills_tool import _skill_catalog
     home = get_hermes_home()
-    paths = {s['load_name']: s['path'].parent for s in _skill_catalog(skip_disabled=True)}
+    paths = {}
+    if not all(row.get('path') for row in rows):
+        from tools.skills_tool import _skill_catalog
+        paths = {s['load_name']: s['path'].parent for s in _skill_catalog(skip_disabled=True)}
+    plugins = functools.cache(installed_plugins)  # one manifest scan however many skills are marked
     marked = []
     for row in rows:
         directory = Path(row['path']) if row.get('path') else paths.get(row['name'])
         if directory is None or not directory.is_relative_to(home / 'skills'):
             continue
-        marker = managed(directory)
+        marker = managed(directory, plugins)
         if marker is not None:
             marked.append((row, directory, marker))
     if marked and discover is not None:

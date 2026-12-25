@@ -18,7 +18,7 @@ from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import SPILL_CAP_NOTICE
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.clean_truncation import capped_spill, truncate_middle
-from tools.terminal_hints import first_failure_line
+from tools.terminal_hints import failure_lines
 from tools.user_device.routes import current_machine_shell
 from utils.text import strip_ansi
 
@@ -238,8 +238,9 @@ def _hidden_failure(redacted: str, preview: str) -> str | None:
     from agent import redact  # health: allow PLC0415 -- as on main: not loaded with this module
     if not redact._redact_enabled():
         return None
-    line = first_failure_line(redacted)
-    if not line or line in preview or _CREDENTIAL_ASSIGNMENT.search(line):
+    # ``Unexpected token: punc`` reads as an assignment, so try the next diagnostic instead of giving up.
+    line = next((x for x in failure_lines(redacted) if not _CREDENTIAL_ASSIGNMENT.search(x)), None)
+    if not line or line in preview:
         return None
     excerpt = redact.redact_sensitive_text(
         line, force=True, redact_url_credentials=True

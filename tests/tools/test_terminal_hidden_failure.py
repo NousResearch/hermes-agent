@@ -137,6 +137,15 @@ def test_expected_nonzero_exit_keeps_its_existing_meaning(run):
         "E   lastError: None",
         "PASSED: 10, FAILED: 0",
         "0 failed, 42 passed",
+        "Error: null",
+        "Error: 0",
+        "LastError: None",
+        "error: null,",
+        "E   Error: None",
+        "E   LastError: None",
+        "PASSED: 12, FAILED:    0",
+        "BUILD FAILED: 0",
+        "panic: false",
     ],
 )
 def test_harmless_status_lines_do_not_hide_real_error(noise):
@@ -185,3 +194,42 @@ def test_python_exceptions_without_error_colon_suffix_are_captured(snippet, expe
     from tools.terminal_hints import first_failure_line
 
     assert first_failure_line(snippet) == expected
+
+
+@pytest.mark.parametrize("line", ["KeyError: 0", "E   KeyError: None", "AssertionError: None", "E   AssertionError: False",
+                                  "ValueError: 0 is not valid", "ninja: FAILED: 0abc.o", "FAILED:   app.o",
+                                  "BUILD FAILED: 0 targets built", "panic: 0 workers left"])
+def test_real_errors_with_empty_looking_values_are_still_reported(line):
+    from tools.terminal_hints import first_failure_line
+
+    assert first_failure_line(f"start\n{line}\nerror: cleanup failed\n") == line
+
+
+_FRAMES = 'Traceback (most recent call last):\n  File "a.py", line 1\n'
+
+
+@pytest.mark.parametrize("noise", ["Warning: retrying", "Downloading: pkg", "Done", "Note: x", "Progress: 0", "RetryCount: 0", "LastError: None"])
+@pytest.mark.parametrize("error", ["ValueError: bad", "KeyError: 0", "ValidationFailed: invalid", "app.Timeout: slow", "KeyboardInterrupt"])
+def test_lines_printed_inside_a_traceback_do_not_replace_the_exception(noise, error):
+    from tools.terminal_hints import first_failure_line
+
+    assert first_failure_line(f"{_FRAMES}{noise}\n{error}\n") == error
+
+
+@pytest.mark.parametrize("after", ["", "error: cleanup failed\n", _FRAMES + "ValueError: second\n", "[worker] step\n" * 60 + "ValueError: later\n"])
+def test_a_plain_exception_name_is_kept_when_nothing_better_follows(after):
+    from tools.terminal_hints import first_failure_line
+
+    assert first_failure_line(f"{_FRAMES}Abort: stopped\n{after}") == "Abort: stopped"
+
+
+def test_foreground_result_and_saved_log_skip_lines_inside_a_traceback(run):
+    result = run(
+        r"printf '%2500s\nTraceback (most recent call last):\n  File \"a.py\", line 1\nWarning: retrying\nValueError: bad\n%2500s\n'; false"
+    )
+    assert result["first_failure"] == "ValueError: bad"
+
+
+def test_a_diagnostic_that_reads_like_a_credential_does_not_hide_the_next_one():
+    text = "ERROR: Unexpected token: punc (})\nreal.c:7: error: real failure\n"
+    assert terminal_tool_result._hidden_failure(text, "head") == "real.c:7: error: real failure"

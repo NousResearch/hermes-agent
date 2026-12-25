@@ -11,6 +11,7 @@ from typing import Any
 
 from agent.compaction.attempt import _redact_compaction_text
 from agent.compaction.skills import _LEAN_BACKGROUND_HEADING, without_code_built_sections
+from agent.redact import redact_derived_text
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +21,12 @@ _LEAN_BACKGROUND_COMMAND_CHARS = 80
 _LEAN_BACKGROUND_MORE_RESERVE = 48  # room for the "+N more" line inside the budget
 
 
-def _session_owner_ids(session_id: str, session_db: Any) -> set[str]:
-    """This session's id plus its compression ancestors: agent turns spawn processes with the
-    session id as owner, and compaction rotates that id while the process keeps running."""
-    owners = {session_id}
-    lineage = getattr(session_db, "get_compression_lineage", None)
+def _session_owner_ids(compressor: Any, session_id: str) -> set[str]:
+    """Every id this session's processes can be registered under: the turns' own task ids (cron runs
+    and subagents use one that is not the session id), the session id, and its compression ancestors,
+    since compaction rotates that id while the process keeps running."""
+    owners = {session_id, *compressor._process_owner_ids}
+    lineage = getattr(compressor._session_db, "get_compression_lineage", None)
     if callable(lineage):
         with contextlib.suppress(Exception):  # the current id alone still scopes the list
             owners.update(lineage(session_id) or ())
@@ -32,7 +34,8 @@ def _session_owner_ids(session_id: str, session_db: Any) -> set[str]:
 
 
 def _short_command(command: str) -> str:
-    text = " ".join((command or "").split())
+    # Masked before the cut: half of a secret no longer matches the scrub the whole section gets.
+    text = " ".join(redact_derived_text(command).split())
     limit = _LEAN_BACKGROUND_COMMAND_CHARS
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
@@ -42,7 +45,7 @@ def _build_background_section(compressor: Any) -> str:
     session_id = getattr(compressor, "_session_id", "") or ""
     if not session_id:
         return ""
-    owners = _session_owner_ids(session_id, getattr(compressor, "_session_db", None))
+    owners = _session_owner_ids(compressor, session_id)
     try:  # optional appendix: an unavailable registry omits it and never fails the compaction
         from terminal_backends.process_registry import process_registry
 

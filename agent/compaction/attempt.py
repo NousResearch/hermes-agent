@@ -28,7 +28,7 @@ import re
 import sqlite3
 import threading
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional, cast
 
@@ -1165,6 +1165,8 @@ class CompactionWindowMixin:
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
+    # Task ids this agent's turns ran under (turn_context binds them); running processes are owned by these.
+    _process_owner_ids: Collection[str] = ()
 
     def _effective_protect_first_n(self, messages: Optional[list[dict[str, Any]]] = None) -> int:
         """``protect_first_n``, decayed to 0 once the session has been compressed so early turns don't fossilize.

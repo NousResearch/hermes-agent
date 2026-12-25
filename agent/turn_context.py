@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.compaction.attempt import CompactionWindowMixin
 from agent.compaction.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.request_tool_rows import tool_call_projection
@@ -758,6 +759,9 @@ def _bind_turn_identity(
     agent._process_owner_task_ids = {*getattr(agent, "_process_owner_task_ids", ()), effective_task_id}
     from terminal_backends.process_owner import conversation_home  # health: allow PLC0415 -- the package loads the tool environments
     agent._process_owner_home = conversation_home()  # those ids count in this profile; teardown runs outside its scope
+    engine = getattr(agent, "context_compressor", None)
+    if isinstance(engine, CompactionWindowMixin):  # the built-in compressor lists these owners' processes
+        engine._process_owner_ids = agent._process_owner_task_ids
     turn_id = str(getattr(agent, "_relay_pending_turn_id", "") or "") or (
         f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
     )

@@ -36,6 +36,7 @@ from hermes_cli.doctor_config import (
     _check_xai_retirement,
     _check_retired_primary_model,
     _check_retired_session_reset,
+    _check_secret_file_modes,
 )
 from hermes_cli.doctor_platform import (
     _check_certificates,
@@ -116,7 +117,7 @@ DOCTOR_CHECKS = (
     ('Security Advisories', _check_security_advisories), ('MCP Server Security', _check_mcp_security),
     ('Python Environment', _check_python_environment), ('SSL / CA Certificates', _check_certificates),
     ('Required Packages', _check_required_packages), (None, _check_web_dashboard_import),
-    ('Configuration Files', _check_env_file),
+    ('Configuration Files', _check_env_file), (None, _check_secret_file_modes),
     (None, _check_config_file), (None, _check_config_drift),
     ('Retired Model', _check_retired_primary_model),
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),

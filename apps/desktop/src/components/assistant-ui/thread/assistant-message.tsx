@@ -11,7 +11,18 @@ import {
 } from '@assistant-ui/react'
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, use, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  type FC,
+  type ReactNode,
+  use,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import {
@@ -309,7 +320,9 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // a message is not a reply target and offers no Reply action.
   const readOnly = isWatchWindow()
   const canReply =
-    !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
+    !readOnly &&
+    Boolean(scope.sessionKey) &&
+    Boolean(replyExcerpt(messageContentText(messageRuntime.getState().content)))
 
   const getFullResponseText = useCallback(
     () =>
@@ -847,7 +860,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     setBusy(true)
 
     try {
-      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider) && !suppressReload) {
+      if ((await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) && !suppressReload) {
         aui.message().reload()
       }
     } catch (error) {

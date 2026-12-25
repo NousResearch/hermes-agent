@@ -114,7 +114,12 @@ describe('a settled delegation', () => {
   it('keeps the matching child tool preview when the summary takes over', async () => {
     const goal = 'Check files'
     const child = { subagent_id: 'worker', delegation_id: 'batch', goal, task_index: 0 }
-    upsertSubagent('sess-prose-fold', { ...child, tool_name: 'terminal', tool_preview: 'ls data/' }, true, 'subagent.tool')
+    upsertSubagent(
+      'sess-prose-fold',
+      { ...child, tool_name: 'terminal', tool_preview: 'ls data/' },
+      true,
+      'subagent.tool'
+    )
     upsertSubagent('sess-prose-fold', { ...child, status: 'completed' }, false, 'subagent.complete')
     const delegate = {
       ...call,

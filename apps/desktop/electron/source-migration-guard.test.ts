@@ -259,16 +259,18 @@ describe('guardSourceToBundleMigration', () => {
 
   it('allows a switch when only generated launchers block deletion', async () => {
     const { deps, inspectSource, dialog } = makeDeps()
-    inspectSource.mockResolvedValueOnce(makeInspection({
-      can_delete_checkout: false,
-      git: {
-        ...makeInspection().git!,
-        is_clean: false,
-        safe_to_delete: false,
-        safe_to_switch: true,
-        keep_reasons: ['ignored_local_files']
-      }
-    }))
+    inspectSource.mockResolvedValueOnce(
+      makeInspection({
+        can_delete_checkout: false,
+        git: {
+          ...makeInspection().git!,
+          is_clean: false,
+          safe_to_delete: false,
+          safe_to_switch: true,
+          keep_reasons: ['ignored_local_files']
+        }
+      })
+    )
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
@@ -289,7 +291,10 @@ describe('guardSourceToBundleMigration', () => {
       inspectSource: vi.fn(async () => report)
     })
 
-    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({ action: 'continue', reason: 'migration-deferred' })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'migration-deferred'
+    })
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
     expect(migrateSource).not.toHaveBeenCalled()
     expect(afterMigrate).not.toHaveBeenCalled()
@@ -481,12 +486,17 @@ describe('guardSourceToBundleMigration', () => {
     const { deps, dialog, inspectSource, migrateSource } = makeDeps()
     const otherRoot = '/other/home/.hermes/hermes-agent'
     inspectSource
-      .mockResolvedValueOnce(makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, schema_newer: true } }))
+      .mockResolvedValueOnce(
+        makeInspection({ downgrade_risk: { ...makeInspection().downgrade_risk, schema_newer: true } })
+      )
       .mockResolvedValueOnce(makeInspection({ source_root: otherRoot }))
     dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: true })
     migrateSource.mockResolvedValueOnce(makeMigrationResult({ source_root: otherRoot }))
 
-    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'user-declined', remembered: true })
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({
+      reason: 'user-declined',
+      remembered: true
+    })
     await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'migrated-switched-over' })
     await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({ reason: 'dismissed' })
     expect(migrateSource).toHaveBeenCalledTimes(1)
@@ -618,7 +628,10 @@ describe('guardSourceToBundleMigration', () => {
         .mockResolvedValueOnce(repaired())
       const { deps, dialog, userDataDir, afterMigrate } = makeDeps({ inspectSource, migrateSource })
 
-      await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({ action: 'continue', reason: 'migrated-partial' })
+      await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
+        action: 'continue',
+        reason: 'migrated-partial'
+      })
       expect(readSourceMigrationPreference(userDataDir)?.outcome).toBe('cleaned-dangling')
       expect(dialog.showMessageBox.mock.calls[0]![0].detail).toContain('simulated sharing failure')
 
@@ -681,7 +694,10 @@ describe('guardSourceToBundleMigration', () => {
         repairable_shims: [staleLauncher]
       })
       const after = { ...mixed, dangling_shims: [], repairable_shims: [] }
-      const inspectSource = vi.fn<() => Promise<SourceInspectionReport>>().mockResolvedValueOnce(mixed).mockResolvedValue(after)
+      const inspectSource = vi
+        .fn<() => Promise<SourceInspectionReport>>()
+        .mockResolvedValueOnce(mixed)
+        .mockResolvedValue(after)
       const migrateSource = vi.fn(async () => repaired())
       const { deps, dialog, userDataDir } = makeDeps({ inspectSource, migrateSource })
       seed(userDataDir, { dismissed: true, outcome: 'switched-over', sourceRoot: keptRoot })
@@ -757,9 +773,18 @@ describe('guardSourceToBundleMigration', () => {
 
     it('keeps a not-ok repair result retryable instead of recording success', async () => {
       const migrateSource = vi.fn(async () =>
-        makeMigrationResult({ ok: false, status: 'failed', source_root: null, deleted_checkout: false, error: 'replacement unavailable' })
+        makeMigrationResult({
+          ok: false,
+          status: 'failed',
+          source_root: null,
+          deleted_checkout: false,
+          error: 'replacement unavailable'
+        })
       )
-      const { deps, userDataDir, afterMigrate } = makeDeps({ inspectSource: vi.fn(async () => danglingReport()), migrateSource })
+      const { deps, userDataDir, afterMigrate } = makeDeps({
+        inspectSource: vi.fn(async () => danglingReport()),
+        migrateSource
+      })
       seed(userDataDir, { dismissed: true, outcome: 'migrated-deleted', sourceRoot: keptRoot })
 
       await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
@@ -811,7 +836,10 @@ describe('guardSourceToBundleMigration', () => {
             downgrade_risk: { ...makeInspection().downgrade_risk, newer_than_bundle: true }
           })
         ],
-        [{ dismissed: true, outcome: 'switched-over', sourceRoot: keptRoot }, danglingReport({ live_work_units: ['session:a'] })],
+        [
+          { dismissed: true, outcome: 'switched-over', sourceRoot: keptRoot },
+          danglingReport({ live_work_units: ['session:a'] })
+        ],
         [
           { dismissed: true, outcome: 'switched-over', sourceRoot: keptRoot },
           danglingReport({ dangling_shims: [], repairable_shims: [], running_gateway_pids: [4242] })

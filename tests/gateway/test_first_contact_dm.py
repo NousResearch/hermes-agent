@@ -69,3 +69,16 @@ async def test_concurrent_first_dms_issue_the_offer_once(tmp_path, monkeypatch):
                              runner._hmwa_first_contact_notes(source("b"), [], notes_b))
 
     assert (notes_a + notes_b).count(profile_build_directive().strip()) == 1
+
+
+@pytest.mark.asyncio
+async def test_service_relay_first_contact_never_sends_operator_onboarding(tmp_path, monkeypatch):
+    """A brokered customer turn must reach the agent, not an unanchored setup send."""
+    runner = _runner(tmp_path, monkeypatch)
+    runner._deliver_platform_notice.side_effect = RuntimeError("unanchored billable send")
+    source = SessionSource(platform=Platform.RELAY, chat_id="conversation", user_id="buyer", chat_type="dm")
+    notes = []
+    await runner._hmwa_first_contact_notes(source, [], notes)
+    assert notes == []
+    runner._deliver_platform_notice.assert_not_awaited()
+    assert not (tmp_path / "config.yaml").exists()

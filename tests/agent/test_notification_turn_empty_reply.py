@@ -179,18 +179,21 @@ class TestNotificationTurnLoop:
 
         assert loop_agent.client.chat.completions.create.call_count > 1
 
-    def test_api_prompt_declared_user_presentation_retries_on_empty_reply(self, loop_agent):
-        """An API prompt persists as internal_notification with presentation="user"
-        (gateway/session_ingress.py): it is the caller's own words, so its first empty
-        reply goes through the normal ladder instead of a silent break (#176238)."""
-        loop_agent.run_conversation(
-            "hello from the api",
-            conversation_history=_completed_tool_round(),
-            persist_user_display_kind="internal_notification",
-            persist_user_display_metadata={"presentation": "user"},
-        )
-
-        assert loop_agent.client.chat.completions.create.call_count > 1
+    def test_api_prompt_retries_on_empty_reply_and_a_plugin_wake_stays_quiet(self, loop_agent):
+        """Both rows persist as internal_notification with presentation="user" (#176238): an API caller waits
+        for an answer, while a plugin's wake on a chat platform may be answered with nothing."""
+        create, calls = loop_agent.client.chat.completions.create, {}
+        for platform in ("telegram", "api_server"):
+            loop_agent.platform = platform
+            create.reset_mock()
+            loop_agent.run_conversation(
+                "anything new?",
+                conversation_history=_completed_tool_round(),
+                persist_user_display_kind="internal_notification",
+                persist_user_display_metadata={"presentation": "user"},
+            )
+            calls[platform] = create.call_count
+        assert calls["telegram"] == 1 < calls["api_server"]
 
     def test_next_human_turn_is_not_merged_into_the_quiet_notice(self, loop_agent):
         notice = "[process completed] Background task finished."
@@ -229,26 +232,6 @@ class TestNotificationTurnDetection:
             {"role": "user", "content": "now do X"},
         ]
         assert ter._notification_turn_without_tool_round(messages) is False
-
-    def test_api_prompt_row_with_user_presentation_is_not_a_notice(self):
-        """API ingress persists the caller's prompt as internal_notification but declares
-        presentation="user": it is a person's words, so it keeps the empty-response
-        ladder instead of the machinery quiet exit (#176238)."""
-        messages = [
-            {
-                "role": "user",
-                "content": "hello from the api",
-                "display_kind": "internal_notification",
-                "display_metadata": {"presentation": "user"},
-            },
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is False
-
-    def test_internal_notification_row_without_a_declaration_stays_a_notice(self):
-        messages = [
-            {"role": "user", "content": "[kanban] Board updated.", "display_kind": "internal_notification"},
-        ]
-        assert ter._notification_turn_without_tool_round(messages) is True
 
 
 class TestNotificationQuietExit:

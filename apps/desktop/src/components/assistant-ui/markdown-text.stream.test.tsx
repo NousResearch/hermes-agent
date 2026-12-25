@@ -132,6 +132,23 @@ afterEach(() => {
 })
 
 describe('MarkdownTextContent streaming render path', () => {
+  it.each([true, false])('keeps a second text fence containing paragraphs literal (streaming: %s)', async running => {
+    const body = 'A red kite.\n\nA **blue** sky.\n\nA green field.'
+    const text = ['```text', 'First draft.', '```', '', '### Second draft', '', '```text', body]
+
+    if (!running) {
+      text.push('```')
+    }
+
+    const { container } = render(<MarkdownTextContent isRunning={running} text={text.join('\n')} />)
+    await settled(container, body)
+
+    const cards = container.querySelectorAll('[data-slot="code-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[1].querySelector('pre')?.textContent).toContain(body)
+    expect(container.querySelector('h3')?.textContent).toBe('Second draft')
+  })
+
   it('keeps the full-text preprocess off the urgent render of a flush', async () => {
     const before = CORPUS.slice(0, 400)
     const after = CORPUS.slice(0, 480)

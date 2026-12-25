@@ -2460,10 +2460,6 @@ body.guest-pointer-lock :is(webview, iframe) {
   color: inherit;
 }
 
-[data-slot='aui_assistant-message-content'] .aui-md [data-streamdown='code-block']:has(.aui-prose-fence) {
-  margin-block: 0 !important;
-}
-
 [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'] {
   /* Streamdown nests blocks, so the container's child-combinator rhythm can't
      reach the card. Carry the paragraph gap on the card itself (top-owned);

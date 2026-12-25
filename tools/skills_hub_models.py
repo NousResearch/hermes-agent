@@ -60,8 +60,9 @@ class SkillBundle:
 
 
 def _is_bytecode_path(rel_path: str) -> bool:
-    parts = rel_path.replace("\\", "/").split("/")
-    return "__pycache__" in parts or parts[-1].lower().endswith((".pyc", ".pyo"))
+    # Judge each part by the name it gets on disk: Windows drops trailing dots and spaces.
+    parts = [p.rstrip(" .").casefold() for p in rel_path.strip().replace("\\", "/").split("/") if p not in ("", ".")]
+    return "__pycache__" in parts or bool(parts) and parts[-1].endswith((".pyc", ".pyo"))
 
 
 def _skill_meta_to_dict(meta: SkillMeta) -> dict:

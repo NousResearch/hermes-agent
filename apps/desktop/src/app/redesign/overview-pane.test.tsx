@@ -247,6 +247,27 @@ describe('OverviewPane', () => {
     await waitFor(() => expect(screen.queryByRole('switch', { name: 'Disable Morning brief' })).toBeNull())
   })
 
+  it('shows a finished status instead of a switch when a one-shot routine completes', async () => {
+    setSessions([row('active', 'Launch plan')])
+    setSelectedStoredSessionId('active')
+    const oneShot = routine('once', 'One-time reminder', 'default')
+    commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [oneShot])
+    renderPane()
+
+    expect(
+      (await screen.findByRole('switch', { name: 'Disable One-time reminder' })).getAttribute('aria-checked')
+    ).toBe('true')
+    act(() => {
+      commitCronJobsRequest(beginCronJobsRequest('\u0000all'), [
+        { ...oneShot, enabled: false, next_run_at: null, state: 'completed' }
+      ])
+    })
+
+    expect(screen.queryByRole('switch', { name: /One-time reminder/ })).toBeNull()
+    expect(screen.getByText('Finished')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'One-time reminder' })).toBeTruthy()
+  })
+
   it('sends Review to the chat’s approval stack', async () => {
     setSessions([row('active', 'Launch plan')])
     setSelectedStoredSessionId('active')

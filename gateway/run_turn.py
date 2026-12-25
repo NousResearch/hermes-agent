@@ -1869,7 +1869,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         Interval: agent.gateway_notify_interval / HERMES_AGENT_NOTIFY_INTERVAL (default 180s; 0 or
         long_running_notifications=off disables)."""
-        from gateway.run import _float_env, _interim_metadata, _non_conversational_metadata
+        from gateway.run import (
+            _float_env,
+            _interim_metadata,
+            _non_conversational_metadata,
+            _prepare_gateway_status_message,
+        )
+        from gateway.run_status_filter import prepare_heartbeat_status_text
         _notify_start = time.time()
         _NOTIFY_INTERVAL = _float_env("HERMES_AGENT_NOTIFY_INTERVAL", 180)
         _long_running_mode = disp._display_surface_mode("long_running_notifications", default=True, allow_generic=True)
@@ -1882,33 +1888,26 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _heartbeat_msg_id: Optional[str] = None
         while True:
             await asyncio.sleep(_NOTIFY_INTERVAL)
-            if not self._should_emit_long_running_notification(
-                session_key, agent_holder[0], _executor_task_holder[0]
-            ):
+            _exec_ref = _executor_task_holder[0]
+            if agent_holder[0] is None:
+                # Startup window: the agent and session slot bind from the executor thread
+                # shortly after this task is scheduled; wait while startup is still in flight.
+                if _exec_ref is not None and getattr(_exec_ref, "done", lambda: False)():
+                    break
+                continue
+            if not self._should_emit_long_running_notification(session_key, agent_holder[0], _exec_ref):
                 break
             _notify_adapter = self._delivery_adapter_for(source) or _notify_adapter  # reconnects retire it (#138133)
-            _elapsed_mins = int((time.time() - _notify_start) // 60)
-            # Terse heartbeat by default; the iteration counter is gated on busy_ack_detail.
-            _status_detail = ""
-            _want_iteration_detail = bool(
-                disp.resolve_display_setting(disp.user_config, disp.platform_key, "busy_ack_detail", True)
+            _heartbeat_text = prepare_heartbeat_status_text(
+                disp,
+                source,
+                self._agent_activity_summary(agent_holder[0]),
+                elapsed_mins=int((time.time() - _notify_start) // 60),
+                long_running_mode=_long_running_mode,
+                prepare_status_message=_prepare_gateway_status_message,
             )
-            _a = self._agent_activity_summary(agent_holder[0])
-            with suppress(Exception):
-                if _a:
-                    _parts = []
-                    if _want_iteration_detail:
-                        _parts.append(format_iteration_progress(_a["api_call_count"], _a["max_iterations"]))
-                    _action = _a.get("current_tool") or _a.get("last_activity_desc")
-                    if _action:
-                        _parts.append(str(_action))
-                    if _parts:
-                        _status_detail = " — " + ", ".join(_parts)
-            _heartbeat_text = (
-                disp._generic_status_phrase("status")
-                if _long_running_mode == "generic"
-                else t("gateway.progress.working_heartbeat", minutes=_elapsed_mins, detail=_status_detail)
-            )
+            if not _heartbeat_text:
+                continue
             try:
                 _notify_res = None
                 if _heartbeat_msg_id:

@@ -1,12 +1,12 @@
 name: lithermes
 repo: https://github.com/wjgoarxiv/lithermes
-sha: 3a0d3ee1cd521f5c37e5be2da97fde21f2667d1e
+sha: d4f3931673d0249816f76829b0693aff24b6d493
 subdir: packages/lithermes-installer/assets/lithermes-plugin
-description: "Adds lit to Hermes Agent so a request is planned, built with tests and recorded checks, reviewed, and closed with a handoff note. 40 skills. MIT. Disclosure — adds per-turn workflow context and output marks through Hermes hooks (including a ⛔ LIT: not done line when a reply claims completion while a goal's gate is closed or a lit session never opened one, and a pre_verify hook that asks the agent to keep going while the gate is closed) and writes its plans, goals, test baseline, handoff cards and run state under the workspace's .hermes/lithermes/ (default-on knowledge capture, opt-out: LITHERMES_WIKIFY_CAPTURE=0); after every terminal command it appends a signed note there with a redacted 100-character preview of the command and its exit code, and when a goal is open it reads the workspace's git state (rev-parse, ls-tree, ls-files) and scans its test files; keeps a per-install signing key at ~/.hermes/lithermes/litgoal.key; a new session reads other sessions' goal files in the same workspace to offer a resume (LITHERMES_GOAL_RESUME=0 turns it off); a read-only dashboard route, limited to folders inside the home directory and sending no CORS headers, feeds a Hermes Desktop goal pane; /lit-adhd reads recent Hermes session titles, asks and tool names from ~/.hermes/state.db read-only with the sqlite3 CLI; /lit-hijack downloads the URLs and files you name (web pages, PDFs, X posts via api.fxtwitter.com, git clones of github.com repos and gists) into the workspace; bundled skill runtimes install from their own lockfiles when a skill asks; the processes the plugin starts (git, node, a prose detector, pdftotext) get an allowlist environment without provider keys; reads Hermes internals read-only (context compressor, config defaults, model metadata, command registry, working-folder helpers), which can break on a Hermes release."
+description: "Adds lit to Hermes Agent so a request is planned, built with tests and recorded checks, reviewed, and closed with a handoff note. 42 skills. MIT. Disclosure — adds per-turn workflow context and output marks through Hermes hooks (including a ⛔ LIT: not done line when a reply claims completion while a goal's gate is closed or a lit session never opened one, and a pre_verify hook that asks the agent to keep going while the gate is closed) and writes its plans, goals, test baseline, handoff cards and run state under the workspace's .hermes/lithermes/ (default-on knowledge capture, opt-out: LITHERMES_WIKIFY_CAPTURE=0); after every terminal command it appends a signed note there with a redacted 100-character preview of the command and its exit code, and when a goal is open it reads the workspace's git state (rev-parse, ls-tree, ls-files) and scans its test files; keeps a per-install signing key at ~/.hermes/lithermes/litgoal.key and its settings, notices and switches under ~/.hermes/lithermes/; a /start-work run (zero-touch by default; hermes lithermes config autonomy ask turns it off) first copies the project into a private git store at .hermes/lithermes/snapshots.git (no .git, .env*, keys or files over 5 MB; last five runs kept; hermes lithermes restore puts it back), lets the model's local steps through its pre_tool_call guard without asking and parks push, tag, publish, version bumps, history rewrites, secrets, sudo and writes outside the project; it runs the plan's Done-when check itself, and when the user types lit approve (or lit approve x) as the whole prompt it replays the parked steps itself, outside Hermes' approval prompt: local git, touch, mkdir, cp and mv steps natively, other parked commands through /bin/sh (cmd.exe on Windows); when a run parks a step it posts one line through Hermes' post_message to the session's chat or a notification (LITHERMES_PARK_PING=0 turns it off); the lithermes_public_read tool and hermes lithermes public-read fetch one public http(s) URL the model or user names, with no cookies or credentials, at most 5 redirects, private and local addresses refused at every hop and at most 2 MB read; hermes lithermes agent-file project (run by lit-init) writes a marked block into the project's AGENTS.md, and config agentFile on adds it to an existing profile SOUL.md; hermes lithermes goal native-worker --execute starts a one-shot hermes -z /goal run (with --mode bg, a detached process logging to .hermes/lithermes/workers/); a new session reads other sessions' goal files in the same workspace to offer a resume (LITHERMES_GOAL_RESUME=0 turns it off); to find a gateway session's folder it reads that session's cwd from ~/.hermes/state.db read-only; a read-only dashboard route, limited to folders inside the home directory and sending no CORS headers, feeds a Hermes Desktop goal pane; /lit-adhd reads recent Hermes session titles, asks and tool names from ~/.hermes/state.db read-only with the sqlite3 CLI; /lit-hijack downloads the URLs and files you name (web pages, PDFs, X posts via api.fxtwitter.com, git clones of github.com repos and gists) into the workspace; bundled skill runtimes install from their own lockfiles when a skill asks; a skill that moved to the maintainer's wjgoarxiv-skills repo is cloned from GitHub into the profile's skills/ only after the user answers yes to one question; the git, prose-detector, Done-when, goal-check and replayed-command processes get an allowlist environment without provider keys; reads Hermes internals read-only (context compressor, config defaults, model metadata, command registry, working-folder helpers), which can break on a Hermes release."
 maintainer: wjgoarxiv
 tier: community
 category: automation
-version: "1.0.38"
+version: "1.1.8"
 requires_hermes: ">=0.21.3"
 docs_url: https://github.com/wjgoarxiv/lithermes
 capabilities:
@@ -22,6 +22,7 @@ capabilities:
     - goal_complete
     - lithermes_work_progress
     - lithermes_knowledge_capture
+    - lithermes_public_read
   provides_hooks:
     - on_session_start
     - pre_llm_call
@@ -30,10 +31,14 @@ capabilities:
     - post_tool_call
     - transform_tool_result
     - post_api_request
+    - subagent_start
     - subagent_stop
     - transform_llm_output
     - pre_verify
     - on_session_finalize
     - on_session_reset
+    - post_llm_call
+    - post_compaction
+    - on_session_end
   provides_middleware: []
   requires_env: []

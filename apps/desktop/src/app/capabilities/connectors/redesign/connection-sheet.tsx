@@ -18,6 +18,7 @@ import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
+import { AccountWatchRow } from './account-watch'
 import {
   AccountSection,
   AvailabilitySection,
@@ -325,6 +326,9 @@ export function ConnectionSheet({
                 onStopWaiting={onStopWaiting}
                 operation={operation}
                 renameAccountId={renameAccountId}
+                renderAccountDetail={(account, name) => (
+                  <AccountWatchRow account={account} disabled={!agentControls} name={name} profile={profile} />
+                )}
                 retrying={retrying}
                 waiting={waiting}
               />

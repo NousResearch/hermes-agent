@@ -523,12 +523,15 @@ export function AvailabilitySection({
 
 function AccountRowView({
   account,
+  detail,
   locale,
   name,
   onRemove,
   onRename
 }: {
   account: AccountRow
+  /** What the account offers under its name. */
+  detail?: ReactNode
   locale: string
   /** Its shown name, numbered when another account shares it. */
   name: string
@@ -539,32 +542,35 @@ function AccountRowView({
   const { t } = useI18n()
 
   return (
-    <li className="conn-account-row flex items-center gap-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0">
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">{name}</p>
-        <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-          {copy.sheet.connectedOn(formatDate(new Date(account.created_at), locale))}
-        </p>
+    <li className="border-t border-(--portal-stroke-divider) first:border-t-0">
+      <div className="conn-account-row">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">{name}</p>
+          <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
+            {copy.sheet.connectedOn(formatDate(new Date(account.created_at), locale))}
+          </p>
+        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button aria-label={copy.card.menu} size="icon-xs" variant="ghost">
+              <Codicon name="ellipsis" size="0.875rem" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="z-(--z-modal-popover)">
+            <DropdownMenuItem className={dropdownMenuRow} onSelect={onRename}>
+              {t.connectorsPage.accounts.rename}
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              className={cn(dropdownMenuRow, 'text-(--portal-text-danger) focus:text-(--portal-text-danger)')}
+              onSelect={onRemove}
+            >
+              {t.connectorsPage.accounts.remove}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button aria-label={copy.card.menu} size="icon-xs" variant="ghost">
-            <Codicon name="ellipsis" size="0.875rem" />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="z-(--z-modal-popover)">
-          <DropdownMenuItem className={dropdownMenuRow} onSelect={onRename}>
-            {t.connectorsPage.accounts.rename}
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem
-            className={cn(dropdownMenuRow, 'text-(--portal-text-danger) focus:text-(--portal-text-danger)')}
-            onSelect={onRemove}
-          >
-            {t.connectorsPage.accounts.remove}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {detail}
     </li>
   )
 }
@@ -634,6 +640,7 @@ export interface HostedAccountsCardProps {
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
   renameAccountId: null | string
+  renderAccountDetail?: (account: AccountRow, shownName: string) => ReactNode
 }
 
 export function HostedAccountsCard({
@@ -646,7 +653,8 @@ export function HostedAccountsCard({
   onRemove,
   onRename,
   onRenamed,
-  renameAccountId
+  renameAccountId,
+  renderAccountDetail
 }: HostedAccountsCardProps) {
   const copy = useConnectionsCopy()
   const { locale, t } = useI18n()
@@ -765,6 +773,7 @@ export function HostedAccountsCard({
           ) : (
             <AccountRowView
               account={account}
+              detail={renderAccountDetail?.(account, shownNames[index])}
               key={account.connection_id}
               locale={locale}
               name={shownNames[index]}
@@ -1025,6 +1034,8 @@ export interface AccountSectionProps {
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
+  /** Drawn under each connected account's row. */
+  renderAccountDetail?: HostedAccountsCardProps['renderAccountDetail']
   /** A sign-in request for this app is in flight, so Try again must not send a second one. */
   retrying?: boolean
   waiting: boolean
@@ -1051,6 +1062,7 @@ export function AccountSection({
   onStopWaiting,
   operation,
   renameAccountId,
+  renderAccountDetail,
   retrying = false,
   waiting
 }: AccountSectionProps) {
@@ -1111,6 +1123,7 @@ export function AccountSection({
           onRename={onRename}
           onRenamed={onRenamed}
           renameAccountId={renameAccountId}
+          renderAccountDetail={renderAccountDetail}
         />
       </>
     )

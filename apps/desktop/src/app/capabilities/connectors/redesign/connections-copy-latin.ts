@@ -266,6 +266,21 @@ export const fr: ConnectionsCopy = {
     toolNamePrefix: 'Nom de l’outil :',
     whatItDoes: 'Ce qu’il fait',
     whatItDoesHint: 'Choisissez-en un ou plusieurs. « Tout » efface les autres choix.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Aucune alerte aujourd’hui.' : `${count} alerte${count === 1 ? '' : 's'} aujourd’hui.`),
+    description: 'Hermes le vérifie toutes les 5 minutes environ et vous prévient quand quelque chose compte.',
+    failed: 'L’enregistrement a échoué. Réessayez.',
+    firstCheck: 'La première vérification commence dans un instant.',
+    joiner: ' ',
+    lastChecked: time => `Dernière vérification : ${time}`,
+    paused: 'Les vérifications sont en pause. Désactivez puis réactivez cette option pour les relancer.',
+    title: 'Surveiller ce compte',
+    waiting: (count, time) =>
+      count === 0
+        ? `Rien en attente pour le résumé de ${time}.`
+        : `${count} élément${count === 1 ? '' : 's'} en attente pour le résumé de ${time}.`,
+    watching: count => `${count} compte${count === 1 ? '' : 's'} surveillé${count === 1 ? '' : 's'}.`
   }
 }
 
@@ -538,6 +553,21 @@ export const de: ConnectionsCopy = {
     toolNamePrefix: 'Werkzeugname:',
     whatItDoes: 'Was es tut',
     whatItDoesHint: 'Wähle eines oder mehrere. „Alle“ löscht andere Auswahl.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Heute keine Hinweise.' : `Heute ${count} ${count === 1 ? 'Hinweis' : 'Hinweise'}.`),
+    description: 'Hermes prüft es etwa alle 5 Minuten und meldet sich, wenn etwas wichtig ist.',
+    failed: 'Das konnte nicht gespeichert werden. Versuche es erneut.',
+    firstCheck: 'Die erste Prüfung beginnt gleich.',
+    joiner: ' ',
+    lastChecked: time => `Zuletzt geprüft: ${time}`,
+    paused: 'Die Prüfungen sind pausiert. Schalte dies aus und wieder ein, um sie neu zu starten.',
+    title: 'Dieses Konto beobachten',
+    waiting: (count, time) =>
+      count === 0
+        ? `Nichts wartet auf die Zusammenfassung um ${time}.`
+        : `${count} ${count === 1 ? 'Eintrag wartet' : 'Einträge warten'} auf die Zusammenfassung um ${time}.`,
+    watching: count => `${count} ${count === 1 ? 'Konto wird' : 'Konten werden'} beobachtet.`
   }
 }
 
@@ -810,6 +840,21 @@ export const es: ConnectionsCopy = {
     toolNamePrefix: 'Nombre de la herramienta:',
     whatItDoes: 'Qué hace',
     whatItDoesHint: 'Elige una o varias. «Todas» borra las demás opciones.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'Ningún aviso hoy.' : `${count} ${count === 1 ? 'aviso' : 'avisos'} hoy.`),
+    description: 'Hermes la revisa cada 5 minutos aproximadamente y te avisa cuando hay algo importante.',
+    failed: 'No se pudo guardar. Inténtalo de nuevo.',
+    firstCheck: 'La primera revisión empieza en un momento.',
+    joiner: ' ',
+    lastChecked: time => `Última revisión: ${time}`,
+    paused: 'Las revisiones están en pausa. Desactiva y vuelve a activar esta opción para reanudarlas.',
+    title: 'Vigilar esta cuenta',
+    waiting: (count, time) =>
+      count === 0
+        ? `Nada pendiente para el resumen (${time}).`
+        : `${count} ${count === 1 ? 'elemento pendiente' : 'elementos pendientes'} para el resumen (${time}).`,
+    watching: count => `${count} ${count === 1 ? 'cuenta vigilada' : 'cuentas vigiladas'}.`
   }
 }
 

@@ -268,6 +268,19 @@ export const ja: ConnectionsCopy = {
     toolNamePrefix: 'ツール名:',
     whatItDoes: 'できること',
     whatItDoesHint: '1つ以上選択してください。「すべて」を選ぶと他の選択は解除されます。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今日のお知らせはありません。' : `今日のお知らせは ${count} 件です。`),
+    description: 'Hermes が約 5 分ごとに確認し、大切なことがあればお知らせします。',
+    failed: '保存できませんでした。もう一度お試しください。',
+    firstCheck: 'まもなく最初の確認が始まります。',
+    joiner: '',
+    lastChecked: time => `最終確認: ${time}`,
+    paused: '確認は一時停止中です。いったんオフにしてからオンに戻すと再開します。',
+    title: 'このアカウントを見守る',
+    waiting: (count, time) =>
+      count === 0 ? `${time} のまとめを待つ項目はありません。` : `${count} 件が ${time} のまとめを待っています。`,
+    watching: count => `${count} 件のアカウントを見守っています。`
   }
 }
 
@@ -538,6 +551,18 @@ export const zh: ConnectionsCopy = {
     toolNamePrefix: '工具名称：',
     whatItDoes: '功能',
     whatItDoesHint: '选择一个或多个。“全部”会清除其他选择。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今天没有提醒。' : `今天有 ${count} 条提醒。`),
+    description: 'Hermes 大约每 5 分钟检查一次，有重要的事会告诉你。',
+    failed: '无法保存。请重试。',
+    firstCheck: '第一次检查即将开始。',
+    joiner: '',
+    lastChecked: time => `上次检查：${time}`,
+    paused: '检查已暂停。关闭后再打开即可重新开始。',
+    title: '关注此账户',
+    waiting: (count, time) => (count === 0 ? `${time} 的摘要暂无内容。` : `${count} 条内容将放入 ${time} 的摘要。`),
+    watching: count => `正在关注 ${count} 个账户。`
   }
 }
 
@@ -808,6 +833,18 @@ export const zhHant: ConnectionsCopy = {
     toolNamePrefix: '工具名稱：',
     whatItDoes: '功能',
     whatItDoesHint: '選擇一或多個。「全部」會清除其他選擇。'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? '今天沒有提醒。' : `今天有 ${count} 則提醒。`),
+    description: 'Hermes 大約每 5 分鐘檢查一次，有重要的事會告訴你。',
+    failed: '無法儲存。請再試一次。',
+    firstCheck: '第一次檢查即將開始。',
+    joiner: '',
+    lastChecked: time => `上次檢查：${time}`,
+    paused: '檢查已暫停。關閉後再開啟即可重新開始。',
+    title: '關注此帳戶',
+    waiting: (count, time) => (count === 0 ? `${time} 的摘要暫無內容。` : `${count} 則內容將放入 ${time} 的摘要。`),
+    watching: count => `正在關注 ${count} 個帳戶。`
   }
 }
 
@@ -1099,6 +1136,24 @@ export const ru: ConnectionsCopy = {
     toolNamePrefix: 'Название инструмента:',
     whatItDoes: 'Что делает',
     whatItDoesHint: 'Выберите один или несколько. «Все» сбрасывает остальные варианты.'
+  },
+  watch: {
+    alertsToday: count =>
+      count === 0
+        ? 'Сегодня уведомлений нет.'
+        : `Сегодня ${count} ${ruPlural(count, 'уведомление', 'уведомления', 'уведомлений')}.`,
+    description: 'Hermes проверяет его примерно каждые 5 минут и сообщает, когда появляется что-то важное.',
+    failed: 'Не удалось сохранить. Повторите попытку.',
+    firstCheck: 'Первая проверка скоро начнётся.',
+    joiner: ' ',
+    lastChecked: time => `Последняя проверка: ${time}`,
+    paused: 'Проверки приостановлены. Выключите и снова включите, чтобы возобновить их.',
+    title: 'Следить за этим аккаунтом',
+    waiting: (count, time) =>
+      count === 0
+        ? `Для сводки в ${time} пока ничего нет.`
+        : `${count} ${ruPlural(count, 'запись ждёт', 'записи ждут', 'записей ждут')} сводки в ${time}.`,
+    watching: count => `Hermes следит за ${count} ${ruPlural(count, 'аккаунтом', 'аккаунтами', 'аккаунтами')}.`
   }
 }
 
@@ -1370,6 +1425,19 @@ export const ar: ConnectionsCopy = {
     toolNamePrefix: 'اسم الأداة:',
     whatItDoes: 'ما تفعله',
     whatItDoesHint: 'اختر واحدة أو أكثر. «الكل» يمسح الخيارات الأخرى.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'لا تنبيهات اليوم.' : `تنبيهات اليوم: ${count}.`),
+    description: 'يتحقق منه Hermes كل 5 دقائق تقريبًا ويخبرك عند وجود أمر مهم.',
+    failed: 'تعذّر الحفظ. أعد المحاولة.',
+    firstCheck: 'سيبدأ أول تحقق بعد لحظات.',
+    joiner: ' ',
+    lastChecked: time => `آخر تحقق: ${time}`,
+    paused: 'التحقق متوقف مؤقتًا. أوقف هذا الخيار ثم شغّله من جديد لاستئنافه.',
+    title: 'مراقبة هذا الحساب',
+    waiting: (count, time) =>
+      count === 0 ? `لا شيء ينتظر ملخص الساعة ${time}.` : `عناصر تنتظر ملخص الساعة ${time}: ${count}.`,
+    watching: count => `الحسابات المراقَبة: ${count}.`
   }
 }
 

@@ -209,6 +209,20 @@ export interface ConnectionsCopy {
     whatItDoes: string
     whatItDoesHint: string
   }
+  /** Hermes checking one connected account for the user. */
+  watch: {
+    alertsToday: (count: number) => string
+    description: string
+    failed: string
+    firstCheck: string
+    /** Between the sentences of the page's status line; empty where the script writes none. */
+    joiner: string
+    lastChecked: (time: string) => string
+    paused: string
+    title: string
+    waiting: (count: number, time: string) => string
+    watching: (count: number) => string
+  }
 }
 
 export const en: ConnectionsCopy = {
@@ -478,6 +492,21 @@ export const en: ConnectionsCopy = {
     toolNamePrefix: 'Tool name:',
     whatItDoes: 'What it does',
     whatItDoesHint: 'Choose one or more. All clears other choices.'
+  },
+  watch: {
+    alertsToday: count => (count === 0 ? 'No alerts today.' : `${count} ${count === 1 ? 'alert' : 'alerts'} today.`),
+    description: 'Hermes checks it about every 5 minutes and tells you when something matters.',
+    failed: 'That could not be saved. Try again.',
+    firstCheck: 'The first check starts in a moment.',
+    joiner: ' ',
+    lastChecked: time => `Last checked: ${time}`,
+    paused: 'Checks are paused. Turn this off and on again to restart them.',
+    title: 'Watch this account',
+    waiting: (count, time) =>
+      count === 0
+        ? `Nothing waits for the summary at ${time}.`
+        : `${count} ${count === 1 ? 'item waits' : 'items wait'} for the summary at ${time}.`,
+    watching: count => `Watching ${count} ${count === 1 ? 'account' : 'accounts'}.`
   }
 }
 

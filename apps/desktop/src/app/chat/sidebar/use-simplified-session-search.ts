@@ -53,13 +53,15 @@ export function useSimplifiedSessionSearch(query: string) {
   // SSH hosts, deferred local backends): querying them wakes sleeping machines or rejects every
   // keystroke while working scopes still return results. A deferred source this window already
   // holds a live link to is not asleep (SSH stays `connect-on-demand` even while connected).
+  // This device is not exempted: it is deferred because it has no backend running, and a window
+  // whose remote connection carries no saved id would pass for it.
   const skippedSources = new Set(
     (roster?.sources ?? [])
       .filter(
         source =>
           source.reachable === false ||
           source.needsSignIn === true ||
-          (source.error === 'connect-on-demand' && !linkOpen(source.connectionId))
+          (source.error === 'connect-on-demand' && (source.kind === 'local' || !linkOpen(source.connectionId)))
       )
       .map(source => source.connectionId)
   )

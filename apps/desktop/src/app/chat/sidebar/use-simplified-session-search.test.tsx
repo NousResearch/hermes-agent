@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import * as api from '@/api/client'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   _resetConnectionSocketsForTests,
   reportConnectionSocket,
@@ -20,6 +21,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   $fleetRoster.set(null)
   $profiles.set([])
+  $connectionsRegistry.set(null)
   _resetConnectionSocketsForTests()
   setConnection(null)
   setGatewayState('idle')
@@ -324,6 +326,46 @@ it('searches the SSH machine this window is connected to, with no pooled socket'
   await waitFor(() =>
     expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
   )
+})
+
+it('does not dial a deferred This device for a remote window with no saved connection id', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  setConnection({ mode: 'remote' } as never)
+  setGatewayState('open')
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', kind: 'local', label: 'This device', reachable: true, error: 'connect-on-demand' }
+    ],
+    agents: []
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(search).not.toHaveBeenCalled()
+})
+
+it('does not take the saved primary for the machine of a window whose connection names none', async () => {
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $connectionsRegistry.set({
+    primary: 'ssh-box',
+    connections: [{ id: 'ssh-box', kind: 'ssh', label: 'SSH Box' }]
+  } as never)
+  setConnection({ mode: 'remote' } as never)
+  setGatewayState('open')
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'ssh', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  const { result } = renderHook(() => useSimplifiedSessionSearch('found'))
+  await waitFor(() => expect(result.current.pending).toBe(false))
+
+  expect(search).not.toHaveBeenCalled()
 })
 
 it('skips a deferred SSH source whose open socket was torn down', async () => {

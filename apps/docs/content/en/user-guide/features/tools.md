@@ -154,6 +154,8 @@ TERMINAL_SSH_USER=myuser
 TERMINAL_SSH_KEY=~/.ssh/id_rsa
 ```
 
+Any persistent Linux VM with SSH access works as an SSH backend target. If you run the remote host on an idle-sleeping microVM platform (for example, [Uno](https://uno.place/guides/deploy-hermes-agent/), which saves memory and running programs when idle and wakes on incoming requests), keep long-running Hermes gateway services under `systemd` (with `loginctl enable-linger`) or a Docker restart policy so they recover automatically after reboots, and prefer webhook-driven triggers over long polling if the host sleeps when idle.
+
 ### Singularity/Apptainer
 
 An official plugin ([`singularity`](https://github.com/NousResearch/hermes-official-plugins/tree/main/singularity)), formerly built in; `hermes update` installs it for agents that already use it.

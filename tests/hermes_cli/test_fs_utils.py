@@ -153,6 +153,28 @@ def test_rmtree_force_removes_directory_without_owner_search(
     assert not (tmp_path / "tree").exists()
 
 
+@pytest.mark.platforms("posix")
+def test_retry_hook_does_not_chmod_symlink_target(tmp_path: Path) -> None:
+    target = tmp_path / "outside"
+    target.write_text("keep", encoding="utf-8")
+    os.chmod(target, 0o400)
+    link = tmp_path / "link"
+    link.symlink_to(target)
+
+    calls: list[str] = []
+
+    def retry(path: str) -> None:
+        calls.append(path)
+        raise PermissionError(13, "still denied")
+
+    with pytest.raises(PermissionError):
+        _retry_with_writable(retry, str(link), PermissionError(13, "denied"))
+
+    assert stat.S_IMODE(os.stat(target).st_mode) == 0o400
+    assert calls == [str(link)]
+    assert link.is_symlink()
+
+
 def test_retry_hook_propagates_non_permission_errors(tmp_path: Path) -> None:
     """Only permission failures are retried; anything else must surface at once."""
     calls: list[str] = []

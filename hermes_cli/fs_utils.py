@@ -16,7 +16,12 @@ def _clear_readonly(*paths: str) -> None:
         if not p:
             continue
         with contextlib.suppress(OSError):
-            mode = os.stat(p).st_mode
+            stat_result = os.lstat(p)
+            if stat.S_ISLNK(stat_result.st_mode):
+                continue
+            if getattr(stat_result, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            mode = stat_result.st_mode
             needed = stat.S_IRWXU if stat.S_ISDIR(mode) else stat.S_IWUSR
             if mode & needed != needed:
                 os.chmod(p, mode | needed)

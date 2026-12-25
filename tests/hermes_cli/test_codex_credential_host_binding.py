@@ -308,6 +308,58 @@ def test_context_probe_direct_chatgpt_positive_control(probe_http):
     assert _authorized_hosts(probe_http) == {"chatgpt.com"}
 
 
+# ── opaque Codex access token stored for the direct backend ────────────────────────────────
+
+# dummy fixture value (not a real credential): a Codex access token is opaque, not a JWT
+DIRECT_ACCESS_TOKEN = "dummy-codex-access-token"
+
+
+def test_picker_lists_the_live_catalog_for_a_stored_direct_access_token(monkeypatch, picker_http):
+    """``hermes auth add openai-codex --type api-key`` stores an opaque Codex access token for
+    chatgpt.com, the host the chat route already sends it to: the picker asks that catalog with it
+    instead of serving the curated fallback forever."""
+    home = _home(monkeypatch)
+    _write_config(home)
+    _write_pool(home, DIRECT_ACCESS_TOKEN)
+    from hermes_cli.models import _codex_catalog
+
+    _codex_catalog("openai-codex", force_refresh=True)
+
+    assert _authorized_hosts(picker_http) == {"chatgpt.com"}
+    assert all(auth == f"Bearer {DIRECT_ACCESS_TOKEN}" for _url, auth in picker_http)
+
+
+def test_context_probe_uses_a_stored_direct_access_token(monkeypatch, probe_http):
+    home = _home(monkeypatch)
+    _write_config(home)
+    _write_pool(home, DIRECT_ACCESS_TOKEN)
+    from agent import model_metadata as mm
+
+    live, fresh = mm._fetch_codex_oauth_context_lengths_with_source(DIRECT_ACCESS_TOKEN, base_url=CHATGPT)
+
+    assert _authorized_hosts(probe_http) == {"chatgpt.com"}
+    assert fresh and live.get("gpt-5.5") == 272000
+
+
+@pytest.mark.parametrize("gateway", ["model_base_url", "env"])
+def test_stored_access_token_routed_to_a_gateway_stays_off_chatgpt(monkeypatch, picker_http, probe_http, gateway):
+    """The same stored token is a gateway key once its row routes elsewhere (``model.base_url`` or
+    ``HERMES_CODEX_BASE_URL``): composed with chatgpt.com by a caller, it is still refused."""
+    home = _home(monkeypatch)
+    _write_config(home, base_url=GW if gateway == "model_base_url" else "")
+    if gateway == "env":
+        monkeypatch.setenv("HERMES_CODEX_BASE_URL", GW)
+    _write_pool(home, DIRECT_ACCESS_TOKEN)
+    from agent import model_metadata as mm
+    from hermes_cli.codex_models import get_codex_model_ids
+
+    get_codex_model_ids(access_token=DIRECT_ACCESS_TOKEN, base_url=CHATGPT)
+    probed = mm._fetch_codex_oauth_context_lengths_with_source(DIRECT_ACCESS_TOKEN, base_url=CHATGPT)
+
+    assert picker_http == [] and probe_http == []
+    assert probed == ({}, False)
+
+
 # ── auxiliary Codex client + image plugin (pool-selected credential) ───────────────────────
 
 

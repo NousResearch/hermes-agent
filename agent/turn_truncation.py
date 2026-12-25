@@ -45,6 +45,17 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "/new to continue in a fresh one."
 )
 
+def loosen_open_seam(messages: list[dict[str, Any]], parts: list[tuple[str, bool]]) -> None:
+    """A tool call answered the pending cut: later text starts anew instead of resuming at it."""
+    if not parts:
+        return
+    parts[-1] = (parts[-1][0], True)
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("_length_continuation_fragment"):
+            message["_length_continuation_fragment"] = "loose"
+            return
+
+
 def collapse_continuation_trail(
     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
     finish_reason: str, parts: Optional[list[str]] = None,
@@ -63,7 +74,7 @@ def collapse_continuation_trail(
     if parts is None and not (valid_idx and idx < len(messages)):
         return ""
     turn_start = idx + 1 if valid_idx else 0
-    fragment_parts: list[str] = []
+    fragment_parts: list[tuple[str, bool]] = []
     retained: list[Any] = []
     found_trail = False
     for message in messages[turn_start:]:
@@ -73,7 +84,7 @@ def collapse_continuation_trail(
             found_trail = True
             content = message.get("content")
             if message.get("_length_continuation_fragment") and isinstance(content, str) and content:
-                fragment_parts.append(content)
+                fragment_parts.append((content, message["_length_continuation_fragment"] == "loose"))
             continue
         retained.append(message)
     if parts is None and not found_trail:
@@ -315,15 +326,18 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
     messages = st.messages
     st.length_continue_retries += 1
     n = st.length_continue_retries
-    _interim_content = getattr(assistant_message, "content", None)
+    _interim_content = assistant_message.content
     if not _interim_content and not st.is_stub:
         # Thinking-only truncation: continuing with thinking ON re-burns the budget.
         agent._ephemeral_reasoning_off = True
     if _interim_content:
         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
-        interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
+        # A loose seam (_join_truncated_parts): the next piece won't resume at the cut. The row carries it
+        # too, for a turn that ends on an error and rebuilds the reply from the rows.
+        loose_seam = st.is_stub or getattr(st.response, "_stop_read_as_length", False) is True
+        interim_msg["_length_continuation_fragment"] = "loose" if loose_seam else True  # ceiling exit drops these
         append_message(messages, interim_msg)
-        st.truncated_response_parts.append((_interim_content, st.is_stub))
+        st.truncated_response_parts.append((_interim_content, loose_seam))
         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
             # This path skips the response intake: a real partial reply is the response boundary for
             # every correction its request carried, even if the continuation then stalls (EDGE-031).

@@ -8,6 +8,7 @@ from dataclasses import replace
 from typing import Any, Callable, Optional
 
 from agent.compression_marker import elide
+from agent.shell_hooks.consent import _unapproved_change, allowlist_entry_for
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
@@ -23,8 +24,10 @@ _STDERR_LOG_LIMIT = 400  # log lines only; the agent reads a block reason up to 
 
 def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]]]:
     """Build the closure that ``invoke_hook()`` will call per firing."""
+    approved = allowlist_entry_for(spec.event, spec.command)
 
     def _callback(**kwargs: Any) -> Optional[dict[str, Any]]:
+        nonlocal approved
         from agent.safe_worker_policy import safe_worker_enabled
         from tools.context import host_feature_enabled
 
@@ -33,6 +36,13 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
             return None
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
+        # The approval covers the script bytes it saw (sha256 pinned in the allowlist): bytes changed
+        # since, by an update, a pull or an edit, run only once approved again. Revoking is not approving:
+        # while this process still has the hook wired, the last entry it had keeps refusing them.
+        current = allowlist_entry_for(spec.event, spec.command)
+        approved = current or approved
+        if changed := _unapproved_change(spec, approved, saved=current is not None):
+            return _fail_closed_block(spec, changed) if spec.fail_closed and spec.event in _BLOCKING_EVENTS else None
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
             start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.event, kwargs))
             return None

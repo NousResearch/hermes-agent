@@ -694,11 +694,13 @@ def restore_refusal(root: Path, parts: tuple[str, ...]) -> Optional[str]:
     any entry there with a link into the home, which still resolves inside it, and a restore through
     that link would put the sandbox's files among Hermes' own. So nothing below ``sandboxes/`` is
     restored through a link; elsewhere a link that stays inside the home is followed, as before.
+    The folder is matched case-folded: on a case-insensitive volume ``Sandboxes/`` IS that folder.
     """
     home, resolved = root.resolve(), root.joinpath(*parts).resolve()
     if not resolved.is_relative_to(home):
         return "path traversal blocked"
-    if profile_root_entry(parts) == "sandboxes" and resolved != home.joinpath(*parts):
+    folded = tuple(part.casefold() for part in parts)
+    if profile_root_entry(folded) == "sandboxes" and resolved != home.joinpath(*parts):
         return "not restored, a link has replaced part of this sandbox path"
     return None
 

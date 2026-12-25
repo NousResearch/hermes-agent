@@ -1707,7 +1707,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "approval": {"transport": "builtin", "transport_fallback": "deny"},
         # Writes to agent-instruction files (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules, project-local
         # .hermes config) always need human approval, even under yolo. Extra patterns are fnmatch
-        # globs on the basename (e.g. "*.mdc").
+        # globs on the basename (e.g. "*.mdc"). Set to a list of basename globs (e.g. ["AGENTS.md"])
+        # to protect ONLY those files (replaces the built-in set and the .hermes-dir rule; [] = off).
         "protected_instruction_files": True,
         "protected_instruction_extra_patterns": [],
         "website_blocklist": {"enabled": False, "domains": [], "shared_files": []},

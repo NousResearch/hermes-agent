@@ -277,6 +277,51 @@ def test_protected_instruction_files_gated_including_inside_hermes_home(tmp_path
     assert not _j(write_file_tool(str(plain), "fine\n", task_id="tprot")).get("error")
 
 
+def test_protected_instruction_files_list_scopes_gate_to_named_basenames(tmp_path, monkeypatch):
+    """``security.protected_instruction_files`` as a list narrows the always-ask gate to those
+    basename globs only (no built-in set, no project-local ``.hermes`` rule)."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    (home / "config.yaml").write_text(
+        "security:\n  protected_instruction_files: ['AGENTS.md']\n", encoding="utf-8")
+
+    # AGENTS.md still fails closed without a human, in any dir and any case.
+    for target in (tmp_path / "repo" / "AGENTS.md", home / "agents.md"):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        r = _j(write_file_tool(str(target), "# rules\n", task_id="tscope"))
+        assert "protected agent-instruction" in (r.get("error") or ""), r
+        assert not target.exists()
+
+    # Out-of-scope instruction files and project-local .hermes config are no longer gated.
+    for name in ("SOUL.md", "CLAUDE.md", ".cursorrules"):
+        p = tmp_path / name
+        assert not _j(write_file_tool(str(p), "x\n", task_id="tscope")).get("error"), name
+        assert p.exists()
+    proj_cfg = tmp_path / "repo" / ".hermes" / "config.yaml"
+    proj_cfg.parent.mkdir(parents=True, exist_ok=True)
+    assert not _j(write_file_tool(str(proj_cfg), "model: x\n", task_id="tscope")).get("error")
+    assert proj_cfg.exists()
+
+    # extra_patterns stays additive in list mode.
+    (home / "config.yaml").write_text(
+        "security:\n  protected_instruction_files: ['AGENTS.md']\n"
+        "  protected_instruction_extra_patterns: ['*.mdc']\n", encoding="utf-8")
+    rule = tmp_path / "repo" / "rules" / "style.mdc"
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    r_mdc = _j(write_file_tool(str(rule), "rules\n", task_id="tscope"))
+    assert "protected agent-instruction" in (r_mdc.get("error") or ""), r_mdc
+    assert not rule.exists()
+
+    # An empty list turns the gate off entirely.
+    (home / "config.yaml").write_text(
+        "security:\n  protected_instruction_files: []\n", encoding="utf-8")
+    assert not _j(write_file_tool(str(tmp_path / "AGENTS.md"), "ok\n", task_id="tscope")).get("error")
+    assert (tmp_path / "AGENTS.md").exists()
+
+
 def test_binary_document_and_remote_binary_write_guards(tmp_path, monkeypatch):
     """Replays d17ff29f7d: existing remote binary refused via execution-target probe; probe failure fails closed."""
     _bind_local(monkeypatch, tmp_path)

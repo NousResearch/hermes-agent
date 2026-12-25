@@ -6,6 +6,7 @@ The ledger the MCP server appends to is the proof a call ran.
 import asyncio
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import sqlite3
 import sys
@@ -209,6 +210,8 @@ def test_local_route_room_turns_ask_and_direct_chat_does_not(tmp_path):
             assert sorted(c.split()[0] for c in commands) == sorted(asked), (event, commands, model.tool_results())
             assert _ledger(ledger) == [], (event, commands)
             if "terminal" in asked:
+                await async_wait_until(lambda: any("multi-agent room" in r for r in model.tool_results()), timeout=60,
+                                       what="the nested terminal refusal")
                 assert any(c.startswith("terminal") and "mes kanban create" in c for c in commands), commands
             if event == "delegation":
                 # A background child has no prompt of its own: its call is refused outright.
@@ -231,6 +234,17 @@ def test_local_route_room_turns_ask_and_direct_chat_does_not(tmp_path):
         shown = await _turns(ws, room_id, "@one ask two", "restored", turns=2, answer="deny")
         assert len(shown) == 1 and _ledger(ledger) == [], (shown, model.tool_results())
         print(f"restart: approvals={len(shown)} ledger={_ledger(ledger)}")
+
+    async def inline_child(ws, room_id):
+        """``delegation.gateway_mode: inline``: the child runs inside the turn, on its own worker pool."""
+        ledger.unlink(missing_ok=True)
+        relay(ToolCall("delegate_task", {"goal": CHILD_GOAL}))
+        await _turns(ws, room_id, "@one ask two", "inline", turns=2, asks=1,
+                     answer=lambda a: "once" if a["approval"]["command"].startswith("delegate_task") else "deny")
+        child, parent = model.child_results(), model.tool_results()
+        assert child and "multi-agent room" in child[0] and _ledger(ledger) == [], (child, parent)
+        assert not any('"background"' in r for r in parent), parent  # joined, not dispatched
+        print(f"carrier local sync child: {child[0][-280:]!r}")
 
     async def direct(home, desc):
         ledger.unlink(missing_ok=True)
@@ -257,9 +271,44 @@ def test_local_route_room_turns_ask_and_direct_chat_does_not(tmp_path):
             asyncio.run(room(home, desc, "carriers", carriers))
             asyncio.run(direct(home, desc))
             asyncio.run(room(home, desc, "restarted", warm, keep=True))
+        inline = json.loads((second / "config.yaml").read_text(encoding="utf-8"))
+        (second / "config.yaml").write_text(json.dumps(inline | {"delegation": {"gateway_mode": "inline"}}),
+                                            encoding="utf-8")
         # The same room's stored member sessions, restored by a new process, still ask.
         with daemon(ROOT, home, env, barrier=False) as (_, desc):
             asyncio.run(room(home, desc, "restarted", restored, create=False))
+            asyncio.run(room(home, desc, "inline", inline_child))
+
+
+def test_side_tasks_and_frozen_policy_turns_of_a_room_session_stay_room_turns(tmp_path):
+    """``/btw``-style side tasks bind their own session variables inside the policy scope; turns
+    resumed without a gateway message (automatic resume) get the source from the scope alone."""
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from approval.room_policy import room_approval_required
+    from gateway.session_context import reset_session_vars, set_session_vars
+    from gateway.session_policy import build_policy, policy_scope
+    from gateway.session_tui_side import _side_scope
+
+    home = Path(os.environ["HERMES_HOME"])
+    config = {"model": {"default": "fixture"}, "terminal": {"cwd": str(tmp_path)}}
+    local = build_policy({"source": "gui", "cwd": str(tmp_path)}, config, private_secrets={})
+    authority = SimpleNamespace(profile_id=str(home))
+    # No live profile to follow: only the scope's own bindings are under test.
+    local = replace(local, ignore_user_config=True)
+    try:
+        for source in ("bot_room", local.source):
+            policy = replace(local, source=source, platform=source)
+            expected = source == "bot_room"
+            with _side_scope(authority, policy, "bg_task"):
+                assert room_approval_required(LIST, {}) is expected, source
+            set_session_vars(platform="local")
+            with policy_scope(policy):
+                assert room_approval_required(LIST, {}) is expected, source
+            assert not room_approval_required(LIST, {}), source
+    finally:
+        reset_session_vars()
 
 
 def test_peer_member_on_another_gateway_asks_in_the_home_room(tmp_path):

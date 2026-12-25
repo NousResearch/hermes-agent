@@ -4,7 +4,10 @@
 
 import { sleep } from './cdp.mjs'
 
-const NO_WORK = `import('/src/store/session-states.ts').then(m => m.$workingSessionIds.get().length === 0)`
+// Through the bundled perf surface (perf-probe.tsx), so a production perf build answers too: its
+// renderer loads from file://, where `/src/...` modules cannot be imported. A page without it throws,
+// and an unreadable state is never taken as idle.
+const NO_WORK = 'window.__PERF_DRIVE__.workingSessions().length === 0'
 
 /** Resolves true once no chat is mid-turn, false after `timeoutMs` (or if the page cannot answer). */
 export async function waitIdle(cdp, timeoutMs) {

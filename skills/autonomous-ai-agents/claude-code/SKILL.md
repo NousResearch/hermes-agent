@@ -208,6 +208,23 @@ terminal(command="cat src/*.py | claude -p 'Find all TODO comments' --max-turns 
 terminal(command="git diff HEAD~3 | claude -p 'Summarize these changes' --max-turns 1", timeout=60)
 ```
 
+### One-Shot Consultation (advice, decisions)
+
+To ask for a decision or a verdict rather than a coding task:
+
+```bash
+claude auth status --text                     # confirm the account
+claude -p "Respond with only: OK" --model opus --effort high --max-turns 1 --no-session-persistence   # probe the model
+cat brief.md | claude -p "Answer the question you receive on stdin. You need no tools." \
+  --model opus --effort high --tools "" --max-turns 2 --no-session-persistence \
+  --output-format text > answer.md
+```
+
+- **`--tools ""`** keeps the agent from spending turns reading files and ending at `Error: Reached max turns (N)` with no answer. If the question needs to read files, use `--allowedTools "Read"` and raise `--max-turns` (20+), or paste the context into the brief.
+- **`--model opus`** uses the account's newest Opus alias. Exact names may not exist: if `claude-opus-5.5` returns *"There's an issue with the selected model"*, try `opus` or `claude-opus-5` and **tell the user which model was actually used**.
+- **`--effort high`** is the requested level; do not raise it to `max` without being asked.
+- Save the answer (`> answer.md`) and cite the file; do not summarize it from memory.
+
 ### JSON Schema for Structured Extraction
 ```
 terminal(command="claude -p 'List all functions in src/' --output-format json --json-schema '{\"type\":\"object\",\"properties\":{\"functions\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"functions\"]}' --max-turns 5", workdir="/project", timeout=90)
@@ -739,6 +756,8 @@ Use `/context` in interactive mode to see a colored grid of context usage. Key t
 10. **Slash commands (like `/commit`) only work in interactive mode** — in `-p` mode, describe the task in natural language instead.
 11. **`--bare` skips OAuth** — requires `ANTHROPIC_API_KEY` env var or an `apiKeyHelper` in settings.
 12. **Context degradation is real** — AI output quality measurably degrades above 70% context window usage. Monitor with `/context` and proactively `/compact`.
+13. **A consultation with a low `--max-turns` and `Read` enabled ends at `Error: Reached max turns`** — if it does not need files, pass the context on stdin and use `--tools ""`; if it does, raise `--max-turns` to 20+.
+14. **A model name requested by the user may not exist on the account** — probe it with a trivial prompt (`--max-turns 1`) and, if it fails, use the `opus`/`sonnet` alias and report the substitution.
 
 ## Rules for Hermes Agents
 

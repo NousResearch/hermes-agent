@@ -64,7 +64,8 @@ class _SignedIn:
                 if ".well-known" not in r["path"]]
 
 
-@pytest.mark.parametrize(("status", "retry_after", "delay"), [(429, "900", 900), (503, None, 1), (500, "soon", 1), (429, "-1", 1)])
+@pytest.mark.parametrize(("status", "retry_after", "delay"), [(429, "900", 900), (503, None, 1), (500, "soon", 1), (429, "-1", 1),
+                                                                  (503, "86400", 3600)])
 def test_refresh_outage_keeps_the_sign_in_and_waits_for_retry_after(
         hermes_home, monkeypatch, status, retry_after, delay) -> None:
     with RunningFakeOAuthServer() as srv:
@@ -86,11 +87,12 @@ def test_refresh_outage_keeps_the_sign_in_and_waits_for_retry_after(
         assert signed_in.error is None
 
 
-def test_peer_rotation_during_the_wait_is_adopted_only_while_live(hermes_home, monkeypatch) -> None:
+def test_another_grant_does_not_wait_out_the_first_ones_retry_after(hermes_home, monkeypatch) -> None:
     with RunningFakeOAuthServer() as srv:
         signed_in = _SignedIn(hermes_home, srv, monkeypatch)
         srv.config.refresh_failure = (503, "900")
         signed_in.get()
+        srv.config.refresh_failure = None
         # Reached without the manager's own disk reload, which would hide a wrongly renewed expiry.
         context = signed_in.provider.context
         expiry = context.token_expiry_time
@@ -98,6 +100,9 @@ def test_peer_rotation_during_the_wait_is_adopted_only_while_live(hermes_home, m
         assert asyncio.run(signed_in.provider._hermes_reload_tokens_after_refresh_failure()) is False
         assert (context.current_tokens.access_token, context.token_expiry_time) == ("A1", expiry)
 
+        # A peer's expired grant is refreshed at once; its live one is used as it is.
+        assert signed_in.get() == [("/token", None), ("/mcp", f"Bearer {srv.config.refreshed_token}")]
+        assert [r["body"]["refresh_token"] for r in srv.config.requests if r["path"] == "/token"] == ["R1", "R2"]
         asyncio.run(signed_in.storage.set_tokens(_token("A3", "R3")))
         assert signed_in.get() == [("/mcp", "Bearer A3")]
 

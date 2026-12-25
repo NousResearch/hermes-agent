@@ -434,6 +434,18 @@ def _strip_prior_decoration(messages: list[dict[str, Any]]) -> list[dict[str, An
     return messages
 
 
+def _clone_message_for_marker(msg: dict[str, Any]) -> dict[str, Any]:
+    """Copy-on-write clone for adding cache_control without deepcopying tool_calls/images."""
+    cloned = dict(msg)
+    content = cloned.get("content")
+    if isinstance(content, list):
+        copied_parts = list(content)
+        if copied_parts and isinstance(copied_parts[-1], dict):
+            copied_parts[-1] = dict(copied_parts[-1])
+        cloned["content"] = copied_parts
+    return cloned
+
+
 def strip_anthropic_tool_cache_control(tools: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Return copied tools without request-local Anthropic cache markers."""
     cleaned = copy.deepcopy(tools or [])
@@ -508,12 +520,12 @@ def build_prompt_cache_plan(
     if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
         # Tool-cache layout: only the static prefix carries a system-side marker; the
         # volatile suffix's budget is spent on the tools array.
-        messages[0] = copy.deepcopy(messages[0])
+        messages[0] = _clone_message_for_marker(messages[0])
         _apply_system_cache_markers(messages[0], marker, static_system_prefix,
                                     native_anthropic=True, mark_suffix=False, fallback_to_whole=False)
     planned_tools[-1]["cache_control"] = dict(marker)
     for endpoint in _completed_transaction_endpoint_indexes(messages, native_anthropic=True)[-2:]:
-        messages[endpoint] = copy.deepcopy(messages[endpoint])
+        messages[endpoint] = _clone_message_for_marker(messages[endpoint])
         _apply_cache_marker(messages[endpoint], marker, native_anthropic=True)
     _split_unmarked_scaffolds(messages)
 
@@ -531,8 +543,8 @@ def apply_anthropic_cache_control(
     marker and the remaining two go to the latest cacheable non-system messages; otherwise
     the legacy system-and-3 layout applies. Idempotent: prior decoration is stripped from a
     per-message copy first, so a second call (or messages a prior call already planned) can never
-    accumulate past 4 markers (#90971). Returns a shallow list copy with deep copies of modified
-    messages.
+    accumulate past 4 markers (#90971). Copies the containers it decorates. Untouched nested
+    payloads remain shared and callers must treat them as read-only.
     """
     if not api_messages:
         return api_messages
@@ -544,14 +556,14 @@ def apply_anthropic_cache_control(
                and _can_carry_marker(m, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)]
     breakpoints_used = 0
     if messages[0].get("role") == "system":
-        messages[0] = copy.deepcopy(messages[0])
+        messages[0] = _clone_message_for_marker(messages[0])
         # The session-prompt boundary takes the breakpoint a first call has spare (it has a single
         # message to mark): that write is what lets a session with a different tail read the index.
         breakpoints_used = _apply_system_cache_markers(
             messages[0], marker, static_system_prefix, native_anthropic=native_anthropic,
             session_system_prompt=session_system_prompt, mark_session_end=len(non_sys) < 2)
     for idx in non_sys[-(4 - breakpoints_used):]:
-        messages[idx] = copy.deepcopy(messages[idx])
+        messages[idx] = _clone_message_for_marker(messages[idx])
         _apply_cache_marker(messages[idx], marker, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)
     _split_unmarked_scaffolds(messages)
 

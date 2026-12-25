@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from persistence.core.answering import awaited_task, to_thread
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -334,7 +335,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
 
         async def _build():
             try:
-                result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
+                result = await to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
                     cache[post_key] = (time.monotonic(), copy.deepcopy(result))
@@ -346,7 +347,8 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 if inflight.get(key) is task:
                     inflight.pop(key, None)
 
-        task = loop.create_task(_build())
+        # Nobody awaits the rebuild behind a stale answer: it is not answering this client.
+        task = loop.create_task(_build() if entry is not None and serve_stale else awaited_task(_build()))
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
     if entry is not None and serve_stale:
@@ -380,7 +382,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
                 raise AuthorityRefusal('not_found') from None
             raise
 
-    info, usage = await asyncio.to_thread(_read_local_and_usage)
+    info, usage = await to_thread(_read_local_and_usage)
     cwd = info.get("cwd")
     max_age_s = _RECONNECT_INVENTORY_TTL_S if live_reconnect else _FRESH_INVENTORY_TTL_S
     inventory, from_cache = await _cached_session_inventory(authority, policy, agent, cwd, max_age_s=max_age_s,

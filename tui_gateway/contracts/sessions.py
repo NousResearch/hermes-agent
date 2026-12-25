@@ -8,8 +8,8 @@ from __future__ import annotations
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
-from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage, VoiceAside)
+from .common import (OpenModel, PendingApproval, ProfileParams, PromptCacheMiss, SessionLiveInfo, SessionParams,
+                     TranscriptMessage, UndoRollbackHint, Usage, VoiceAside)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -390,7 +390,9 @@ method("session.cwd.set", params=SessionCwdSetParams, result=SessionCwdSetResult
 
 
 class SessionCloseParams(SessionParams):
-    pass
+    # Explicit /new: the replacement's LIVE id, never an unverified stored-id string.
+    # Create it first, then close the predecessor with this reference.
+    reset_to_session_id: str | None = None
 
 
 class SessionCloseResult(Result):
@@ -579,6 +581,7 @@ class SessionContextBreakdownResult(Result):
     model: str
     context_files: list[ContextFileSource] = []
     prompt_cache: PromptCacheWindow | None = None
+    prompt_cache_miss: PromptCacheMiss | None = None
 
 
 method("session.context_breakdown", params=SessionContextBreakdownParams, result=SessionContextBreakdownResult,
@@ -664,6 +667,8 @@ class CorrectionStatus(WireEnum):
 class SessionCorrectionParams(SessionParams):
     text: str
     voice_aside: VoiceAside | None = None
+    # ``session.steer`` only: staged media ``[{path, mime}]``, the ``prompt.submit`` attachment shape.
+    attachments: list[dict[str, str]] | None = None
 
 
 class SessionCorrectionResult(Result):

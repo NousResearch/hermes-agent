@@ -83,9 +83,8 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
         # ``_refusal`` returns a refusal name, not a bool: None means allowed.
         if commands == ("deny",) and admitted:
             return None if actor else _NO_REQUESTER
-        if actor and "*" not in approvers and (
-            actor in approvers or actor in policy.admin_user_ids
-        ):
+        # Explicit admins still qualify under a wildcard (the documented contract).
+        if actor and (actor in policy.admin_user_ids or ("*" not in approvers and actor in approvers)):
             return None
         return _NO_REQUESTER
     if "*" in approvers:
@@ -97,6 +96,43 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     if actor and (actor == requester or actor in approvers or actor in policy.admin_user_ids):
         return None
     return str(authority.get("requester_name") or requester or _NO_REQUESTER)
+
+
+def is_request_scoped(authority: Any) -> bool:
+    """True for an approval raised in a chat several people share (not a DM) under a narrowed
+    ``approvals.approvers`` (or ``approvers_only``): its card names who may answer, and with
+    ``approvals.shared_chat_always: false`` it offers no permanent grant. A blank chat type (relay
+    frames, host surfaces) is not treated as shared."""
+    from gateway.slash_access import _DM_CHAT_TYPES, _coerce_id_list
+
+    if not isinstance(authority, dict):
+        return False
+    if str(authority.get("chat_type") or "").strip().lower() in _DM_CHAT_TYPES:
+        return False
+    return authority.get("approvers_only") is True or "*" not in _coerce_id_list(authority.get("approvers"))
+
+
+def audience_line(authority: Any) -> str:
+    """The card line naming who may answer a request-scoped approval (:func:`is_request_scoped`), in
+    the words :func:`may_answer` enforces; empty otherwise, so default cards stay unchanged."""
+    from agent.i18n import t
+
+    if not is_request_scoped(authority):
+        return ""
+    if authority.get("approvers_only") is True:
+        return t("gateway.exec_approval.audience_reviewer")
+    requester = str(authority.get("requester_name") or authority.get("requester_id") or "")
+    if requester:
+        return t("gateway.exec_approval.audience_requester", requester=requester)
+    return t("gateway.exec_approval.audience_listed")
+
+
+def request_audience_line(session_key: str, request_id: Optional[str]) -> str:
+    """:func:`audience_line` for the pending approval *request_id* (its pinned authority)."""
+    from approval.gate import list_gateway_approval_authority
+
+    entry = next((e for e in list_gateway_approval_authority(session_key) if request_id and e.get("request_id") == request_id), None)
+    return audience_line(entry)
 
 
 def approval_commands(choice: Optional[str] = None) -> tuple[str, ...]:

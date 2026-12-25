@@ -69,31 +69,31 @@
     "cua-driver": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "19e5e652db83cc0324e7a3898ee875b87b265ad7e1c09fd862ef78869480f61d",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-darwin-universal.tar.gz"
+          "sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz"
         },
         "darwin-x64": {
-          "sha256": "19e5e652db83cc0324e7a3898ee875b87b265ad7e1c09fd862ef78869480f61d",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-darwin-universal.tar.gz"
+          "sha256": "586c628a976251254a5373b388fd96b660208191a82d685d36b9245a4ff4a260",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-darwin-universal.tar.gz"
         },
         "linux-arm64": {
-          "sha256": "5c7d0a36c0e368fb2847f226ca1435c60bfb79ac3968d9b08a94d82c97da880a",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-linux-arm64-binary.tar.gz"
+          "sha256": "a078777839b883b2c68b47cd62100d964628effc1f5c56f83dd4e775b1e40aef",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-linux-arm64-binary.tar.gz"
         },
         "linux-x64": {
-          "sha256": "55c99ec4177170b1a440a5efd41e55bacae1e9fe257c96dcd9e5b81ef9085036",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-linux-x86_64-binary.tar.gz"
+          "sha256": "0e9bdfb6d26342e5585c2fd52888de71440f123105d1356f278589f9b80caefd",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-linux-x86_64-binary.tar.gz"
         },
         "win32-arm64": {
-          "sha256": "73e0a7daae34b81a15aa16d3827cb44b975254130906f99dfcd49ea4c518d40c",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-windows-arm64-binary.zip"
+          "sha256": "8c2498535ebaf6a1ed215fb48db9d1b6017f1b880643a11b0f7b1a3705ce7aa7",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-windows-arm64-binary.zip"
         },
         "win32-x64": {
-          "sha256": "788178cbdcce4de0121f6d04ef6cb5e9d512503371e60a70563aa6f69cdd50af",
-          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.52.0/cua-driver-rs-0.52.0-windows-x86_64-binary.zip"
+          "sha256": "3ce6a9f4efb1c27e9dedda8d80755b294a1d8bcad2e854b58eda574f8c176b82",
+          "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.82.1/cua-driver-rs-0.82.1-windows-x86_64-binary.zip"
         }
       },
-      "version": "0.52.0"
+      "version": "0.82.1"
     },
     "dmgbuild": {
       "artifacts": {
@@ -535,43 +535,43 @@
     "node": {
       "artifacts": {
         "darwin-arm64": {
-          "sha256": "18830bf448fe187c650dc28c98aa8c968ed1d40b6dd032c081e70a384a1bf660",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-arm64.tar.xz"
+          "sha256": "6c0bb15defe2f5ce840456c1fbb47a9e53a5783ae6a6da0014b73bb81f0d2d20",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-arm64.tar.xz"
         },
         "darwin-x64": {
-          "sha256": "69316aaafb4dfcb25ac7b9a460f5c60928a37580284fde410144d0e6c8672d0f",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-x64.tar.xz"
+          "sha256": "ebe87985d5839d0a8e44eadaab59b7beb8c06e5f76edd492c3f00c4859311fc9",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-x64.tar.xz"
         },
         "linux-arm64": {
-          "sha256": "42aa04922591ee5d4dbc7740d452621acf28508239daa512f5ee8c47ee224fdb",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-arm64.tar.xz"
+          "sha256": "47740c479c839dec174bfffccda8207540211c4d33031759fa168472f2fa6420",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-arm64.tar.xz"
         },
         "linux-arm64-bionic": {
           "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
           "url": "https://packages.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
         },
         "linux-arm64-musl": {
-          "sha256": "87d822005776f222f2964c93df055f926d80595a63442b891d3aafe1f0a1dc67",
-          "url": "https://unofficial-builds.nodejs.org/download/release/v26.12.1/node-v26.12.1-linux-arm64-musl.tar.xz"
+          "sha256": "8c2b01a7788b44b3eeaa064af4aecfde1462ef5ce527eb4837ffc2ec45dcb712",
+          "url": "https://unofficial-builds.nodejs.org/download/release/v26.15.1/node-v26.15.1-linux-arm64-musl.tar.xz"
         },
         "linux-x64": {
-          "sha256": "6170b2d474e1c626f43cff3adc118df9fe3b573258a4fc3d850c8dbc6b079bbd",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-x64.tar.xz"
+          "sha256": "382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.xz"
         },
         "linux-x64-musl": {
-          "sha256": "5c3834652a0fb8f204e6df76be1469aa99a9d18011fb79cc85d97c822184d976",
-          "url": "https://unofficial-builds.nodejs.org/download/release/v26.12.1/node-v26.12.1-linux-x64-musl.tar.xz"
+          "sha256": "0e0ea626990e87bd17134aab71855383fff5124b383fc07fd19dfa6a52da456d",
+          "url": "https://unofficial-builds.nodejs.org/download/release/v26.15.0/node-v26.15.0-linux-x64-musl.tar.xz"
         },
         "win32-arm64": {
-          "sha256": "34567581ee63967b37afb6b7a0cc63a2d550a43d5d838adb75982d7e356f2e2c",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-arm64.zip"
+          "sha256": "41319cc1ed09ff2ec785fcc23343867d03e9479c5ebed3546a7fa50fb220729a",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-arm64.zip"
         },
         "win32-x64": {
-          "sha256": "b3efd5c70cba3308ed46e7e699a9b8aac075bbc6b027fcb39c84c31acc25e2b4",
-          "url": "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-x64.zip"
+          "sha256": "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e",
+          "url": "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip"
         }
       },
-      "version": "26.12.1"
+      "version": "26.15.1"
     },
     "npm": {
       "artifacts": {

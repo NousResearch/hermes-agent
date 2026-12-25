@@ -7,7 +7,7 @@ import os
 import stat
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from starlette.responses import Response
@@ -41,14 +41,22 @@ def slot(monkeypatch):
 
 
 @pytest.fixture
-def client(monkeypatch):
+def unavailable_worker(monkeypatch):
+    # The process-level test exercises real discovery. Keep these synthetic logins offline.
+    worker = Mock(side_effect=RuntimeError("can't start new thread"))
+    monkeypatch.setattr("hermes_cli.cloud_agents.machines.spawn_context_thread", worker)
+    return worker
+
+
+@pytest.fixture
+def client(monkeypatch, unavailable_worker):
     # No other HTTP routes or user session are present. Exercise the real gateway entry point.
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.__dict__.update(session_runtime_descriptor={"state": "ready"}, _draining=False,
                            webapp_status={"state": "serving"})
     monkeypatch.setattr(runner, "_spawn_supervised", lambda *_: None)
     monkeypatch.setattr(runner, "_log_scale_to_zero_not_armed_reason", lambda: None)
-    monkeypatch.setattr(runner, "_scale_to_zero_should_arm", lambda: False)
+    monkeypatch.setattr(runner, "_scale_to_zero_active_messaging_platforms", list)
     monkeypatch.setattr("gateway.pool_claim.apply._connect_relay", AsyncMock())
     monkeypatch.setattr("gateway.pool_claim.apply._swap_cron_scheduler", AsyncMock())
     return TestClient(GatewayRuntimeAPI(Response(status_code=401), runner, None), base_url=APP_URL)
@@ -105,14 +113,18 @@ def test_claim_requires_a_serving_slot_and_valid_body(client, slot):
     assert not claim_marker().exists()
 
 
-def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch):
+def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch, unavailable_worker):
     (slot / "config.yaml").write_text("max_concurrent_sessions: 4\n", encoding="utf-8")
     (slot / "SOUL.md").write_text("stock", encoding="utf-8")
     (slot / "auth.json").write_text("{}", encoding="utf-8")  # whatever the slot wrote for itself gives way
     assert load_config()["max_concurrent_sessions"] == 4  # the cached config the claim must show through
     agent_pass = new_credential()
     monkeypatch.setenv("GATEWAY_STATUS_REPORT_URL", stamped_url(agent_pass))
+    monkeypatch.setenv("HERMES_SCALE_TO_ZERO", "1")
+    monkeypatch.setenv("GATEWAY_RELAY_WAKE_URL", "https://alice.agents.example.com")
     runner = client.app.runner
+    names = []
+    monkeypatch.setattr(runner, "_spawn_supervised", lambda _, name: names.append(name))
     login = {"nous": {"access_token": "access", "refresh_token": "refresh"}}
 
     response = client.post(ROUTE, headers=AUTH, json={
@@ -121,6 +133,8 @@ def test_a_claim_writes_the_owner_and_closes_the_route(client, slot, monkeypatch
         "soul": "claimed"})
 
     assert (response.status_code, response.json()) == (200, {"ok": True})
+    unavailable_worker.assert_called_once()  # discovery failure cannot undo a committed claim
+    assert names.count("scale_to_zero_watcher") == names.count("status_report_watcher") == 1
     assert runner._status_reporter._target.credential == agent_pass
 
     assert not [path for path in slot.rglob("*") if path.is_file() and agent_pass.encode() in path.read_bytes()]
@@ -164,7 +178,8 @@ def test_a_claim_naming_a_locked_setting_is_refused_before_anything_is_written(
     {"env": {"HERMES_CONFIG_BACKEND": "missing_backend"}, "config": {"model": "test"}},
     {"soul": "owner"},
 ])
-async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(client, slot, monkeypatch, caplog, body):
+async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(
+        client, slot, monkeypatch, caplog, body, unavailable_worker):
     from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
     from gateway.run_bootstrap import start_gateway
 
@@ -175,6 +190,7 @@ async def test_a_failed_claim_stops_and_cannot_restart_or_be_reused(client, slot
     response = client.post(ROUTE, headers=AUTH, json=body)
     assert response.status_code == 502 and "missing_backend" not in response.text + caplog.text
     assert client.app.runner._shutdown_event.is_set() and is_pool_unclaimed()
+    unavailable_worker.assert_not_called()
     assert client.post(ROUTE, headers=AUTH, json={}).status_code == 404
     with pytest.raises(SystemExit) as error:
         await start_gateway()
@@ -207,7 +223,7 @@ def test_an_unclaimed_slot_waits_to_connect_sleep_and_report(slot, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_apply_claim_brings_the_running_gateway_in_line(slot, monkeypatch):
+async def test_apply_claim_brings_the_running_gateway_in_line(slot, monkeypatch, unavailable_worker):
     from plugins.cron_providers.chronos import ChronosCronScheduler
 
     (slot / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {

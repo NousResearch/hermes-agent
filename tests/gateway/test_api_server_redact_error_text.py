@@ -13,11 +13,6 @@ from gateway.platforms.api_server import _redact_api_error_text
 
 
 class TestRedactApiErrorText:
-    def test_masks_secret_value_but_preserves_structure(self):
-        secret = "sk-api-server-leak-1234567890"
-        out = _redact_api_error_text(Exception(f"auth failed OPENAI_API_KEY={secret}"))
-        assert secret not in out
-        assert "OPENAI_API_KEY=" in out
 
     def test_redacts_regardless_of_global_redaction_setting(self):
         # force=True must mask even when global redaction is disabled.

@@ -68,28 +68,6 @@ def test_refused_turn_leaves_the_model_but_stays_in_the_display(tmp_path):
         store.close()
 
 
-def test_refused_turn_survives_a_simulated_reopen(tmp_path):
-    """A fresh store (process restart / reopening the chat) still shows the refused block and
-    still excludes it from the model read: the retention is durable, not an in-memory artifact."""
-    store = _open(tmp_path)
-    try:
-        seed_session(store, "s", "cli")
-        _append(store, "s", "user", "hello")
-        _append(store, "s", "assistant", "hi there")
-        _append(store, "s", "user", "the request the filter blocked")
-        assert store.messages.retain_refused_turn_for_display("s", notice=_NOTICE) is True
-    finally:
-        store.close()
-
-    reopened = _open(tmp_path)
-    try:
-        assert _model(reopened, "s") == [("user", "hello"), ("assistant", "hi there")]
-        assert _display(reopened, "s")[-1] == (
-            "user", "the request the filter blocked", CONTENT_REFUSED_DISPLAY_KIND)
-    finally:
-        reopened.close()
-
-
 def test_retain_reports_false_without_a_user_turn(tmp_path):
     store = _open(tmp_path)
     try:

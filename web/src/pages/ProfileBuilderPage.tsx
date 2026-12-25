@@ -126,9 +126,10 @@ export default function ProfileBuilderPage() {
     api
       .getSkills()
       .then((res) => {
-        setSkills(res);
+        const usable = res.filter((s) => !s.revoked);
+        setSkills(usable);
         // Default keep = all currently-enabled skills (matches the seeded set).
-        setKeptSkills(new Set(res.filter((s) => s.enabled).map((s) => s.name)));
+        setKeptSkills(new Set(usable.filter((s) => s.enabled).map((s) => s.name)));
       })
       .catch(() => setSkills([]))
       .finally(() => {

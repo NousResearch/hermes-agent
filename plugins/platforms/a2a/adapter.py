@@ -257,6 +257,8 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
             return self._error(403, None, protocol.ERR_UNAUTHORIZED, refusal)
         try:
             length = int(self.headers.get("Content-Length", 0))
+            if length < 0:  # rfile.read(-1) reads to EOF, skipping the _MAX_BODY cap
+                return self._error(400, None, protocol.ERR_PARSE, "invalid Content-Length")
             if length > _MAX_BODY:
                 return self._error(413, None, protocol.ERR_PARSE, "payload too large")
             req = json.loads((self.rfile.read(length) if length else b"{}").decode("utf-8"))
@@ -352,6 +354,8 @@ class A2AAdapter(BasePlatformAdapter):
         self._generation = 0
         self._local_lanes = {}
         self._attempt_tasks: dict[str, str] = {}
+        # A finalizer can run while this thread holds _pending_lock.
+        self._abandoned: deque[tuple[str, str]] = deque()
 
     @property
     def name(self) -> str:
@@ -654,6 +658,7 @@ class A2AAdapter(BasePlatformAdapter):
         return rec
 
     def _resolve_delivery(self, reference, state, text):
+        self._drain_abandoned()
         with self._pending_lock:
             task_id = self._attempt_tasks.get(reference, reference)
         return self._resolve_task(task_id, state, text, attempt_id=reference)
@@ -663,9 +668,20 @@ class A2AAdapter(BasePlatformAdapter):
         self._pop_pending(task_id, event.message_id)
 
     def _resolve_oldest_for_context(self, context_id: str, state: str, text: str) -> bool:
+        self._drain_abandoned()
         with self._pending_lock:
             task_id = next(iter(self._pending_order.get(context_id, ())), "")
         return self._resolve_task(task_id, state, text, attempt_id=task_id) if task_id else False
+
+    def _drain_abandoned(self) -> None:
+        while self._abandoned:
+            attempt_id, context_id = self._abandoned.popleft()
+            with self._pending_lock:
+                task_id = self._attempt_tasks.get(attempt_id, "")
+                entry = self._pending.get(task_id)
+            if entry is not None and entry.attempt_id == attempt_id and entry.context_id == context_id:
+                self._resolve_task(task_id, protocol.STATE_FAILED, "[agent processing abandoned]", attempt_id=attempt_id)
+                self._pop_pending(task_id, attempt_id)
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
         row = agent or self._agents[""]
@@ -821,7 +837,10 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _schedule_dispatch(self, coroutine):
         try:
-            asyncio.run_coroutine_threadsafe(coroutine, self._loop)
+            loop = self._loop
+            if loop is None:
+                raise RuntimeError("A2A gateway loop is unavailable")
+            asyncio.run_coroutine_threadsafe(coroutine, loop)
         except RuntimeError:
             coroutine.close()
             raise
@@ -1150,6 +1169,17 @@ class A2AAdapter(BasePlatformAdapter):
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         _delivery_task.set(event.message_id)
+
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        """Finalizer path: note the attempt lock-free, then settle it on the owning loop."""
+        attempt_id, source = str(getattr(event, "message_id", "") or ""), getattr(event, "source", None)
+        if not attempt_id or source is None:
+            return
+        self._abandoned.append((attempt_id, str(getattr(source, "chat_id", "") or "")))
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            with contextlib.suppress(RuntimeError):  # loop may close after the check
+                loop.call_soon_threadsafe(self._drain_abandoned)
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Store the outcome when processing ends without a final send, including streamed replies."""

@@ -31,7 +31,8 @@ class ConfigContext:
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
-        return route is None or route.provider not in ("", "nous") or route.proven()
+        return (route is None or route.proven()
+                or not _row_follows_session_route("nous", route, self.current_provider, 1))
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
@@ -45,12 +46,12 @@ class ConfigContext:
         return replace(self, **kw) if kw else self
 
 
-def load_picker_context() -> ConfigContext:
-    """Load the disk-config snapshot every consumer needs."""
+def load_picker_context(*, config: dict | None = None) -> ConfigContext:
+    """Build the picker context from the supplied profile snapshot, or load it from disk."""
     from hermes_cli.config import (
         coerce_provider_id, get_compatible_custom_providers, load_config, stringify_provider_map,
     )
-    cfg = load_config()
+    cfg = load_config() if config is None else config
     model_cfg = cfg.get("model", {})
     if isinstance(model_cfg, dict):
         # YAML parses unquoted scalars as int (`provider: 2070`); keep strings so picker/options
@@ -114,7 +115,8 @@ def build_models_payload(
     capabilities: bool = False, featured: bool = False, force_fresh_nous_tier: bool = False,
     refresh: bool = False, probe_custom_providers: bool = True, probe_current_custom_provider: bool = False,
     for_picker: bool = False, max_models: int | None = None, non_blocking_catalogs: bool = False,
-    fast_custom_probe: bool | None = None,
+    fast_custom_probe: bool | None = None, strip_aggregator_overlaps: bool = True,
+    incomplete_catalogs: set[str] | None = None,
 ) -> dict:
     """Build the ``{providers, model, provider}`` shape every consumer needs. ``explicit_only`` keeps
     only providers the user explicitly configured — hides ambient/auto-seeded credentials from
@@ -134,6 +136,7 @@ def build_models_payload(
         probe_current_custom_provider=probe_current_custom_provider, for_picker=for_picker,
         excluded_providers=ctx.excluded_providers or [],
         non_blocking_catalogs=non_blocking_catalogs, fast_custom_probe=fast_custom_probe,
+        **({"incomplete_catalogs": incomplete_catalogs} if incomplete_catalogs is not None else {}),
     )
 
     rows, local_row = inject_local_runtime_row(rows, ctx)
@@ -155,7 +158,8 @@ def build_models_payload(
 
     # A local proxy serving a model also in an aggregator's catalog would show under both, and picking
     # the aggregator row silently breaks the call — aggregators only list models no specific provider has.
-    _strip_aggregator_overlaps(rows)
+    if strip_aggregator_overlaps:  # Only for display; route selection needs to see every match.
+        _strip_aggregator_overlaps(rows)
 
     if include_unconfigured:
         rows = list(rows) + _without_slug(_append_unconfigured_rows(rows, ctx), "moa")
@@ -264,7 +268,9 @@ def build_model_options_payload(
     providers only; it builds no catalog."""
     if picker_usage:
         from hermes_cli.model_picker_usage import on_demand_usage_payload
-        return on_demand_usage_payload(exclude=ctx.session_route.provider) if ctx.session_route else on_demand_usage_payload()
+        route = ctx.session_route
+        return on_demand_usage_payload(
+            skip=lambda slug: route is not None and _row_follows_session_route(slug, route, ctx.current_provider, 1))
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -339,6 +345,19 @@ def _session_usage(row: dict, route: SessionUsageRoute, requests: list[dict]) ->
         row["usage"] = {"windows": [], "last_known": known}
     elif snapshot and not snapshot_is_stale(snapshot):
         row["usage"] = {"windows": wire_usage_windows(snapshot)}
+    else:
+        row["usage_pending"] = True
+
+
+def _row_follows_session_route(slug: str, route: SessionUsageRoute, current_provider: str, pool_size: int) -> bool:
+    """Whether the chat's own route decides this row's usage, instead of the signed-in logins.
+
+    A pool reads each account under its own credential, so only a route that could be proven and
+    failed (a mirror, a revoked key) hides it. A cold chat has no live route: its own provider's
+    single login stays unclaimed, every other row is unaffected. Plugin routes are never provable."""
+    if not route.provider:
+        return pool_size < 2 and slug == str(current_provider or "").strip().lower()
+    return route.provider == slug and route.provable() and (pool_size < 2 or not route.proven())
 
 
 def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -> None:
@@ -390,7 +409,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
         if not slug or row.get("is_user_defined"):
             continue
         route = context.session_route if context else None
-        if route and route.provider in ("", slug) and (not route.proven() or pooled_sizes.get(slug, 0) < 2):
+        if context and route and _row_follows_session_route(
+                slug, route, context.current_provider, pooled_sizes.get(slug, 0)):
             _session_usage(row, route, entry_requests)
             continue
         if row.get("authenticated") is False:
@@ -426,6 +446,8 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                     refresh_failed=account_usage_refresh_failed(slug))
                 if usage is not None:
                     row["usage"] = usage
+                else:
+                    row["usage_pending"] = True
                 continue
             # After a failed or throttled refresh the last good reading travels apart from the
             # live windows, dated and with its retry time, never as a live gauge.
@@ -434,7 +456,9 @@ def _apply_usage(rows: list[dict], *, context: Optional[ConfigContext] = None) -
                 row["usage"] = {"windows": [], "last_known": last_known}
                 continue
             windows = _wire_windows(snapshot)
-            if windows and not snapshot_is_stale(snapshot):
+            if snapshot is None or snapshot_is_stale(snapshot):
+                row["usage_pending"] = True
+            elif windows:
                 row["usage"] = {"windows": windows}
             continue
         # Only the per-entry workers know which account they read. A second provider-wide
@@ -579,7 +603,7 @@ def _pool_entry_route_base_url(slug: str, entry) -> Optional[str]:
 
 
 def build_aux_picker_rows(
-    *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    *, current_provider: str = "", current_model: str = "", current_base_url: str | None = "",
     max_models: int | None = None,
 ) -> list[dict]:
     """Provider rows for any auxiliary-task picker (vision, compression, …). Honours
@@ -593,10 +617,15 @@ def build_aux_picker_rows(
     with an exhausted credential pool were hidden). Both were per-site kwarg patches, so the next aux picker
     would have reintroduced the same gap. Routing through one function makes the correct behaviour the
     default that a new caller cannot forget:
+
+    An empty ``current_base_url`` keeps ``model.base_url``. None says ``current_provider`` is not the main
+    route and its URL is unknown, so the main provider's endpoint is not called with that provider's key.
     """
     ctx = load_picker_context().with_overrides(
         current_provider=current_provider, current_model=current_model, current_base_url=current_base_url,
     )
+    if current_base_url is None:
+        ctx = replace(ctx, current_base_url="")
     rows = build_models_payload(
         ctx, for_picker=True, probe_custom_providers=False, probe_current_custom_provider=True,
         max_models=max_models,
@@ -652,7 +681,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
     model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
-    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
+    from agent.codex_service_tiers import (
+        daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
+    )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
@@ -702,6 +733,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["daybreak"] = True
             if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
+            if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
+                entry["persistent_reasoning"] = True
             if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)
@@ -1074,6 +1107,7 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                    allow_nous_plan: bool = True) -> None:
     """Set ``row["pricing"] = {model_id: {input, output, cache | None, free}}``; for Nous also
     ``free_tier`` (account is free-tier) and ``unavailable_models`` (paid models a free user can't pick).
+    A usage-window row keeps ``pricing`` alongside ``plan_usage``: the picker decides which to paint.
     ``cached_only`` never hits the network: unknown Nous entitlement fails closed (``free_tier_pending``,
     all models locked) and missing pricing is marked ``pricing_pending``."""
     from hermes_cli.models_pricing import (
@@ -1177,8 +1211,9 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
                 # Rows that draw nothing from the window (never dimmed; "Free" unless subscription-billed).
                 row["usage_free_models"] = usage_free_models(list(models), raw_pricing)
                 row["plan_usage"] = plan_usage.with_pricing({m: raw_pricing.get(m) for m in models}).to_payload()
-                # Window plans: the picker shows the multiplier, not per-token prices.
-                row.pop("pricing", None)
+                # Window plans keep their formatted pricing too: the CLI picker keys on
+                # ``plan_usage`` and still shows the gateway multiplier, while a client that opts
+                # into per-million-token prices renders both.
 
 
 def inject_local_runtime_row(rows: list[dict], ctx: ConfigContext) -> tuple[list[dict], dict | None]:

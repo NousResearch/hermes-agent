@@ -35,7 +35,11 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
                  'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
-                 'refused_turn_boundary_row_id', 'pending_steer')
+                 'tools_may_have_run', 'refused_turn_boundary_row_id', 'pending_steer', 'silence_turn_id', 'preapproved_skipped',
+                 'prompt_cache_miss_v1')
+# The chat's content-free prompt-cache miss ledger (``agent.prompt_cache_lifecycle.miss.CARRY_FIELD``): sent
+# only when the owner's request asked for it; a JSON object the owner parses strictly or drops.
+CACHE_MISS_FIELD = 'prompt_cache_miss_v1'
 # Person-authored text kept whole (``MAX_FRAME`` bounds the frame): a cut leftover /steer is a lost one.
 _WHOLE_TEXT = ('final_response', 'pending_steer')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
@@ -46,6 +50,12 @@ BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous
 STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
                      'free_plan_limit': ('org_id', 'billing_url')}
 
+
+# The owner's answer to a worker's job card nobody in the chat can answer (gateway/session_managed_worker.py).
+UNWATCHED_WITHDRAW = 'withdraw_unwatched'
+UNWATCHED_CAUSE = 'nobody is in this chat to answer it'
+# The owner's word that the person sent new input while this worker's job suggestion waits.
+DISMISS_SUGGESTION = 'dismiss_suggestion'
 
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
@@ -58,7 +68,10 @@ def _structured(key, value):
 def result_frame(result):
     """Worker side: the receipt fields of ``run_conversation``'s result, scalars only, text bounded."""
     frame = {k: (v[:4096] if isinstance(v, str) and k not in _WHOLE_TEXT else v) for k, v in result.items()
-             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and (v is None or type(v) in (bool, int, float, str))}
+             if k in RESULT_FIELDS and k not in STRUCTURED_FIELDS and k != CACHE_MISS_FIELD
+             and (v is None or type(v) in (bool, int, float, str))}
+    if isinstance(result.get(CACHE_MISS_FIELD), dict):
+        frame[CACHE_MISS_FIELD] = result[CACHE_MISS_FIELD]
     for key, fields in STRUCTURED_FIELDS.items():
         if isinstance(block := result.get(key), dict):
             frame[key] = {k: v[:4096] if isinstance(v, str) else v for k, v in block.items()
@@ -72,8 +85,11 @@ def accept_result(result):
     if (not isinstance(result, dict) or set(result) - set(RESULT_FIELDS) or not isinstance(result.get('final_response'), str)
             or not isinstance(result.get('pending_steer', ''), (str, type(None)))
             or any(result.get(key) is not None and not _structured(key, result[key]) for key in STRUCTURED_FIELDS)
+            or not isinstance(result.get(CACHE_MISS_FIELD, {}), dict)
             or any(not _scalar(value) for key, value in result.items()
-                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS)):
+                   if key not in _WHOLE_TEXT and key not in STRUCTURED_FIELDS and key != CACHE_MISS_FIELD)):
+        raise ValueError('invalid_worker_result')
+    if result.get('silence_turn_id') is not None and (not isinstance(result['silence_turn_id'], str) or not result['silence_turn_id']):
         raise ValueError('invalid_worker_result')
     accepted = dict(result)
     if not accepted.get('pending_steer'):
@@ -115,7 +131,7 @@ def encode_frame(frame):
 
 
 def validate_bootstrap(frame):
-    if set(frame) - {'attachments_v1'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
+    if set(frame) - {'attachments_v1', 'detach_v1'} != BOOTSTRAP_FIELDS or frame['version'] != 1:
         raise ValueError('invalid_managed_worker_bootstrap')
     scope = frame['scope']
     fields = {'profile_id', 'session_id', 'execution_id', 'generation', 'pid', 'birth', 'secret', 'epoch'}
@@ -168,6 +184,11 @@ class WorkerChannel:
 # wedged turn. The owner picks the interval from that timeout (``activity_interval``).
 ACTIVITY_FRAME_SECONDS = 30
 ACTIVITY_FRAME = {'type': 'activity'}
+# The approval card fields a worker forwards and its owner admits (gateway/session_managed_worker.py):
+# one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
+# stripped on one side and refused on the other.
+APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
 
 
 def activity_interval(wedge_timeout):
@@ -197,6 +218,15 @@ def activity_frame_interval(frame):
     if isinstance(asked, dict) and isinstance(asked.get('interval'), (int, float)) and asked['interval'] > 0:
         return float(asked['interval'])
     return None
+
+
+def schedule_outcome_callback(frame, channel):
+    """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
+    to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
+    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+        return None
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
+    return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
 
 
 _INTERRUPTED = object()
@@ -234,17 +264,21 @@ def _drain_background_delegations(budget):
         time.sleep(0.2)
 
 
-def _die_with_owner():
+def _die_with_owner(delay=ORPHAN_GRACE_SECONDS, before=None):
     """Then end this worker and, on POSIX, every descendant still in its process group: the owner
     spawns it as a group leader (``start_new_session``). Tools that open their own session (the
     terminal tool, background processes meant to outlive the turn) are not in it. Never a group
-    this process does not lead."""
+    this process does not lead. ``before`` runs first: it removes what the SIGKILL would otherwise leave on disk."""
     def kill():
+        if before is not None:
+            before()
         if os.name != 'nt' and os.getpgrp() == os.getpid():
             import signal
             os.killpg(os.getpid(), signal.SIGKILL)  # windows-footgun: ok — POSIX only
         os._exit(1)
-    threading.Timer(ORPHAN_GRACE_SECONDS, kill).start()
+    timer = threading.Timer(delay, kill)  # non-daemon: an exiting main thread still lets it fire
+    timer.start()
+    return timer
 
 
 class WorkerControls:
@@ -254,6 +288,7 @@ class WorkerControls:
         self.agent = None
         self.stopped = threading.Event()
         self.finish = threading.Event()
+        self.finish_persisted = threading.Event()
         self.clarifications = {}
         self.lock = threading.Lock()
         self.reader = threading.Thread(target=self.read, name='managed-controls', daemon=True)
@@ -270,45 +305,88 @@ class WorkerControls:
                 state['event'].set()
 
     def read(self):
-        from approval.gate import resolve_gateway_approval
-        try:
-            while True:
-                frame = read_frame(self.stream)
-                if frame == {'type': 'stop'}:
-                    self.stop()
-                    continue
-                if frame == {'type': 'finish'}:
-                    self.finish.set()
+        stream = self.stream
+        await_owner = getattr(self.channel, 'await_owner', None)
+        while True:
+            try:
+                if not self.finish.is_set():
+                    self._read_controls(stream)
+                if await_owner is None:
                     return
-                if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
-                        or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
-                        or len(frame['value']) > 16384):
+                # Acknowledgment ends controls, not owner liveness: finish still needs its RPC.
+                # Raw reads avoid holding Python's stdin buffer lock during interpreter exit.
+                while os.read(stream.fileno(), 4096):
+                    pass
+            except ValueError:
+                self.stop()
+                self.finish.set()
+                return
+            except (EOFError, OSError):
+                pass
+            if self.finish_persisted.is_set():
+                return
+            # The turn still needs an owner: continue on its successor's socket.
+            stream = await_owner(stream) if await_owner is not None else None
+            if stream is None:
+                break
+        self.stop()
+        # The owner is gone (EOF/OSError) — before the hard-exit SIGKILLs this process group, give
+        # in-flight background subagents a bounded chance to finish + persist a real result (an orphaned
+        # detached worker reaches this at its grace, when the timer is already ending the group, so it
+        # gets no drain).
+        _drain_background_delegations(DELEGATION_DRAIN_SECONDS)
+        self.finish.set()
+        _die_with_owner()
+
+    def _read_controls(self, stream):
+        from approval.gate import resolve_gateway_approval, withdraw_gateway_approval
+        while True:
+            frame = read_frame(stream)
+            if frame == {'type': 'stop'}:
+                self.stop()
+                continue
+            if frame == {'type': 'finish'}:
+                self.finish.set()
+                return
+            include = frame.pop('include', None) if frame.get('type') == 'approval' else None
+            if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
+                    or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
+                    or len(frame['value']) > 16384):
+                raise ValueError('invalid_managed_control')
+            if frame['type'] == 'approval' and frame['value'] == UNWATCHED_WITHDRAW and include is None:
+                # The owner found nobody able to answer this job card: withdrawn, never allowed or denied.
+                withdraw_gateway_approval(self.route, frame['prompt_id'], UNWATCHED_CAUSE)
+            elif frame['type'] == 'approval' and frame['value'] == DISMISS_SUGGESTION and include is None:
+                from approval.schedule_card import dismiss_optional_cards
+                dismiss_optional_cards(self.route, {frame['prompt_id']})  # never a required approval
+            elif frame['type'] == 'approval':
+                if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                     raise ValueError('invalid_managed_control')
-                if frame['type'] == 'approval':
-                    if frame['value'] not in {'once', 'deny', 'session', 'always'}:
-                        raise ValueError('invalid_managed_control')
-                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'])
-                else:
-                    with self.lock:
-                        state = self.clarifications.get(frame['prompt_id'])
-                        if state is not None:
-                            state['answer'] = frame['value']
-                            state['event'].set()
-        except (EOFError, OSError, ValueError) as exc:
-            self.stop()
-            # The owner is gone (EOF/OSError) — before the hard-exit SIGKILLs this process group, give
-            # in-flight background subagents a bounded chance to finish + persist a real result.
-            if not isinstance(exc, ValueError):
-                _drain_background_delegations(DELEGATION_DRAIN_SECONDS)
-            self.finish.set()
-            if not isinstance(exc, ValueError):
-                _die_with_owner()
+                if include is not None and (not isinstance(include, list)
+                                            or any(type(i) is not int for i in include)):
+                    raise ValueError('invalid_managed_control')
+                try:  # the owner checked the selection; a stale one settles nothing and keeps the reader alive
+                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
+                except ValueError:
+                    logger.warning('managed worker: job selection for %s does not fit its card', frame['prompt_id'])
+            else:
+                with self.lock:
+                    state = self.clarifications.get(frame['prompt_id'])
+                    if state is not None:
+                        state['answer'] = frame['value']
+                        state['event'].set()
 
     def approval(self, data):
-        from approval.gate import ack_gateway_approval
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
-        self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
-        ack_gateway_approval(self.route, data['request_id'])
+        from approval.gate import observe_gateway_settle
+        prompt_id = data['request_id']
+        self.channel.send('approval', data={k: v for k, v in data.items() if k in APPROVAL_FRAME_FIELDS})
+
+        def settled(_reason):
+            self.channel.send('prompt_settled', prompt_id=prompt_id)
+
+        # Register after sending, so even an immediate answer cannot withdraw a not-yet-sent card.
+        if not observe_gateway_settle(self.route, prompt_id, settled):
+            settled(None)
 
     def clarify(self, questions):
         """clarify_tool's batch contract: ``callback(questions) -> {answers, outcome, notice?}``.
@@ -405,6 +483,32 @@ def tool_frame(call_id, name, args, *result):
     return json.loads(json.dumps(frame, default=str))
 
 
+def _adopt_worker(rpc, scope, channel):
+    """``worker.adopt`` for this turn's reservation. A detachable worker's owner can change while
+    adoption is in flight: the successor's newer epoch is accepted only once that successor has
+    reattached the control channel with it, and the turn's fence then follows it."""
+    from agent.runtime_session_store import WorkerOwnerUnavailable
+    claim = {k: v for k, v in scope.items() if k != 'epoch'}
+    try:
+        adopted = rpc('worker.adopt', **claim)
+    except WorkerOwnerUnavailable:
+        # Discovery failed before anything was sent: retry once, only with a confirmed successor.
+        if channel is None or not channel.await_reattach(0):
+            raise
+        with channel.lock:
+            if channel.orphaned or channel.epoch is None or channel.epoch <= scope['epoch']:
+                raise
+        adopted = rpc('worker.adopt', **claim)
+    if adopted['owner_epoch'] != scope['epoch']:
+        if channel is None or adopted['owner_epoch'] < scope['epoch'] or not channel.await_reattach(0):
+            raise RuntimeError('stale_epoch')
+        with channel.lock:
+            if channel.orphaned or channel.epoch != adopted['owner_epoch']:
+                raise RuntimeError('stale_epoch')
+            scope['epoch'] = channel.epoch
+    return adopted
+
+
 def execute(frame, channel, controls_in=None):
     # The owner RPC below imports gateway/config modules (hermes_cli.config, providers,
     # hermes_cli.plugins) transitively; the policy must already be frozen when they load.
@@ -417,10 +521,20 @@ def execute(frame, channel, controls_in=None):
     push_state(scope=Scope(LOCAL_TENANT, frame['home'], LOCAL_OWNER).for_turn(
         scope['session_id'], scope['execution_id'], Fence(scope['epoch'], scope['generation'])))
     rpc = WorkerRPC(frame['home'])
-    adopted = rpc('worker.adopt', **{k: v for k, v in scope.items() if k != 'epoch'})
-    if adopted['owner_epoch'] != scope['epoch']:
-        raise RuntimeError('stale_epoch')
+    detachable = 'detach_v1' in frame
+    # A detachable worker must notice owner EOF from adoption on (and while MCP discovery blocks):
+    # that EOF is what lets a successor reattach a worker whose owner stopped mid-adoption.
+    controls = WorkerControls(channel, frame['route'], controls_in) if detachable else None
+    if detachable:
+        from agent.managed_worker_detach.channel import DetachedRPC
+        rpc = DetachedRPC(rpc, channel)
+    adopted = _adopt_worker(rpc, scope, channel if detachable else None)
+    if scope['epoch'] != frame['scope']['epoch']:
+        push_state(scope=Scope(LOCAL_TENANT, frame['home'], LOCAL_OWNER).for_turn(
+            scope['session_id'], scope['execution_id'], Fence(scope['epoch'], scope['generation'])))
     store = RuntimeSessionStore(rpc, scope, outbox_dir(frame['home'], scope['execution_id']), adopted)
+    from agent.tool_dispatch_evidence import owner_requests_tool_dispatch
+    store.records_tool_dispatch = owner_requests_tool_dispatch(frame)
     from gateway.session_kanban import bind_worker_context
     bind_worker_context(frame)
     # Background processes a previous admission of this session started outlive that worker
@@ -435,16 +549,24 @@ def execute(frame, channel, controls_in=None):
     from run_agent import AIAgent
     from approval.gate import register_gateway_notify, unregister_gateway_notify
     from approval.context import set_current_session_key
-    set_current_session_key(frame['route'])
+    # Bound before the attachment rebinding below widens ``frame``'s inferred value type.
+    route: str = frame['route']
+    set_current_session_key(route)
     os.environ['HERMES_GATEWAY_SESSION'] = '1'
     from gateway.session_worker_construct import checkpoint_agent_kwargs, construct_kwargs, routing_agent_kwargs
     construct = {'ephemeral_system_prompt': policy.skills_prompt, **construct_kwargs(frame)}
-    controls = WorkerControls(channel, frame['route'], controls_in)
+    if controls is None:
+        controls = WorkerControls(channel, frame['route'], controls_in)
     register_gateway_notify(frame['route'], controls.approval)
     agent = None
     turn_done = threading.Event()  # ends forward_activity
     try:
         with policy_scope(policy, home=frame['home']):
+            # The owner holds this chat's miss ledger between workers; asked, this turn continues it.
+            from agent.prompt_cache_lifecycle.miss import export_state as export_cache_miss, restore_state
+            carried_miss = json.loads(frame['policy'].get('request_json') or '{}').get(CACHE_MISS_FIELD)
+            if isinstance(carried_miss, dict):
+                restore_state(scope['session_id'], carried_miss)
             agent = _construct_agent(frame, AIAgent, policy, model=policy.model, provider=policy.provider, base_url=policy.base_url,
                 api_key=frame['api_key'], session_db=store, session_id=scope['session_id'],
                 # delegate_task stays offered: each child is reserved by the owner under this
@@ -460,11 +582,15 @@ def execute(frame, channel, controls_in=None):
                 **checkpoint_agent_kwargs(policy.config()), **construct,
                 **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
-                clarify_callback=controls.clarify,
+                clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))
             controls.agent = agent
+            if isinstance(carried_miss, dict):
+                # The engine restored its counts while the agent was built; the turn has rewritten nothing yet.
+                from agent.prompt_cache_lifecycle.miss import adopt_worker_baseline
+                adopt_worker_baseline(agent)
             interval = activity_frame_interval(frame)
             if interval is not None:
                 from agent.memory_provider import spawn_context_thread
@@ -474,7 +600,7 @@ def execute(frame, channel, controls_in=None):
                 from agent.interrupt_compat import request_hard_interrupt
                 request_hard_interrupt(agent)
             channel.send('ready', pid=os.getpid())
-            history = store.get_messages_as_conversation(scope['session_id'])
+            history = store.get_messages_as_conversation(scope['session_id'], repair_alternation=True)
             from gateway.session_kanban import run_worker_turns
             if 'attachments_v1' in frame:
                 from gateway.session_ingress_media import restore_attachments
@@ -489,6 +615,12 @@ def execute(frame, channel, controls_in=None):
             # Most failed results name no provider or model; the owner's error card needs the agent's.
             result = {'provider': getattr(agent, 'provider', None), 'model': getattr(agent, 'model', None),
                       **run_worker_turns(agent, frame, history)}
+            # A preapproved-only chat's skips happened in this process; the owner keeps the chat's report.
+            from approval.preapproved import export as export_preapproved_skipped
+            if (skipped_report := export_preapproved_skipped(route)) is not None:
+                result['preapproved_skipped'] = skipped_report
+            if isinstance(carried_miss, dict) and (miss_state := export_cache_miss(agent)) is not None:
+                result[CACHE_MISS_FIELD] = miss_state
             turn_done.set()
             result['_turn_input_tokens'] = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
             result['_turn_output_tokens'] = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])
@@ -502,9 +634,11 @@ def execute(frame, channel, controls_in=None):
             if result.get('final_response') is None and (result.get('interrupted') or result.get('failed')):
                 result['final_response'] = ''
             channel.send('result', result=result_frame(result))
-            if not controls.finish.wait(30):
+            if not _await_finish(controls, channel):
                 raise ValueError('managed_finish_timeout')
             store.finish()
+            if detachable:
+                controls.finish_persisted.set()
             channel.send('finished')
     finally:
         turn_done.set()
@@ -516,6 +650,15 @@ def execute(frame, channel, controls_in=None):
         finally:
             with contextlib.suppress(Exception):  # a failing socket close never replaces the turn's outcome
                 rpc.close()
+
+
+def _await_finish(controls, channel):
+    """The owner's ``finish`` for the sent result. A detachable channel whose owner went away
+    meanwhile waits for the next owner, which is handed the result again on reattach."""
+    resend = getattr(channel, 'hold_result', None)
+    if resend is not None:
+        return resend(controls.finish)
+    return controls.finish.wait(30)
 
 
 def _construct_agent(frame, factory, policy, **kwargs):
@@ -584,6 +727,9 @@ def main():
         # silent death; nothing reads stdin before this point, so the deadlock window is unchanged.
         controls_in = _claim_stdin_control()
         frame = validate_bootstrap(read_frame(controls_in))
+        if 'detach_v1' in frame:
+            from agent.managed_worker_detach.channel import DetachableChannel, detach_spec, identity
+            channel = DetachableChannel(channel.stream, detach_spec(frame), identity(frame['scope']))
         execute(frame, channel, controls_in)
     except Exception:
         # Runtime exceptions can contain credentials; the owner gets no raw traceback.
@@ -591,6 +737,9 @@ def main():
         channel.send('error', reason='managed_worker_failed')
         return 1
     finally:
+        drain = getattr(channel, 'drain_before_exit', None)
+        if drain is not None:
+            drain()
         channel.stream.close()
     return 0
 

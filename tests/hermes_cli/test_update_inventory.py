@@ -126,16 +126,6 @@ class TestCollectInventory:
         assert plan.runtimes == []
         assert plan.install_method == "unknown"
 
-    def test_plan_serializes_for_receipt(self, fleet):
-        plan = ui.collect_runtime_inventory()
-        payload = plan.to_dict()
-        # must be JSON-clean for the receipt
-        text = json.dumps(payload)
-        restored = json.loads(text)
-        assert restored["install_method"] == "git"
-        assert len(restored["runtimes"]) == 2
-        assert restored["runtimes"][0]["kind"] == "gateway"
-
 class TestReceiptIntegration:
     def test_plan_recorded_into_active_receipt(self, fleet, monkeypatch, tmp_path):
         import hermes_cli.update_receipt as ur

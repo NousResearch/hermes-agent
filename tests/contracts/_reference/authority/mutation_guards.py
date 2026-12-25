@@ -9,7 +9,7 @@ import copy
 from typing import Any, Iterable, Mapping
 
 from persistence.authority.runtime import LocalSnapshot, PreparedMutation
-from session_rules.legacy_local import bindings_agree, owners_agree
+from session_rules.legacy_local import bindings_agree, login_owned_by, owners_agree
 from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 
@@ -33,11 +33,11 @@ def _refuse(states: set[str]) -> None:
         raise AuthorityRefusal("session_busy")
 
 
-def _require_transcript_unleased(store: Any, tables: Mapping[str, Any], session_id: str) -> None:
+def _require_transcript_unleased(store: Any, tables: Mapping[str, Any], session_id: str, *, check_turn_lease: bool = True) -> None:
     row = tables.get("sessions", {}).get(session_id)
     if row is not None and row.get("end_reason") == "compression" and row.get("ended_at") is not None:
         return
-    refuse_live_leases(store, store.scope, SessionId(session_id))
+    refuse_live_leases(store, store.scope, SessionId(session_id), check_turn_lease=check_turn_lease)
 
 
 def require_not_executing(authority: Mapping[str, Any], session_ids: Iterable[str]) -> None:
@@ -59,6 +59,16 @@ def require_idle(store: Any, authority: Mapping[str, Any], tables: Mapping[str, 
     for sid in session_ids:
         _refuse(_states(authority, sid, ("queued", "started", "unknown")))
         _require_transcript_unleased(store, tables, sid)
+
+
+def require_branchable(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_ids: Iterable[str]) -> None:
+    """Fence for a branch: unknown admissions/workers refuse ``unknown_execution``, and a live compression lock refuses; queued/started turns and turn leases are allowed."""
+    ids = list(session_ids)
+    for sid in ids:
+        if "unknown" in _states(authority, sid, ("started", "unknown")):
+            raise AuthorityRefusal("unknown_execution")
+    for sid in ids:
+        _require_transcript_unleased(store, tables, sid, check_turn_lease=False)
 
 
 def _continuation_edges(sessions: Mapping[str, Any], session_id: str) -> list[str]:
@@ -87,7 +97,8 @@ def _same_history_owner(meta: Mapping[Any, Any], sessions: Mapping[str, Any], an
     routeless_peer = row["source"] == anchor["source"] and not _routed(anchor)
     row_owner = _owner_user(row, rule)
     return binding is not None or ((history_row(row, rule) or routeless_peer)
-                                   and (row_owner in (None, "") or owners_agree(row_owner, anchor["user_id"], rule)))
+                                   and (row_owner in (None, "") or owners_agree(row_owner, anchor["user_id"], rule)
+                                        or login_owned_by(row, anchor["user_id"], rule)))
 
 
 def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str, rule: Any = None) -> list[str]:
@@ -120,13 +131,14 @@ def delete_targets(store: Any, authority: Mapping[str, Any], tables: Mapping[str
     return [session_id, *sorted(targets - {session_id})]
 
 
-def local_snapshot(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str) -> LocalSnapshot:
-    """The receipt (``runtime_coordination_required`` without one), its validated target, the advanceable fence, the target's revision."""
+def local_snapshot(store: Any, authority: Mapping[str, Any], tables: Mapping[str, Any], session_id: str, *, require_advanceable: bool = True) -> LocalSnapshot:
+    """The receipt (``runtime_coordination_required`` without one), its validated target, the advanceable fence (when ``require_advanceable``), the target's revision."""
     receipt = rows.local_receipt(authority, session_id)
     if receipt is None:
         raise AuthorityRefusal("runtime_coordination_required")
     target = rows.physical_target(store, authority, tables, session_id)
-    require_target_advanceable(store, authority, tables, list(dict.fromkeys([session_id, target])))
+    if require_advanceable:
+        require_target_advanceable(store, authority, tables, list(dict.fromkeys([session_id, target])))
     revision = authority["sessions"].get(target, {}).get("revision", 0)
     return LocalSnapshot(receipt=copy.deepcopy(receipt), target=target, target_revision=revision)
 

@@ -27,14 +27,17 @@ from hermes_cli.archive_safe import archive_parts_or_empty, normalize_archive_pa
 from hermes_cli.backup_atomic import _atomic_output_path, publish_private_tree
 from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
-from hermes_cli.backup_staging import prune_backup_staging, reclaim_backup_staging, staged_backup_file, warn_legacy_backup_file
+from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
+from hermes_cli.profiles_initialization import is_profile_staging
+from hermes_cli.import_record import protected_destination, record_plain_restore_start
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
-    profile_root_entry)
+    external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
+    ExternalPlan, external_restore_roots,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -125,8 +128,8 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
     the Hermes root, or is the bridge log."""
     parts = rel_path.parts
     root_entry = profile_root_entry(parts)
-    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS
-            or parts[0] in HOST_MANAGED_ROOT_DIRS):
+    if (root_entry in _EXCLUDED_ROOT_DIRS or root_entry in _EXCLUDED_BACKUP_ROOT_DIRS or is_proxy_token_path(parts)
+            or parts[0] in HOST_MANAGED_ROOT_DIRS or is_profile_staging(parts)):
         return True
     if len(parts) >= 3 and parts[0] == "profiles":
         parts = parts[2:]
@@ -325,7 +328,7 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
     excluded tree, the root-only ``hermes-agent`` carve-out, root runtime trees, per-file rules),
     shared by ``hermes backup`` and the pre-update path so they can never drift.
     """
-    reclaim_backup_staging(hermes_root / _PRE_UPDATE_BACKUPS_DIR)
+    sweep_backup_folders(hermes_root, out_path.parent, _PRE_UPDATE_BACKUPS_DIR)
     for dirpath, dirnames, filenames in os.walk(hermes_root, followlinks=False):
         rel_dir = Path(dirpath).relative_to(hermes_root)
         is_root = rel_dir == Path(".")
@@ -402,8 +405,8 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
     Staged beside the output zip: /tmp may be a small tmpfs that cannot hold large databases.
     """
     with staged_backup_file(out_path.parent, "snapshot.db") as tmp_db:
+        warn_legacy_backup_file(abs_path)
         if not _snapshot_db(abs_path, tmp_db):
-            warn_legacy_backup_file(abs_path)
             return None
         _write_zip_file(zf, tmp_db, str(rel_path))
         return tmp_db.stat().st_size
@@ -477,8 +480,9 @@ def _resolve_backup_output_path(output: Optional[str]) -> Path:
 
 def _collect_external_entries() -> tuple[list[tuple[Path, str]], list[str]]:
     """``([(abs_path, arcname)], [skipped])`` for the memory provider's external state, arc-named
-    ``_external/<home-relative>``; paths outside home are skipped (security + portability)."""
-    home_dir = Path.home().resolve()
+    ``_external/<home-relative>``; paths outside home are skipped (containment + portability), as are
+    the installation's proxy tokens where a provider declares the folder holding them."""
+    home_dir, hermes_root = Path.home().resolve(), get_hermes_home()
     external_to_add: list[tuple[Path, str]] = []
     skipped_external: list[str] = []
     for base in _collect_memory_provider_external_paths():
@@ -490,7 +494,8 @@ def _collect_external_entries() -> tuple[list[tuple[Path, str]], list[str]]:
         for fpath in _iter_external_files(base):
             with suppress(ValueError, OSError):
                 rel_to_home = fpath.resolve().relative_to(home_dir)
-                external_to_add.append((fpath, _EXTERNAL_PREFIX + rel_to_home.as_posix()))
+                if not external_lands_on_proxy_token(fpath, hermes_root):
+                    external_to_add.append((fpath, _EXTERNAL_PREFIX + rel_to_home.as_posix()))
     return external_to_add, skipped_external
 
 
@@ -511,7 +516,7 @@ def run_backup(args) -> bool:
 
     try:
         with _backup_operation_lock(hermes_root):
-            return _run_backup_locked(args, hermes_root)
+            return print_backup_residue(_run_backup_locked(args, hermes_root))
     except BackupInProgressError as exc:
         print(f"Error: {exc}")
         raise SystemExit(2) from exc
@@ -616,10 +621,9 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
     return bad
 
 
-def _import_skipped(rel: str) -> bool:
-    """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
-    interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
+def _import_skipped(rel: str, root: Path = Path()) -> bool:
+    """Skip runtime and host-managed state, PM roots and SQLite sidecars. At publication,
+    *root* also lets us check the actual destination of import state. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
     try:
@@ -627,16 +631,14 @@ def _import_skipped(rel: str) -> bool:
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
-            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES))
+            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
-    """Classify an archive member exactly as the restore does: return ``(rel, skipped)``.
-
-    ``_external/`` members are home-relative and never skipped; every other member is
-    HERMES_HOME-relative after stripping the archive ``prefix``. Shared by the integrity
-    pre-flight and ``_import_members`` so the two cannot disagree on what gets restored."""
+    """Classify a member exactly as the restore does, for the integrity pre-flight: ``(rel, skipped)``. ``_external/``
+    members are home-relative and left to the import's :class:`ExternalPlan` (declared paths, proxy tokens); the
+    others are HERMES_HOME-relative after ``prefix``."""
     if member.startswith(_EXTERNAL_PREFIX):
         return member[len(_EXTERNAL_PREFIX):], False
     rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
@@ -704,6 +706,10 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
+        external = external_restore_roots(any(m.startswith(_EXTERNAL_PREFIX) for m in members)).plan(members, _EXTERNAL_PREFIX)
+        # A name archived twice (a provider declaring a folder and a file in it) restores once, from its last copy.
+        listed = list(dict.fromkeys(reversed(members)))[::-1]
+        members = external.restorable(listed)  # judged before any member lands; the writer reports the rest
         # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
         live_records = _records_of_live_profiles(members, prefix, hermes_root)
@@ -720,14 +726,15 @@ def run_import(args) -> Optional[int]:
         from gateway.runtime_ownership import OwnershipConflict
         from hermes_cli.backup_keep_host import KeepHostRefused, keep_host_import
         try:  # the restore writes into a retired home as before the guard; the steps after it are guarded
-            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root) as keep_host:
+            with restoring_profile_homes(), keep_host_import(args, zf, members, prefix, hermes_root, external.undo_names()) as keep_host:
                 hermes_root.mkdir(parents=True, exist_ok=True)
                 restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk = _import_members(
-                    zf, members, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records)
+                    zf, listed, prefix, hermes_root, file_count, keep_host, unchecked_records=live_records, external=external)
         except (OwnershipConflict, KeepHostRefused) as exc:
             print(f"\nImport refused; no files restored: {exc}")
             sys.exit(1)
         elapsed = time.monotonic() - t0
+        external, errors = external.settled(errors)  # with the memory providers this import installed
 
         # Summary
         print()
@@ -808,27 +815,24 @@ def run_import(args) -> Optional[int]:
             for pname in gw_profiles:
                 print(f"  hermes -p {pname} gateway install")
 
-        _revive_gateway_after_import(hermes_root)
-
+        external.unless_rerun(_revive_gateway_after_import, hermes_root)  # a running gateway refuses that run
         if errors:
-            print(f"Import incomplete: {len(errors)} file(s) were not restored (see Warnings above). "
-                  "Fix the cause and re-run the import.")
+            print(external.incomplete(len(errors), args, zip_path))
             return 1
         print("Done. Your Hermes configuration has been restored.")
 
 
 def _import_members(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalPlan,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Reserve all affected profiles before publishing even the first config file."""
     from gateway.runtime_ownership import exclusive_maintenance
     root_res = hermes_root.resolve()
     homes = {hermes_root}
     for member in members:
-        if member.startswith(_EXTERNAL_PREFIX):
-            continue  # restored under $HOME, outside every runtime authority
         rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
-        parts = Path(rel).parts
+        if member.startswith(_EXTERNAL_PREFIX) or is_profile_staging(parts := Path(rel).parts):
+            continue  # restored under $HOME, outside every runtime authority; a staging tree is never restored
         if len(parts) >= 3 and parts[0] == "profiles":
             home = hermes_root / parts[0] / parts[1]
             if home.resolve().is_relative_to(root_res):
@@ -838,21 +842,23 @@ def _import_members(
             homes.update([target.absolute().parent, target.resolve().parent])
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
+        if not keep_host:
+            record_plain_restore_start()
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
-        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records)
+        return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records, external=external)
 
 
 def _import_external_member(
-    zf: zipfile.ZipFile, member: str, home_dir: Path, new_file_mode: int, errors: list[str]
+    zf: zipfile.ZipFile, member: str, external: ExternalPlan, new_file_mode: int, errors: list[str]
 ) -> bool:
-    """Publish one ``_external/`` member under the user's home; False (with ``errors`` appended)
-    when it is a traversal or cannot be written."""
-    target = home_dir / member[len(_EXTERNAL_PREFIX):]
-    # Security: the resolved target must stay under the home dir.
+    """Publish one ``_external/`` member under the user's home; False when the plan left it out as a proxy token, or
+    (with ``errors`` appended) refused it, its folder changed since, or it cannot be written."""
+    if member in external.skipped:
+        return False
     try:
-        target.resolve().relative_to(home_dir)
-    except ValueError:
-        errors.append(f"  {member}: path traversal blocked")
+        target = external.confirm(member)
+    except ValueError as exc:
+        errors.append(external.refusal(member, exc))
         return False
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -865,12 +871,12 @@ def _import_external_member(
                 pass
         return True
     except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
-        errors.append(f"  {member}: {exc}")
+        errors.append(external.refusal(member, exc))
         return False
 
 
 def _import_members_exclusive(
-    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(),
+    zf: zipfile.ZipFile, members: list[str], prefix: str, hermes_root: Path, file_count: int, keep_host=None, *, unchecked_records=frozenset(), external: ExternalPlan,
 ) -> tuple[int, int, list[str], list[str], _ShrunkDbs, _ShrunkDbs]:
     """Publish every member; return ``(restored, restored_external, errors, skipped_runtime, db_shrunk, kanban_shrunk)``.
 
@@ -884,31 +890,24 @@ def _import_members_exclusive(
     skipped_runtime: list[str] = []
     db_shrunk: _ShrunkDbs = []
     kanban_shrunk: _ShrunkDbs = []
-    home_dir = Path.home().resolve()
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
     for member in members:
-        # External memory-provider state captured under the reserved
-        # ``_external/`` arc prefix restores to its original home-relative
-        # location (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
+        # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
                 continue
-            if _import_external_member(zf, member, home_dir, new_file_mode, errors):
+            if _import_external_member(zf, member, external, new_file_mode, errors):
                 restored += 1
                 restored_external += 1
             if restored % 500 == 0:
                 print(f"  {restored}/{file_count} files ...")
             continue
 
-        # Strip prefix if detected
-        if prefix and member.startswith(prefix):
-            rel = member[len(prefix):]
-        else:
-            rel = member
+        rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
 
         if not rel:
             continue
@@ -919,16 +918,14 @@ def _import_members_exclusive(
             errors.append(f"  {rel}: path traversal blocked")
             continue
 
-        # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
-        # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
-        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
+        # Match integrity preflight, also checking the resolved destination and keep-host policy.
+        if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
                 archived_tombstone_name(parts) in live_here):
-            skipped_runtime.append(rel)
+            skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
 
         target = hermes_root.joinpath(*parts)
 
-        # Security: reject absolute paths and traversals
         try:
             target.resolve().relative_to(hermes_root.resolve())
         except ValueError:
@@ -951,12 +948,16 @@ def _import_members_exclusive(
                     kanban_shrunk.append((rel, kanban_before, after))
             elif keep_host is None or not keep_host.publish(zf, member, parts, target, new_file_mode):
                 _extract_member_atomically(zf, member, target, new_file_mode)
+            if keep_host is not None:
+                keep_host.record_published(parts)
             if target.name == "config.yaml":  # extraction keeps the live file's mode
                 drop_other_access(target)
             if target.name in _SECRET_FILE_NAMES:
                 os.chmod(target, 0o600)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+            if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":
+                keep_host.failed_configs.add(target.parent)
             errors.append(f"  {rel}: {exc}")
 
         if restored % 500 == 0:
@@ -1609,36 +1610,36 @@ def restore_cron_jobs_if_emptied(
     return {"restored": True, "job_count": snap_count, "snapshot_id": snapshot_id}
 
 
-def _sibling_profile_homes(invoking_home: Path) -> list[tuple[str, Path]]:
-    """(name, home) for every OTHER profile on this install. Never raises.
+def _sibling_profile_homes(invoking_home: Path, *, strict: bool = False) -> list[tuple[str, Path]]:
+    """Other profiles on this install. Best-effort for snapshots; ``strict=True`` raises on probe errors."""
+    def directory(path: Path, *, allow_non_dir: bool = False) -> bool:
+        if not strict:
+            return path.is_dir()
+        try:
+            lst = path.lstat()
+            st = path.stat() if stat.S_ISLNK(lst.st_mode) else lst
+        except FileNotFoundError:
+            if allow_non_dir or not path.is_symlink():
+                return False  # absent, or a profile entry linked to a missing folder: no saved state there
+            raise
+        if not stat.S_ISDIR(st.st_mode) and not allow_non_dir:
+            raise NotADirectoryError(f"{path} is not a directory")
+        return stat.S_ISDIR(st.st_mode)
 
-    The update's code swap and gateway fleet restart touch every profile,
-    so the pre-update snapshot must too (#66140). The invoking profile is
-    excluded — its snapshot is taken by the existing call.
-    """
     homes: list[tuple[str, Path]] = []
     try:
-        from hermes_cli.profiles import (
-            _get_default_hermes_home,
-            _get_profiles_root,
-            _PROFILE_ID_RE,
-        )
-
-        invoking = invoking_home.resolve()
-        default_home = _get_default_hermes_home()
-        if default_home.is_dir() and default_home.resolve() != invoking:
+        from hermes_cli.profiles import _PROFILE_ID_RE, _get_default_hermes_home, _get_profiles_root
+        invoking, default_home = invoking_home.resolve(), _get_default_hermes_home()
+        if directory(default_home) and default_home.resolve() != invoking:
             homes.append(("default", default_home))
-        root = _get_profiles_root()
-        if root.is_dir():
+        if directory(root := _get_profiles_root()):
             for entry in sorted(root.iterdir()):
-                if (
-                    entry.is_dir()
-                    and entry.name != "default"
-                    and _PROFILE_ID_RE.match(entry.name)
-                    and entry.resolve() != invoking
-                ):
+                named = entry.name != "default" and _PROFILE_ID_RE.match(entry.name)
+                if named and directory(entry, allow_non_dir=True) and entry.resolve() != invoking:
                     homes.append((entry.name, entry))
     except Exception as exc:
+        if strict:
+            raise
         logger.debug("Sibling profile enumeration failed: %s", exc)
     return homes
 

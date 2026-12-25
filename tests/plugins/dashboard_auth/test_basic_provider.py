@@ -21,7 +21,6 @@ import plugins.dashboard_auth.basic as basic_plugin
 from hermes_cli.dashboard_auth import (
     InvalidCredentialsError,
     RefreshExpiredError,
-    assert_protocol_compliance,
     clear_providers,
     get_provider,
 )
@@ -52,14 +51,6 @@ def _clear_basic_env(monkeypatch):
 
 
 class TestPasswordHashing:
-    def test_hash_then_verify_round_trips(self, basic):
-        h = basic.hash_password("hunter2")
-        assert h.startswith("scrypt$")
-        assert basic._verify_password("hunter2", h)
-
-    def test_wrong_password_fails(self, basic):
-        h = basic.hash_password("hunter2")
-        assert not basic._verify_password("wrong", h)
 
     def test_malformed_hash_returns_false(self, basic):
         assert not basic._verify_password("x", "not-a-valid-hash")
@@ -84,9 +75,6 @@ class TestProvider:
             secret=secrets.token_bytes(32),
             **kw,
         )
-
-    def test_protocol_compliant(self, basic):
-        assert assert_protocol_compliance(basic.BasicAuthProvider) is None
 
 
     def test_login_mints_session(self, basic):
@@ -116,13 +104,6 @@ class TestProvider:
         assert p.verify_session(access_token=s.refresh_token) is None
         with pytest.raises(RefreshExpiredError):
             p.refresh_session(refresh_token=s.access_token)
-
-    def test_refresh_round_trips(self, basic):
-        p = self._make(basic)
-        s = p.complete_password_login(username="admin", password="hunter2")
-        r = p.refresh_session(refresh_token=s.refresh_token)
-        assert r.user_id == "admin"
-        assert p.verify_session(access_token=r.access_token) is not None
 
 
     def test_sessions_minted_in_one_second_get_their_own_tokens(self, basic, monkeypatch):

@@ -175,6 +175,9 @@ export interface DesktopCommandSpec {
   hidden?: boolean
   /** Composer behavior for text following the command token. */
   argumentMode?: DesktopSlashArgumentMode
+  /** A `mixed` command whose argument is still picked from a list, so its menu
+   *  outlives the space after the name (`options` commands always do). */
+  picksArgument?: boolean
   /**
    * Subcommands (first argument token) the desktop may forward when the
    * command is exec-routed. Absent = the whole family is allowed. Registry
@@ -278,7 +281,8 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     // "Browse all sessions…" action row, which meant Space-to-accept could
     // never fall through — the first space wiped the composer and threw the
     // user into the overlay.
-    argumentMode: 'mixed'
+    argumentMode: 'mixed',
+    picksArgument: true
   },
 
   // /compress must be an action (session.compress RPC), not exec: the slash
@@ -375,7 +379,13 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   // localized description is shown. Older
   // backends (no catalog `retired`) still name the flows `/export` and `/import`; a current one
   // retires them, and the dispatcher answers its notice before reaching these rows.
-  { name: '/backup', surface: action('backup'), argumentMode: 'mixed', desktopSubcommands: ['export', 'import'] },
+  {
+    name: '/backup',
+    surface: action('backup'),
+    argumentMode: 'mixed',
+    picksArgument: true,
+    desktopSubcommands: ['export', 'import']
+  },
   {
     name: '/export',
     description: 'Export a profile to a shareable archive',
@@ -561,6 +571,21 @@ export function desktopCatalogAdvertises(command: string, sessionId?: null | str
   return (
     lookupSlashName(catalog?.canon, normalized) !== undefined ||
     lookupSlashName(catalog?.commands, normalized) !== undefined
+  )
+}
+
+/** Whether *command* may be a user quick alias the gateway resolves itself (`/rv` -> `/review`): the
+ *  submitting session's LOADED catalog lists it, but not as a registry command or alias. Desktop only
+ *  sees the typed name, so an attached invocation of one asks the gateway (`slash.exec attachments`),
+ *  which refuses the files before running anything unless the alias lands on /review or /refine. */
+export function desktopCatalogUserCommand(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
+
+  return (
+    catalog !== undefined &&
+    lookupSlashName(catalog.commands, normalized) === undefined &&
+    lookupSlashName(catalog.canon, normalized) !== undefined
   )
 }
 
@@ -788,12 +813,27 @@ export function queueSlashPrompt(text: string): null | string {
   return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
 }
 
-/** Why a slash command with attachments was not sent: a steer enters the running turn, which takes no files. */
-export function slashWithAttachmentsRefusal(
-  text: string,
-  copy: { slashCommandIgnoredBody: string; steerAttachmentsIgnoredBody: string }
-): string {
-  return typedAction(text) === 'steer' ? copy.steerAttachmentsIgnoredBody : copy.slashCommandIgnoredBody
+/** An exec (including a skill or plugin) declares whether it sends a prompt only at dispatch. */
+export function rejectsSlashAttachments(text: string): boolean {
+  if (!text.trimStart().startsWith('/')) {
+    return false
+  }
+  const surface = resolveDesktopCommand(text.trim())?.surface
+
+  if (!surface || surface.kind === 'exec') {
+    return false
+  }
+  if (surface.kind !== 'action') {
+    return true
+  }
+  if (surface.action === 'retry') {
+    return false
+  }
+
+  return (
+    !(SIDE_TASK_ACTIONS.has(surface.action) || surface.action === 'steer' || surface.action === 'queue') ||
+    !text.trim().replace(/^\S+\s*/, '')
+  )
 }
 
 function isKnownHermesSlashCommand(command: string): boolean {
@@ -961,6 +1001,14 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
 
 export function desktopSlashCommandArgumentMode(command: string): DesktopSlashArgumentMode | null {
   return resolveDesktopCommand(command)?.argumentMode ?? asArgumentMode(catalogMeta(command)?.argument_mode) ?? null
+}
+
+/** Whether the slash menu stays open past `/command ` to list the choices. A
+ *  command that takes prose (`/goal`, `/loop`) closes it at the space. */
+export function desktopSlashCommandPicksArgument(command: string): boolean {
+  return (
+    desktopSlashCommandArgumentMode(command) === 'options' || Boolean(resolveDesktopCommand(command)?.picksArgument)
+  )
 }
 
 export function desktopSkinSlashCompletions(

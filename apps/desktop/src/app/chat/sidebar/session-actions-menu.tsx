@@ -32,6 +32,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
@@ -523,6 +524,29 @@ function openInNewTabMenuItem({
   }
 }
 
+/** The ONE pin/unpin menu item, shared by the full session menu and the
+ *  Unpin-only menu a pinned twin gets. Label, icon, disabled state, haptic
+ *  feedback and callback live here so both surfaces stay identical. */
+export function buildSessionPinActionItem({
+  labels,
+  onPin,
+  pinned
+}: {
+  labels: { pin: string; unpin: string }
+  onPin: (() => void) | undefined
+  pinned: boolean
+}): ActionItemSpec {
+  return {
+    disabled: !onPin,
+    icon: 'pin',
+    label: pinned ? labels.unpin : labels.pin,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onPin?.()
+    }
+  }
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -559,17 +583,21 @@ function useSessionActions({
   // action leaves the restore alone (it's the correct behavior for them). Mirrors
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
-  const tiles = useStore($sessionTiles)
-  const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const isRemote = useStore($connection)?.mode === 'remote'
   // The row's finished-unread dot is cleared by opening the session (main or
-  // tile) — this menu item is the explicit escape hatch for the rest.
-  const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
+  // tile) — this menu item is the explicit escape hatch for the rest. Read as
+  // this row's own flag, so a click elsewhere re-renders no row's menus.
+  const isUnread = useStoreSelector($unreadFinishedSessionIds, ids => ids.includes(sessionId))
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
   // a tab). The item stays in the row menu for a stable order, disabled with
   // an "Already open" hint instead of vanishing.
-  const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
+  const alreadyTabbed = useStoresSelector(
+    [$selectedStoredSessionId, $sessionTiles],
+    () =>
+      sessionId === $selectedStoredSessionId.get() ||
+      $sessionTiles.get().some(tile => tile.storedSessionId === sessionId)
+  )
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 
@@ -652,15 +680,7 @@ function useSessionActions({
           })
         ]
       : []),
-    spec({
-      disabled: !onPin,
-      icon: 'pin',
-      label: pinned ? r.unpin : r.pin,
-      onSelect: () => {
-        triggerHaptic('selection')
-        onPin?.()
-      }
-    }),
+    buildSessionPinActionItem({ labels: r, onPin, pinned }),
     // One read-state item, driven by BOTH unread sources: the transient
     // finished-unread dot (isUnread) and the backend watermark (unread).
     // "Mark as read" clears whichever is lit; "Mark as unread" arms the

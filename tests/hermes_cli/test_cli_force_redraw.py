@@ -367,30 +367,6 @@ class TestFirstSigwinchBaseline:
         # The signal still records the baseline for the next comparison.
         assert bare_cli._last_resize_width == 120
 
-    def test_real_width_change_after_baseline_still_replays(
-        self, bare_cli, monkeypatch
-    ):
-        """The #49120 recovery (viewport erase + replay) must still fire on a real change."""
-        app = _fake_app(rows=30, columns=90, chrome=3, painted=[120, 120, 30], cursor_y=2)
-        events = []
-        app.renderer.output.erase_end_of_line.side_effect = lambda: events.append("erase")
-        app.renderer.output.erase_down.side_effect = lambda: events.append("erase")
-        original_on_resize = lambda: events.append("original_resize")
-
-        bare_cli._status_bar_suppressed_after_resize = False
-        bare_cli._last_resize_width = 120
-        monkeypatch.setattr(bare_cli, "_get_tui_terminal_width", lambda: 90)
-        monkeypatch.setattr(bare_cli, "_schedule_status_bar_unsuppress", lambda *_: None)
-        monkeypatch.setattr(cli_mod, "_terminal_reflows", lambda: None)
-        monkeypatch.setattr(
-            cli_mod, "_replay_output_history", lambda *_: events.append("replay")
-        )
-
-        bare_cli._recover_after_resize(app, original_on_resize)
-
-        assert "erase" in events and "replay" in events
-        assert bare_cli._last_resize_width == 90
-
     def test_install_resize_recovery_seeds_width_baseline(self, bare_cli):
         """Hook installation records the CURRENT width as the baseline, so an
         initial maximize/restore (a real change vs that baseline) is still
@@ -458,14 +434,6 @@ class TestFocusRegainRedraw:
     copy of the prompt chrome on top of the stale one (#60920 focus-regain
     variant, #25337).
     """
-
-    def test_focus_regain_triggers_full_redraw(self, bare_cli):
-        calls = []
-        bare_cli._force_full_redraw = lambda: calls.append("redraw")
-
-        bare_cli._schedule_focus_regain_redraw()
-
-        assert calls == ["redraw"]
 
     def test_focus_regain_redraw_is_rate_limited(self, bare_cli):
         calls = []

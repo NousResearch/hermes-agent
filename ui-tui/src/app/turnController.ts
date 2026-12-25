@@ -11,7 +11,7 @@ import {
 import { t } from '../i18n/runtime.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
 import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
-import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
+import { hasReasoningTag, openReasoningBlock, splitReasoning } from '../lib/reasoning.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
@@ -180,9 +180,14 @@ const clear = (t: Timer): null => {
 
 class TurnController {
   bufRef = ''
+  // Whether this turn/segment's visible text has painted yet (the first visible delta skips the batch timer).
+  private visibleShown = false
+  // The buffer is a leading reasoning block with no close tag yet (its visible text is empty).
+  private inReasoning = false
   interrupted = false
   sealedInterrupt: null | SealedInterrupt = null
   lastStatusNote = ''
+  private heldOutcomes: string[] = []
   persistedToolLabels = new Set<string>()
   persistSpawnTree?: (subagents: SubagentProgress[], sessionId: null | string) => Promise<void>
   protocolWarned = false
@@ -322,13 +327,18 @@ class TurnController {
     this.applyNotice(notice)
   }
 
-  // Drop all notice state — pending + timer + visible (R3-H5). Called by
-  // reset()/fullReset() so a session A notice can't bleed into session B.
+  // Drop session-scoped notice state — pending + timer + visible (R3-H5). Called by
+  // reset()/fullReset() so a session A notice can't bleed into session B, while preserving
+  // account-wide OAuth health notices (`provider.auth.*`) across chat resets and startup.
   private clearNoticeState() {
-    this.pendingNotice = null
-    this.clearNoticeTimer()
+    if (!this.pendingNotice?.key?.startsWith('provider.auth.')) {
+      this.pendingNotice = null
+    }
 
-    if (getUiState().notice) {
+    const current = getUiState().notice
+
+    if (current && !current.key?.startsWith('provider.auth.')) {
+      this.clearNoticeTimer()
       patchUiState({ notice: null })
     }
   }
@@ -376,7 +386,7 @@ class TurnController {
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean } = {}) {
+  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -391,7 +401,9 @@ class TurnController {
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation
+          session_id: sid, execution_generation: info?.execution_generation,
+          // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
+          ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
 
         // An already-settled handle is a successful no-op, not a cancelled turn.
@@ -658,6 +670,24 @@ class TurnController {
     })
   }
 
+  // What a turn-end job card saved arrives before `message.complete` commits the reply above it. Hold it
+  // for that; false when no reply is still to come and the caller writes the line now.
+  holdOutcome(text: string) {
+    if (!getUiState().busy || this.interrupted) {
+      return false
+    }
+
+    if (!this.heldOutcomes.includes(text)) {
+      this.heldOutcomes.push(text)
+    }
+
+    return true
+  }
+
+  takeHeldOutcomes() {
+    return this.heldOutcomes.splice(0)
+  }
+
   pushTrail(line: string) {
     if (this.interrupted) {
       return
@@ -810,7 +840,8 @@ class TurnController {
     // idle() flips busy=false so applyNotice() reaches the visible slot.
     this.flushPendingNotice()
 
-    return { finalMessages, finalText, interruptedReply, wasInterrupted }
+    // The whole answer (reasoning stripped), also when its head already rendered as an interim.
+    return { finalMessages, finalText, interruptedReply, spokenText: split.text, wasInterrupted }
   }
 
   recordMessageDelta({ text }: { rendered?: string | null; text?: string | null }) {
@@ -826,9 +857,24 @@ class TurnController {
     // fragment), which on every tick discarded everything streamed so far
     // — visible as overlapping coloured text and lost prose under
     // `display.final_response_markdown: render`.
+    if (!this.bufRef) {
+      this.visibleShown = this.inReasoning = false
+    }
+
     this.bufRef += text
 
-    if (getUiState().streaming) {
+    if (!getUiState().streaming) {
+      return
+    }
+
+    // The first VISIBLE words of a turn/segment paint now (one commit with the
+    // endReasoningPhase patch above → Ink's leading-edge frame); leading blank
+    // lines or reasoning never use that up, and later deltas batch.
+    // Inside a leading reasoning block, only a delta with a `>` can close it: the others
+    // skip the whole-buffer split (a reasoning-only segment would rescan it per delta).
+    if (!this.visibleShown && !(this.inReasoning && !text.includes('>')) && this.visibleStream()) {
+      this.paintStreaming()
+    } else {
       this.scheduleStreaming()
     }
   }
@@ -1035,6 +1081,7 @@ class TurnController {
     this.interrupted = false
     this.sealedInterrupt = null
     this.lastStatusNote = ''
+    this.heldOutcomes = []
     this.activeReasoningText = ''
     this.pendingSegmentTools = []
     this.protocolWarned = false
@@ -1075,20 +1122,27 @@ class TurnController {
       return
     }
 
-    this.streamTimer = setTimeout(() => {
-      this.streamTimer = null
-      const raw = this.bufRef.trimStart()
-      const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
-      patchTurnState({ streaming: boundedLiveRenderText(visible) })
-    }, this.streamDelay)
+    this.streamTimer = setTimeout(() => this.paintStreaming(), this.streamDelay)
+  }
+
+  private visibleStream() {
+    const raw = this.bufRef.trimStart()
+    const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+    this.inReasoning = !visible && openReasoningBlock(raw)
+
+    return visible
+  }
+
+  private paintStreaming() {
+    this.streamTimer = clear(this.streamTimer)
+    const visible = this.visibleStream()
+    this.visibleShown = Boolean(visible)
+    patchTurnState({ streaming: boundedLiveRenderText(visible) })
   }
 
   hydrateStreamingText(text: string) {
-    this.streamTimer = clear(this.streamTimer)
     this.bufRef = text
-    const raw = this.bufRef.trimStart()
-    const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
-    patchTurnState({ streaming: boundedLiveRenderText(visible) })
+    this.paintStreaming()
   }
 
   startMessage() {

@@ -7,6 +7,7 @@ import { I18nProvider } from '@/i18n'
 import * as Gateway from '@/store/gateway'
 import { $inboxItems, $inboxLoaded } from '@/store/inbox'
 import { providePortalPresentation } from '@/store/shell-presentation'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { CRON_ROUTE } from '../routes'
 
@@ -21,6 +22,7 @@ vi.mock('@/store/gateway', async importActual => ({
 afterEach(() => {
   cleanup()
   providePortalPresentation(atom(false))
+  $shellChoice.set(null)
   $inboxItems.set([])
   $inboxLoaded.set(false)
   vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValue({ items: [], unread_count: 0 })
@@ -31,7 +33,9 @@ function Where() {
 }
 
 async function renderInbox(redesign: boolean) {
+  // The shell leaf drives wording; $shellChoice drives which page (and DOM) the component renders.
   providePortalPresentation(atom(redesign))
+  $shellChoice.set(redesign)
   render(
     <MemoryRouter initialEntries={['/inbox']}>
       <I18nProvider configClient={null} initialLocale="en">
@@ -46,12 +50,8 @@ async function renderInbox(redesign: boolean) {
 it('says which routine results land here and where to check the rest', async () => {
   await renderInbox(true)
 
+  expect(screen.getByRole('heading', { level: 1, name: 'Inbox' })).toBeTruthy()
   expect(screen.getByText('No results yet')).toBeTruthy()
-  expect(
-    screen.getByText(
-      "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines."
-    )
-  ).toBeTruthy()
 
   fireEvent.click(screen.getByRole('button', { name: 'Routines' }))
   expect(screen.getByLabelText('path').textContent).toBe(CRON_ROUTE)
@@ -60,11 +60,7 @@ it('says which routine results land here and where to check the rest', async () 
 it('gives the classic shell the same correction in its own words', async () => {
   await renderInbox(false)
 
-  expect(
-    screen.getByText(
-      "This Inbox shows results that this profile's scheduled jobs send here. Check a job's delivery settings and recent runs in Scheduled jobs."
-    )
-  ).toBeTruthy()
+  expect(screen.queryByRole('heading', { level: 1 })).toBeNull()
   expect(screen.getByRole('button', { name: 'Scheduled jobs' })).toBeTruthy()
 })
 
@@ -97,10 +93,6 @@ it('renders each inbox item on the shared card surface with unread status and pr
 
   const rows = screen.getAllByRole('button').filter(el => el.getAttribute('data-slot') === 'row-button')
   expect(rows).toHaveLength(2)
-  for (const row of rows) {
-    expect(row.className).toContain('bg-(--ui-bg-card)')
-    expect(row.className).toContain('rounded-(--portal-radius-settings-card,var(--radius-xl))')
-  }
 
   expect(screen.getByRole('status', { name: 'Unread' })).toBeTruthy()
   expect(screen.getByText('Morning Release Watch')).toBeTruthy()

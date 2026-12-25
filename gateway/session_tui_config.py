@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 
 from persistence.core.errors import AuthorityRefusal
+from speech.voice.live_engines import normalize_voice_chat_mode
 
 _SESSION_CONTROL_KEYS = frozenset({'busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'model'})
 _DETAIL_SECTIONS = ('thinking', 'tools', 'subagents', 'activity')
@@ -184,7 +185,6 @@ def _authorize_write(connection, ref, params):
 # Profile settings main's sidecar wrote for Desktop's toggles (``tui_gateway/server.py::_DISPLAY_TOGGLE_KEYS``)
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
-_VOICE_CHAT_MODES = frozenset({'chained', 'gpt-live'})
 
 
 async def config_set(connection, ref, params):
@@ -225,21 +225,34 @@ async def config_set(connection, ref, params):
 
 
 async def _broadcast_skin(connection):
-    """Main repainted every surface of the profile: ``skin.changed`` on each attached session."""
+    """Main repainted every surface of the profile: ``skin.changed`` on each attached session
+    plus session-less transports watching this profile."""
+    home = Path(connection.authority.profile_id)
+
     def resolve():
         import sys
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
+        from hermes_constants import profile_name_for_home
         from tui_gateway.change_watcher import skin_payload
-        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+        with _profile_runtime_scope(home):
             payload = skin_payload(load_config())
-        if (server := sys.modules.get('tui_gateway.server')) is not None:
-            server._note_skin_broadcast()  # as main: the config watcher must not repaint it again
-        return payload
-    payload = await asyncio.to_thread(resolve)
+            server = sys.modules.get('tui_gateway.server')
+            if server is not None:
+                server._note_skin_broadcast()  # inside profile scope: record THIS profile's baseline
+                profile_name = server._profile_name_for_watched_home(home, server._launch_home())
+            else:
+                profile_name = profile_name_for_home(home) or 'default'
+        return payload, profile_name
+
+    payload, profile_name = await asyncio.to_thread(resolve)
+    tagged = {**payload, 'profile': profile_name} if isinstance(payload, dict) and payload else payload
     for session_id, live in list(connection.authority.sessions.items()):
         if live.subscribers:
-            live.event_stream.publish(session_id, payload, event_type='skin.changed')
+            live.event_stream.publish(session_id, tagged, event_type='skin.changed')
+    import sys
+    if (server := sys.modules.get('tui_gateway.server')) is not None:
+        server._broadcast_profile_skin(home, payload)
 
 
 def current_tier(connection, ref, policy):
@@ -327,8 +340,8 @@ def _set_personality(connection, value):
 def _set_profile_leaf(cfg, key, value):
     section, leaf = key.split('.', 1)
     if key == 'voice.voice_chat_mode':
-        new = _word(value)
-        if new not in _VOICE_CHAT_MODES:
+        new = normalize_voice_chat_mode(value)
+        if new is None:
             raise AuthorityRefusal('invalid_params')
     else:
         new = {**_BOOL_WORDS, '1': True, '0': False}.get(_word(value))
@@ -351,7 +364,12 @@ def _publish_approval_mode(connection, mode):
 def _set_approval_mode(connection, value):
     """``/approvals <mode>``'s own write (``hermes_cli.approval_mode``) for this profile."""
     from gateway.run import _profile_runtime_scope
-    from hermes_cli.approval_mode import run_approval_mode_command
+    from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
+    if _word(value) == CHAT_APPROVAL_MODE:
+        # A per-chat mode, not a profile value: this write is profile-wide and repaints every open chat,
+        # so it is refused here rather than reported as a bad value. Classic CLI and messaging chats
+        # offer it.
+        raise AuthorityRefusal('unsupported_control')
     with _profile_runtime_scope(Path(connection.authority.profile_id)), _WRITE_LOCK:
         result = run_approval_mode_command(_word(value) or None)
     if not result.ok:
@@ -407,6 +425,15 @@ async def _set_command_setting(connection, ref, params):
         if await asyncio.to_thread(is_key_managed, 'agent.reasoning_effort'):
             raise _managed_refusal('agent.reasoning_effort')
     live, runner = connection.authority.sessions[ref.session_id], connection.authority.runner
+    from hermes_cli.reasoning_persistent import is_persistent, persistent_rejection
+    if is_persistent(value):
+        # Refused before anything commits: the handler's own refusal came only after the pin landed.
+        def route():
+            with _profile_runtime_scope(Path(connection.authority.profile_id)):
+                return runner._reasoning_route(live.route)
+        provider, model, api_mode, base_url = await asyncio.to_thread(route)
+        if (refusal := persistent_rejection(value, provider, model, base_url, api_mode)) is not None:
+            raise AuthorityRefusal('invalid_params', field='value', detail=refusal)
     from gateway.session_setting_commands import commit_reasoning_command
     await commit_reasoning_command(connection.authority, connection.actor, ref, value, scope == 'global')
 

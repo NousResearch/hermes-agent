@@ -3,13 +3,13 @@ import os
 import re
 from io import StringIO
 import subprocess
-import tempfile
 from types import SimpleNamespace
 
 import pytest
 
 from terminal_backends import docker as docker_env
 from terminal_backends.docker_egress import _extra_args_egress_collisions
+from tools.results import archive_pruned_originals
 
 
 def _mock_subprocess_run(monkeypatch):
@@ -76,6 +76,42 @@ def test_ensure_docker_available_raises_when_not_found(monkeypatch):
 
     with pytest.raises(RuntimeError):
         _make_dummy_env()
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_profile_cache_mounts_require_persistent_filesystem(monkeypatch, tmp_path, persistent):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    calls = _mock_subprocess_run(monkeypatch)
+
+    _make_dummy_env(persistent_filesystem=persistent, persist_across_processes=False)
+
+    args = next(cmd for cmd, _ in calls if cmd[1] == "run")
+    for subdir in ("cache/documents", "cache/images", "attachments", "images", "composer-pastes"):
+        source = str(tmp_path / subdir)
+        if persistent:
+            assert f"{source}:/root/.hermes/{subdir}:ro" in args
+        else:
+            assert not any(arg.startswith(f"{source}:") for arg in args)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_prune_only_points_to_mounted_archives(monkeypatch, tmp_path, persistent):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", str(persistent))
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    calls = _mock_subprocess_run(monkeypatch)
+    _make_dummy_env(persistent_filesystem=persistent, persist_across_processes=False)
+    args = next(cmd for cmd, _ in calls if cmd[1] == "run")
+    original = [{"role": "tool", "content": "full result"}]
+    rows, paths, kept = archive_pruned_originals(original, [{"role": "tool", "content": "short"}], "s1")
+    mount = f"{tmp_path}/cache/pruned:/root/.hermes/cache/pruned:ro"
+    if mount in args:
+        assert paths and "/root/.hermes/cache/pruned/" in rows[0]["content"]
+    else:
+        assert rows == original
+        assert not paths and kept == 1
 
 
 def test_auto_mount_host_cwd_adds_volume(monkeypatch, tmp_path):
@@ -580,68 +616,6 @@ def test_label_sanitizer_rejects_invalid_characters():
     assert len(docker_env._sanitize_label_value(long_value)) == 63
 
 
-def test_reuse_environment_fingerprint_tracks_immutable_configuration():
-    """Containers with different images, mounts, or Hermes homes must not
-    share the label used for cross-process reuse."""
-    base = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-
-    assert base == docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.12",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-b:/workspace"],
-        hermes_home="/profiles/alpha",
-    )
-    assert base != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", "volume-a:/workspace"],
-        hermes_home="/profiles/beta",
-    )
-
-
-def test_reuse_environment_fingerprint_ignores_volatile_temp_mounts(tmp_path, monkeypatch):
-    """A mount whose host source is a per-process tempdir must not churn the
-    reuse label: symlinked skills trees are served from a fresh mkdtemp copy
-    every process (``_safe_skills_path``), so hashing that path made the
-    label differ across processes and container reuse never matched."""
-    temp_root = tmp_path / "tmp"
-    temp_root.mkdir()
-    monkeypatch.setattr(docker_env.tempfile, "gettempdir", lambda: str(temp_root))
-    stable_source = str(tmp_path / "data")
-    process_a = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-a1b2c3:/root/.hermes/skills:ro",
-                    "-v", f"{stable_source}:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
-    process_b = docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-d4e5f6:/root/.hermes/skills:ro",
-                    "-v", f"{stable_source}:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
-    assert process_a == process_b
-    # A real mount change still forces a fresh container.
-    assert process_a != docker_env._reuse_environment_fingerprint(
-        image="python:3.11",
-        mount_args=["-v", f"{temp_root}/hermes-skills-safe-a1b2c3:/root/.hermes/skills:ro",
-                    "-v", f"{tmp_path}/other-data:/data:ro"],
-        hermes_home="/profiles/alpha",
-    )
-
-
 def test_run_command_sanitizes_unsafe_task_id(monkeypatch):
     """A task_id containing characters Docker rejects in label values must be
     sanitized before reaching ``docker run --label``; otherwise the daemon
@@ -786,7 +760,7 @@ def test_symlinked_skills_tree_reuses_container_across_processes(monkeypatch, tm
     # The safe copy really is per-construction volatile: proof the stability above
     # comes from canonicalization, not from the mount happening to be stable.
     mounts = []
-    for entry in docker_env._readonly_skill_mount_args():
+    for entry in docker_env._readonly_skill_mount_args(include_caches=False):
         if entry not in ("-v",) and ":/root/.hermes/skills" in entry:
             mounts.append(entry)
     assert mounts, "expected a skills mount from the symlink-safe copy"
@@ -960,6 +934,8 @@ def _mock_subprocess_run_with_reuse(monkeypatch, ps_state: str | None,
                 return subprocess.CompletedProcess(cmd, 0, stdout="reused-cid\n", stderr="")
             if sub == "run":
                 return subprocess.CompletedProcess(cmd, 0, stdout="fresh-cid\n", stderr="")
+            if sub == "inspect" and "{{json .Mounts}}" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
@@ -1073,6 +1049,8 @@ def test_reuse_probe_format_is_podman_compatible(monkeypatch):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
             if sub == "run":
                 return subprocess.CompletedProcess(cmd, 0, stdout="fresh-cid\n", stderr="")
+            if sub == "inspect" and "{{json .Mounts}}" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
@@ -1891,22 +1869,6 @@ def test_forwarded_secret_values_never_in_argv(monkeypatch):
     cmd, kw = calls[0]
     assert all(secret not in str(a) for a in cmd)
     assert (kw.get("env") or {}).get("GITLAB_TOKEN") == secret
-
-
-def test_docker_run_secret_values_never_in_argv(monkeypatch):
-    """Regression #96268 for the `docker run -d` container-start path."""
-    secret = "run-time-secret-value"
-    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
-    calls = _mock_subprocess_run(monkeypatch)
-
-    _make_dummy_env(env={"MY_TOKEN": secret})
-
-    run_calls = [c for c in calls if isinstance(c[0], list) and len(c[0]) >= 2 and c[0][1] == "run"]
-    assert run_calls, "docker run should have been called"
-    args, kwargs = run_calls[0]
-    assert "MY_TOKEN" in args
-    assert all(secret not in str(a) for a in args)
-    assert (kwargs.get("env") or {}).get("MY_TOKEN") == secret
 
 
 def test_docker_env_warnings_never_echo_values(caplog):

@@ -189,7 +189,7 @@ script or tool in this repository, so the commands below also work without
 | Recipe | Runs |
 |---|---|
 | `just setup` | `setup-hermes.sh --runtime-only --test-environment` (PowerShell: `setup-hermes.ps1 -RuntimeOnly`) |
-| `just check` | `scripts/check`, every blocking lint check; `just check --only health` selects checks |
+| `just check` | `scripts/check`, every blocking lint check, on what the diff against `origin/main` can affect (`--full`: the whole tree); `just check --only health` selects checks |
 | `just fix` | the pinned ruff with `--fix`, then `pnpm -r fix` |
 | `just test <paths>` | `scripts/run_tests.sh <paths>`; refuses to start without a path, even with flags |
 | `just test-all` | the full Python suite |
@@ -335,6 +335,11 @@ whose progress line adds up both attempts, from moving it to another bucket:
 gh run view <run-id> --job <job-id> --log > run<run-id>-<job-id>.log   # each slice job of each run
 python scripts/run_tests_parallel.py --write-slice-weights run*.log
 ```
+
+Or let `scripts/ci/refresh_slice_weights.py <run-id> ...` download every green test job
+of those runs and do both; it also prints the measured wall of each Windows install +
+update journey job. Windows logs never become weights: the slices are Linux lanes, and a
+Windows journey that takes 15 min on its runner is skipped in seconds on Linux.
 
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.

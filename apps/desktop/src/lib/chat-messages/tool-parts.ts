@@ -8,6 +8,7 @@ import { isCardToolName } from '@/lib/tool-render-class'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { SessionMessage, StoredToolCallLabels } from '@/types/hermes'
 
+import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart, GatewayEventPayload } from './types'
 
 function toolId(payload: GatewayEventPayload | undefined): string {
@@ -552,6 +553,9 @@ export function toolEventOwnerMessageId(
     : toolCallOwnerMessageId(messages, payload, phase, turnAnchorId)
 }
 
+// Background cards render as system messages but start a turn just like a user prompt.
+export const isTurnPrompt = (message: ChatMessage) => message.role === 'user' || Boolean(message.asyncResultKind)
+
 const isQueuedPromptRow = (message: ChatMessage) => message.role === 'user' && message.id.startsWith('user-queued-')
 
 /**
@@ -627,7 +631,7 @@ export function isRedeliveredToolEvent(
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
     const message = messages[messageIndex]
 
-    if (message.id === ownerId || (message.role === 'user' && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
+    if (message.id === ownerId || (isTurnPrompt(message) && !(queuedIsNextTurn && isQueuedPromptRow(message)))) {
       return false
     }
 
@@ -1060,42 +1064,6 @@ export function rearmRunningToolTail(messages: ChatMessage[]): ChatMessage[] {
 }
 
 // ── Stored-tool conversion (hydration path) ────────────────────────────────
-
-export function textFromUnknown(value: unknown, depth = 0): string {
-  if (typeof value === 'string') {
-    return value
-  }
-
-  if (value === null || value === undefined) {
-    return ''
-  }
-
-  if (depth > 2) {
-    return ''
-  }
-
-  if (Array.isArray(value)) {
-    return value.map(item => textFromUnknown(item, depth + 1)).join('')
-  }
-
-  if (typeof value === 'object') {
-    const row = value as Record<string, unknown>
-    const textValue = row.text ?? row.output_text ?? row.content ?? row.message
-    const nestedText = textFromUnknown(textValue, depth + 1)
-
-    if (nestedText) {
-      return nestedText
-    }
-
-    try {
-      return JSON.stringify(value)
-    } catch {
-      return ''
-    }
-  }
-
-  return String(value)
-}
 
 export function parseStoredToolResult(content: unknown): unknown {
   if (content === null) {

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import importlib
+import importlib.machinery
 import importlib.metadata
 import importlib.util
 import logging
@@ -24,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, Optional, 
 
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from registration_lifecycle import replacement_coordinator
+from hermes_cli.plugin_sdk import LegacyNotices, legacy_entry, registration
 from hermes_cli.plugins_discovery import ENTRY_POINTS_GROUP, _select_entry_point_group
 from hermes_cli.plugins_manifest import PluginManifest, manifest_key, portable_mcp_server_name, validate_config_schema
 from hermes_cli.plugins_state import _plugin_settings_entry
@@ -170,6 +172,92 @@ def _evict_modules(module_name: str) -> None:
             sys.modules.pop(name, None)
 
 
+class _PackageSource(importlib.machinery.SourceFileLoader):
+    """A completed SDK import belongs to one source tree and profile namespace."""
+
+    revision: str | None = None
+
+    def get_code(self, fullname: str) -> types.CodeType:
+        # Equal-size releases installed within a second share a timestamp-based pyc.
+        path = self.get_filename(fullname)
+        return self.source_to_code(self.get_data(path), path)
+
+
+class _PackageFinder(importlib.machinery.FileFinder):
+    """Finds a plugin's submodules, at any depth, with the loader that ignores timestamp-based bytecode."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(
+            path,
+            (importlib.machinery.ExtensionFileLoader, importlib.machinery.EXTENSION_SUFFIXES),
+            (_PackageSource, importlib.machinery.SOURCE_SUFFIXES),
+            (importlib.machinery.SourcelessFileLoader, importlib.machinery.BYTECODE_SUFFIXES),
+        )
+
+    @classmethod
+    def install(cls, path: str) -> None:
+        """Serve imports from *path*; a new finder also forgets the previous release's directory listing."""
+        sys.path_importer_cache[path] = cls(path)
+
+    def find_spec(self, fullname: str, target: types.ModuleType | None = None) -> importlib.machinery.ModuleSpec | None:
+        spec = super().find_spec(fullname, target)
+        for path in (spec.submodule_search_locations or ()) if spec is not None else ():
+            self.install(path)
+        return spec
+
+
+def release_package(module_name: str) -> None:
+    """Keep declarative packages importable between activations, including lazy relative imports."""
+    package = sys.modules.get(module_name)
+    if package is None or not isinstance(package.__loader__, _PackageSource) or package.__loader__.revision is None:
+        _evict_modules(module_name)
+
+
+def load_package(plugin_dir: Path, module_name: str) -> types.ModuleType:
+    """Import one directory package. Registration and setup still run on every activation."""
+    from hermes_cli.plugin_sdk import _declaration
+
+    init_file = plugin_dir / "__init__.py"
+    if not init_file.is_file():
+        raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
+    previous = sys.modules.get(module_name)
+    if previous is not None and isinstance(previous.__loader__, _PackageSource):
+        source = previous.__loader__
+        if source.revision is not None and source.path == str(init_file):
+            from providers.plugin_reload import tree_fingerprint
+
+            if source.revision == tree_fingerprint(plugin_dir):
+                return previous
+    _evict_modules(module_name)
+    parts = module_name.split(".")[:-1]
+    for i in range(1, len(parts) + 1):
+        parent = ".".join(parts[:i])
+        if parent not in sys.modules:
+            ns = types.ModuleType(parent)
+            ns.__path__ = []
+            ns.__package__ = parent
+            sys.modules[parent] = ns
+    loader = _PackageSource(module_name, str(init_file))
+    spec = importlib.util.spec_from_file_location(
+        module_name, init_file, loader=loader, submodule_search_locations=[str(plugin_dir)])
+    if spec is None:
+        raise ImportError(f"Cannot create module spec for {init_file}")
+    module = importlib.util.module_from_spec(spec)
+    _PackageFinder.install(str(plugin_dir))
+    sys.modules[module_name] = module
+    try:
+        loader.exec_module(module)
+        if _declaration(module) is not None:
+            from providers.plugin_reload import tree_fingerprint
+
+            loader.revision = tree_fingerprint(plugin_dir)
+    except BaseException:
+        if sys.modules.get(module_name) is module:
+            _evict_modules(module_name)
+        raise
+    return module
+
+
 def _serialized_replacement(method):
     """Make snapshot → write → lease attachment one atomic transaction."""
     @wraps(method)
@@ -201,7 +289,7 @@ def _load_error_text(exc: BaseException) -> str:
     """Human-readable load failure; ``sys.exit(0)`` has an empty ``str()`` so name the class and code."""
     if isinstance(exc, SystemExit):
         return f"SystemExit({exc.code!r}) raised during import/register()"
-    return str(exc)
+    return str(exc) or type(exc).__name__  # an empty message still names what failed
 
 
 def _dist_name(req: str) -> str:
@@ -364,7 +452,23 @@ def adopt_published_dependencies() -> bool:
         return False
 
 
+def adopt_published_for(plugin_dir: Path) -> None:
+    """Before importing a user plugin by directory (memory, context engine, cron, computer use, model
+    providers), move onto a generation published since boot that carries its missing dependencies:
+    Desktop's start can stop waiting before the installer publishes them. Also on a module cache hit, since
+    a plugin may import its SDK only when first used. A probe for the load, never a reason to fail it."""
+    try:
+        missing = missing_dependencies_in(plugin_dir)
+        if missing and installed_in_selected_environment(missing):
+            adopt_published_dependencies()
+    except Exception:  # health: allow BLE001 -- a malformed declaration must not stop a usable plugin
+        logger.debug("dependency adoption check failed for %s", plugin_dir, exc_info=True)
+
+
 class PluginLoaderMixin:
+    legacy_notices: LegacyNotices
+    _plugins_reloaded_listeners: list[Callable]
+
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
         """Subscribe to "a discovery sweep loaded plugins this process did not have": fires from INSIDE
         :meth:`discover_and_load` (never emitted by an install RPC) with one
@@ -405,6 +509,35 @@ class PluginLoaderMixin:
                 callback(summaries)
             except Exception:
                 logger.warning("plugin-loaded listener %r raised", callback, exc_info=True)
+
+    def on_plugins_reloaded(self, callback: Callable[[list[str]], Any]) -> Callable[[], None]:
+        """Subscribe to "a forced discovery sweep replaced or unloaded previously-loaded plugins":
+        fires from INSIDE :meth:`discover_and_load` with the affected plugin keys even when no
+        newcomer plugin appeared (keeping :meth:`on_plugin_loaded` strictly newcomer-only).
+        Listeners belong to the process, so ``unload()`` never clears them. Returns an unsubscribe
+        callable. Fires on the discovering thread with the discovery lock released."""
+        if not callable(callback):
+            raise ValueError("on_plugins_reloaded requires a callable")
+        listeners = self._plugins_reloaded_listeners
+        listeners.append(callback)
+
+        def _unsubscribe() -> None:
+            try:
+                listeners.remove(callback)
+            except ValueError:
+                pass
+        return _unsubscribe
+
+    def _notify_plugins_reloaded(self, reloaded_keys: list[str]) -> None:
+        """Fire every :meth:`on_plugins_reloaded` listener for previously-loaded plugins that
+        were activated again or removed; one raising listener never starves the rest."""
+        if not self._plugins_reloaded_listeners or not reloaded_keys:
+            return
+        for callback in list(self._plugins_reloaded_listeners):
+            try:
+                callback(list(reloaded_keys))
+            except Exception:
+                logger.warning("plugins-reloaded listener %r raised", callback, exc_info=True)
 
     @staticmethod
     def _platform_name_from_manifest(manifest: PluginManifest) -> str:
@@ -662,6 +795,9 @@ class PluginLoaderMixin:
         if reason:
             loaded.error = reason
             logger.warning("Plugin '%s' skipped: %s", plugin_key, reason)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
             self._plugins[plugin_key] = loaded
             return
         registration_start = len(self._registration_order)
@@ -696,12 +832,17 @@ class PluginLoaderMixin:
                 module = sys.modules.get(getattr(register_fn, "__module__", ""))
             loaded.module = module
             if register_fn is None:
-                register_fn = getattr(module, "register", None)
+                register_fn = registration(module)
             if register_fn is None:
                 loaded.error = "no register() function"
                 logger.warning("Plugin '%s' has no register() function", manifest.name)
+                from hermes_cli.plugins_overrides import warn_if_override
+
+                warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
                 return False
             register_fn(ctx)
+            if legacy_entry(module):
+                self.legacy_notices.report(plugin_key, manifest.source)
             return True
 
         try:
@@ -709,9 +850,9 @@ class PluginLoaderMixin:
                 self._attribute_registrations(loaded, plugin_key, registration_start)
                 self._publish_staged_registrations(ctx)
                 loaded.enabled = True
-                from hermes_cli.plugins_ledger import _hook_source_of
+                from hermes_cli.plugins_ledger import _loaded_hook_source
 
-                self._drop_fallback_hooks(_hook_source_of(manifest.name, loaded.module))
+                self._drop_fallback_hooks(_loaded_hook_source(loaded))
         except (Exception, SystemExit) as exc:
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.
@@ -726,6 +867,9 @@ class PluginLoaderMixin:
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
             logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            from hermes_cli.plugins_overrides import warn_if_override
+
+            warn_if_override(manifest)  # a user copy of a bundled plugin: the remedy, on every attempt path
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
         # There is no live tool left to credit — attribution and the registry agree at zero. Only the
@@ -901,37 +1045,9 @@ class PluginLoaderMixin:
     ) -> types.ModuleType:
         """Import a directory plugin as ``hermes_plugins.<slug>`` (slug from ``manifest.key`` so
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
-        plugin_dir = Path(manifest.path)  # type: ignore[arg-type]
-        init_file = plugin_dir / "__init__.py"
-        if not init_file.exists():
-            raise FileNotFoundError(f"No __init__.py in {plugin_dir}")
-        if _NS_PARENT not in sys.modules:
-            ns_pkg = types.ModuleType(_NS_PARENT)
-            ns_pkg.__path__ = []  # type: ignore[attr-defined]
-            ns_pkg.__package__ = _NS_PARENT
-            sys.modules[_NS_PARENT] = ns_pkg
-        module_name = module_name or self._directory_module_name(manifest)
-        # Evict stale entries for this slug (same slug cached from another Hermes home, or an earlier force
-        # reload). Replacing only sys.modules[module_name] is not enough: the plugin's relative imports are
-        # cached as "module_name.sub" and resolve from sys.modules first, so a stale submodule would keep
-        # serving the previous load's code/state.
-        _evict_modules(module_name)
-        spec = importlib.util.spec_from_file_location(
-            module_name, init_file, submodule_search_locations=[str(plugin_dir)])
-        if spec is None or spec.loader is None:
-            raise ImportError(f"Cannot create module spec for {init_file}")
-        module = importlib.util.module_from_spec(spec)
-        module.__package__ = module_name
-        module.__path__ = [str(plugin_dir)]  # type: ignore[attr-defined]
-        sys.modules[module_name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            # Don't leave a half-initialized module (or its partially imported relative submodules) cached — a
-            # retry or a same-slug plugin in another profile would inherit broken state.
-            _evict_modules(module_name)
-            raise
-        return module
+        if manifest.path is None:
+            raise ValueError("A directory plugin requires a path")
+        return load_package(Path(manifest.path), module_name or self._directory_module_name(manifest))
 
     def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:
         """Load a pip-installed plugin via its entry-point reference: the module for a bare ``module`` target,

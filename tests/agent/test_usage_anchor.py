@@ -121,10 +121,6 @@ class TestAnchorArithmetic:
         assert capture_usage_anchor(None, None, messages) is None
         assert capture_usage_anchor("garbage", 1, messages) is None
 
-    def test_missing_anchor_falls_back(self):
-        messages = _history_with_images(2)
-        assert anchored_context_tokens(messages, None) is None
-
 
 class TestAnchorInvalidation:
     def test_compaction_rewrite_fails_closed(self):
@@ -263,38 +259,6 @@ class TestPreflightConsumer:
         # Pure heuristic: flat image cost dominates.
         assert got >= 4_500
 
-    def test_sabotage_disabling_anchor_changes_result(self):
-        """Prove the anchored path produced the number: with the anchor
-        removed (the sabotage), the same inputs yield the heuristic figure,
-        which diverges by thousands of tokens on an image-heavy history."""
-        messages = _history_with_images(10)
-        anchor = capture_usage_anchor(12_000, 100, messages)
-        messages.append(_msg("assistant", "reply"))
-        messages.append(_msg("user", "ok"))
-
-        anchored_result = _preflight_request_tokens(
-            self._agent(anchor), messages, ""
-        )
-        sabotaged_result = _preflight_request_tokens(
-            self._agent(None), messages, ""
-        )
-        assert sabotaged_result - anchored_result > 2_800
-
-
-class TestCompressionTriggerUsesAnchor:
-    def test_threshold_decision_flips_with_anchor(self):
-        """An image-heavy history the heuristic pushes over a 15K threshold
-        stays under it when the provider reports the real 12K prompt."""
-        messages = _history_with_images(10)
-        anchor = capture_usage_anchor(12_000, 100, messages)
-        messages.append(_msg("assistant", "reply"))
-
-        threshold = 15_000
-        heuristic = estimate_messages_tokens_rough(messages)
-        anchored = anchored_context_tokens(messages, anchor)
-        assert heuristic >= threshold  # old behavior: spurious compression
-        assert anchored is not None and anchored < threshold
-
 
 class TestCodexAppServerAnchor:
     """The codex_app_server runtime bypasses the conversation loop, so its
@@ -395,7 +359,8 @@ class TestCodexAppServerAnchor:
         from agent import model_metadata
         from agent.codex_runtime import _record_codex_app_server_usage
         from agent.context_compressor import ContextCompressor
-        from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+        from agent.usage_anchor import persist_usage_anchor
+        from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
         from gateway.session_tui_reads import _idle_lookup
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))

@@ -94,6 +94,72 @@ class BufferedAgent(InterruptControlMixin):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['applied', 'held', 'held_alone', 'stopped', 'restart_limit', 'abandoned', 'tools', 'between_requests', 'no_goal'])
+async def test_queued_goal_correction_yields_without_losing_its_admission(tmp_path, monkeypatch, outcome):
+    from hermes_cli.goals import GoalState
+    from tests.agent.test_turn_iteration_prep import MAX_RETRIES, _apply
+
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn = Turn(monkeypatch)
+    agent = BufferedAgent()
+    vars(turn)['agent'] = agent
+    active = threading.Event()
+    vars(agent).update(_model_request_active=active, _execution_thread_id=None, _interrupt_requested=False,
+                       _executing_tools=outcome == 'tools', _pending_redirect_lock=threading.Lock(),
+                       _pending_redirect=None, _active_children_lock=threading.Lock(), _active_children=[], quiet_mode=True)
+    if outcome != 'between_requests':
+        active.set()
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        if outcome != 'no_goal':
+            authority.persistence.state_meta.set('goal:s', GoalState('build').to_json())
+        queued = await _submit(authority, 'follow-up')
+        try:
+            conn = _connection(authority)
+            for _ in range(2):  # uncertain reply: retry must not inject twice
+                reply = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+                assert 'error' not in reply, reply
+            if outcome != 'no_goal':
+                assert GoalState.from_json(authority.persistence.state_meta.get('goal:s')).status == 'paused'
+            if outcome in ('tools', 'between_requests', 'no_goal'):
+                assert not agent._interrupt_requested
+                assert agent._drain_pending_steer() == 'follow-up'
+            else:
+                assert agent._interrupt_requested and agent._has_pending_redirect()
+                if outcome == 'applied':
+                    assert agent._drain_pending_redirect() == 'follow-up'
+                if outcome in ('held', 'held_alone'):
+                    if outcome == 'held':
+                        await _submit(authority, 'later')
+                    stopped = await _call(conn, 'session.interrupt', hold_queue=True,
+                                          execution_generation=authority._handle(REF).execution_generation)
+                    assert 'error' not in stopped, stopped
+                elif outcome == 'stopped':
+                    agent.hard_interrupt()
+                    assert agent._settle_turn_end_steer().leftover is None
+                elif outcome == 'restart_limit':
+                    assert agent.redirect('other')
+                    _apply(agent, 'restart_with_redirected_messages', MAX_RETRIES)
+                    assert agent._drain_leftover_steer() == 'other'
+        finally:
+            turn.release.set()
+            await _drained(authority)
+    assert not agent._has_pending_redirect(), 'a cached agent must not replay the withdrawn transfer'
+    if outcome == 'abandoned':
+        assert not agent._interrupt_requested, 'the withdrawn redirect cannot stop the next claim'
+    if outcome in ('held', 'held_alone'):
+        assert turn.ran == ['running']
+        expected = ['follow-up', 'later'] if outcome == 'held' else ['follow-up']
+        assert _ledger(authority.persistence)[1:] == [(name, 'queued', None) for name in expected]
+        return
+    unread = outcome in ('stopped', 'restart_limit', 'abandoned')
+    assert turn.ran == (['running', 'follow-up'] if unread else ['running'])
+    assert _ledger(authority.persistence)[-1] == ('follow-up', 'terminal', 'completed' if unread else 'steered')
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('consumed', [True, False])
 async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp_path, monkeypatch, consumed):
     """Reviewer repro (late steer): the text entered the agent's buffer after the turn's last drain. That
@@ -129,6 +195,112 @@ async def test_a_steer_settles_steered_only_when_a_drain_of_the_turn_took_it(tmp
         assert (queued.admission_id, 'steered') not in _completions(frames)
         assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'completed')]
         assert ran == ['running', 'follow-up'], 'the returned prompt runs once, as its own turn'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answered', [True, False])
+async def test_a_lost_steer_ack_reconciles_by_admission_id_and_never_runs_the_correction_twice(
+        tmp_path, monkeypatch, answered):
+    """EDGE-031: the client lost the steer acknowledgement and the turn that took the correction then
+    stalled out. On resume ``prompt.receipt`` answers, by admission id, what the delivery reached (a
+    model response came back after it, or none did); an exact retry of the steer is refused and the
+    correction never runs again as its own turn."""
+    from agent.interrupt_control import note_model_response
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    agent, claimed, release, ran = BufferedAgent(), asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        ran.append(row['payload']['text'])
+        authority.adopt_agent(ref.session_id, row['generation'], agent)
+        claimed.set()
+        await asyncio.wait_for(release.wait(), 30)
+        agent._drain_pending_steer()  # the request carrying the correction is sent
+        if answered:
+            note_model_response(agent)  # its response came back
+        raise RuntimeError('turn liveness watchdog abort')
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    with db:
+        await _submit(authority, 'running')
+        await asyncio.wait_for(claimed.wait(), 30)
+        queued = await _submit(authority, 'use port 9090')
+        conn = _connection(authority)
+        assert 'error' not in await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+        release.set()
+        await _drained(authority)
+        retry = await _call(conn, 'prompt.steer_queued', admission_id=queued.admission_id)
+        receipt = await _call(conn, 'prompt.receipt', admission_id=queued.admission_id)
+    evidence = 'consumed' if answered else 'needs_confirmation'
+    refused = retry.get('error', {}).get('data', {})
+    # The refusal keeps its reason and names what the delivery reached; it never invites a resend.
+    assert (refused.get('reason'), refused.get('field')) == ('admission_started', 'admission_id'), retry
+    assert refused['detail'].startswith(f'steer_evidence={evidence}: ') and 'resend' not in refused['detail']
+    assert (receipt['result']['status'], receipt['result']['outcome']) == ('terminal', 'interrupted'), receipt
+    assert receipt['result']['steer_evidence'] == evidence
+    assert ran == ['running'], 'the correction never runs again as its own turn'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('answered', [True, False])
+@pytest.mark.parametrize('path', ['retry', 'fallback'])
+async def test_steer_evidence_survives_a_rolled_back_settlement(tmp_path, monkeypatch, answered, path):
+    """#170502: the claim's settlement write rolls back in SQLite (a trigger aborts its transaction).
+    The retried write, or the ``unknown`` fence once every attempt failed, still records what the
+    transfer reached: reading it again after the first attempt withdrew the ticket must not decay
+    ``consumed``/``needs_confirmation`` to ``unknown``."""
+    from agent.interrupt_control import note_model_response
+    from gateway import session_results
+    from gateway import session_settlement_recovery as recovery
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    monkeypatch.setattr(recovery, '_SETTLE_RETRY_DELAYS_S', (0.01, 0.01), raising=False)
+    agent, claimed, release, ran = BufferedAgent(), asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        ran.append(row['payload']['text'])
+        authority.adopt_agent(ref.session_id, row['generation'], agent)
+        claimed.set()
+        await asyncio.wait_for(release.wait(), 30)
+        agent._drain_pending_steer()
+        if answered:
+            note_model_response(agent)
+        raise RuntimeError('turn liveness watchdog abort')
+    monkeypatch.setattr(session_finite, 'execute_finite_admission', execute)
+    raw = sqlite3.connect(str(store_location(authority.persistence.scope)), isolation_level=None, timeout=10,
+                          check_same_thread=False)
+    finish, attempts = session_results.finish_result, []
+
+    def observed(*args, **kwargs):
+        attempts.append(kwargs.get('transfers'))
+        try:
+            return finish(*args, **kwargs)
+        finally:
+            if path == 'retry':
+                raw.execute('DROP TRIGGER IF EXISTS e31_rollback')
+    monkeypatch.setattr(session_results, 'finish_result', observed)
+    try:
+        with db:
+            running = await _submit(authority, 'running')
+            await asyncio.wait_for(claimed.wait(), 30)
+            queued = await _submit(authority, 'use port 9090')
+            assert 'error' not in await _call(_connection(authority), 'prompt.steer_queued',
+                                              admission_id=queued.admission_id)
+            raw.execute("CREATE TRIGGER e31_rollback BEFORE UPDATE OF status ON session_admissions "
+                        f"WHEN NEW.admission_id = '{running.admission_id}' AND NEW.status = 'terminal' "
+                        "BEGIN SELECT RAISE(ABORT, 'settlement rolled back'); END")
+            release.set()
+            await _drained(authority)
+            raw.execute('DROP TRIGGER IF EXISTS e31_rollback')
+            evidence = authority.persistence.admissions.steer_evidence(admission_id=queued.admission_id)
+            head = authority.persistence.admissions.get(admission_id=running.admission_id)
+    finally:
+        raw.close()
+    assert len(attempts) >= 2 if path == 'retry' else len(attempts) == 3, attempts
+    assert head.status == ('terminal' if path == 'retry' else 'unknown'), head
+    assert evidence == ('consumed' if answered else 'needs_confirmation'), (attempts, evidence)
+    assert ran == ['running'], 'the correction never runs again as its own turn'
+    assert session_queued_controls.steer_transfers(authority, 's', head.generation) is None, \
+        'the transfer evidence is dropped once the claim settled'
 
 
 @pytest.mark.asyncio

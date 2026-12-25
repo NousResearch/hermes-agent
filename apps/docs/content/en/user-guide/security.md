@@ -237,6 +237,27 @@ Details:
 - An ask rule names the tool explicitly, so it fires **even under `--yolo` / `/yolo` / `approvals.mode: off`**, and it is never auto-approved: cron jobs, `-q` runs and other contexts with nobody to answer block the call (`cron_mode: approve` does not cover it), and so do subagents under `delegation.subagent_auto_approve: true`. `deny` beats every bypass too.
 - Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks and `tool_execution` middleware): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
 
+### Multi-agent rooms (`approvals.room_allow`)
+
+In a multi-agent room a request often comes from another agent, so it authorizes nothing by itself. During a room turn these calls are blocked until a person approves that exact call in the room, once:
+
+- `kanban_create`, `kanban_unblock` and `delegate_task`
+- `cronjob_manage` with any action other than `list`
+- every MCP tool, reads included, except those listed in `approvals.room_allow`
+- `manage_connections` and every remote connector tool
+- `terminal`, `execute_code` or `process_manage` input that spells out `hermes kanban` or `hermes cron` with a subcommand that is not a read, or `hermes connectors call`
+
+```yaml
+approvals:
+  room_allow:                  # default: [] (every MCP call asks in a room)
+    - "mcp__vault__search"     # tool-name globs, for read-only tools you trust in rooms
+    - "mcp__docs__*"
+```
+
+`room_allow` exempts MCP tools only, never kanban, delegation, cron or CLI calls, and a value that is not a list of text exempts nothing. The approval is offered as once or deny: `--yolo`, `approvals.mode: off` and earlier `session` / `always` answers do not cover it, and with nobody to answer the call stays blocked. An `approvals.tools` `deny` rule still wins. Direct chats are not affected.
+
+The command check reads the command text. It does not see a direct API call, a script file or an alias, so use an isolated terminal backend when you need containment.
+
 ### Approval Timeout
 
 When a dangerous command prompt appears, the user has a configurable amount of time to respond. If no response is given within the timeout, the command is **denied** by default (fail-closed).

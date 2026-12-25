@@ -3437,6 +3437,18 @@ approvals:
 
 Patterns are case-insensitive fnmatch globs and must be quoted in YAML (a bare leading `*` is a parse error). See [Security — User-Defined Deny Rules](./security.md#user-defined-deny-rules-approvalsdeny) for details.
 
+### Multi-agent room allowlist
+
+In a multi-agent room, MCP tools and calls that create or run work need a person's one-time approval. `approvals.room_allow` (default `[]`) lists tool-name globs of MCP tools that run without asking:
+
+```yaml
+approvals:
+  room_allow:
+    - "mcp__vault__search"
+```
+
+See [Security — Multi-agent rooms](./security.md#multi-agent-rooms-approvalsroom_allow) for the gated calls.
+
 ### Custom smart-approval policy
 
 `approvals.smart_policy` lets you append your own rules to the smart-approval reviewer's instructions. When set, the text is added to the guardian LLM's system prompt (the trusted channel — never alongside the untrusted command text), so you can tighten or relax its judgment for your environment without editing code:

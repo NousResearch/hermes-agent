@@ -20,6 +20,7 @@
 - ``threat_patterns``: content threat verdicts for memory, skill and context writes.
 - ``detection``: dangerous-command detection (see its docstring).
 - ``tool_policy``: the per-tool ``approvals.tools`` allow / ask / deny policy.
+- ``room_policy``: the calls a multi-agent room turn must have a person approve.
 """
 from hermes_agent.compat.loaded_modules import rebind_loaded_modules
 

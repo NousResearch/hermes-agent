@@ -18,6 +18,7 @@ import { StartupOverlay } from '@/components/boot-failure-overlay'
 import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dialog'
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
+import { PendingMemoryDialog } from '@/components/memory/pending-memory-dialog'
 import { NotificationStack } from '@/components/notifications'
 import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
@@ -443,6 +444,20 @@ function openStoredSessionFromWiring(
     navigate,
     intent,
     ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
+  )
+}
+
+// Mounted once per window (shared across main, HUD, and popped-out shells).
+function SharedWindowDialogs() {
+  return (
+    <>
+      <SessionSwitcher />
+      <FileActionDialogs />
+      <McpInstallDeepLinkDialog />
+      <PendingMemoryDialog />
+      <RemoteFolderPicker />
+      <FindBar />
+    </>
   )
 }
 
@@ -1352,11 +1367,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         <CommandPalette />
         <PluginInstallModal />
         <PetGenerateOverlay />
-        <SessionSwitcher />
-        <FileActionDialogs />
-        <McpInstallDeepLinkDialog />
-        <RemoteFolderPicker />
-        <FindBar />
+        <SharedWindowDialogs />
         {settingsOpen && (
           <Suspense fallback={<SettingsFrameFallback onClose={closeOverlayToPreviousRoute} />}>
             <SettingsView

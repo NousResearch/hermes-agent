@@ -4,7 +4,7 @@ import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
-import { getProfiles } from '@/hermes'
+import { getPendingMemoryWrites, getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { translateNow } from '@/i18n/runtime'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
@@ -26,6 +26,7 @@ import {
 } from '@/lib/desktop-slash-commands'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { type GuardedModelSwitchResult, surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
+import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning-slash'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
@@ -36,6 +37,7 @@ import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { openPendingMemoryDialog } from '@/store/pending-memory'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -60,7 +62,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
-import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { isSessionOwnerRoute, profileScopeForSessionOwner } from '@/store/session-request-router'
 import { $sessionStates } from '@/store/session-states'
 import {
   applyWakeStartResult,
@@ -1545,6 +1547,37 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // Args are ignored, matching the TUI overlay behavior.
         journey: async () => {
           openMemoryGraph()
+        },
+        // `/memory pending` (and bare `/memory`) opens the write-approval
+        // review. The dialog's endpoint is newer than some supported runtimes,
+        // so the probe runs FIRST: a successful read paints instantly with no
+        // second fetch, a 404/405 means the backend has no review endpoint and
+        // the command falls back to the backend's own text output, and any
+        // other failure still opens the dialog (it reports its own error and
+        // retries there). Every other subcommand is unchanged on the backend.
+        memory: async ctx => {
+          const subcommand = ctx.arg.trim().toLowerCase()
+
+          if (subcommand && subcommand !== 'pending') {
+            await runExec(ctx)
+
+            return
+          }
+
+          const scope = profileScopeForSessionOwner(destination.owner)
+
+          try {
+            const data = await getPendingMemoryWrites(scope)
+            openPendingMemoryDialog(scope, data)
+          } catch (error) {
+            if (isMissingPendingMemoryEndpoint(error)) {
+              await runExec(ctx)
+
+              return
+            }
+
+            openPendingMemoryDialog(scope)
+          }
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.
         hatch: async ({ arg }) => openPetGenerator(arg),

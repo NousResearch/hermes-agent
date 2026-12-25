@@ -520,6 +520,8 @@ _MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
 @router.get("/api/memory")
 async def get_memory_status(profile: Optional[str] = None):
     def _run():  # load_config(), stats and discovery are disk reads — off-loop
+        from approval import write_approval as wa
+
         cfg = load_config()
         mem = cfg.get("memory")
         active = _normalize_memory_provider_name(mem.get("provider")) if isinstance(mem, dict) else ""
@@ -528,7 +530,8 @@ async def get_memory_status(profile: Optional[str] = None):
         for fname, key in _MEMORY_FILES:
             path = mem_dir / fname
             files[key] = path.stat().st_size if path.exists() else 0
-        return {"active": active, "providers": _discover_memory_provider_statuses(), "builtin_files": files}
+        return {"active": active, "providers": _discover_memory_provider_statuses(),
+                "builtin_files": files, "pending_count": wa.pending_count(wa.MEMORY)}
 
     return await config_scoped_to_thread(profile, _run)
 
@@ -574,6 +577,175 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
                 except OSError as exc:
                     raise HTTPException(status_code=500, detail=f"Could not delete {fname}: {exc}")
         return {"ok": True, "deleted": deleted}
+
+    return await config_scoped_to_thread(profile, _run)
+
+
+# --- Pending memory writes: the desktop review list and its approve/discard actions. The
+# payload shapes come from the write-approval gate, so resolve each op against the live
+# entries ONCE here — the desktop shows whole entries, not the old_text search spans.
+
+_PENDING_MEMORY_ID_RE = re.compile(r"[0-9a-f]{8}")
+
+
+def _review_pending_id(pending_id: str) -> str:
+    """``all`` (any case) or an 8-hex pending id; 400 before a malformed id can reach disk."""
+    if pending_id.lower() == "all":
+        return "all"
+    if not _PENDING_MEMORY_ID_RE.fullmatch(pending_id):
+        raise HTTPException(status_code=400, detail="Invalid pending memory write id")
+    return pending_id
+
+
+def _pending_targets(pending_id: str) -> list:
+    """The pending records a review action covers; a named id that is gone is a 404."""
+    from approval import write_approval as wa
+
+    if pending_id == "all":
+        return wa.list_pending(wa.MEMORY)
+    rec = wa.get_pending(wa.MEMORY, pending_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail=f"No pending memory write with id '{pending_id}'.")
+    return [rec]
+
+
+def _pending_entry(action: str, target: str, *, before, after, old_text, new_text,
+                   pinned: bool, stale: bool) -> dict:
+    """One staged operation in review terms: the entry it starts from, the entry it leaves
+    behind, and whether the entry it was pinned to is still on disk."""
+    return {"action": action, "target": target, "before": before, "after": after,
+            "old_text": old_text, "new_text": new_text, "pinned": pinned, "stale": stale}
+
+
+def _pending_operation(op: dict, target: str, working_entries: list, *, singleton: bool) -> dict:
+    """Resolve one staged add/patch/replace/remove against the running working list and advance it."""
+    from tools.memory_tool_store import _disk_text, _pinned_index, _span_occurrences
+
+    action = str(op.get("action") or "")
+    matched = op.get("matched_entry")
+    old_text = op.get("old_text")
+    raw_content = op.get("content") or op.get("new_text") or ""
+    pinned = bool(matched)
+    idx = _pinned_index(working_entries, matched) if matched else None
+    stale = bool(matched and idx is None)
+
+    if action == "add":
+        content = raw_content.strip()
+        if singleton:
+            content = _disk_text(content)
+        if content and content not in working_entries:
+            working_entries.append(content)
+        return _pending_entry(action, target, before=None, after=content, old_text=None,
+                              new_text=content, pinned=True, stale=False)
+    if action == "remove":
+        if idx is not None:
+            working_entries.pop(idx)
+        return _pending_entry(action, target, before=matched or old_text, after=None,
+                              old_text=old_text, new_text=None, pinned=pinned, stale=stale)
+    if action == "replace":  # legacy action: the whole matched entry becomes content
+        content = raw_content.strip()
+        if singleton:
+            content = _disk_text(content)
+        if idx is not None and content:
+            working_entries[idx] = content
+        return _pending_entry(action, target, before=matched or old_text, after=content,
+                              old_text=old_text, new_text=content, pinned=pinned, stale=stale)
+    if action == "patch":  # preview the same single-span fold the applier performs
+        span = old_text or ""
+        unique_span = bool(matched and span and _span_occurrences(matched, span) == 1)
+        after = matched.replace(span, raw_content, 1) if unique_span else (raw_content if not matched else matched)
+        if singleton and unique_span:
+            after = _disk_text(after.strip())
+        if idx is not None and unique_span:
+            working_entries[idx] = after
+        return _pending_entry(action, target, before=matched or span, after=after,
+                              old_text=span, new_text=raw_content, pinned=pinned, stale=stale)
+    return _pending_entry(action, target, before=matched or old_text, after=raw_content or None,
+                          old_text=old_text, new_text=raw_content or None, pinned=pinned, stale=stale)
+
+
+def _pending_item(rec: dict, store, live: dict) -> dict:
+    """One pending record as the desktop review list sees it (single-op or batch payload)."""
+    payload = rec.get("payload") or {}
+    target = str(payload.get("target") or "memory")
+    op_list = (payload.get("operations") or []) if payload.get("action") == "batch" else [payload]
+    singleton = len(op_list) == 1
+    working: dict[str, list] = {}
+    ops = []
+    for op in op_list:
+        op = op or {}
+        op_target = str(op.get("target") or target)
+        if op_target not in live:
+            live[op_target] = store._entries_for(op_target)
+        if op_target not in working:
+            working[op_target] = list(live[op_target])
+        ops.append(_pending_operation(op, op_target, working[op_target], singleton=singleton))
+    return {
+        "id": rec.get("id", ""),
+        "origin": rec.get("origin", "foreground"),
+        "target": target,
+        "action": str(payload.get("action") or ""),
+        "created_at": rec.get("created_at", 0.0),
+        "summary": rec.get("summary", ""),
+        "stale": any(o["stale"] for o in ops),
+        "unpinned": any(not o["pinned"] for o in ops),
+        "operations": ops,
+    }
+
+
+@router.get("/api/memory/pending")
+async def list_pending_memory(profile: Optional[str] = None):
+    def _run():
+        from approval import write_approval as wa
+        from tools.memory_tool import load_on_disk_store
+
+        records = wa.list_pending(wa.MEMORY)
+        store, live = (load_on_disk_store(), {}) if records else (None, {})
+        return {"write_approval": wa.write_approval_enabled(wa.MEMORY),
+                "items": [_pending_item(rec, store, live) for rec in records]}
+
+    return await config_scoped_to_thread(profile, _run)
+
+
+@router.post("/api/memory/pending/{pending_id}/approve")
+async def approve_pending_memory(pending_id: str, profile: Optional[str] = None):
+    target = _review_pending_id(pending_id)
+    profile = destructive_profile(profile, "POST /api/memory/pending/{pending_id}/approve")
+
+    def _run():
+        from approval import write_approval as wa
+        from hermes_cli.write_approval_commands import _apply_one
+        from tools.memory_tool import load_on_disk_store
+
+        records = _pending_targets(target)
+        store = load_on_disk_store() if records else None
+        applied, failed, warnings = 0, [], []
+        for rec in records:
+            ok, message, result = _apply_one(wa.MEMORY, rec, store)
+            if not ok:  # a stale or unpinned record stays pending for a fresh review
+                failed.append({"id": rec["id"], "error": message})
+                continue
+            wa.discard_pending(wa.MEMORY, rec["id"])
+            applied += 1
+            if result.get("cron_warning"):
+                warnings.append(f"{rec['id']}: {result['cron_warning']}")
+        return {"ok": not failed, "applied": applied, "failed": failed,
+                "warnings": warnings, "remaining": wa.pending_count(wa.MEMORY)}
+
+    return await config_scoped_to_thread(profile, _run)
+
+
+@router.post("/api/memory/pending/{pending_id}/discard")
+async def discard_pending_memory(pending_id: str, profile: Optional[str] = None):
+    target = _review_pending_id(pending_id)
+    profile = destructive_profile(profile, "POST /api/memory/pending/{pending_id}/discard")
+
+    def _run():
+        from approval import write_approval as wa
+
+        records = _pending_targets(target)
+        discarded = sum(1 for rec in records if wa.discard_pending(wa.MEMORY, rec["id"]))
+        return {"ok": True, "discarded": discarded, "remaining": wa.pending_count(wa.MEMORY)}
 
     return await config_scoped_to_thread(profile, _run)
 

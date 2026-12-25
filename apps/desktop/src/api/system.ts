@@ -13,6 +13,9 @@ import type {
   MemoryProviderConfig,
   MemoryProviderOAuthStatus,
   MemoryStatusResponse,
+  PendingMemoryApproveResponse,
+  PendingMemoryDiscardResponse,
+  PendingMemoryResponse,
   UpdateActiveWorkResponse
 } from '@/types/hermes'
 
@@ -107,6 +110,37 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   return hermesApi<MemoryStatusResponse>({
     ...capabilityScoped(profile),
     path: '/api/memory'
+  })
+}
+
+export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingMemoryResponse> {
+  return hermesApi<PendingMemoryResponse>({
+    ...capabilityScoped(profile),
+    path: '/api/memory/pending'
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`. */
+export function approvePendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope
+): Promise<PendingMemoryApproveResponse> {
+  return hermesApi<PendingMemoryApproveResponse>({
+    ...capabilityScoped(profile),
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/approve`
+  })
+}
+
+/** `pendingId` is an 8-hex record id or `all`. */
+export function discardPendingMemoryWrite(
+  pendingId: string,
+  profile?: ProfileScope
+): Promise<PendingMemoryDiscardResponse> {
+  return hermesApi<PendingMemoryDiscardResponse>({
+    ...capabilityScoped(profile),
+    method: 'POST',
+    path: `/api/memory/pending/${encodeURIComponent(pendingId)}/discard`
   })
 }
 

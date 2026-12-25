@@ -84,6 +84,7 @@ export type DesktopActionId =
   | 'history'
   | 'import'
   | 'journey'
+  | 'memory'
   | 'new'
   | 'palette'
   | 'pet'
@@ -268,6 +269,10 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     aliases: ['/learning', '/memory-graph'],
     surface: action('journey')
   },
+  // `/memory pending` (and bare `/memory`) opens the write-approval review;
+  // every other subcommand (`approve`, `reject`, `approval`) still runs on the
+  // backend through the handler's `runExec` fallback.
+  { name: '/memory', surface: action('memory') },
 
   // Overlay pickers
   { name: '/model', description: 'Switch the model for this session', surface: picker('model'), hidden: true },

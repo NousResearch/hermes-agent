@@ -2905,6 +2905,8 @@ A blank value means **continue to the next source**, not "force auto-detection".
 
 The default local engine, TinyASR, is the exception: it detects the language of every clip, so it treats the shipped `stt.language: "en"` as "not set". Any other value there, or any value in `stt.local.language` (`"en"` included), pins the language.
 
+If you mix languages, OpenAI's `gpt-transcribe` and `gpt-live-transcribe` accept several codes separated by commas, for example `stt.openai.language: "en, ko"`. Other models take one code, so set the list on the provider rather than on the global `stt.language`.
+
 Without a request-level plugin hook override:
 
 | Provider language | Global language | `HERMES_LOCAL_STT_LANGUAGE` | Resolved hint |

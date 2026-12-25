@@ -1,28 +1,38 @@
 name: session-status
 title: Session Status
 repo: https://github.com/wywxys/hermes-session-status
-sha: 86c88276d16bcb3858bf6deb89ef42dbc41618aa
+sha: 5db7a381372be3d9095e93252f1726c063b5b2b6
 description: >-
-  Right-rail session status and conversation materials panel for Hermes Desktop
-  (9 bundled desktop locales). Shows live context window usage, 7-category
-  breakdown, context files, artifacts, and touched files, web links, skills,
-  shell commands, and tool counts. Disclosure — records touched paths, URLs,
-  search queries, skill names, raw shell commands (truncated to 500 chars), and
-  tool counts per session under $HERMES_HOME/plugin-data/session-status/ (mode
-  0600, max 100 sessions); no network calls, no API keys, stays strictly inside
-  the public plugin SDK.
+  See what is eating your Hermes context, why prompt cache dropped, which MCP
+  server bloats your tool schema, and recorded files, URLs and commands in the
+  session (9 bundled desktop locales). Disclosure — records file paths, URLs,
+  search queries, skill names, shell commands (truncated to 500 chars), tool
+  call counts and timings, compaction lineage links, plus token and cache counts
+  and tool schema sizes per session under $HERMES_HOME/plugin-data/session-status/
+  (mode 0600, max 100 sessions). The desktop panel reads session.history in
+  memory to backfill older chats and supports user-triggered file previews,
+  external link opening, clipboard export and record deletion. No prompt text is
+  stored; makes no network calls outside the Hermes SDK and needs no API keys.
 maintainer: wywxys
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/wywxys/hermes-session-status
-version: "0.1.0"
+version: "1.1.1"
+image: https://raw.githubusercontent.com/wywxys/hermes-session-status/5db7a381372be3d9095e93252f1726c063b5b2b6/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/wywxys/hermes-session-status/5db7a381372be3d9095e93252f1726c063b5b2b6/assets/screenshot-dark-overview.png
+  - https://raw.githubusercontent.com/wywxys/hermes-session-status/5db7a381372be3d9095e93252f1726c063b5b2b6/assets/screenshot-dark-details.png
+  - https://raw.githubusercontent.com/wywxys/hermes-session-status/5db7a381372be3d9095e93252f1726c063b5b2b6/assets/screenshot-light-overview.png
 readme: true
 platforms: []
 capabilities:
   provides_tools: []
   provides_hooks:
     - on_session_start
+    - pre_api_request
+    - post_api_request
     - post_tool_call
+    - post_compaction
   provides_middleware: []
   requires_env: []

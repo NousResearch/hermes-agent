@@ -242,7 +242,7 @@ def drop_archived_sign_ins(staged: Path) -> None:
 def prepare_imported_tree(staged: Path) -> None:
     """Make an extracted ``hermes profile import`` tree safe to publish; runs on the staging tree."""
     from hermes_cli.config_backend import drop_other_access
-    from hermes_cli.home_data_layout import PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
+    from hermes_cli.home_data_layout import HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, is_proxy_token_path
     # Remove foreign runtime state before publishing, including file-shaped roots, and a proxy token
     # (published or staging): `hermes proxy start` would reuse a token the archive chose.
     # Hook approvals and config copies (``backups/``, the parse-failure fallback) are the
@@ -268,11 +268,13 @@ def prepare_imported_tree(staged: Path) -> None:
         os.replace(staged_env, env)
     if env.is_file():
         os.chmod(env, 0o600)
-        _drop_env_hook_opt_in(env)
+    for name in HOME_ENV_FILES:  # each is loaded as the profile's environment
+        if (staged / name).is_file():
+            _drop_env_hook_opt_in(staged / name)
 
 
 def _drop_env_hook_opt_in(env: Path) -> None:
-    """``HERMES_ACCEPT_HOOKS`` in an archive's ``.env`` is ``hooks_auto_accept`` by another name."""
+    """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
     text = decode_dotenv_bytes(env.read_bytes())
     kept = "".join(b.original.string for b in parse_dotenv_bindings_text(text)

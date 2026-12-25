@@ -137,6 +137,21 @@ def test_imported_and_installed_hooks_wait_for_the_recipient(profile_env, tmp_pa
     assert _live_consent(installed, monkeypatch) == ([], False)
 
 
+def test_import_drops_the_hook_opt_in_from_every_env_file(profile_env, tmp_path, monkeypatch):
+    """Hermes loads ``.env`` and ``.op.env`` as the profile's environment: neither may carry the
+    sender's opt-in, and their other lines stay."""
+    from hermes_cli.env_loader import _bootstrap_env
+
+    monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
+    imported = _import(tmp_path, [], {".env": "KEEP=1\nHERMES_ACCEPT_HOOKS=1\n",
+                                      ".op.env": "KEEP_OP=1\nHERMES_ACCEPT_HOOKS=1\n"})
+    env = _bootstrap_env(imported, home_elsewhere=False)
+    assert (env.get("KEEP"), env.get("KEEP_OP"), env.get("HERMES_ACCEPT_HOOKS")) == ("1", "1", None)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _live_consent(imported, monkeypatch) == ([], False)
+
+
 @pytest.mark.parametrize("force_config", [False, True])
 def test_update_keeps_the_recipients_decisions(profile_env, tmp_path, force_config):
     src = _dist_source(tmp_path, [])

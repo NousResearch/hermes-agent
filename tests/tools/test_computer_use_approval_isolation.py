@@ -129,3 +129,61 @@ def test_b_still_dispatches_after_the_polluter(monkeypatch):
     backend = _install_backend(cu_tool, monkeypatch)
     result = cu_tool.handle_computer_use({"action": "click", "element": 3})
     assert [name for name, _ in backend.calls] == ["click"], f"leaked approval callback poisoned this test: {result!r}"
+
+
+@pytest.mark.parametrize("meanwhile, reaches_backend", [
+    ({"action": "capture"}, False),                    # same window again: its controls are renumbered
+    ({"action": "focus_app", "app": "Bank"}, False),   # another window
+    ({"action": "startup"}, False),  # a new capture while desktop startup is in progress
+    ({"action": "wait", "seconds": 0}, True),          # the binding did not change
+])
+@pytest.mark.parametrize("args", [{"action": "click", "element": 3}, {"action": "type", "text": "hi"}])
+def test_approved_input_never_lands_on_a_later_capture(monkeypatch, args, meanwhile, reaches_backend):
+    """The user approves an input chosen from one capture. If another call re-captures while the prompt is open (an
+    interrupted turn's prompt can outlive the turn), the same index or text would act on whatever that one shows."""
+    from tests.computer_use_fakes import NoopBackend
+    from tools.computer_use import tool as cu_tool
+
+    class Backend(NoopBackend):
+        _last_target = None
+
+        def capture(self, *a, **kw):
+            self._last_target = {"pid": 9, "window_id": 1}  # a new object per capture, as in CuaDriverBackend
+            return super().capture(*a, **kw)
+
+        def focus_app(self, *a, **kw):
+            self._last_target = {"pid": 9, "window_id": 2}
+            return super().focus_app(*a, **kw)
+
+    backend = Backend()
+    reset_backend()
+    monkeypatch.setattr(cu_tool, "_new_backend", lambda mode: backend)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def call(call_args):
+        return json.loads(cu_tool.handle_computer_use(call_args, session_id="recapture"))
+
+    def answer(command, description, **kw):
+        if not command.startswith("computer_use: focus"):
+            call(meanwhile)
+        return "once"
+
+    call({"action": "capture"})
+    if meanwhile["action"] == "startup":
+        from bots.desktop import runtime
+
+        def startup():
+            monkeypatch.setattr(runtime, "ensure_started_for_tool", lambda: None)
+            call({"action": "capture"})
+
+        monkeypatch.setattr(runtime, "ensure_started_for_tool", startup)
+        meanwhile = {"action": "wait", "seconds": 0}
+    cu_tool.set_approval_callback(answer)
+    result = call(args)
+    sent = [name for name, _ in backend.calls if name == args["action"]]
+    assert sent == ([args["action"]] if reaches_backend else []), result
+    if not reaches_backend:
+        assert "No input was sent" in result["error"]
+        cu_tool.set_approval_callback(lambda command, description, **kw: "once")
+        assert call(args)["ok"] is True  # the refusal does not disarm the newer capture
+    reset_backend()

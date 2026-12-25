@@ -226,6 +226,9 @@ _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned
 _backend_last_used: dict[str, float] = {}     # time.monotonic() of the last admission or finished call
 _backend_idle_limits: dict[str, float] = {}   # seconds, read in the owning profile's scope at install; 0 = never
 _backend_homes: dict[str, Optional[str]] = {}  # the installing call's profile override: teardown runs in it
+# The window binding (``_last_target``) as the session's last FINISHED call left it. Every capture and focus change
+# installs a new object, so identity also tells a re-capture of the same window, whose controls are renumbered.
+_backend_targets: dict[str, Any] = {}
 _IDLE_SWEEP_S = 60.0
 _idle_sweeper_started = threading.Event()
 # Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
@@ -339,6 +342,7 @@ def _detach_locked(sid: str) -> tuple[Optional[ComputerUseBackend], Optional[thr
     """Remove one session's cache entries. Caller holds ``_backend_lock``."""
     _backend_permission_modes.pop(sid, None), _backend_displays.pop(sid, None)
     _backend_last_used.pop(sid, None), _backend_idle_limits.pop(sid, None), _backend_homes.pop(sid, None)
+    _backend_targets.pop(sid, None)
     backend, call_lock = _backends.pop(sid, None), _backend_call_locks.pop(sid, None)
     return backend, call_lock
 
@@ -486,6 +490,7 @@ def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -
                 with _backend_lock:
                     if _backends.get(sid) is backend:
                         _backend_last_used[sid] = time.monotonic()
+                        _backend_targets[sid] = getattr(backend, "_last_target", None)
             return
 
 
@@ -522,6 +527,7 @@ def _shutdown_backend_atexit() -> None:
         unique = {id(b): (b, _backend_call_locks.get(sid)) for sid, b in _backends.items()}
         _backends.clear(), _backend_call_locks.clear(), _backend_permission_modes.clear(), _backend_displays.clear()
         _backend_last_used.clear(), _backend_idle_limits.clear(), _backend_homes.clear()
+        _backend_targets.clear()
     with _approval_lock:
         _escalation_warned.clear()
     for backend, call_lock in unique.values():
@@ -547,6 +553,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     from tools.user_device.binding import device_task_for
     # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
     device_task = device_task_for(kwargs.get("task_id"))
+    # Another capture can finish during desktop startup as well as during approval.
+    captured = _finished_target(session_id, device_task) if action in _INPUT_ACTIONS else None
     try:
         admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -602,6 +610,9 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 book.scope(session_id, epoch)
             if snapshot is not None and not _still_bound(backend, snapshot):
                 return json.dumps({"error": "Window capture changed during approval. Capture again.", "completed": 0})
+            if action in _INPUT_ACTIONS and _finished_target(session_id, device_task) is not captured:
+                return json.dumps({"ok": False, "action": action, "error": (
+                    "Window capture changed before this input ran. No input was sent. Capture again.")})
             result = _dispatch(backend, action, args, fence=_fence, session_id=session_id or None)
             _fence()
             return result
@@ -612,6 +623,11 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
+
+def _finished_target(session_id, device_task):
+    with _backend_lock:
+        return _backend_targets.get(_scoped_sid(session_id, device_task))
+
 
 def _still_bound(backend, target) -> bool:
     book = getattr(backend, "notebook", None)

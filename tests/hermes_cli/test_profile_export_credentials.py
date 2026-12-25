@@ -370,7 +370,7 @@ def test_export_masks_config_credentials_in_a_config_that_holds_a_url(tmp_path, 
     profile_dir = profiles_root / "scrubme"
     profile_dir.mkdir(parents=True)
     for config_name in ("config.yaml", "config.yaml.bak-my-note"):
-        (profile_dir / config_name).write_text(_CONFIG_WITH_URL, encoding="utf-8")
+        (profile_dir / config_name).write_bytes(_CONFIG_WITH_URL.encode())  # bytes: LF on every host
     _patch_named_profile(monkeypatch, profiles_root, profile_dir)
 
     files = _exported_files(export_profile(name, str(tmp_path / "out.tar.gz")))
@@ -388,7 +388,7 @@ def test_export_masks_config_credentials_in_a_config_that_holds_a_url(tmp_path, 
         assert config["auxiliary"]["vision"]["api_key"] == "${VISION_API_KEY}"  # a reference, not a credential
         assert config["voice"] == {"record_key": "ctrl+b"} and config["desktop"] == {"password_store": "auto"}
         assert text.startswith("# my notes on this agent\n")
-    assert (profile_dir / "config.yaml").read_text(encoding="utf-8") == _CONFIG_WITH_URL
+    assert (profile_dir / "config.yaml").read_bytes() == _CONFIG_WITH_URL.encode()
 
 
 def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatch):
@@ -407,7 +407,7 @@ def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatc
         "skills/s/run": "#!/bin/sh\necho hello\n",
     }
     for rel, content in text_files.items():
-        (profile_dir / rel).write_text(content, encoding="utf-8")
+        (profile_dir / rel).write_bytes(content.encode())  # bytes: LF on every host
     binary = b"\x00\x01" + f"PROVIDER_API_KEY={_OPAQUE}\n".encode()
     (profile_dir / "skills" / "s" / "cache.bin").write_bytes(binary)
     large = f"PROVIDER_API_KEY={_OPAQUE}\n".encode() + b"x" * (1024 * 1024)
@@ -422,14 +422,14 @@ def test_export_scrubs_small_text_files_whatever_their_name(tmp_path, monkeypatc
     assert files["skills/s/run"] == b"#!/bin/sh\necho hello\n"
     assert files["skills/s/cache.bin"] == binary
     assert files["skills/s/trace.dump"] == large
-    assert _OPAQUE in (profile_dir / ".env.old").read_text(encoding="utf-8")
+    assert _OPAQUE.encode() in (profile_dir / ".env.old").read_bytes()
 
 
 def _scrubme(tmp_path, monkeypatch, config="model: gpt-4\n"):
     profiles_root = tmp_path / "profiles"
     profile_dir = profiles_root / "scrubme"
     profile_dir.mkdir(parents=True)
-    (profile_dir / "config.yaml").write_text(config, encoding="utf-8")
+    (profile_dir / "config.yaml").write_bytes(config.encode())  # bytes: LF on every host
     _patch_named_profile(monkeypatch, profiles_root, profile_dir)
     return profile_dir
 
@@ -448,7 +448,7 @@ def test_export_rewrites_only_the_masked_value_of_a_scrubbed_file(tmp_path, monk
 def test_export_scrubs_a_read_only_file_and_keeps_it_read_only(tmp_path, monkeypatch):
     profile_dir = _scrubme(tmp_path, monkeypatch)
     locked = profile_dir / "prod.env"
-    locked.write_text(f"PROVIDER_API_KEY={_OPAQUE}\n", encoding="utf-8")
+    locked.write_bytes(f"PROVIDER_API_KEY={_OPAQUE}\n".encode())
     locked.chmod(0o444)
 
     with tarfile.open(export_profile("scrubme", str(tmp_path / "out.tar.gz")), "r:gz") as tf:

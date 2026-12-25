@@ -38,11 +38,16 @@ interface WatchRowProps {
 function WatchRow({ account, disabled, name, profile, status }: WatchRowProps & { status: AwarenessStatusResult }) {
   const copy = useConnectionsCopy().watch
   const { locale } = useI18n()
-  const { note, on, pending, setOn, watched } = useAccountWatch(profile, account, status, copy.failed)
+  const { note, on, pending, setOn, watched } = useAccountWatch(profile, account, status, copy)
   const failing = on && watched !== undefined && !watched.paused && Boolean(watched.error)
 
-  const description =
-    status.watch_refusal || (on ? (watched ? watchedState(watched, copy, locale) : copy.firstCheck) : copy.description)
+  const description = status.watch_refusal
+    ? copy.onlyDefaultAgent
+    : on
+      ? watched
+        ? watchedState(watched, copy, locale)
+        : copy.firstCheck
+      : copy.description
 
   return (
     <div className="flex items-center gap-3 pb-2" data-slot="account-watch">

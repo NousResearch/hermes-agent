@@ -274,7 +274,9 @@ export const fr: ConnectionsCopy = {
     firstCheck: 'Pas encore vérifié. La première vérification peut prendre jusqu’à 5 minutes.',
     joiner: ' ',
     lastChecked: time => `Dernière vérification : ${time}`,
+    onlyDefaultAgent: 'Seul l’agent par défaut peut surveiller des comptes. Activez cette option pour lui.',
     paused: 'Les vérifications sont en pause. Désactivez puis réactivez cette option pour les relancer.',
+    signInAgain: 'Ce compte doit être reconnecté avant que Hermes puisse le vérifier.',
     title: 'Surveiller ce compte',
     waiting: (count, time) =>
       count === 0
@@ -561,7 +563,9 @@ export const de: ConnectionsCopy = {
     firstCheck: 'Noch nicht geprüft. Bis zur ersten Prüfung kann es bis zu 5 Minuten dauern.',
     joiner: ' ',
     lastChecked: time => `Zuletzt geprüft: ${time}`,
+    onlyDefaultAgent: 'Nur der Standard-Agent kann Konten beobachten. Schalte dies dort ein.',
     paused: 'Die Prüfungen sind pausiert. Schalte dies aus und wieder ein, um sie neu zu starten.',
+    signInAgain: 'Dieses Konto muss neu angemeldet werden, bevor Hermes es prüfen kann.',
     title: 'Dieses Konto beobachten',
     waiting: (count, time) =>
       count === 0
@@ -848,7 +852,9 @@ export const es: ConnectionsCopy = {
     firstCheck: 'Aún sin revisar. La primera revisión puede tardar hasta 5 minutos.',
     joiner: ' ',
     lastChecked: time => `Última revisión: ${time}`,
+    onlyDefaultAgent: 'Solo el agente predeterminado puede vigilar cuentas. Activa esta opción allí.',
     paused: 'Las revisiones están en pausa. Desactiva y vuelve a activar esta opción para reanudarlas.',
+    signInAgain: 'Hay que volver a iniciar sesión en esta cuenta para que Hermes pueda revisarla.',
     title: 'Vigilar esta cuenta',
     waiting: (count, time) =>
       count === 0

@@ -86,7 +86,7 @@ export function useAccountWatch(
   scope: ProfileScope,
   account: AccountRow,
   status: AwarenessStatusResult,
-  failedText: string
+  copy: { failed: string; signInAgain: string }
 ): AccountWatch {
   const writes = useStore($watchWrites)
   const [note, setNote] = useState<null | WatchNote>(null)
@@ -120,20 +120,21 @@ export function useAccountWatch(
         queryClient.setQueryData<AwarenessStatusResult>(queryKey, current => withSaved(current, account, saved))
 
         if (saved.warning) {
-          setNote({ kind: 'warning', text: saved.warning })
+          // The backend's sentence names a terminal command.
+          setNote({ kind: 'warning', text: copy.signInAgain })
         }
       } catch (cause) {
         const error = asConnectorError(cause)
         // A refusal is the backend's own sentence; anything else (a dropped connection) is put in plain words.
         const refused = error.reason !== undefined && error.message.trim() !== ''
 
-        setNote({ kind: 'error', text: refused ? error.message : readableError(error, failedText).message })
+        setNote({ kind: 'error', text: refused ? error.message : readableError(error, copy.failed).message })
       } finally {
         setWrite(writeKey, undefined)
         void queryClient.invalidateQueries({ queryKey })
       }
     },
-    [account, failedText, scope, watched?.key, writeKey]
+    [account, copy, scope, watched?.key, writeKey]
   )
 
   return { note, on: asked ?? watched !== undefined, pending: asked !== undefined, setOn, watched }

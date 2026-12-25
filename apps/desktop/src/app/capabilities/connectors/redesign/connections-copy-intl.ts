@@ -276,7 +276,9 @@ export const ja: ConnectionsCopy = {
     firstCheck: 'まだ確認していません。最初の確認まで最大 5 分かかることがあります。',
     joiner: '',
     lastChecked: time => `最終確認: ${time}`,
+    onlyDefaultAgent: 'アカウントを見守れるのはデフォルトのエージェントだけです。そちらでオンにしてください。',
     paused: '確認は一時停止中です。いったんオフにしてからオンに戻すと再開します。',
+    signInAgain: 'Hermes が確認できるようにするには、このアカウントに再度サインインしてください。',
     title: 'このアカウントを見守る',
     waiting: (count, time) =>
       count === 0 ? `${time} のまとめを待つ項目はありません。` : `${count} 件が ${time} のまとめを待っています。`,
@@ -559,7 +561,9 @@ export const zh: ConnectionsCopy = {
     firstCheck: '尚未检查。第一次检查最多可能需要等 5 分钟。',
     joiner: '',
     lastChecked: time => `上次检查：${time}`,
+    onlyDefaultAgent: '只有默认智能体可以关注账户。请在默认智能体中打开。',
     paused: '检查已暂停。关闭后再打开即可重新开始。',
+    signInAgain: '需要重新登录此账户，Hermes 才能检查。',
     title: '关注此账户',
     waiting: (count, time) => (count === 0 ? `${time} 的摘要暂无内容。` : `${count} 条内容将放入 ${time} 的摘要。`),
     watching: count => `正在关注 ${count} 个账户。`
@@ -841,7 +845,9 @@ export const zhHant: ConnectionsCopy = {
     firstCheck: '尚未檢查。第一次檢查最多可能需要等 5 分鐘。',
     joiner: '',
     lastChecked: time => `上次檢查：${time}`,
+    onlyDefaultAgent: '只有預設智慧代理可以關注帳戶。請在預設智慧代理中開啟。',
     paused: '檢查已暫停。關閉後再開啟即可重新開始。',
+    signInAgain: '需要重新登入此帳戶，Hermes 才能檢查。',
     title: '關注此帳戶',
     waiting: (count, time) => (count === 0 ? `${time} 的摘要暫無內容。` : `${count} 則內容將放入 ${time} 的摘要。`),
     watching: count => `正在關注 ${count} 個帳戶。`
@@ -1147,7 +1153,9 @@ export const ru: ConnectionsCopy = {
     firstCheck: 'Ещё не проверялся. До первой проверки может пройти до 5 минут.',
     joiner: ' ',
     lastChecked: time => `Последняя проверка: ${time}`,
+    onlyDefaultAgent: 'Следить за аккаунтами может только агент по умолчанию. Включите это там.',
     paused: 'Проверки приостановлены. Выключите и снова включите, чтобы возобновить их.',
+    signInAgain: 'Нужно снова войти в этот аккаунт, чтобы Hermes мог его проверять.',
     title: 'Следить за этим аккаунтом',
     waiting: (count, time) =>
       count === 0
@@ -1433,7 +1441,9 @@ export const ar: ConnectionsCopy = {
     firstCheck: 'لم يُتحقق منه بعد. قد يستغرق أول تحقق حتى 5 دقائق.',
     joiner: ' ',
     lastChecked: time => `آخر تحقق: ${time}`,
+    onlyDefaultAgent: 'يمكن للوكيل الافتراضي وحده مراقبة الحسابات. شغّل هذا الخيار هناك.',
     paused: 'التحقق متوقف مؤقتًا. أوقف هذا الخيار ثم شغّله من جديد لاستئنافه.',
+    signInAgain: 'يجب تسجيل الدخول إلى هذا الحساب من جديد حتى يتمكن Hermes من التحقق منه.',
     title: 'مراقبة هذا الحساب',
     waiting: (count, time) =>
       count === 0 ? `لا شيء ينتظر ملخص الساعة ${time}.` : `عناصر تنتظر ملخص الساعة ${time}: ${count}.`,

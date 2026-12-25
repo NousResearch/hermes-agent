@@ -653,6 +653,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_display_backfill
 CREATE INDEX IF NOT EXISTS idx_messages_display_identity
     ON messages(session_id, display_identity, display_order)
     WHERE display_identity IS NOT NULL AND (active = 1 OR compacted = 1);
+-- pending_reply_holds() probes a segment for hidden assistant rows holding a reply marker. The
+-- display indexes above admit every active/compacted row of the session, so each lineage segment
+-- scanned its whole row set; this partial index narrows the probe to the rows it filters on.
+CREATE INDEX IF NOT EXISTS idx_messages_pending_hold
+    ON messages(session_id) WHERE role = 'assistant' AND display_kind = 'hidden';
 DROP TRIGGER IF EXISTS messages_message_uid_insert;
 CREATE TRIGGER IF NOT EXISTS messages_message_uid_insert
 AFTER INSERT ON messages WHEN new.message_uid IS NULL

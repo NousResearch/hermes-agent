@@ -706,9 +706,10 @@ def _shlex_tokens(line: str, punctuation_chars: str = ";&|()") -> list[str]:
     """POSIX-tokenize one shell line, honoring quotes and `#` comments; raises ValueError.
 
     Comments are masked here rather than by ``shlex``, which ends the line at ANY ``#``: a
-    word-internal one (``notes#1.txt``) would drop every command after it from the scan. The
-    mask starts from a fresh quote state per call, as ``shlex`` does, so it never hides text
-    ``shlex``'s own comment handling kept."""
+    word-internal one (``notes#1.txt``) would drop every command after it from the scan. Such
+    a ``#`` is an ordinary word character, so a line tokenizes exactly as it would with the ``#``
+    left out: text after it that holds a quote this POSIX model cannot balance (``$'it\\'s'``)
+    makes the line raise, as it does without the ``#``."""
     lexer = shlex.shlex(_mask_shell_comments(line), posix=True, punctuation_chars=punctuation_chars)
     lexer.whitespace_split = True
     lexer.commenters = ""

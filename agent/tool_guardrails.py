@@ -367,6 +367,13 @@ class ToolCallGuardrailController:
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
+        # Success-loop breaker (#137170): consecutive identical (tool, args) calls that each
+        # SUCCEED with a FRESH result — a mutating tool appending again returns
+        # {"ok": true, "comment_id": N} with N incrementing, so the result-identical streak
+        # above resets on every call and the replay runs unflagged. Tracks the signature
+        # alone over successful calls; a failure or different args restarts it.
+        self._success_loop_sig: ToolCallSignature | None = None
+        self._success_loop_count: int = 0
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -552,6 +559,16 @@ class ToolCallGuardrailController:
             self._identical_streak_first_call_id = tool_call_id or ""
         count = self._identical_streak_count
 
+        # Success loop: identical (tool, args) succeeding with a fresh result each time
+        # (a side effect lands again and its id increments), which resets the streak above
+        # on every call. Failure restarts the count — only unbroken successful replays grow it.
+        if failed:
+            self._success_loop_sig, self._success_loop_count = None, 0
+        elif signature == self._success_loop_sig:
+            self._success_loop_count += 1
+        else:
+            self._success_loop_sig, self._success_loop_count = signature, 1
+
         notice = kind = None
         steer = None
         if not is_stall_guard_repeatable(tool_name) and count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
@@ -583,6 +600,24 @@ class ToolCallGuardrailController:
         if notice is None and not failed and success_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD:
             notice = _IDENTICAL_SUCCESS_NOTICE.format(ordinal=_ordinal(success_count), tool_name=tool_name)
             kind = "identical_success_streak"
+
+        # Notice-only, and never for pollers or output-style tools (terminal, execute_code,
+        # web_extract...): a mutating tool re-succeeded with identical args only duplicates
+        # its effect — the fresh result IS the duplication, not progress — but an output-style
+        # tool re-run while its subject moves (a re-run `date`, a `poll-status`) may be
+        # legitimate observation, so those keep the existing result-identical detectors only.
+        if (
+            notice is None and not failed
+            and tool_name not in FAILURE_TOLERANT_TOOL_NAMES
+            and not is_stall_guard_repeatable(tool_name)
+            and self._success_loop_count >= STALL_GUARD_IDENTICAL_CALL_THRESHOLD
+        ):
+            notice, kind = (
+                _IDENTICAL_SUCCESS_NOTICE.format(
+                    ordinal=_ordinal(self._success_loop_count), tool_name=tool_name,
+                ),
+                "identical_success_streak",
+            )
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:

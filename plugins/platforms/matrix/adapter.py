@@ -1234,6 +1234,7 @@ class MatrixAdapter(BasePlatformAdapter):
         metadata: Optional[dict[str, Any]] = None) -> SendResult:
         if not content:
             return SendResult(success=True)
+        from gateway import rich_sent_store
         last_event_id = None
         for chunk in self.truncate_message(
                 self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
@@ -1242,6 +1243,7 @@ class MatrixAdapter(BasePlatformAdapter):
             try:
                 last_event_id = await self._send_room_message(chat_id, msg_content)
                 logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
+                await rich_sent_store.record_async(chat_id, str(last_event_id), chunk)
             except Exception as exc:
                 if not (self._encryption and getattr(self._client, "crypto", None)):
                     logger.error("Matrix: failed to send to %s: %s", chat_id, exc)
@@ -1250,6 +1252,7 @@ class MatrixAdapter(BasePlatformAdapter):
                     await self._client.crypto.share_keys()
                     last_event_id = await self._send_room_message(chat_id, msg_content)
                     logger.info("Matrix: sent event %s to %s (after key share)", last_event_id, chat_id)
+                    await rich_sent_store.record_async(chat_id, str(last_event_id), chunk)
                 except Exception as retry_exc:
                     logger.error("Matrix: failed to send to %s after retry: %s", chat_id, retry_exc)
                     return SendResult(success=False, error=str(retry_exc))
@@ -2000,6 +2003,16 @@ class MatrixAdapter(BasePlatformAdapter):
             # Resolve the replied-to author's display name (falls back to localpart).
             if reply_to_author_id:
                 reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
+        if reply_to and not reply_to_text:
+            # Some Matrix clients send the m.in_reply_to relation without the inline
+            # quote fallback (notably in E2EE rooms). For replies to our own messages,
+            # recover the parent from the local outbound-message index.
+            from gateway import rich_sent_store
+            reply_to_text = rich_sent_store.lookup(room_id, reply_to)
+            if reply_to_text:
+                reply_to_author_id = self._user_id or None
+                if reply_to_author_id:
+                    reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
         return body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name
 
     async def _build_inbound_event(

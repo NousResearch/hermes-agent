@@ -83,6 +83,80 @@ describe('PluginSettingsForm (#46600, #87934)', () => {
     expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), mode: 'reckless' })).toThrow(/Mode/)
     expect(() => collectChanges(FIELDS, { ...initialDraft(FIELDS), retries: 'five' })).toThrow(/number/)
   })
+
+  it('supports object_list add, edit, remove, max_items, and routes per-item secrets separately from values', async () => {
+    const objectListField: PluginSettingField = {
+      description: 'Connected WordPress sites',
+      env_prefix: 'WP_SYNC_SITES',
+      fields: [
+        { description: '', key: 'url', label: 'Site URL', required: true, type: 'string' },
+        { default: 2, description: '', key: 'retries', label: 'Retries', required: false, type: 'number' },
+        { description: '', key: 'password', label: 'Application password', required: false, type: 'secret' }
+      ],
+      item_label: 'Site',
+      item_secrets: {
+        id1: { password: { env: 'WP_SYNC_SITES_ID1_PASSWORD', has_value: true } }
+      },
+      key: 'sites',
+      label: 'WordPress sites',
+      max_items: 2,
+      required: false,
+      type: 'object_list',
+      value: [{ id: 'id1', retries: 2, url: 'https://one.example' }]
+    }
+    const onSave = vi.fn(async (_changes: { secrets: Record<string, string>; values: Record<string, unknown> }) => true)
+    render(
+      <PluginSettingsForm
+        disabled={false}
+        fields={[objectListField]}
+        idPrefix="wp"
+        onSave={onSave}
+        title="WP Sync"
+      />
+    )
+
+    expect(screen.getByText('Site 1')).toBeTruthy()
+    const existingSecret = screen.getByLabelText(/^Application password/) as HTMLInputElement
+    expect(existingSecret.type).toBe('password')
+    expect(existingSecret.value).toBe('')
+    expect(existingSecret.placeholder).toContain('set')
+
+    // Add a second item (reaches max_items = 2).
+    fireEvent.click(screen.getByRole('button', { name: 'Add Site' }))
+    expect(screen.getByText('Site 2')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Add Site' }) as HTMLButtonElement).disabled).toBe(true)
+
+    const urls = screen.getAllByLabelText(/^Site URL/) as HTMLInputElement[]
+    const passwords = screen.getAllByLabelText(/^Application password/) as HTMLInputElement[]
+    fireEvent.change(urls[1], { target: { value: 'https://two.example' } })
+    fireEvent.change(passwords[1], { target: { value: 'app-pw-2' } })
+
+    fireEvent.submit(screen.getByTestId('wp-settings-form'))
+
+    await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    const payload = onSave.mock.calls[0][0] as {
+      secrets: Record<string, string>
+      values: { sites: { id: string; retries: number; url: string }[] }
+    }
+    expect(payload.values.sites).toHaveLength(2)
+    expect(payload.values.sites[0]).toEqual({ id: 'id1', retries: 2, url: 'https://one.example' })
+    const id2 = payload.values.sites[1].id
+    expect(payload.values.sites[1]).toEqual({ id: id2, retries: 2, url: 'https://two.example' })
+    expect('password' in payload.values.sites[1]).toBe(false)
+    expect(payload.secrets).toEqual({ [`WP_SYNC_SITES_${id2.toUpperCase()}_PASSWORD`]: 'app-pw-2' })
+
+    // Invalid number inside an item throws before returning any secrets.
+    expect(() =>
+      collectChanges(
+        [objectListField],
+        {
+          sites: JSON.stringify([
+            { id: 'id1', secrets: { password: 'should-not-leak' }, values: { retries: 'bad', url: 'https://one.example' } }
+          ])
+        }
+      )
+    ).toThrow(/Site 1 .* number/)
+  })
 })
 
 describe('plugin settings labels and helper copy', () => {

@@ -81,5 +81,11 @@ export const jaPluginsTab = {
     refusedProtected: (name: string) =>
       `${name} はこのフォルダーを使用できません。Hermes の設定、キー、またはプラグインデータが含まれています。それらを含まないフォルダーを選択してください。`,
     loadFailed: (name: string) => `${name} と共有しているフォルダーを読み込めませんでした。`
+  },
+  settingsForm: {
+    addItem: (itemLabel: string) => `${itemLabel} を追加`,
+    removeItem: (itemLabel: string) => `${itemLabel} を削除`,
+    noItems: 'まだ項目がありません。',
+    maxItemsReached: (max: number) => `最大 ${max} 件に達しました。`
   }
 } satisfies NonNullable<NonNullable<TranslationOverrides['skills']>['plugins']>

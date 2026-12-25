@@ -71,6 +71,37 @@ def test_list_values_are_json_safe_and_bad_input_is_a_readable_refusal():
             cli.parse_json_value(raw)
 
 
+def test_object_list_display_value_and_item_save(plugin_home):
+    plugin_dir = plugin_home / "plugins" / "demo-plugin"
+    (plugin_dir / "plugin.yaml").write_text(
+        MANIFEST + """\
+  sites:
+    type: object_list
+    item_label: Site
+    fields:
+      url: {type: string, required: true}
+      password: {type: secret}
+""",
+        encoding="utf-8",
+    )
+    assert cli.display_value({"type": "object_list", "item_label": "Site", "value": []}) == "none"
+    assert cli.display_value({"type": "object_list", "item_label": "Site", "value": [{"id": "a"}]}) == "1 site"
+    assert cli.display_value({"type": "object_list", "item_label": "Site", "value": [{"id": "a"}, {"id": "b"}]}) == "2 sites"
+
+    items, _where = cli.save_object_list_item(
+        "demo-plugin", plugin_dir, "sites", [],
+        index=None, item={"url": "https://site.example"}, secret_updates={"password": "pw-cli-not-real"},
+    )
+    assert len(items) == 1
+    from hermes_cli.config import load_config_readonly, load_env
+    from hermes_cli.plugins_settings import item_secret_env_name
+    saved = load_config_readonly()["plugins"]["entries"]["demo-plugin"]["settings"]["sites"]
+    expected_env = item_secret_env_name("demo-plugin", "sites", items[0]["id"], "password")
+    assert saved == [{"id": items[0]["id"], "url": "https://site.example", "password_env": expected_env}]
+    assert load_env()[expected_env] == "pw-cli-not-real"
+    assert "not-real" not in (plugin_home / "config.yaml").read_text(encoding="utf-8")
+
+
 REQUIRED_KEY = MANIFEST.replace(
     "api_key: {type: secret, env: DEMO_API_KEY}", "api_key: {type: secret, env: DEMO_API_KEY, required: true}")
 

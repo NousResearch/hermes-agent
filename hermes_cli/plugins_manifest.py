@@ -46,11 +46,16 @@ SUPPORTED_MANIFEST_VERSION = 2
 _CONFIG_SCHEMA_TYPES: dict[str, tuple] = {
     "str": (str,), "string": (str,), "int": (int,), "integer": (int,), "float": (int, float),
     "number": (int, float), "bool": (bool,), "boolean": (bool,), "list": (list,), "array": (list,),
-    "dict": (dict,), "object": (dict,),
+    "dict": (dict,), "object": (dict,), "object_list": (list,),
     # ``secret`` values live in ``.env`` (see hermes_cli.plugins_settings), so a config.yaml copy is
     # only ever a stray string.
     "secret": (str,),
 }
+_OBJECT_LIST_SCALAR_TYPES = frozenset({
+    "str", "string", "int", "integer", "float", "number", "bool", "boolean", "secret",
+})
+_OBJECT_LIST_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
+OBJECT_LIST_RESERVED_FIELD = "id"
 
 
 def _plugins_debug() -> bool:
@@ -173,6 +178,54 @@ def _manifest_int(raw: object, key: str, warn: str, fallback: Optional[int]) -> 
         return fallback
 
 
+def _is_secret_spec(spec: Mapping[str, Any]) -> bool:
+    return spec.get("secret") is True or str(spec.get("type") or "").lower() == "secret"
+
+
+def object_list_spec_problems(skey: str, spec: Mapping[str, Any]) -> list[str]:
+    """Validate an ``object_list`` ``config_schema`` entry; returns human-readable problems."""
+    problems: list[str] = []
+    prefix = f"config_schema.{skey}"
+    item_label = spec.get("item_label")
+    if item_label is not None and (not isinstance(item_label, str) or not item_label.strip()):
+        problems.append(f"{prefix}.item_label: must be a non-empty string")
+    max_items = spec.get("max_items")
+    if max_items is not None and (isinstance(max_items, bool) or not isinstance(max_items, int) or max_items < 1):
+        problems.append(f"{prefix}.max_items: must be a positive integer")
+    fields = spec.get("fields")
+    if not isinstance(fields, Mapping) or not fields:
+        problems.append(f"{prefix}.fields: must be a non-empty mapping of field -> spec")
+        return problems
+    secret_env_keys: dict[str, str] = {}
+    for fkey, fspec in fields.items():
+        fname = str(fkey)
+        if not _OBJECT_LIST_KEY_RE.fullmatch(fname):
+            problems.append(f"{prefix}.fields.{fname}: invalid field name")
+        elif fname == OBJECT_LIST_RESERVED_FIELD:
+            problems.append(f"{prefix}.fields.{fname}: reserved for stable item IDs")
+        if not isinstance(fspec, Mapping):
+            problems.append(f"{prefix}.fields.{fname}: must be a mapping (e.g. {{type: str}})")
+            continue
+        ftyp = fspec.get("type")
+        ftyp_norm = str(ftyp).lower() if ftyp is not None else "str"
+        if ftyp_norm not in _OBJECT_LIST_SCALAR_TYPES:
+            problems.append(
+                f"{prefix}.fields.{fname}: type must be one of "
+                f"{'/'.join(sorted(_OBJECT_LIST_SCALAR_TYPES))} (nested lists/dicts are not allowed)"
+            )
+        if _is_secret_spec(fspec):
+            if fspec.get("env") is not None:
+                problems.append(f"{prefix}.fields.{fname}: static 'env' is not allowed on object_list secrets")
+            secret_env_keys[f"{fname}_env"] = fname
+        req = fspec.get("required")
+        if req is not None and not isinstance(req, bool):
+            problems.append(f"{prefix}.fields.{fname}: required must be a boolean")
+    for env_key, owner in secret_env_keys.items():
+        if env_key in fields:
+            problems.append(f"{prefix}.fields.{env_key}: collides with derived env key for secret {owner!r}")
+    return problems
+
+
 def _config_schema_entries(key: str, raw: Any) -> dict[str, Any]:
     """``config_schema`` (key -> {type?, default?, description?, ...}) keeping only mapping entries;
     warns on what it drops or cannot type-check. Shared by ``plugin.yaml`` and ``plugin.json``."""
@@ -189,6 +242,9 @@ def _config_schema_entries(key: str, raw: Any) -> dict[str, Any]:
                 "(known: %s); type check will be skipped for it",
                 key, skey, stype, ", ".join(sorted(_CONFIG_SCHEMA_TYPES)),
             )
+        elif stype is not None and str(stype).lower() == "object_list":
+            for problem in object_list_spec_problems(str(skey), spec):
+                logger.warning("Plugin %s: %s", key, problem)
         schema[str(skey)] = dict(spec)
     return schema
 
@@ -237,6 +293,45 @@ def _parse_manifest_v2_fields(data: Mapping, key: str) -> dict[str, Any]:
     }
 
 
+def _validate_object_list_items(
+    plugin_id: str, skey: str, spec: Mapping, items: list,
+) -> list[str]:
+    """Warn on malformed ``object_list`` items without failing plugin load."""
+    warnings: list[str] = []
+    max_items = spec.get("max_items")
+    if isinstance(max_items, int) and not isinstance(max_items, bool) and max_items >= 1 and len(items) > max_items:
+        warnings.append(
+            f"plugins.entries.{plugin_id}.settings.{skey} has {len(items)} items (max_items is {max_items})"
+        )
+    fields = spec.get("fields")
+    if not isinstance(fields, Mapping):
+        return warnings
+    for idx, item in enumerate(items):
+        path = f"plugins.entries.{plugin_id}.settings.{skey}[{idx}]"
+        if not isinstance(item, Mapping):
+            warnings.append(f"{path} should be a mapping (got {type(item).__name__})")
+            continue
+        for fkey, fspec in fields.items():
+            if not isinstance(fspec, Mapping):
+                continue
+            if _is_secret_spec(fspec):
+                if fkey in item:
+                    warnings.append(f"{path}.{fkey} is a secret and must be stored in .env, not config.yaml")
+                continue
+            if fkey not in item:
+                if fspec.get("required") and "default" not in fspec:
+                    warnings.append(f"{path}.{fkey} is required by the plugin's config_schema but is not set")
+                continue
+            ftyp = fspec.get("type")
+            fexpected = _CONFIG_SCHEMA_TYPES.get(str(ftyp).lower()) if ftyp else None
+            if fexpected is None:
+                continue
+            fval = item[fkey]
+            if not isinstance(fval, fexpected) or (isinstance(fval, bool) and bool not in fexpected):
+                warnings.append(f"{path}.{fkey} should be {ftyp} (got {type(fval).__name__})")
+    return warnings
+
+
 def validate_config_schema(plugin_id: str, schema: Mapping, settings: Mapping) -> list[str]:
     """Return actionable warning strings for settings vs config_schema mismatches (never raises).
 
@@ -266,6 +361,9 @@ def validate_config_schema(plugin_id: str, schema: Mapping, settings: Mapping) -
                 f"plugins.entries.{plugin_id}.settings.{skey} should be "
                 f"{stype} (got {type(value).__name__})"
             )
+            continue
+        if str(stype).lower() == "object_list":
+            warnings.extend(_validate_object_list_items(plugin_id, str(skey), spec, value))
     return warnings
 
 

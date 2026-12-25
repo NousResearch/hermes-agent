@@ -32441,6 +32441,26 @@
         "title": "PluginCheckRow",
         "type": "object"
       },
+      "PluginItemSecret": {
+        "additionalProperties": false,
+        "description": "Per-item secret metadata inside an ``object_list`` setting (never the value).",
+        "properties": {
+          "env": {
+            "title": "Env",
+            "type": "string"
+          },
+          "has_value": {
+            "title": "Has Value",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "env",
+          "has_value"
+        ],
+        "title": "PluginItemSecret",
+        "type": "object"
+      },
       "PluginLiveNow": {
         "additionalProperties": false,
         "properties": {
@@ -32775,6 +32795,75 @@
             ],
             "default": null,
             "title": "Has Value"
+          },
+          "item_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Label"
+          },
+          "max_items": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Items"
+          },
+          "env_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Env Prefix"
+          },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PluginSettingSubfield"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fields"
+          },
+          "item_secrets": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/PluginItemSecret"
+                  },
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Item Secrets"
           }
         },
         "required": [
@@ -32794,10 +32883,70 @@
           "boolean",
           "enum",
           "secret",
-          "json"
+          "json",
+          "object_list"
         ],
         "title": "PluginSettingFieldType",
         "type": "string"
+      },
+      "PluginSettingSubfield": {
+        "additionalProperties": false,
+        "description": "One scalar field declaration inside an ``object_list`` ``config_schema`` entry.",
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/PluginSettingFieldType"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "required": {
+            "title": "Required",
+            "type": "boolean"
+          },
+          "default": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default"
+          },
+          "choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Choices"
+          }
+        },
+        "required": [
+          "key",
+          "type",
+          "label",
+          "description",
+          "required"
+        ],
+        "title": "PluginSettingSubfield",
+        "type": "object"
       },
       "PluginToolsetRow": {
         "additionalProperties": false,

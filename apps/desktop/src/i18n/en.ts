@@ -2381,7 +2381,11 @@ export const en: Translations = {
         optional: '(optional)',
         secretSet: '•••••••• (set)',
         secretStoredAs: (env: string) =>
-          `Stored in the profile's .env as ${env}, never in config.yaml; leave blank to keep the current value.`
+          `Stored in the profile's .env as ${env}, never in config.yaml; leave blank to keep the current value.`,
+        addItem: (itemLabel: string) => `Add ${itemLabel}`,
+        removeItem: (itemLabel: string) => `Remove ${itemLabel}`,
+        noItems: 'No entries yet.',
+        maxItemsReached: (max: number) => `Maximum of ${max} entries reached.`
       }
     },
     officialCatalog: 'Available to install',

@@ -156,6 +156,9 @@ def _check_config_spec(report: ValidationReport, manifest: dict) -> None:
                     f"config_schema.{skey}: type must be one of "
                     f"{'/'.join(sorted(_CONFIG_TYPES))}"
                 )
+            elif typ is not None and str(typ).lower() == "object_list":
+                from hermes_cli.plugins_manifest import object_list_spec_problems
+                problems.extend(object_list_spec_problems(str(skey), spec))
             required = spec.get("required")
             if required is not None and not isinstance(required, bool):
                 problems.append(

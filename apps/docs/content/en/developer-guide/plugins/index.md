@@ -855,7 +855,7 @@ this Hermes understands still loads with a warning.
 | `requires_plugins` | list | Inter-plugin dependencies: `- id: other-plugin` with optional `version_range: ">=1.0,<2"`. **Advisory**: a missing dependency logs a clear warning but the plugin still loads — probe at runtime with `ctx.has_plugin("other-plugin")`. Load **order** honors these edges: when A requires B, B's `register()` runs before A's (topological sort, alphabetical tiebreak; cycles warn and fall back to alphabetical order). |
 | `python_dependencies` | list of str | Declared Python requirements (e.g. `"requests>=2.0,<3"`). Installation requests consent; enabling admits the candidate through PM with the existing core, extras, and enabled-plugin union. Successful preparation publishes the environment and configuration transactionally; failure preserves the previous selection and enabled set. Declining leaves the installed plugin disabled. Pin upper bounds. |
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
-| `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
+| `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases), `object_list` (repeatable object groups with per-item secrets) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
 | `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
 | `legacy_config_key` | str | A top-level `config.yaml` section your plugin's settings used to live in. It must equal the plugin's `name` and cannot be a section Hermes or a bundled plugin owns; anything else makes the manifest invalid. `get_config` falls back to it after `plugins.entries.<id>` and `plugins.<id>`; `set_config` never writes there. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
@@ -1330,6 +1330,7 @@ reads back. The form is table-driven by `type`:
 | `int`, `float` | number input | |
 | `bool` | switch | |
 | `list`, `dict` | JSON editor | |
+| `object_list` | repeatable object rows | `fields:` (scalar subfields only: `str`, `int`, `float`, `bool`, `choices`/`enum`, `secret` — no nested `object_list`/JSON, reserved `id` rejected, no static `env:` on secret subfields), optional `item_label` and `max_items` |
 | `secret` | masked input | `env: MY_PLUGIN_TOKEN` — the `.env` variable it is stored under (default `<PLUGIN_ID>_<KEY>` upper-snaked) |
 
 Every entry also accepts `label` (or `title`; without one the key is shown in
@@ -1342,7 +1343,25 @@ config_schema:
   retries: {type: int, default: 3}
   mode: {type: str, choices: [fast, careful], default: fast}
   api_key: {type: secret, env: MY_PLUGIN_API_KEY, description: "Personal access token"}
+  sites:
+    type: object_list
+    label: "WordPress sites"
+    item_label: "Site"
+    max_items: 50
+    fields:
+      url: {type: string, required: true, label: "Site URL"}
+      user: {type: string, required: true, label: "WordPress user"}
+      password: {type: secret, label: "Application password"}
 ```
+
+Each `object_list` entry gets a stable opaque `id` (never a list index, so
+deleting or reordering rows never swaps credentials between entries). Secret
+subfields never touch `config.yaml`: Hermes stores each value in the profile's
+`.env` under `<PLUGIN_ID>_<KEY>_<ITEM_ID>_<SUBKEY>` and records only the variable
+name as `<subkey>_env` on the entry (for example `site["password_env"]`). Read
+it with `get_secret(site["password_env"])` from `agent.secret_scope`. Removing an
+entry through Desktop Settings or `hermes plugins config` removes its stored
+`.env` secret as well.
 
 **Secrets never touch `config.yaml`.** A `secret` field carries only the `.env`
 name and whether a value is set; the Desktop stores the value through the same

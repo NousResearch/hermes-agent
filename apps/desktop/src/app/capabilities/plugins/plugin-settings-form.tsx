@@ -37,6 +37,7 @@ const INITIAL_TEXT: Record<PluginSettingFieldType, (field: PluginSettingField) =
   enum: field => String(field.value ?? field.choices?.[0] ?? ''),
   json: field => (field.value === undefined || field.value === null ? '' : JSON.stringify(field.value, null, 2)),
   number: field => (field.value === undefined || field.value === null ? '' : String(field.value)),
+  object_list: field => (field.value === undefined || field.value === null ? '[]' : JSON.stringify(field.value, null, 2)),
   secret: () => '',
   string: field => String(field.value ?? '')
 }
@@ -68,6 +69,15 @@ const COERCE: Record<Exclude<PluginSettingFieldType, 'secret'>, (raw: string, fi
     }
 
     return n
+  },
+  object_list: (raw, field) => {
+    const parsed: unknown = JSON.parse(raw || '[]')
+
+    if (!Array.isArray(parsed)) {
+      throw new Error(`${field.label}: expected a JSON list`)
+    }
+
+    return parsed
   },
   string: raw => raw
 }
@@ -165,6 +175,7 @@ export const FIELD_CONTROLS: Record<PluginSettingFieldType, (props: ControlProps
   enum: EnumControl,
   json: JsonControl,
   number: NumberControl,
+  object_list: JsonControl,
   secret: SecretControl,
   string: StringControl
 }

@@ -76,7 +76,22 @@ export interface AgentPluginRow {
   servers?: AgentPluginServer[]
 }
 
-export type PluginSettingFieldType = 'boolean' | 'enum' | 'json' | 'number' | 'secret' | 'string'
+export type PluginSettingFieldType = 'boolean' | 'enum' | 'json' | 'number' | 'object_list' | 'secret' | 'string'
+
+export interface PluginItemSecret {
+  env: string
+  has_value: boolean
+}
+
+export interface PluginSettingSubfield {
+  key: string
+  type: Exclude<PluginSettingFieldType, 'json' | 'object_list'>
+  label: string
+  description: string
+  required: boolean
+  default?: unknown
+  choices?: string[]
+}
 
 /** One `config_schema` key of a plugin manifest. Secrets never carry a value:
  *  `env` names the `.env` variable, `has_value` whether it is set. */
@@ -91,6 +106,11 @@ export interface PluginSettingField {
   choices?: string[]
   env?: string
   has_value?: boolean
+  item_label?: string
+  max_items?: number
+  env_prefix?: string
+  fields?: PluginSettingSubfield[]
+  item_secrets?: Record<string, Record<string, PluginItemSecret>>
 }
 
 export const normalizeAgentPluginRow = (row: AgentPluginRow): AgentPluginRow => ({

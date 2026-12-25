@@ -11,6 +11,8 @@ from gateway.kanban_watchers_notifier import _fmt_completed
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_workspace as kbw
+from tools import kanban_tools
+from tools.terminal_tool import record_session_cwd
 
 
 @pytest.fixture
@@ -56,6 +58,30 @@ def test_relative_artifacts_resolve_in_the_task_workspace(conn, tmp_path, kind):
     delivered, *rest = payload["artifacts"]
     assert Path(delivered).is_absolute() and Path(delivered).read_text(encoding="utf-8") == "real"
     assert rest == payload["missing_artifacts"] == refused
+
+
+@pytest.mark.parametrize("handler", ["_handle_complete", "_handle_request_review"])
+def test_relative_artifact_follows_the_worker_into_a_subfolder(conn, tmp_path, monkeypatch, handler):
+    """Worker's terminal is in ``out``: a name that also exists at the workspace root as another file is
+    refused with both paths before anything is deleted; one that exists only in ``out`` is delivered."""
+    task_id, workspace = _task(conn, tmp_path, "scratch")
+    kb.claim_task(conn, task_id)
+    (workspace / "report.md").write_text("old", encoding="utf-8")
+    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(kb.get_task(conn, task_id).current_run_id))
+    record_session_cwd("worker-session", str(workspace / "out"))
+
+    def finish():
+        return getattr(kanban_tools, handler)({"summary": "done", "artifacts": ["report.md"]}, task_id="worker-session")
+
+    refusal = finish()
+    assert str(workspace / "report.md") in refusal and str(workspace / "out" / "report.md") in refusal
+    assert kb.get_task(conn, task_id).status == "running" and workspace.exists()
+
+    (workspace / "report.md").unlink()
+    assert '"ok": true' in finish()
+    payload = [e for e in kb.list_events(conn, task_id) if e.kind in ("completed", "review_requested")][-1].payload
+    assert [Path(p).read_text(encoding="utf-8") for p in payload["artifacts"]] == ["real"]
 
 
 def test_missing_relative_artifact_is_reported(conn, tmp_path):

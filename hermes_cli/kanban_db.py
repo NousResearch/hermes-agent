@@ -2590,7 +2590,7 @@ def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
     created_cards: Optional[Iterable[str]] = None, expected_run_id: Optional[int] = None,
-    fire_lifecycle_hook: bool = True, force: bool = False,
+    fire_lifecycle_hook: bool = True, force: bool = False, caller_cwd: Optional[str] = None,
 ) -> bool:
     """``running|ready|blocked|review -> done``; records ``result``.
 
@@ -2617,7 +2617,7 @@ def complete_task(
     verified_cards = _gate_created_cards(conn, task_id, created_cards, summary or result)
     _gate_empty_completion(conn, task_id, result=result, summary=summary)
     metadata = _merge_completion_prose_artifacts(
-        conn, task_id, metadata, summary=summary, result=result,
+        conn, task_id, metadata, summary=summary, result=result, caller_cwd=caller_cwd,
     )
     handoff_summary = summary if summary is not None else result
     acceptance = prepare_acceptance(conn, task_id, expected_run_id, metadata)
@@ -2827,12 +2827,12 @@ def _flag_phantom_prose_refs(
 
 def _merge_completion_prose_artifacts(
     conn: sqlite3.Connection, task_id: str, metadata: Optional[dict], *, summary: Optional[str],
-    result: Optional[str],
+    result: Optional[str], caller_cwd: Optional[str] = None,
 ) -> Optional[dict]:
     """Legacy workers named deliverables only by absolute path in prose; add
     those that exist under the scratch workspace to ``metadata["artifacts"]``
     before cleanup can erase them."""
-    metadata = _anchor_relative_artifacts(conn, task_id, metadata)
+    metadata = _anchor_relative_artifacts(conn, task_id, metadata, caller_cwd)
     workspace = _scratch_workspace(conn, task_id)
     if workspace is None:
         return metadata
@@ -3207,6 +3207,7 @@ def request_review(
     conn: sqlite3.Connection, task_id: str, *, summary: Optional[str] = None,
     metadata: Optional[dict] = None, reviewer: Optional[str] = None,
     expected_run_id: Optional[int] = None, force: bool = False, with_reason: bool = False,
+    caller_cwd: Optional[str] = None,
 ):
     """``running``/``ready`` -> ``review``; never touches block recurrence accounting.
 
@@ -3234,7 +3235,8 @@ def request_review(
     # Declared (metadata["artifacts"]) and prose-referenced files
     # must be durable BEFORE anything can clean the scratch workspace up: for a
     # review-bound card the reviewer's completion is the cleanup trigger.
-    metadata = _merge_completion_prose_artifacts(conn, task_id, metadata, summary=summary, result=None)
+    metadata = _merge_completion_prose_artifacts(
+        conn, task_id, metadata, summary=summary, result=None, caller_cwd=caller_cwd)
     now = int(time.time())
     # Staged copies live outside the txn: a rollback after staging must not
     # leave orphans that make the retry stage ``name_1.ext`` beside them.

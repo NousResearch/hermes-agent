@@ -131,7 +131,7 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
 
     smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
     smoke_job_def = smoke_wf["jobs"]["smoke"]
-    assert smoke_job_def["continue-on-error"] == "${{ inputs.platform == 'linux' && inputs.diagnostic == true }}"
+    assert smoke_job_def["continue-on-error"] == "${{ inputs.diagnostic == true }}"
 
     for target, smoke_name in smokes.items():
         build_name = builds[target]

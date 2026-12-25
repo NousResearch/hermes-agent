@@ -38,8 +38,8 @@ the qualified receiver manifest immutable lets an offline preview migrate after
 the destination channel has advanced; the destination subsequently owns updates.
 
 The current workflow builds the bundled variant on ARM64 runners only; there is
-no Intel (x64) leg. Light has separate client/feed routing but no release matrix
-leg in this change.
+no Intel (x64) leg. Light is built for canaries only, by `desktop-release-light.yml`;
+its stable feed path is reserved but nothing publishes it yet.
 
 `python -m scripts.releases.r2 finalize` requires exactly one metadata file,
 named `arm64-CHANNEL-mac.yml`. It rejects wrong

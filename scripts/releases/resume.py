@@ -55,6 +55,7 @@ JOB_STAGE: dict[str, str] = {
     "candidates-termux": "build",
     "candidates-linux-x64": "build",
     "candidates-linux-arm64": "build",
+    "candidates-light": "build",
     "candidates-win32-bundle": "bundle",
     "smoke-darwin-arm64": "smoke",
     "smoke-win32-arm64": "smoke",
@@ -71,7 +72,7 @@ JOB_STAGE: dict[str, str] = {
 }
 ARCHIVE_INPUTS = "archive-inputs"
 ARCHIVE_CONSUMERS = ("candidates-darwin-arm64", "candidates-win32-arm64", "candidates-win32-x64",
-                     "candidates-termux", "candidates-linux-x64", "candidates-linux-arm64")
+                     "candidates-termux", "candidates-linux-x64", "candidates-linux-arm64", "candidates-light")
 # A job that tests or assembles another job's artifact reruns whenever that job reruns.
 DEPENDS: dict[str, tuple[str, ...]] = {
     "candidates-win32-bundle": ("candidates-win32-arm64", "candidates-win32-x64"),

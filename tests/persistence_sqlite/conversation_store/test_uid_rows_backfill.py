@@ -8,6 +8,7 @@ from persistence.sqlite.conversation._store.messages import append_message, appe
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.timeline import get_session_timeline
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+from persistence.sqlite.conversation._store.uid_projection import UID_INDEX_SQL
 from persistence_assembly import open_persistence, profile_scope
 from tests.persistence_sqlite.conversation_store.test_message_uid import _JSONL_CONVERTED_STORE_SQL
 
@@ -72,6 +73,35 @@ def test_the_uid_lookup_is_exact_when_messages_change_during_the_walk(tmp_path, 
         assert steps > 3
         listed = {tuple(row) for row in db._read_all(f"SELECT * FROM {uid_rows.UID_ROWS_TABLE} WHERE session_id != ''")}
         assert listed == {tuple(row) for row in db._read_all(UID_ROWS_SQL)}
+    finally:
+        store.close()
+
+
+def test_recall_on_a_store_with_history_answers_like_a_fresh_one(tmp_path):
+    """Later prompts, one hit per archived message and hidden undone ones all need the uid lookup, which such a
+    store only has as the side table."""
+    store, db = _upgraded(tmp_path / "home", 12)
+    try:
+        with db._read_ctx() as conn:
+            columns = ", ".join(row[1] for row in conn.execute("PRAGMA table_info(messages)") if row[1] not in ("id", "active", "compacted"))
+
+        def archive(conn):  # two stored copies of the first four messages; the copies of m0 were then undone
+            conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id <= 4")
+            conn.execute(f"INSERT INTO messages (active, compacted, {columns}) SELECT 0, id != 1, {columns} FROM messages WHERE id <= 4")
+
+        db._execute_write(archive)
+        store.search.retry_deferred_search_recovery()
+
+        def recall():
+            hits = store.search.search_messages("m0 OR m1 OR m2 OR m3", compacted_in_session="s")
+            return (sorted(hit.message_id for hit in hits),
+                    [m.content for m in store.messages.read_later_prompts("s", 5, limit=9)],
+                    store.messages.nearest_recall_id("s", 0))
+
+        answers = recall()
+        assert answers == ([2, 3, 4], ["m6", "m8", "m10"], 2)
+        db._execute_write(lambda conn: conn.execute(UID_INDEX_SQL))
+        assert recall() == answers
     finally:
         store.close()
 

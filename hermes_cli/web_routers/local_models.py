@@ -1162,7 +1162,8 @@ async def local_models_search_files(repo: str):
     """Servable GGUFs in one HF repo with a rough pre-download fit verdict per quant (file size + conservative
     fill-ins; the GGUF header refines it)."""
     with _http_error(502, f"Could not list {repo}: "):
-        groups = await run_in_threadpool(hf_browse.priced_repo_files, repo, hardware.probe_budget(planning=True))
+        groups = await run_in_threadpool(
+            lambda: hf_browse.priced_repo_files(repo, hardware.probe_budget(planning=True)))
     return {"files": [dict(g.__dict__, paths=list(g.paths)) for g in groups]}
 
 

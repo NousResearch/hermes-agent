@@ -280,15 +280,8 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
 
 
 def _cuda_driver_pool() -> tuple[int, bool | None] | None:
-    """(allocator_total_bytes, integrated_or_None) read in a disposable child process.
-
-    The driver API is the one source for the allocator's real pool, but ``cuInit`` makes the
-    CALLER a CUDA client for its whole lifetime (handles stay open until it exits, and a
-    client that never allocates still blocks the GPU's runtime suspend) — and this probe feeds
-    an endpoint the Desktop backend polls every few seconds (#133426). The driver work runs in
-    a short-lived child (``cuda_probe``) exactly as the engine device list does, so only
-    plain data crosses back into the long-lived process.
-    """
+    """(allocator_total_bytes, integrated_or_None) from the CUDA driver, read in a disposable
+    child so this long-lived process never becomes a CUDA client (#133426, see cuda_probe)."""
     from hermes_cli.local_runtime.cuda_probe import probe_pool
 
     return probe_pool()

@@ -39,7 +39,8 @@ class _Driver:
 
 @pytest.fixture(autouse=True)
 def _uncached():
-    facts = (cuda_driver._library, cuda_driver.cuda_driver_version, cuda_driver.cuda_compute_capabilities)
+    facts = (cuda_driver._library, cuda_driver.cuda_driver_version, cuda_driver.cuda_compute_capabilities,
+             cuda_driver.cuda_pool)
     for fact in facts:
         fact.cache_clear()
     yield
@@ -62,6 +63,21 @@ def test_a_machine_without_the_driver_reports_no_version_and_no_devices(monkeypa
     monkeypatch.setattr(cuda_driver, "_library", lambda: None)
     assert cuda_driver.cuda_driver_version() is None
     assert cuda_driver.cuda_compute_capabilities() == ()
+
+
+def test_no_gpu_is_an_answer_but_a_failed_initialisation_is_not(monkeypatch) -> None:
+    """Callers keep an answer for good, so a driver that is not ready must not read as no GPU."""
+    driver = _Driver(13040, [])
+    monkeypatch.setattr(cuda_driver, "_library", lambda: driver)
+    readers = (cuda_driver.cuda_compute_capabilities, cuda_driver.cuda_pool)
+
+    monkeypatch.setattr(driver, "cuInit", lambda flags: 999)  # CUDA_ERROR_UNKNOWN
+    for read in readers:
+        with pytest.raises(RuntimeError):
+            read()
+
+    monkeypatch.setattr(driver, "cuInit", lambda flags: 100)  # CUDA_ERROR_NO_DEVICE
+    assert [read() for read in readers] == [(), None]
 
 
 def test_this_machines_driver_answers_in_the_documented_shape() -> None:

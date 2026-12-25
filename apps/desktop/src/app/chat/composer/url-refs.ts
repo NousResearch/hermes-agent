@@ -29,6 +29,23 @@ interface TextRange {
 const containsIndex = (ranges: TextRange[], index: number) =>
   ranges.some(range => index >= range.start && index < range.end)
 
+/** `containsIndex` for a scan that asks in ascending order: each range is
+ *  visited once for the whole scan instead of once per question. */
+export function ascendingContains(ranges: readonly TextRange[]): (index: number) => boolean {
+  const sorted = [...ranges].sort((a, b) => a.start - b.start)
+  let next = 0
+  let coveredTo = 0
+
+  return index => {
+    while (next < sorted.length && sorted[next]!.start <= index) {
+      coveredTo = Math.max(coveredTo, sorted[next]!.end)
+      next += 1
+    }
+
+    return index < coveredTo
+  }
+}
+
 /** A backtick run preceded by an odd number of backslashes is escaped prose, not
  *  a code delimiter (`\`` reads literally). */
 function isEscaped(text: string, index: number) {
@@ -83,23 +100,26 @@ function fencedCodeRanges(text: string) {
  *  `` `a ` b` `` stays one span. */
 function inlineCodeRanges(text: string, fenced: TextRange[]) {
   const ranges: TextRange[] = []
+  const inFence = ascendingContains(fenced)
 
   const markers = Array.from(text.matchAll(/`+/g)).filter(marker => {
     const index = marker.index ?? 0
 
-    return !containsIndex(fenced, index) && !isEscaped(text, index)
+    return !inFence(index) && !isEscaped(text, index)
   })
 
   let markerIndex = 0
 
   while (markerIndex < markers.length) {
     const opening = markers[markerIndex]
+    let closingIndex = markerIndex + 1
 
-    const closingIndex = markers.findIndex(
-      (candidate, index) => index > markerIndex && candidate[0].length === opening[0].length
-    )
+    // The next opening is past this span's close, so no marker is scanned twice.
+    while (closingIndex < markers.length && markers[closingIndex][0].length !== opening[0].length) {
+      closingIndex += 1
+    }
 
-    if (closingIndex === -1) {
+    if (closingIndex === markers.length) {
       ranges.push({ end: text.length, start: opening.index ?? 0 })
 
       break
@@ -204,6 +224,10 @@ export const hasHttpUrlHost = (url: string) => {
  *  already part of a directive alone. Returns `text` unchanged when there are
  *  none. */
 export function linkifyUrls(text: string) {
+  if (!text.includes('://')) {
+    return text
+  }
+
   REF_RE.lastIndex = 0
 
   // URLs inside an existing `@url:` directive, a Markdown code span, or a
@@ -211,23 +235,31 @@ export function linkifyUrls(text: string) {
   // a reference, code is verbatim payload the user pasted (a stack trace, a
   // command, a log line), and a link destination is the href of a link the
   // user wrote.
-  const protectedRanges = Array.from(text.matchAll(REF_RE)).map(match => {
+  const directives = Array.from(text.matchAll(REF_RE)).map(match => {
     const start = match.index ?? 0
 
     return { end: start + match[0].length, start }
   })
 
-  protectedRanges.push(...markdownCodeRanges(text))
-  protectedRanges.push(...markdownLinkDestinationRanges(text))
+  const isProtected = ascendingContains([
+    ...directives,
+    ...markdownCodeRanges(text),
+    ...markdownLinkDestinationRanges(text)
+  ])
 
   let out = ''
   let cursor = 0
 
   for (const match of text.matchAll(URL_RE)) {
     const start = match.index ?? 0
+
+    if (isProtected(start)) {
+      continue
+    }
+
     const { url } = splitUrlTail(match[0])
 
-    if (!hasHttpUrlHost(url) || containsIndex(protectedRanges, start)) {
+    if (!hasHttpUrlHost(url)) {
       continue
     }
 

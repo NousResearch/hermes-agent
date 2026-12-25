@@ -943,7 +943,8 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
+    const clipboardText = event.clipboardData.getData('text').trim()
+    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
@@ -978,7 +979,7 @@ export const ChatBar = memo(function ChatBar({
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
-    const pastedText = sanitizeComposerInput(event.clipboardData.getData('text').trim())
+    const pastedText = sanitizeComposerInput(clipboardText)
 
     if (!pastedText) {
       event.preventDefault()

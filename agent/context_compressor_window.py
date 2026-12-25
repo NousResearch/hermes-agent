@@ -5,6 +5,7 @@ summary into that window."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from agent.context_compressor_tail import tail_cut_progress_floor
@@ -73,6 +74,8 @@ class CompactionWindowMixin:
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
+    # Task ids this chat's turns ran under (turn_context adds them); its running processes are owned by these.
+    _process_owner_ids: Collection[str] = ()
 
     def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return the bounded transcript region that can indicate restart decay."""
@@ -310,13 +313,23 @@ class CompactionWindowMixin:
     def _forget_prepared_summary(self) -> None:
         """``on_session_reset``: the summary in memory goes with the reset (``user_reset``). The saved copy is not
         touched here: a /resume or /branch switch also resets, after saving the chat it leaves
-        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``)."""
+        (``prepared_compaction.save_for_agent``); /new and /reset delete it (``forget_for_agent``). The chat being
+        left also keeps its own background processes: the next chat's summary must not list them."""
+        self._process_owner_ids = ()
         if self.prepared_compaction is not None:
             self.prepared_compaction.discard("user reset", "user_reset")
 
     def _adopt_prepared_summary(self, prepared: PreparedSummary) -> str:
         """Adopt a prepared summary as an inline summary call would have left it; returns the handoff text."""
+        from agent.context_compressor import _redact_compaction_text
+        from agent.context_compressor_background import _build_background_section, _strip_background_section
         from agent.prepared_compaction import adopt
 
         adopt(self, prepared)
-        return prepared.summary
+        if getattr(self, "tail_mode", "lean") != "lean":
+            return prepared.summary
+        # Processes can start or finish after preparation; use the live session lineage and registry.
+        section = _redact_compaction_text(_build_background_section(self))
+        if self._previous_summary is not None:
+            self._previous_summary = _strip_background_section(self._previous_summary) + section
+        return _strip_background_section(prepared.summary) + section

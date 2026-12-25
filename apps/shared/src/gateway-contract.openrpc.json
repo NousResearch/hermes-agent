@@ -36881,6 +36881,18 @@
             "default": null,
             "title": "Unread"
           },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
+          },
           "archived": {
             "anyOf": [
               {
@@ -44810,6 +44822,23 @@
             "default": "",
             "title": "Source",
             "type": "string"
+          },
+          "unread": {
+            "default": false,
+            "title": "Unread",
+            "type": "boolean"
+          },
+          "last_read_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Read At"
           },
           "_lineage_root_id": {
             "anyOf": [

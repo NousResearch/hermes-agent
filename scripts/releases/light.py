@@ -26,6 +26,17 @@ from scripts.releases.channels import R2ChannelStore
 
 PREFIX = "light-"
 WINDOWS_FEED = "releases/win32/light/canary/canary.appinstaller"
+FEEDS: dict[str, tuple[str, ...]] = {
+    "macos": ("releases/darwin/light/canary/canary-mac.yml",),
+    "windows": (WINDOWS_FEED,),
+    "linux": ("releases/linux/light/canary/canary-linux.yml", "releases/linux/light/canary/canary-linux-arm64.yml"),
+}
+# What the canary page offers per platform: (build leg, file suffix).
+DOWNLOADS: dict[str, tuple[tuple[str, str], ...]] = {
+    "macos": (("darwin-arm64", ".dmg"),),
+    "windows": (("windows-universal", "-win-x64.msixbundle"), ("windows-universal", "-win-arm64.msixbundle")),
+    "linux": (("linux-x64", ".AppImage"), ("linux-arm64", ".AppImage")),
+}
 
 
 @dataclass(frozen=True)
@@ -90,22 +101,23 @@ def _staged_key(claim: Claim, target: str, suffix: str) -> str:
     return r2.staging_key_for(claim.archive, name)
 
 
-def _publish_macos(claim: Claim, root: Path) -> list[str]:
+def _publish_macos(claim: Claim, root: Path) -> None:
     legs = root / "legs"
     legs.mkdir()
     [feed_name, _metadata] = TARGETS["darwin-arm64"].sidecars
     (legs / feed_name).write_text(_sidecar(claim, "darwin-arm64", feed_name, root), encoding="utf-8")
     darwin.finalize(tag=claim.tag, dir=str(legs), variant="light", archive=claim.archive)
-    return [_staged_key(claim, "darwin-arm64", ".dmg")]
+
+
+def _live_windows_version() -> str | None:
+    live = R2ChannelStore(*r2.credentials()).get(WINDOWS_FEED)
+    return ET.fromstring(live[0]).get("Version", "") if live else None  # noqa: S314 -- our own published feed, read with bucket credentials
 
 
 def _refuse_older_windows(version: str) -> None:
     """App Installer offers whatever its feed names, so the feed itself must never move back."""
-    live = R2ChannelStore(*r2.credentials()).get(WINDOWS_FEED)
-    if live is None:
-        return
-    current = ET.fromstring(live[0]).get("Version", "")  # noqa: S314 -- our own published feed, read with bucket credentials
-    if _quad(version) < _quad(current):
+    current = _live_windows_version()
+    if current is not None and _quad(version) < _quad(current):
         raise ValueError(f"Refusing to move the Light Windows feed backward from {current} to {version}")
 
 
@@ -116,7 +128,7 @@ def _quad(version: str) -> tuple[int, ...]:
     return parts
 
 
-def _publish_windows(claim: Claim, root: Path) -> list[str]:
+def _publish_windows(claim: Claim, root: Path) -> None:
     rows = [json.loads(_sidecar(claim, f"win32-{arch}", f"metadata-windows-{arch}.json", root)) for arch in ("x64", "arm64")]
     [bundle] = _fetch(claim, "windows-universal", root, ["HermesLight-*-win.msixbundle"])
     release_artifacts.validate_windows_bundle(bundle, rows)
@@ -127,47 +139,63 @@ def _publish_windows(claim: Claim, root: Path) -> list[str]:
     release_artifacts.publish_canary_appinstaller(
         root, tag=claim.tag, variant="light", bundle=bundle, identity=package["identity"],
         publisher=package["publisher"], version=package["version"], public_base=claim.public_base)
-    return [_staged_key(claim, "windows-universal", f"-win-{arch}.msixbundle") for arch in ("x64", "arm64")]
 
 
-def _publish_linux(claim: Claim, root: Path) -> list[str]:
+def _publish_linux(claim: Claim, root: Path) -> None:
     feeds: dict[str, str] = {arch: _sidecar(claim, f"linux-{arch}", TARGETS[f"linux-{arch}"].sidecars[0], root) for arch in linux.ARCHES}
     plans = linux.plan_linux_feeds(feeds, claim.tag, archive=claim.archive, light=True)
     linux.write_feeds(plans, *r2.credentials())
-    return [plans[arch]["artifact_key"] for arch in linux.ARCHES]
 
 
-PUBLISHERS: dict[str, Callable[[Claim, Path], list[str]]] = {
+PUBLISHERS: dict[str, Callable[[Claim, Path], None]] = {
     "macos": _publish_macos,
     "windows": _publish_windows,
     "linux": _publish_linux,
 }
 
 
+def _serves(claim: Claim, platform: str) -> bool:
+    """Whether the platform's live Light feeds offer this canary, whichever run moved them."""
+    if platform == "windows":
+        return _live_windows_version() == stable.canary_windows_version(claim.tag)
+    store = R2ChannelStore(*r2.credentials())
+    live = [store.get(key) for key in FEEDS[platform]]
+    return all(feed and f"releases/tag/{claim.archive}/" in feed[0].decode("utf-8-sig") for feed in live)
+
+
+def _list_downloads(claim: Claim, html: str) -> str | None:
+    """The canary page with a Light table of every platform this canary is live on.
+
+    A retry renders the page again without Light, so a platform an earlier run published must not
+    depend on this run publishing it again."""
+    live = [platform for platform in PUBLISHERS if _serves(claim, platform)]
+    if not live:
+        return None
+    return downloads_page.insert_light_section_into_channel_page(
+        html, tag=claim.tag, light_keys=[_staged_key(claim, *leg) for platform in live for leg in DOWNLOADS[platform]],
+        windows_appinstaller_key=WINDOWS_FEED if "windows" in live else None, base_url=claim.public_base)
+
+
 def publish(claim: Claim, ready: Mapping[str, bool]) -> dict:
-    """Move the Light feed of every ready platform, then list what moved on the canary page."""
+    """Move the Light feed of every ready platform, then list this canary's live ones on its page."""
     _require_canary(claim.tag)
-    published: dict[str, list[str]] = {}
+    published: list[str] = []
     failed: list[str] = []
     for platform, publisher in PUBLISHERS.items():
         if not ready.get(platform):
             continue
         try:
             with tempfile.TemporaryDirectory() as directory:
-                published[platform] = publisher(claim, Path(directory))
+                publisher(claim, Path(directory))
+            published.append(platform)
         except Exception as err:  # health: allow BLE001 -- one platform's failure must not hold back the others; main() still exits 1
             print(f"::error::Hermes Light for {platform} was not published: {err}", file=sys.stderr)
             traceback.print_exc(file=sys.stderr)
             failed.append(platform)
-    page = None
-    if published:
-        creds, base, bucket = r2.credentials()
-        page = linux.refresh_canary_downloads_page(
-            creds=creds, base=base, bucket=bucket, tag=claim.tag, rows="Hermes Light",
-            insert=lambda html: downloads_page.insert_light_section_into_channel_page(
-                html, tag=claim.tag, light_keys=[key for keys in published.values() for key in keys],
-                windows_appinstaller_key=WINDOWS_FEED if "windows" in published else None,
-                base_url=claim.public_base))
+    creds, base, bucket = r2.credentials()
+    page = linux.refresh_canary_downloads_page(
+        creds=creds, base=base, bucket=bucket, tag=claim.tag, rows="Hermes Light",
+        insert=lambda html: _list_downloads(claim, html))
     return {"published": sorted(published), "failed": failed,
             "held": sorted(set(PUBLISHERS) - set(published) - set(failed)), "canary_page": page}
 

@@ -622,3 +622,36 @@ class StreamFallbackMixin:
         self._already_sent = False
         self._clear_turn_final_flags()
         logger.info("Suppressed streamed intentional-silence marker (chat=%s)", self.chat_id)
+
+    async def _suppress_blocked_text(self) -> None:
+        """Retract any streamed preview when ``pre_gateway_text_send`` blocks the reply.
+
+        Mirrors ``_suppress_silence_marker()``: closes an open native-stream bubble,
+        deletes already-sent preview messages (including active-segment and superseded
+        split ids), and resets buffer and delivery state so blocked text cannot remain
+        visible or be reported as delivered.
+        """
+        if self._native_stream_opened:
+            await self._close_empty_native_bubble("Blocked-text native stream close failed: %s")
+
+        stale_ids = (
+            self._stale_preview_ids()
+            | self._segment_preview_message_ids
+            | self._superseded_reply_ids
+        )
+        await self._delete_previews(stale_ids, label="Blocked-text")
+        self._preview_message_ids = set()
+        self._segment_preview_message_ids = set()
+        self._superseded_reply_ids = set()
+        self._message_id = None
+        self._message_created_ts = None
+        self._accumulated = self._stream_ledger = self._last_sent_text = ""
+        self._redacted_prefix = self._settled_for = ""
+        self._fallback_final_send = False
+        self._fallback_prefix = ""
+        self._fallback_preserve_partial_messages = False
+        self._already_sent = False
+        self._last_edit_overflowed = False
+        self._preview_uncertain = False
+        self._clear_turn_final_flags()
+        logger.info("Suppressed streamed outbound text blocked by pre_gateway_text_send (chat=%s)", self.chat_id)

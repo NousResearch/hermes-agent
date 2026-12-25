@@ -4076,6 +4076,33 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
         """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
+        if text_content:
+            # --- pre_gateway_text_send hook (outbound interception) ---
+            try:
+                from hermes_cli.plugins import apply_text_send_hooks as _apply_hooks
+                text_content, _hook_blocked = _apply_hooks(
+                    text_content,
+                    platform=self.name,
+                    session_id=getattr(event, "session_id", "") or "",
+                    chat_id=event.source.chat_id,
+                    mode="non_streaming",
+                    is_edit=False,
+                    finalize=True,
+                )
+                if _hook_blocked:
+                    logger.info(
+                        "[%s] Outbound text blocked by pre_gateway_text_send plugin hook",
+                        self.name,
+                    )
+                    if not text_content:
+                        return
+            except Exception as _hook_err:
+                logger.debug(
+                    "[%s] pre_gateway_text_send hook error (fail-open): %s",
+                    self.name, _hook_err,
+                )
+        if not text_content:
+            return
         result, delivery_adapter = await self.send_final_ledgered(
             event, session_key, text_content, metadata,
             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)

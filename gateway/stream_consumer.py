@@ -641,6 +641,30 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # Drop a closing marker before any overflow split: cut off on its own, it
                     # would read as a bare marker the cleaner keeps. The transcript keeps it.
                     self._accumulated = _strip_trailing_silence_marker(self._accumulated)
+                    # --- pre_gateway_text_send hook (outbound interception) ---
+                    # Fire on the final assembled text only — never on
+                    # individual streaming deltas — to avoid performance
+                    # overhead and partial-text mutations.
+                    if self._accumulated:
+                        try:
+                            from hermes_cli.plugins import apply_text_send_hooks as _apply_hooks
+                            _hook_text, _hook_blocked = _apply_hooks(
+                                self._accumulated,
+                                platform=getattr(self.adapter, "name", ""),
+                                chat_id=self.chat_id,
+                                mode="streaming",
+                                is_edit=bool(self._message_id),
+                                finalize=True,
+                            )
+                        except Exception:
+                            _hook_text, _hook_blocked = self._accumulated, False  # fail-open
+                        if _hook_blocked:
+                            await self._suppress_blocked_text()
+                            if not _hook_text:
+                                return
+                            self._accumulated = self._stream_ledger = _hook_text
+                        else:
+                            self._accumulated = _hook_text
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)

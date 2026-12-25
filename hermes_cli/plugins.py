@@ -148,6 +148,12 @@ VALID_HOOKS: set[str] = {
     # auth/pairing and dispatch. Kwargs: event, gateway, session_store. Return {"action": "skip",
     # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; "allow"/None -> normal.
     "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
+    # pre_gateway_text_send: outbound counterpart to pre_gateway_dispatch; fired immediately before
+    # final text delivery. Kwargs: platform, session_id, chat_id, text, mode, is_edit, finalize.
+    # Return {"action": "allow"}/None -> unchanged; {"action": "rewrite", "text"} -> replace;
+    # {"action": "block", "text"} -> suppress original (deliver fallback text if non-empty).
+    # First rewrite/block wins; errors fail open.
+    "pre_gateway_text_send",
     # agent_loop_stopped: an agent turn was interrupted mid-run (/stop, or the running-agent
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
     # platform, reason, invalidation_reason. Return values are ignored.
@@ -1225,6 +1231,62 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     settled = getattr(get_plugin_manager(), "_sweep_finished", True)
     manager = _delivery_manager() if settled else await asyncio.to_thread(_delivery_manager)
     return await manager.ainvoke_hook(hook_name, **kwargs)
+
+
+def apply_text_send_hooks(
+    text: str,
+    *,
+    platform: str = "",
+    session_id: str = "",
+    chat_id: str = "",
+    mode: str = "non_streaming",
+    is_edit: bool = False,
+    finalize: bool = True,
+) -> tuple:
+    """Apply ``pre_gateway_text_send`` hooks and return ``(text, blocked)``.
+
+    This is the shared helper that both the non-streaming delivery path
+    (``gateway/platforms/base.py``) and the streaming path
+    (``gateway/stream_consumer.py``) call to give plugins a last chance
+    to inspect, rewrite, or suppress outbound text.
+
+    Returns:
+        A ``(text, blocked)`` tuple.  When *blocked* is ``True`` the
+        caller should suppress the normal send and optionally deliver
+        the returned *text* as a fallback notice.
+
+    Fail-open:  If ``invoke_hook()`` raises, the original *text* is
+    returned unchanged so a misbehaving plugin can never prevent all
+    message delivery.
+    """
+    try:
+        results = invoke_hook(
+            "pre_gateway_text_send",
+            platform=platform,
+            session_id=session_id,
+            chat_id=chat_id,
+            text=text,
+            mode=mode,
+            is_edit=is_edit,
+            finalize=finalize,
+        )
+    except Exception as exc:
+        logger.warning("pre_gateway_text_send invocation failed: %s", exc)
+        return text, False  # fail-open: deliver unmodified
+
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        action = result.get("action")
+        if action == "rewrite":
+            new_text = result.get("text")
+            if isinstance(new_text, str):
+                return new_text, False
+        if action == "block":
+            return result.get("text", ""), True
+        if action == "allow":
+            break
+    return text, False
 
 
 def render_system_prompt_sections(

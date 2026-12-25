@@ -414,7 +414,7 @@ export class AppInstallerStrategy {
   }
 }
 
-function newerWindowsVersion(target: string, current: string): boolean {
+export function newerWindowsVersion(target: string, current: string): boolean {
   const parse = (version: string): number[] => {
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(version)) {
       throw new Error('Windows channel updates require native numeric versions')

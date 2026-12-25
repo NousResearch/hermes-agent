@@ -8,6 +8,7 @@ import { runAppInstallerChecker } from '../appinstaller-checker'
 import { AppInstallerStrategy, type AppInstallerStrategyDeps, createChannelAppInstallerStrategy } from './app-installer'
 import type { ChannelTarget } from './channel'
 import { verifyPreparedChannelInstaller } from './channel-windows-host'
+import { checkLightPackage } from './light-app-installer'
 import { readAppInstallerMainEntry, stageMsixPackage, stageMsixScript } from './msix-stage'
 import { registerUpdateRelaunch, type RelaunchRegistration } from './relaunch'
 import { startUpdateRelaunchWaiter } from './relaunch-waiter'
@@ -15,7 +16,8 @@ import { startUpdateRelaunchWaiter } from './relaunch-waiter'
 export interface AppInstallerClientDeps {
   app: Pick<App, 'getPath' | 'quit'>
   openPath: (file: string) => Promise<string>
-  python: string
+  /** Null for Light, which ships no Python: Windows and the feed answer its update check. */
+  python: string | null
   module: string
   pythonPath: string
   env: NodeJS.ProcessEnv
@@ -33,13 +35,18 @@ export interface AppInstallerClientDeps {
 
 export function createAppInstallerStrategy(deps: AppInstallerClientDeps, target?: ChannelTarget): AppInstallerStrategy {
   const strategyDeps: AppInstallerStrategyDeps = {
-    python: deps.python,
+    python: deps.python ?? '',
     module: deps.module,
     run: (python, module) =>
-      runAppInstallerChecker(python, module, {
-        env: { ...deps.env, PYTHONPATH: deps.pythonPath },
-        onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
-      }),
+      deps.python === null
+        ? checkLightPackage({
+            identityName: deps.identityName,
+            prepare: url => stageAppInstallerFile(url, path.join(deps.app.getPath('userData'), 'updates', 'check'))
+          })
+        : runAppInstallerChecker(python, module, {
+            env: { ...deps.env, PYTHONPATH: deps.pythonPath },
+            onStderr: stderr => console.error(`[app-installer] checker stderr: ${stderr.slice(0, 400)}`)
+          }),
     channel: deps.channel,
     light: deps.light,
     feedBaseUrl: deps.feedBaseUrl,

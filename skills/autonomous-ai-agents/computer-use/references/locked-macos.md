@@ -35,6 +35,23 @@ authorization, or changed lock settings as a fallback. Stop on any refusal.
     {"host":"my-mac","apps":{"calculator":{"name":"Calculator","executable":"/System/Applications/Calculator.app/Contents/MacOS/Calculator"}}}
     ```
 
+## Optional locked display hold
+
+This is opt-in. On a dedicated, plugged-in Mac the owner can run
+`/usr/bin/python3 -I /absolute/path/to/scripts/capture_window.py` from a
+per-user Aqua LaunchAgent with RunAtLoad and StartInterval 15. Keep both
+scripts together. Remove the agent to disable automatic activation.
+The monitor runs only for an already-lit locked session with a driver socket
+and no recent GPU reset report. It checks every three seconds, including
+power source and session identity, and exits on a failed check. The next
+launch can resume if conditions recover. It renews overlapping 90-second
+display-idle assertions, not a user-activity or wake request.
+
+The lock screen may stay lit indefinitely on AC, increasing energy use and
+making lock-screen notifications visible. It does not keep an unlocked
+desktop active, override lid closure, or take screenshots automatically.
+If the display is already asleep, the monitor leaves it asleep.
+
 ## Capture
 
 Use the last explicitly requested app on a retry. If the owner asked for the desktop,

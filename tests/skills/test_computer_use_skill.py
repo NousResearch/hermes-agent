@@ -28,6 +28,46 @@ def locked_window():
     return runpy.run_path(str(SKILL.parent / "scripts/locked_window.py"))
 
 
+def test_locked_display_renews_before_expiry_and_stops_on_unlock():
+    monitor = runpy.run_path(str(SKILL.parent / "scripts/capture_window.py"))
+    elapsed = 0
+    children = []
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    def start(args):
+        assert args[:3] == ["/usr/bin/caffeinate", "-d", "-t"]
+        assert "-u" not in args and "-w" in args
+        if children:
+            previous, expiry = children[-1]
+            assert elapsed < expiry
+            previous.terminate.assert_not_called()
+        child = Mock()
+        child.poll.return_value = None
+        children.append((child, elapsed + int(args[3])))
+        return child
+
+    monitor["run"](
+        check=lambda: "session" if elapsed < 3700 else None,
+        sleep=sleep,
+        clock=lambda: elapsed,
+        start=start,
+    )
+    assert 3700 <= elapsed < 3710
+    assert len(children) > 2
+    for child, _ in children:
+        child.terminate.assert_called_once()
+
+
+def test_no_display_hold_when_ineligible():
+    monitor = runpy.run_path(str(SKILL.parent / "scripts/capture_window.py"))
+    start = Mock()
+    monitor["run"](check=lambda: None, start=start)
+    start.assert_not_called()
+
+
 def test_locked_session_must_belong_to_remote_user(locked_window):
     session = {
         "kCGSSessionOnConsoleKey": True,

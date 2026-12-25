@@ -1605,7 +1605,10 @@ def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], respo
         schema = json_schema["schema"]
     elif format_type == "json_object":
         # Anthropic SDK has no schema-less JSON mode; only ``json_schema``.
-        schema = {"type": "object"}
+        # ``{"type": "object"}`` without ``additionalProperties: false`` is rejected with 400,
+        # and setting ``additionalProperties: false`` with no ``properties`` constrains output to ``{}``.
+        # Leave ``output_config.format`` unset so callers parse the JSON reply directly (#148380).
+        return
     else:
         return
     output_config = anthropic_kwargs.get("output_config")

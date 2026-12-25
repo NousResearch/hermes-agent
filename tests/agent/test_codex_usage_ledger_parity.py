@@ -249,6 +249,12 @@ def _finish(agent, **turn):
     # Codex's post-compaction estimate (inputTokens=0) is not a reading of the compacted thread.
     (dict(interrupted=True, token_usage_last=_ESTIMATE), False),
     (dict(error="turn ended status=failed: server overloaded", token_usage_last=_ESTIMATE), False),
+    # A completed turn whose last report is the estimate sampled nothing after codex compacted the thread.
+    (dict(token_usage_last=_ESTIMATE), False),
+    # Reply accepted at the deadline before turn/completed: its usage is unknown, not absent (not #2153).
+    (dict(completion_unconfirmed=True), False),
+    (dict(completion_unconfirmed=True, token_usage_last={"inputTokens": 20_000, "outputTokens": 5,
+                                                         "totalTokens": 20_005}), True),
 ])
 def test_only_a_turn_that_measured_the_thread_settles_the_compaction_verdict(turn, settles):
     agent, db, _ = _make_codex_agent(awaiting=True)
@@ -280,3 +286,20 @@ def test_a_native_compaction_reporting_only_its_estimate_arms_the_wait_and_a_sto
     assert compressor.awaiting_real_usage_after_compression is True
     assert compressor.last_prompt_tokens == -1  # the pre-compaction reading is not reused
     assert compressor.updates == [] and agent.session_api_calls == 1 and len(db.queued) == 1
+
+
+def test_a_completed_turn_that_compacted_natively_keeps_the_wait_it_armed():
+    """Codex sampled, then compacted at the end of the turn and completed: the last report is the estimate. The
+    wait the compaction armed must survive the completion, or hygiene recompacts the thread at once."""
+    agent, db, _ = _make_codex_agent(awaiting=False)
+    for name, value in dict(_iters_since_skill=0, _skill_nudge_interval=0, _turns_since_memory=0,
+                            valid_tool_names=set(), _emit_status=lambda *_: None, event_callback=None).items():
+        setattr(agent, name, value)
+    compressor = agent.context_compressor
+    compressor.compression_count, compressor.last_prompt_tokens = 0, 90_000
+
+    _finish(agent, compacted=True, token_usage_last=_ESTIMATE, thread_id="th", turn_id="tu")
+
+    assert compressor.awaiting_real_usage_after_compression is True
+    assert compressor.updates == [] and compressor.usage_less_calls == 0
+    assert agent.session_api_calls == 1 and len(db.queued) == 1

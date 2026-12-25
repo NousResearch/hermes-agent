@@ -299,6 +299,23 @@ class TestRunTurn:
 
 
 
+    def test_reply_accepted_at_the_deadline_is_marked_unconfirmed(self):
+        """The reply arrived but turn/completed (and the usage codex reports before it) did not: the turn is
+        delivered, but the result says its completion and usage were never observed."""
+        accepted, confirmed = FakeClient(), FakeClient()
+        for client in (accepted, confirmed):
+            client.queue_notification("item/completed", item={"type": "agentMessage", "id": "m1", "text": "ok"},
+                                      threadId="t", turnId="tu1")
+        confirmed.queue_notification("turn/completed", threadId="t",
+                                     turn={"id": "tu1", "status": "completed", "error": None})
+
+        late = make_session(accepted).run_turn("hi", turn_timeout=0.2, notification_poll_timeout=0.0)
+        done = make_session(confirmed).run_turn("hi", turn_timeout=2.0)
+
+        assert (late.final_text, late.interrupted, late.error) == ("ok", False, None)
+        assert late.completion_unconfirmed is True
+        assert done.completion_unconfirmed is False
+
     def test_result_records_the_exact_submitted_input(self):
         client = FakeClient()
         client.queue_notification(

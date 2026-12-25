@@ -1,6 +1,6 @@
 name: destructive-gate
 repo: https://github.com/ohtokaah-sys/qing-plugins
-sha: 81fc7ea5908d6f43c7d85910c894aa4673fdcbef
+sha: aab117d0fb7d95982bd08d1fb031d97f5bda4d84
 subdir: packages/destructive-gate
 title: Destructive-command gate
 description: "Hook-layer hard gate that blocks destructive shell and file operations before they execute: SQL table wipes on the agent's own state databases, recursive rm, mv to /dev/null, overwriting protected state/FAISS/index files, un-prepared edits, batch scripts without a checkpoint declaration, network exfiltration commands, permission/env/block-device/firewall tampering, and gateway restarts. Rules live in patterns.yaml inside the package (editable) and can be overridden by a root-owned copy under /etc/hermes/destructive-gate; host-specific rules (NAS mounts) are marked host_only and stay off by default. Blocks in pre_tool_call; confirmation codes are never returned to the model, and unattended turns pass only when the host's own approval bypass is active. Missing or malformed rule tables fail closed."

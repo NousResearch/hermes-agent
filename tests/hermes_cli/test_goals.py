@@ -858,6 +858,190 @@ class TestBlockedVerdict:
                     "replace": ("active", "a different goal")}[other_writer]
         assert (stored.status, stored.paused_reason if other_writer == "pause" else stored.goal) == expected
 
+    @pytest.mark.parametrize(("parse_failed", "transport_failed", "reason"), [
+        (False, True, "judge error: TimeoutError"),
+        (True, False, "judge returned empty response"),
+        (True, False, "judge reply was not JSON: 'oops'"),
+    ])
+    def test_a_judge_failure_is_not_counted_as_a_blocker_miss(self, hermes_home, parse_failed, transport_failed, reason):
+        """Regression for #171756: a judge that did not answer must not turn three replies into a hold."""
+        from hermes_cli.goals import GoalManager
+
+        sid = f"judge-fail-{parse_failed}-{transport_failed}"
+        mgr = self._paused_on_user(sid)
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", reason, parse_failed, None, transport_failed)):
+            decisions = [
+                mgr.evaluate_after_turn("Done, I approved it.", user_message="Done, I approved it.")
+                for _ in range(3)
+            ]
+        assert all(d["should_continue"] is False for d in decisions)
+        assert all("did not count" in d["message"] for d in decisions)
+        stored = GoalManager(session_id=sid).state
+        assert stored.status == "paused" and mgr.awaiting_user()
+        assert stored.blocker_checks == 0 and stored.next_blocker_check_at > 0
+
+    def test_a_verify_turn_judge_failure_is_not_counted_as_a_miss(self, hermes_home):
+        from hermes_cli.goals import GoalManager
+
+        mgr = self._paused_on_user("verify-judge-fail-sid")
+        mgr.state.next_blocker_check_at = 1.0
+        assert mgr.start_blocker_verify()["should_continue"] is True
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "judge error: TimeoutError", False, None, True)):
+            decision = mgr.evaluate_after_turn(
+                "I checked: still not signed in.", verify_at=mgr.state.next_blocker_check_at)
+        assert decision["should_continue"] is False and "did not count" in decision["message"]
+        assert mgr.state.blocker_checks == 0 and not mgr.state.blocker_verify_pending
+        assert mgr.state.turns_used == 2 and mgr.awaiting_user()
+        assert GoalManager(session_id="verify-judge-fail-sid").state.blocker_checks == 0
+
+    def test_auxiliary_client_import_failure_is_a_transport_failure(self, hermes_home):
+        import sys
+        from hermes_cli.goals import manager as goals
+
+        with patch.dict(sys.modules, {"agent.auxiliary_client": None}):
+            verdict, _reason, parse_failed, _wait, transport_failed = goals.judge_goal("goal", "response")
+        assert (verdict, parse_failed, transport_failed) == ("continue", False, True)
+
+    def test_three_real_blocker_misses_still_hold_the_goal(self, hermes_home):
+        """Control for #171756: genuine not-cleared verdicts still count and hold after three."""
+        from hermes_cli.goals import GoalManager
+
+        sid = "hold-control-sid"
+        mgr = self._paused_on_user(sid)
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "the user has not answered yet", False, None, False)) as judge:
+            first = mgr.evaluate_after_turn("Still waiting for you.", user_message="Still waiting for you.")
+            second = mgr.evaluate_after_turn("Still waiting for you.", user_message="Still waiting for you.")
+            third = mgr.evaluate_after_turn("Still waiting for you.", user_message="Still waiting for you.")
+        assert judge.call_count == 3
+        assert first["should_continue"] is False and second["should_continue"] is False
+        assert mgr.state.blocker_checks == 3 and not mgr.awaiting_user()
+        assert "still blocked after 3 checks" in (mgr.state.paused_reason or "")
+        assert "holds until /goal resume" in third["message"]
+        with patch("hermes_cli.goals.manager.judge_goal") as judge:
+            again = GoalManager(session_id=sid).evaluate_after_turn("I did it now.", user_message="I did it now.")
+        judge.assert_not_called()
+        assert again["status"] == "paused" and again["should_continue"] is False
+
+    def test_real_continue_still_continues_an_active_goal(self, hermes_home):
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="real-continue-sid")
+        mgr.set("ship the fix")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "tests still failing", False, None, False)):
+            decision = mgr.evaluate_after_turn("Halfway there.")
+        assert decision["should_continue"] is True and decision["verdict"] == "continue"
+        assert mgr.state.status == "active" and mgr.state.turns_used == 1
+
+    def test_approval_tap_is_evidence_for_the_blocker_check(self, hermes_home):
+        """Regression for #171756: an approval tap settles the wait without a user message, yet the
+        blocker judge must see it and the strict goal prompt must not reject a plain approval."""
+        from approval import context as approval_context
+        from approval.human_input_hooks import human_input_request
+        from hermes_cli.goals import GoalManager
+
+        sid = "approval-evidence-sid"
+        mgr = self._paused_on_user(sid)
+        tokens = approval_context.set_current_observability_context(session_id=sid)
+        try:
+            with human_input_request("approval", prompt="deploy --prod", session_key="telegram:42") as human:
+                human.outcome = "once"
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        seen = {}
+
+        def judge(goal, evidence, **kwargs):
+            seen.update(goal=goal, evidence=evidence, **kwargs)
+            return ("done", "the user approved the deploy", False, None, False)
+
+        with patch("hermes_cli.goals.manager.judge_goal", side_effect=judge):
+            decision = mgr.evaluate_after_turn("The deploy was approved and finished.")
+        assert "User approved an action" in seen["evidence"]
+        assert "deploy --prod" in seen["evidence"]
+        assert seen["blocker_check"] is True
+        assert decision["verdict"] == "cleared" and decision["should_continue"] is True
+        assert mgr.state.status == "active"
+
+    def test_approval_evidence_survives_a_judge_failure_then_clears(self, hermes_home):
+        from approval import context as approval_context
+        from approval.human_input_hooks import human_input_request
+        from hermes_cli.goals import GoalManager
+
+        sid = "approval-survives-failure-sid"
+        mgr = self._paused_on_user(sid)
+        tokens = approval_context.set_current_observability_context(session_id=sid)
+        try:
+            with human_input_request("approval", prompt="deploy --prod", session_key="telegram:42") as human:
+                human.outcome = "session"
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "judge error: TimeoutError", False, None, True)):
+            failed = mgr.evaluate_after_turn("Deploy approved.")
+        assert failed["should_continue"] is False and mgr.state.blocker_checks == 0
+        with patch("hermes_cli.goals.manager.judge_goal", return_value=("done", "approved", False, None, False)) as judge:
+            cleared = mgr.evaluate_after_turn("Deploy approved.")
+        assert "User approved an action" in judge.call_args.args[1]
+        assert cleared["should_continue"] is True and mgr.state.status == "active"
+
+    def test_resume_resets_judge_failure_streaks(self, hermes_home):
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="resume-streaks-sid")
+        mgr.set("ship it")
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "judge error: TimeoutError", False, None, True)):
+            mgr.evaluate_after_turn("working")
+        assert mgr.state.consecutive_transport_failures == 1
+        mgr.state.consecutive_parse_failures = 2
+        mgr.pause(reason="judge API unreachable")
+        mgr.resume()
+        assert mgr.state.consecutive_transport_failures == 0
+        assert mgr.state.consecutive_parse_failures == 0
+
+    def test_judge_goal_uses_the_blocker_prompt_for_blocker_checks(self, hermes_home):
+        from hermes_cli.goals import manager as goals
+
+        captured = {}
+
+        def fake_llm(**kwargs):
+            captured.update(kwargs)
+            return MagicMock(choices=[MagicMock(message=MagicMock(
+                content='{"verdict": "done", "reason": "approved"}'))])
+
+        with patch("agent.auxiliary_client.call_llm", side_effect=fake_llm):
+            verdict, reason, parse_failed, wait_directive, transport_failed = goals.judge_goal(
+                "question", "User approved the deploy.", blocker_check=True)
+        assert captured["messages"][0]["content"] == goals.BLOCKER_JUDGE_SYSTEM_PROMPT
+        assert goals.BLOCKER_JUDGE_SYSTEM_PROMPT != goals.JUDGE_SYSTEM_PROMPT
+        assert "User approved the deploy." in captured["messages"][1]["content"]
+        assert (verdict, reason, parse_failed, wait_directive, transport_failed) == (
+            "done", "approved", False, None, False)
+
+    def test_approval_before_the_pause_is_not_blocker_evidence(self, hermes_home):
+        from approval import context as approval_context
+        from approval.human_input_hooks import human_input_request
+
+        sid = "stale-approval-sid"
+        tokens = approval_context.set_current_observability_context(session_id=sid)
+        try:
+            with human_input_request("approval", prompt="older command", session_key="telegram:42") as human:
+                human.outcome = "once"
+        finally:
+            approval_context.reset_current_observability_context(tokens)
+        mgr = self._paused_on_user(sid)
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "not cleared", False, None, False)) as judge:
+            mgr.evaluate_after_turn("Not yet.")
+        judge.assert_not_called()
+        with patch("hermes_cli.goals.manager.judge_goal",
+                   return_value=("continue", "not cleared", False, None, False)) as judge:
+            mgr.evaluate_after_turn("Not yet.", user_message="not yet")
+        assert "older command" not in judge.call_args.args[1]
+
     def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):
         """A judge pause holds until /goal resume (a later user message never re-judges a paused
         goal), so the persistent status line must name the command — ahead of the judge's reason,

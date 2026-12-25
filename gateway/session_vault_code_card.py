@@ -25,6 +25,8 @@ import contextlib
 import threading
 import time
 
+from approval.human_input_hooks import human_input_request
+
 
 class _CodeRequest:
     """One pending code: settled once, by the author's submit or by the wait ending."""
@@ -103,22 +105,27 @@ def code_card_scope(turn, agent):
                 # A tool worker that outlived its turn keeps this callback: it may not ask again.
                 raise unlock.VaultPromptUnavailable
             open_requests.append(request)
-        fut = turn._schedule(
-            live_adapter.send_vault_code_prompt(
-                ctx._status_chat_id, site, hint, user_id=user_id, submit=request.submit,
-                timeout_s=CODE_TIMEOUT_S, metadata=ctx._status_thread_metadata),
-            "Vault code card failed to schedule")
-        # ``ambiguous`` = the card may have posted with a late ack: keep waiting, as clarify does.
-        if _approval_send_outcome(fut, timeout=SEND_ACK_WINDOW) not in ("sent", "ambiguous"):
-            request.close()
-            raise unlock.VaultPromptUnavailable
-        with human_wait_window(ctx.session_key or None):
-            code = request.wait(CODE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
-                                activity_heartbeat("waiting for a one-time code"))
-        if not code:
-            # The card has no decline (an empty submit is refused): no code means nobody answered it.
-            raise unlock.VaultPromptUnavailable
-        return code
+        # The code never enters the hook or the goal evidence trace; only the prompt's site does.
+        with human_input_request("vault_code", prompt=str(site or ""), session_key=ctx.session_key or None) as human:
+            fut = turn._schedule(
+                live_adapter.send_vault_code_prompt(
+                    ctx._status_chat_id, site, hint, user_id=user_id, submit=request.submit,
+                    timeout_s=CODE_TIMEOUT_S, metadata=ctx._status_thread_metadata),
+                "Vault code card failed to schedule")
+            # ``ambiguous`` = the card may have posted with a late ack: keep waiting, as clarify does.
+            if _approval_send_outcome(fut, timeout=SEND_ACK_WINDOW) not in ("sent", "ambiguous"):
+                request.close()
+                human.outcome = "unavailable"
+                raise unlock.VaultPromptUnavailable
+            with human_wait_window(ctx.session_key or None):
+                code = request.wait(CODE_TIMEOUT_S, lambda: bool(getattr(agent, "_interrupt_requested", False)),
+                                    activity_heartbeat("waiting for a one-time code"))
+            if not code:
+                # The card has no decline (an empty submit is refused): no code means nobody answered it.
+                human.outcome = "timeout"
+                raise unlock.VaultPromptUnavailable
+            human.outcome = "provided"
+            return code
 
     previous = unlock.get_code_prompt_callback()
     unlock.set_code_prompt_callback(code_prompt)

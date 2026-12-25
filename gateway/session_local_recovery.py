@@ -413,11 +413,17 @@ def _fit_archive(live_rows, display):
     """``(display rows kept, truncated)``: every live row of *display*, and its newest archived rows that fit
     what *live_rows* leave of ``RESUME_HISTORY_BYTES``."""
     live = {row['_row_id'] for row in live_rows}
-    kept, used, truncated = [], sum(len(json.dumps(row, default=str)) for row in live_rows), False
+    # Preserve the original ASCII budget exactly. No archived row, no sizing;
+    # once exhausted, keep scanning for live rows but never encode older archives.
+    kept, used, truncated = [], None, False
     for row in reversed(display):
         if row['_row_id'] not in live:
+            if truncated:
+                continue
+            if used is None:
+                used = sum(len(json.dumps(item, default=str)) for item in live_rows)
             used += len(json.dumps(row, default=str))
-            truncated = truncated or used > RESUME_HISTORY_BYTES
+            truncated = used > RESUME_HISTORY_BYTES
             if truncated:
                 continue
         kept.append(row)

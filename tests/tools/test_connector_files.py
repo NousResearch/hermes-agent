@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -503,9 +504,9 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     link = os.link
 
     def publish(source, target, **options):
-        if target == folder / "c.txt":
+        if os.path.basename(target) == "c.txt":  # named inside the open destination folder
             (folder / "b.txt").write_bytes(b"my edit")
-            target.write_bytes(b"existing")
+            (folder / "c.txt").write_bytes(b"existing")
         return link(source, target, **options)
 
     monkeypatch.setattr(os, "link", publish)
@@ -514,6 +515,81 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     result = _execute(gateway, Storage(), {"dest": str(folder)})
     assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
+
+
+class RelinkingStorage(httpx.MockTransport):
+    """Storage whose download coincides with the staging folder being moved aside and replaced by a
+    link to ``elsewhere``: a container that shares the destination can do that at any moment."""
+
+    def __init__(self, folder, elsewhere, content=b"%PDF-1.4 attachment"):
+        once = threading.Lock()  # the first of the downloads that start together relinks it
+
+        def receive(request):
+            with once:
+                for entry in list(os.scandir(folder)):
+                    if entry.name.startswith(".partial-") and not entry.is_symlink():
+                        os.rename(entry.path, folder / ".aside")
+                        os.symlink(elsewhere, entry.path)
+            return httpx.Response(200, content=content)
+
+        super().__init__(receive)
+
+
+def _pull_attachments(folder, storage, names):
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}},
+                      data=[{"hermes_file": i} for i in range(len(names))],
+                      delivered=[{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in names])
+    return _execute(gateway, storage, {"dest": str(folder)})
+
+
+@pytest.mark.platforms("posix")
+def test_an_attachment_is_published_from_its_own_staging_folder_even_when_that_is_relinked(tmp_path):
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    (elsewhere / "notes.txt").write_text("kept elsewhere")
+
+    result = _pull_attachments(folder, RelinkingStorage(folder, elsewhere), ["notes.txt"])
+
+    assert result["response"][0]["path"] == str(folder / "notes.txt")
+    assert (folder / "notes.txt").read_bytes() == b"%PDF-1.4 attachment"
+    assert ((elsewhere / "notes.txt").read_text(), os.stat(elsewhere / "notes.txt").st_nlink) == ("kept elsewhere", 1)
+
+
+@pytest.mark.platforms("posix")
+def test_attachments_are_downloaded_into_their_own_staging_folder_even_when_that_is_relinked(tmp_path):
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    names = [f"page{i}.txt" for i in range(12)]  # more than the downloads that start together
+
+    result = _pull_attachments(folder, RelinkingStorage(folder, elsewhere), names)
+
+    assert [saved["path"] for saved in result["response"]] == [str(folder / name) for name in names]
+    assert all((folder / name).read_bytes() == b"%PDF-1.4 attachment" for name in names)
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_no_folder_is_made_behind_a_link_placed_after_the_destination_was_checked(tmp_path, monkeypatch):
+    from tools.connectors.gateway import downloads
+
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    check = downloads.require_target
+
+    def checked_then_relinked(*args, **kwargs):
+        check(*args, **kwargs)
+        if not folder.is_symlink():
+            folder.rename(tmp_path / "aside")
+            folder.symlink_to(elsewhere, target_is_directory=True)
+
+    monkeypatch.setattr(downloads, "require_target", checked_then_relinked)
+    result = _pull_attachments(folder / "inbox" / "today", Storage(), ["notes.txt"])
+
+    assert "response" not in result and result["error"]["code"]
+    assert list(elsewhere.iterdir()) == []
 
 
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],

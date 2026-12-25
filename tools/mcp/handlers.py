@@ -167,11 +167,12 @@ def _retry_once(server_name: str, retry_call, op_description: str, what: str):
 
 
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
-                                 swallowed_401: Callable[[], bool] = lambda: False):
+                                 swallowed_401: Callable[[], bool] = lambda: False,
+                                 write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
     viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A sign-in
     failure returns the structured ``needs_reauth`` error so the model stops refreshing; a retry on
-    the fresh session that fails some other way reports that failure.
+    the fresh session that fails some other way, or any retry that was sent and never answered, reports that failure.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
@@ -190,7 +191,8 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         try:
             return _retry_once(server_name, retry_call, op_description, "auth recovery")
         except _RetryFailed as failed:
-            if reconnected and not _is_auth_error(failed.exc) and not swallowed_401():
+            if write_reply_lost(failed.exc) or (
+                    reconnected and not _is_auth_error(failed.exc) and not swallowed_401()):
                 raise
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
@@ -829,7 +831,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             call_may_have_side_effects=not read_only,
             swallowed_404=partial(_claim_tool_call_404, statuses),
         )
-        auth = partial(_handle_auth_error_and_retry,
+        auth = partial(_handle_auth_error_and_retry, write_reply_lost=_write_reply_lost,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
         try:
             text = _dispatch(

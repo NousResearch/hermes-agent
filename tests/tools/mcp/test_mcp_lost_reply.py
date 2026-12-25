@@ -11,9 +11,11 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import anyio
 import pytest
 
 from tests.tools.mcp.fixtures import call_mcp_tool, reset_mcp_state
+from tools.mcp.lost_reply import reply_lost
 from tools.mcp.manager import register_mcp_servers
 
 TOOLS = [{"name": name, "description": name, "inputSchema": {"type": "object", "properties": {}},
@@ -77,6 +79,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(int(reply), b"refused", "text/plain")
         if reply == "server error":
             return rpc(error={"code": -32000, "message": "no such recipient"})
+        if reply == "server -32001":
+            return rpc(error={"code": -32001, "message": "quota exceeded"})
         self.server.ran += 1
         if reply == "ok":
             return rpc(result={"content": [{"type": "text", "text": "sent"}]})
@@ -114,7 +118,8 @@ def serve():
 
 @pytest.mark.parametrize(("tool", "reply", "ran", "uncertain"), [
     ("send", "stream ends", 1, True), ("send", "hang", 1, True), ("send", "502", 1, True),
-    ("send", "ok", 1, False), ("send", "server error", 0, False), ("send", "403", 0, False), ("send", "429", 0, False),
+    ("send", "ok", 1, False), ("send", "server error", 0, False),
+    ("send", "server -32001", 0, False), ("send", "403", 0, False), ("send", "429", 0, False),
     ("look", "stream ends", 1, False), ("look", "hang", 1, False), ("look", "502", 1, False)])
 def test_only_a_write_whose_reply_was_lost_may_have_run(serve, tool, reply, ran, uncertain) -> None:
     server = serve([reply])
@@ -138,6 +143,28 @@ def test_a_call_sent_again_after_sign_in_reports_the_second_try(serve, monkeypat
     assert (server.replies, server.ran) == ([], ran)
     assert out.get("outcome_uncertain", False) is uncertain, out
     assert out.get("needs_reauth", False) is needs_reauth, out
+
+
+def test_a_second_try_after_a_slow_reconnect_still_reports_a_lost_reply(serve, monkeypatch) -> None:
+    from tools.mcp import runtime
+    from tools.mcp.auth.coordinator import get_manager
+
+    async def refreshed(*_args) -> bool:
+        return True
+
+    reconnect = runtime._signal_reconnect_and_wait
+    monkeypatch.setattr(get_manager(), "handle_401", refreshed)
+    # The wait gave up, yet the connection was back by the time the call was sent again.
+    monkeypatch.setattr(runtime, "_signal_reconnect_and_wait", lambda *a, **k: reconnect(*a, **k) and False)
+    server = serve(["401", "502"])
+    out = call_mcp_tool("mcp__mail__send")
+    assert (server.replies, server.ran) == ([], 1)
+    assert out.get("outcome_uncertain") is True, out
+
+
+@pytest.mark.parametrize("closed", [anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream])
+def test_a_transport_that_closed_under_the_call_lost_the_reply(closed) -> None:
+    assert reply_lost(closed(), None)
 
 
 _STDIO_SERVER = """

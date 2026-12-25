@@ -163,6 +163,20 @@ def _greedy_lines(lines: list[str], budget: int, *, prose: bool = False) -> list
     return groups
 
 
+def _fence_fallback(block: list[str], limit: int) -> list[str]:
+    """Split a fence whose own opener exceeds *limit* as valid fenced parts: the raw block text
+    becomes the content of a longer fence that no line in it can close."""
+    raw = "\n".join(block)
+    for char in ("`", "~"):
+        longest = max((len(run.group(0)) for run in re.finditer(re.escape(char) + "+", raw)), default=0)
+        marker = char * max(3, longest + 1)
+        budget = limit - len(marker) * 2 - 2
+        if budget >= 1:
+            return [f"{marker}\n{text}\n{marker}"
+                    for text in ("\n".join(group) for group in _greedy_lines(block, budget))]
+    return ["\n".join(group) for group in _greedy_lines(block, limit)]
+
+
 def _fit_fence(block: list[str], limit: int) -> list[str]:
     """Split a fenced block, closing each part's fence and reopening it with the language tag."""
     marker = _fence_marker(block[0]) or "```"
@@ -172,7 +186,7 @@ def _fit_fence(block: list[str], limit: int) -> list[str]:
     closer = f"\n{marker}" if has_closer else ""
     budget = limit - len(opener) - len(closer) - 2
     if budget < 1:
-        return ["\n".join(group) for group in _greedy_lines(block, limit)]
+        return _fence_fallback(block, limit)
     return [opener + "\n" + "\n".join(group) + closer for group in _greedy_lines(body, budget)]
 
 

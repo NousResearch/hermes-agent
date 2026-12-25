@@ -19,6 +19,7 @@ import pytest
 
 from gateway.config import PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.rich_markdown import closes_fence, fence_opener
 from plugins.platforms.telegram.rich_parts import split_rich_parts
 
 
@@ -577,9 +578,24 @@ async def test_utf8_overflow_keeps_all_rich_parts(body, finalize):
     adapter._bot.send_message.assert_not_called()
 
 
-def test_oversized_fence_opener_does_not_discard_body():
-    text = "```" + "x" * 80 + "\nKEEP\n```"
-    assert "KEEP" in "".join(split_rich_parts(text, 40))
+def _fences_balanced(part):
+    marker = None
+    for line in part.splitlines():
+        if marker is None:
+            marker = fence_opener(line)
+        elif closes_fence(line, marker):
+            marker = None
+    return marker is None
+
+
+def test_oversized_fence_opener_keeps_all_text_without_invalid_fences():
+    content = "```" + "x" * 80 + "\nKEEP\n```\n\nfollowing paragraph"
+    parts = split_rich_parts(content, 40)
+
+    assert all(len(part) <= 40 for part in parts)
+    assert all(_fences_balanced(part) for part in parts)
+    shown = "".join(parts)
+    assert shown.count("x") >= 80 and "KEEP" in shown and "following paragraph" in shown
 
 
 def test_long_prose_prefers_complete_sentences():

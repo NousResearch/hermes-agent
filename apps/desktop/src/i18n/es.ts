@@ -4007,7 +4007,8 @@ export const esOverrides = {
       messaging: 'Mensajería',
       artifacts: 'Artefactos',
       cron: 'Tareas programadas',
-      inbox: 'Bandeja de entrada'
+      inbox: 'Bandeja de entrada',
+      missions: 'Misiones'
     },
     searchAria: 'Buscar sesiones',
     searchPlaceholder: 'Buscar sesiones…',

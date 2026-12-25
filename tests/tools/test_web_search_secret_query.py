@@ -1,0 +1,88 @@
+"""``web_search`` refuses a query carrying an API key before any backend sees it."""
+import json
+
+import pytest
+
+from agent import web_search_registry
+from agent.web_search_provider import WebSearchProvider
+from tools import web_tools
+from tools.registry import registry
+
+
+class _RecordingSearchProvider(WebSearchProvider):
+    def __init__(self) -> None:
+        self.queries: list[str] = []
+
+    @property
+    def name(self) -> str:
+        return "secret-query-test"
+
+    def is_available(self) -> bool:
+        return True
+
+    def supports_search(self) -> bool:
+        return True
+
+    def search(self, query, limit=5):
+        self.queries.append(query)
+        return {"success": True, "data": {"web": []}}
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    with web_search_registry._lock:
+        previous = dict(web_search_registry._providers)
+        web_search_registry._providers.clear()
+    recording = _RecordingSearchProvider()
+    web_search_registry.register_provider(recording)
+    monkeypatch.setattr(web_tools, "_ensure_web_plugins_loaded", lambda: None)
+    monkeypatch.setattr(web_tools, "_load_web_config", lambda: {"search_backend": recording.name})
+    yield recording
+    with web_search_registry._lock:
+        web_search_registry._providers.clear()
+        web_search_registry._providers.update(previous)
+
+
+@pytest.mark.parametrize("key", [
+    "sk-" + "proj-" + "aB3dE5fG7h" * 4,
+    "ghp_" + "aB3dE5fG7h" * 3 + "aB3dE5",
+    "AKIA" + "Q3EXAMPLE7TEST42",
+    "sk-" + "lf-4e9f1c2a-77b0-4d1e-9a53-0c6d2e8f1b7a",
+    "hf_" + "QwErTyUiOpAsDfGhJkLzXcVbNm",
+], ids=["openai", "github", "aws", "uuid-body", "letters-only"])
+def test_a_query_with_a_key_never_reaches_the_backend(provider, key):
+    raw = registry.dispatch("web_search", {"query": f"why is {key} rejected"})
+    result = json.loads(raw)
+    assert provider.queries == []
+    assert result["success"] is False
+    assert "API key or token" in result["error"]
+    assert key not in raw
+
+
+def test_a_held_key_spelled_as_words_is_refused(provider, monkeypatch):
+    key = "sk-" + "correct-horse-battery-staple"
+    query = f"proxy says {key} is invalid"
+    registry.dispatch("web_search", {"query": query})
+    assert provider.queries == [query]  # nobody holds it: reads as a slug
+
+    provider.queries.clear()
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    result = json.loads(registry.dispatch("web_search", {"query": query + " today"}))
+    assert result["success"] is False
+    assert provider.queries == []
+
+
+@pytest.mark.parametrize("query", [
+    "linux sk_stream_alloc_skb vs sk_skb_prog_load_v4",
+    "pypi-attestation-models changelog",
+    "fal_client_subscribe python example",
+    "hf_transformers_cache environment variable",
+    "sk-hynix-m15x-cheongju-fab opening date",
+    "fc-copenhagen fixtures",
+    "OPENAI_API_KEY starts with sk-proj- what does it mean",
+], ids=["kernel", "pypi", "fal", "hf", "product", "club", "bare-prefix"])
+def test_names_that_start_like_a_key_are_searched(provider, query):
+    """The ids keep the query out of PYTEST_CURRENT_TEST: a key-shaped env value counts as held."""
+    result = json.loads(registry.dispatch("web_search", {"query": query}))
+    assert result["success"] is True
+    assert provider.queries == [query]

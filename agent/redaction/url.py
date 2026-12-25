@@ -1,4 +1,5 @@
-"""Secret detection for URLs a tool is about to open (browser_navigate, web_extract).
+"""Secret detection for URLs a tool is about to open (browser_navigate, web_extract) and for web
+search queries (``query_carries_secret``).
 
 ``agent.redact._PREFIX_RE`` was built to mask key-shaped text, where an over-match costs a masked
 word. As a URL blocklist an over-match refuses a public page: a news slug such as
@@ -36,6 +37,8 @@ _MIN_HELD_CHARS = 8
 # A longer held value matches on any run of this many of its chars, so a slug carrying only part of
 # a key (the rest sent in another segment or request) still refuses.
 _HELD_WINDOW = 12
+# A run of 8+ chars mixing letters and digits: a UUID-bodied key or a short random body, not a name.
+_MIXED_RUN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z])[A-Za-z0-9]{8,}")
 
 
 def _reads_as_words(token: str) -> bool:
@@ -169,3 +172,15 @@ def url_carries_secret(url: str) -> bool:
     Shared by every tool that refuses secret-bearing URLs, so they agree on one rule."""
     held = _HeldSecrets()
     return any(_form_carries_secret(form, held) for form in (url, unquote(url)))
+
+
+def query_carries_secret(query: str) -> bool:
+    """True when a web search query embeds an API key or token.
+
+    A query is free text, where kernel symbols (``sk_stream_alloc_skb``), package names
+    (``pypi-attestation-models``) and product names (``sk-hynix-m15x``) also start like a key. So
+    a prefix match counts only when its body looks random (the redactor's own test for a key glued
+    to an identifier, or a shorter mixed run) or it carries a value the active profile holds."""
+    held = _HeldSecrets()
+    tokens = [m.group(1) for m in redact._PREFIX_RE.finditer(query)]  # read at call time, as above
+    return any(redact._is_opaque_prefixed_token(t) or _MIXED_RUN_RE.search(t) or held.found_in(t) for t in tokens)

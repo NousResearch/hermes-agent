@@ -169,6 +169,38 @@ def _goes_with(entry: tuple, path: Path) -> bool:
     return entry[3] != "entrypoint" and _deleted_with(Path(str(entry[4])), path)
 
 
+def _removed_native_plugin(manifest, path: Path, *, unlink: bool) -> bool:
+    """Match the loaded installation, including children of a category."""
+    if manifest.source != "user" or manifest.portable or not manifest.path:
+        return False
+    found = Path(manifest.path)
+    if not unlink:
+        return _deleted_with(found, path)
+    # A linked profile can give the same directory entry two spellings. Resolve
+    # its parent only, so removing an alias leaves the target installation live.
+    return any(part.name == path.name and part.parent.resolve() == path.parent.resolve()
+               for part in (found, *found.parents))
+
+
+def _remove_and_unload(path: Path, *, unlink: bool = False) -> None:
+    """Release registrations only after the filesystem operation succeeds."""
+    from hermes_cli.plugins import get_plugin_manager
+
+    manager = get_plugin_manager()
+    # Match before deletion while links still resolve. Keep discovery from
+    # replacing an owner between the snapshot and the targeted unload.
+    with manager._discovery_lock:
+        removed = [(key, loaded) for key, loaded in manager._plugins.items()
+                   if _removed_native_plugin(loaded.manifest, path, unlink=unlink)]
+        if unlink:
+            path.unlink()
+        else:
+            _remove_plugin_core(path)
+        for key, loaded in reversed(removed):
+            if manager._plugins.get(key) is loaded:
+                manager.unload(key)
+
+
 def _project_keys(manifests: list, removed: Path | None = None) -> set:
     """Keys of the project plugins, which the inventory does not list, but for those that go with the tree at
     *removed*: in the folder that holds the Hermes home, the project plugins are the user's own."""
@@ -222,7 +254,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     if link.is_symlink():
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
-        link.unlink()
+        _remove_and_unload(link, unlink=True)
         return {"ok": True, "name": name, **_pc()._forget_plugin_config({link.name} - remaining)}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
@@ -255,7 +287,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
         logger.debug("Failed to inspect portable MCP server owners for removed plugin %s", key, exc_info=True)
     if toolset_key := _toolset_only_of(key, remaining):
         _pc()._toggle_plugin_toolset(key, enable=False, toolset_key=toolset_key)
-    _remove_plugin_core(target)
+    _remove_and_unload(target)
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(aliases, mcp_servers=owned_mcp_servers)}
 

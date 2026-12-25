@@ -43,3 +43,109 @@ def test_remove_refuses_missing_name_and_unknown_plugin(plugins_home):
     resp = _remove("../not-a-plugin")
     assert "error" in resp
     assert (plugins_home / "plugins" / "demo-plugin").exists()
+
+
+def _write_tool_plugin(plugin, name, tool_name):
+    plugin.mkdir(parents=True, exist_ok=True)
+    (plugin / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\n", encoding="utf-8")
+    (plugin / "__init__.py").write_text(
+        f'''def register(ctx):
+    ctx.register_tool(
+        name={tool_name!r},
+        toolset={name!r},
+        schema={{"name": {tool_name!r}, "description": "Test tool",
+                "parameters": {{"type": "object", "properties": {{}}}}}},
+        handler=lambda args, **kwargs: "{{}}",
+    )
+''',
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.parametrize("symlink", [False, True], ids=["directory", "symlink"])
+@pytest.mark.parametrize("category", [False, True], ids=["plugin", "category"])
+def test_remove_drops_only_the_removed_plugins_tools_from_new_chats(tmp_path, monkeypatch, symlink, category):
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_DESKTOP", "1")
+    monkeypatch.setenv("HERMES_TUI_TOOLSETS", "remove-probe,second-probe,keep-probe")
+    monkeypatch.setattr(server, "_resolve_agent_model_runtime", lambda *_: (
+        "test-model", {"provider": "custom", "base_url": "https://example.invalid/v1", "api_key": "test-key"},
+    ))
+
+    plugins = tmp_path / "plugins"
+    install = plugins / ("group" if category else "remove-probe-install")
+    # Keep the symlink target beyond the discovery depth so only the alias loads.
+    target = plugins / "sources" / "vendor" / install.name if symlink else install
+    _write_tool_plugin(plugins / "keep-probe", "keep-probe", "kept_probe_tool")
+    _write_tool_plugin(target / "remove-probe" if category else target, "remove-probe", "removed_probe_tool")
+    removed_tools = {"removed_probe_tool"}
+    if category:
+        _write_tool_plugin(target / "second-probe", "second-probe", "second_probe_tool")
+        removed_tools.add("second_probe_tool")
+    if symlink:
+        install.symlink_to(target, target_is_directory=True)
+
+    config = load_config()
+    removed_keys = ["group/remove-probe", "group/second-probe"] if category else ["remove-probe"]
+    config["plugins"]["enabled"] = ["keep-probe", *removed_keys]
+    config["model"] = {"context_length": 128_000}
+    config["tools"]["tool_search"]["enabled"] = "off"
+    save_config(config)
+    discover_plugins(force=True)
+
+    def new_chat_tools():
+        response = server.handle_request({"id": "create", "method": "session.create", "params": {"cwd": str(tmp_path)}})
+        sid = response["result"]["session_id"]
+        try:
+            session = server._sessions[sid]
+            server._start_agent_build(sid, session)
+            assert session["agent_ready"].wait(15)
+            assert session["agent"] is not None, session.get("agent_error")
+            return set(session["agent"].valid_tool_names)
+        finally:
+            server.handle_request({"id": "close", "method": "session.close", "params": {"session_id": sid}})
+
+    assert removed_tools | {"kept_probe_tool"} <= new_chat_tools()
+    manager = get_plugin_manager()
+    kept = manager._plugins["keep-probe"]
+    assert _remove(install.name if symlink or category else "remove-probe")["result"]["ok"]
+    assert not install.exists()
+    assert target.exists() == symlink
+
+    tools = new_chat_tools()
+    assert tools.isdisjoint(removed_tools)
+    assert "kept_probe_tool" in tools
+    assert manager._plugins["keep-probe"] is kept
+
+
+def test_remove_keeps_live_target_on_alias_unlink_and_metadata_failure(plugins_home, monkeypatch):
+    from hermes_cli import plugins_cmd
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.plugins import discover_plugins
+    from tools.registry import registry
+
+    plugin = plugins_home / "plugins" / "demo-plugin"
+    _write_tool_plugin(plugin, "demo-plugin", "demo_probe_tool")
+    config = load_config()
+    config["plugins"]["enabled"] = ["demo-plugin"]
+    save_config(config)
+    discover_plugins(force=True)
+    tool = registry.get_entry("demo_probe_tool")
+    assert tool is not None
+
+    alias = plugin.parent / "dev-alias"
+    alias.symlink_to(plugin, target_is_directory=True)
+    assert _remove(alias.name)["result"]["ok"]
+    assert not alias.is_symlink()
+    assert registry.get_entry("demo_probe_tool") is tool
+
+    def fail_update(*args, **kwargs):
+        raise OSError("metadata write failed")
+
+    monkeypatch.setattr(plugins_cmd, "_update_install_record", fail_update)
+    assert "error" in _remove(plugin.name)
+    assert (plugin / "plugin.yaml").is_file()
+    assert registry.get_entry("demo_probe_tool") is tool

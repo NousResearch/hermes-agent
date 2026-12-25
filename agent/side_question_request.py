@@ -126,6 +126,7 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
 
 def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     """A never-routed cache-parity fork pinned to the captured request inputs."""
+    from agent.anthropic_thinking_replay import inherit_rejected_thinking
     from agent.background_review import build_cache_parity_fork
 
     # task_cfg={} = never route: the side question must hit the parent's warm cache.
@@ -139,6 +140,7 @@ def _build_fork(parent: Any, capture: SideQuestionCapture) -> Any:
     fork.tools = capture.tools
     fork.valid_tool_names = {tool["function"]["name"] for tool in capture.tools}
     fork.session_id = capture.session_id
+    inherit_rejected_thinking(fork, parent)
     return fork
 
 

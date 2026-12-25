@@ -73,21 +73,6 @@ def _looks_like_path(value: str) -> bool:
     return os.sep in value or value.endswith((".onnx", ".tflite", ".ppn")) or os.path.exists(value)
 
 
-def _openwakeword_builtin_model(model_ref: str, model_cls) -> Optional[Any]:
-    """Map a documented openWakeWord built-in name onto its ``Model`` member.
-
-    ``OpenWakeWord.from_model`` reads its argument as a PATH, so a bare built-in
-    name (``hey_jarvis``, ``alexa``, ...) reached the native TFLite loader as a
-    nonexistent file and segfaulted the process (#147249). Anything shaped like a
-    path keeps going to ``from_model``, and so does an unrecognised bare name, so
-    the caller-side missing-model guard stays the single reporter for a typo.
-    """
-    if _looks_like_path(model_ref):
-        return None
-    lowered = model_ref.lower()
-    return next((m for m in model_cls if str(getattr(m, "value", "")).lower() == lowered), None)
-
-
 def _sub(cfg: dict[str, Any], key: str) -> dict[str, Any]:
     sub = cfg.get(key)
     return sub if isinstance(sub, dict) else {}
@@ -106,18 +91,14 @@ class _OpenWakeWordEngine(_Engine):
         from pyopen_wakeword import Model, OpenWakeWord, OpenWakeWordFeatures
 
         model_ref = str(sub.get("model") or ww._BUNDLED_MODEL_NAME).strip()
-        # Default (or explicit "hey_hermes") → the bundled model; a custom path
-        # is used as-is; a name the package ships (hey_jarvis, alexa, ...) → its
-        # built-in model. pyopen-wakeword bundles the shared feature models
+        # Default (or explicit "hey_hermes") → the bundled model; a name the package
+        # ships (hey_jarvis, alexa, ...) → its built-in model; anything else is a path.
+        # pyopen-wakeword bundles the shared feature models
         # (melspectrogram + embedding — byte-identical to the openWakeWord
         # v0.5.1 files) inside its wheel, so there is no download_models step.
         if model_ref.lower() in ww._BUNDLED_MODEL_ALIASES:
             model_ref = ww._bundled_wakeword_path()
-        builtin_model = _openwakeword_builtin_model(model_ref, Model)
-        if builtin_model is None and not os.path.isfile(model_ref):
-            raise ValueError(
-                f"wake word model not found: {model_ref}; use hey_hermes or a path to a .tflite model"
-            )
+        builtin = next((m for m in Model if m.value == model_ref.lower()), None)
         # pyopen-wakeword returns a 0..1 score per completed window; sensitivity
         # IS the raw threshold a score must clear. Higher = stricter (fewer
         # false fires). Default 0.6 sits above openWakeWord's permissive 0.5
@@ -126,11 +107,27 @@ class _OpenWakeWordEngine(_Engine):
         self._confirm_needed = ww._confirmation_frames(cfg)
         self._confirm_streak = 0
         self._features = OpenWakeWordFeatures.from_builtin()
-        if builtin_model is not None:
-            self._model = OpenWakeWord.from_builtin(builtin_model)
+        if builtin is not None:
+            self._model = OpenWakeWord.from_builtin(builtin)
         else:
-            self._model = OpenWakeWord.from_model(model_ref)
+            path = os.path.expanduser(model_ref)
+            self._refuse_unloadable(path, [m.value for m in Model])
+            self._model = OpenWakeWord.from_model(path)
         self._labels = [self._model.id]
+
+    def _refuse_unloadable(self, path: str, builtin_names: list[str]) -> None:
+        """Raise when TFLite cannot load ``path``. pyopen-wakeword never checks the NULL model
+        TFLite returns for a missing or damaged file, and using it segfaults the whole process."""
+        lib = self._features.lib
+        model = lib.TfLiteModelCreateFromFile(str(Path(path).resolve()).encode("utf-8"))
+        if model:
+            lib.TfLiteModelDelete(model)
+            return
+        self._features.close()
+        problem = "is not a valid .tflite model" if os.path.exists(path) else "was not found"
+        raise ValueError(
+            f"Wake word model {path!r} {problem}. Set wake_word.openwakeword.model to the full path of a "
+            f".tflite model, to hey_hermes, or to a built-in name ({', '.join(builtin_names)}).")
 
     def process(self, frame) -> bool:
         # frame is a 1-D int16 ndarray; the features pipeline consumes int16

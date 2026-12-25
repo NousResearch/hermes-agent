@@ -126,10 +126,9 @@ def table_rows(
         appinstaller_added = False
         for key in _ROW_ORDER:
             entry = assets_by_app.get(app, {}).get(key)
-            if not entry:
-                continue
             appinstaller_key = appinstaller_keys[app]
-            if appinstaller_key and key[0] == "win" and not appinstaller_added:
+            # Light offers Windows through App Installer alone, so it has no Windows package here.
+            if appinstaller_key and key[0] == "win" and not appinstaller_added and (entry or app == "HermesLight"):
                 rows.append((
                     _OS_LABEL["win"],
                     WINDOWS_APPINSTALLER_ARCH_LABEL,
@@ -137,6 +136,8 @@ def table_rows(
                     appinstaller_key,
                 ))
                 appinstaller_added = True
+            if not entry:
+                continue
             name, ext = entry
             kind = (
                 VERIFIED_MSIXBUNDLE_LABEL

@@ -541,6 +541,147 @@ class TestDiscoverFallbackIps:
         assert ips == ["149.154.167.220", "149.154.166.110"]
         assert elapsed < 1.4, f"discovery gated on hung system DNS ({elapsed:.2f}s)"
 
+    def _patch_providers(self, monkeypatch, by_url, *, timeout):
+        """Patch _query_doh_provider with per-URL coroutines (deterministic mocks, no real I/O)."""
+        self._patch_doh(monkeypatch, {}, system_dns_ips=["149.154.166.110"])
+        monkeypatch.setattr(tnet, "_DOH_TIMEOUT", timeout)
+
+        async def _query(_client, provider):
+            return await by_url[provider["url"]]()
+
+        monkeypatch.setattr(tnet, "_query_doh_provider", _query)
+
+    @staticmethod
+    def _assert_no_pending_tasks():
+        current = asyncio.current_task()
+        pending = [t for t in asyncio.all_tasks() if t is not current and not t.done()]
+        assert pending == [], f"unfinished tasks left behind: {pending}"
+
+    @pytest.mark.asyncio
+    async def test_fast_valid_reply_does_not_wait_for_slow_provider(self, monkeypatch):
+        """First usable A records win: a provider gated forever must be
+        cancelled after the short aggregation grace, not hold discovery
+        until the shared budget expires."""
+        gate = asyncio.Event()
+        state = {"slow_cancelled": False}
+
+        async def fast():
+            return ["149.154.167.220"]
+
+        async def slow():
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                state["slow_cancelled"] = True
+                raise
+            return ["149.154.167.221"]
+
+        google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
+        self._patch_providers(monkeypatch, {google: fast, cloudflare: slow}, timeout=30.0)
+
+        start = asyncio.get_running_loop().time()
+        ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=2.0)
+        elapsed = asyncio.get_running_loop().time() - start
+
+        assert ips == ["149.154.167.220", "149.154.166.110"]
+        assert elapsed < 1.0, f"fast valid reply gated on slow provider ({elapsed:.2f}s)"
+        assert state["slow_cancelled"]
+        self._assert_no_pending_tasks()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("first_raises", [False, True], ids=["empty", "error"])
+    async def test_fast_unusable_reply_does_not_win_over_later_valid(
+        self, monkeypatch, first_raises
+    ):
+        """An empty or raising provider must not start the aggregation grace."""
+        release_later = asyncio.Event()
+        provider_wait = asyncio.wait
+
+        async def first():
+            if first_raises:
+                raise RuntimeError("provider exploded")
+            return []
+
+        async def later():
+            await release_later.wait()
+            return ["149.154.167.221"]
+
+        async def wait_for_providers(tasks, *, timeout, return_when):
+            # Release the valid answer only when discovery gives the remaining
+            # provider time to reply after consuming the unusable answer.
+            if len(tasks) == 1 and timeout > 0:
+                release_later.set()
+            return await provider_wait(tasks, timeout=timeout, return_when=return_when)
+
+        google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
+        self._patch_providers(monkeypatch, {google: first, cloudflare: later}, timeout=2.0)
+        monkeypatch.setattr(tnet.asyncio, "wait", wait_for_providers)
+        monkeypatch.setattr(tnet, "_DOH_AGGREGATION_GRACE_S", 0.0)
+
+        ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=1.0)
+        assert ips == ["149.154.167.221", "149.154.166.110", "149.154.167.220"]
+        self._assert_no_pending_tasks()
+
+    @pytest.mark.asyncio
+    async def test_invalid_only_reply_does_not_shortcut_the_deadline(self, monkeypatch):
+        """Records that IPv4 filtering rejects are not usable, so the slow
+        provider still gets the full budget before seed fallback."""
+        gate = asyncio.Event()
+        state = {"slow_cancelled": False}
+
+        async def invalid():
+            return ["999.0.0.1", "2001:db8::1", "10.0.0.1"]
+
+        async def slow():
+            try:
+                await gate.wait()
+            except asyncio.CancelledError:
+                state["slow_cancelled"] = True
+                raise
+            return ["149.154.167.221"]
+
+        google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
+        self._patch_providers(monkeypatch, {google: invalid, cloudflare: slow}, timeout=0.6)
+
+        start = asyncio.get_running_loop().time()
+        ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=2.0)
+        elapsed = asyncio.get_running_loop().time() - start
+
+        assert ips == tnet.SEED_FALLBACK_IPS
+        assert 0.5 <= elapsed < 1.5, f"unexpected discovery duration ({elapsed:.2f}s)"
+        assert state["slow_cancelled"]
+        self._assert_no_pending_tasks()
+
+    @pytest.mark.asyncio
+    async def test_no_reply_within_budget_falls_back_to_seeds_and_cleans_up(self, monkeypatch):
+        """Both providers gated forever: the overall deadline still applies,
+        seeds are returned, and provider tasks are cancelled, not leaked."""
+        gate = asyncio.Event()
+        cancelled = []
+
+        def make_slow(name):
+            async def slow():
+                try:
+                    await gate.wait()
+                except asyncio.CancelledError:
+                    cancelled.append(name)
+                    raise
+                return []
+            return slow
+
+        google, cloudflare = (p["url"] for p in tnet._DOH_PROVIDERS)
+        self._patch_providers(
+            monkeypatch, {google: make_slow("google"), cloudflare: make_slow("cloudflare")}, timeout=0.3)
+
+        start = asyncio.get_running_loop().time()
+        ips = await asyncio.wait_for(tnet.discover_fallback_ips(), timeout=2.0)
+        elapsed = asyncio.get_running_loop().time() - start
+
+        assert ips == tnet.SEED_FALLBACK_IPS
+        assert elapsed < 1.0, f"deadline not enforced ({elapsed:.2f}s)"
+        assert sorted(cancelled) == ["cloudflare", "google"]
+        self._assert_no_pending_tasks()
+
 
 
 # ═══════════════════════════════════════════════════════════════════════════

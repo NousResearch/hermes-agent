@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import sys
@@ -30,6 +31,7 @@ from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.fs_utils import rmtree_force
+from hermes_cli._subprocess_compat import pid_exists_stdlib
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.import_record import protected_destination, record_plain_restore_start
 from hermes_cli.home_data_layout import (
@@ -1029,6 +1031,17 @@ def _quick_snapshot_root(hermes_home: Optional[Path] = None) -> Path:
 # An interrupted snapshot leaves ``.<id>.<pid>.partial`` behind; the keep-N prune
 # skips those names, so without an age gate they would hold a full state.db copy forever.
 _STALE_STAGING_SECONDS = 6 * 3600
+_SNAPSHOT_STAGING_NAME = re.compile(
+    r"\.(?P<snapshot_id>[0-9]{8}-[0-9]{6}(?:-.+)*)\.(?P<pid>[1-9][0-9]*)\.partial\Z"
+)
+
+
+def _parse_snapshot_staging_name(name: str) -> tuple[str, int] | None:
+    """Parse the owner PID and snapshot ID from a quick-snapshot staging name."""
+    match = _SNAPSHOT_STAGING_NAME.fullmatch(name)
+    if match is None:
+        return None
+    return match.group("snapshot_id"), int(match.group("pid"))
 
 
 def _discard_staging(staging_dir: Path) -> None:
@@ -1040,15 +1053,21 @@ def _discard_staging(staging_dir: Path) -> None:
 
 
 def _prune_stale_staging(root: Path) -> int:
-    """Remove abandoned ``.partial`` staging dirs (older than ``_STALE_STAGING_SECONDS``)."""
+    """Remove abandoned quick-snapshot staging dirs owned by dead processes."""
     if not root.exists():
         return 0
     cutoff = time.time() - _STALE_STAGING_SECONDS
     removed = 0
     for d in root.iterdir():
-        if not (d.name.startswith(".") and d.name.endswith(".partial")):
+        if not d.is_dir() or d.is_symlink():
+            continue
+        parsed = _parse_snapshot_staging_name(d.name)
+        if parsed is None:
             continue
         try:
+            _snapshot_id, owner_pid = parsed
+            if pid_exists_stdlib(owner_pid):
+                continue
             if d.stat().st_mtime >= cutoff:
                 continue
             rmtree_force(d)

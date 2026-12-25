@@ -75,7 +75,7 @@ def test_prune_quick_snapshots_removes_readonly_snapshot(tmp_path: Path) -> None
     assert len(list(root.iterdir())) == 2
 
 
-def test_prune_quick_snapshots_reclaims_only_stale_staging(tmp_path: Path) -> None:
+def test_prune_quick_snapshots_reclaims_only_stale_staging(tmp_path: Path, monkeypatch) -> None:
     root = tmp_path / "state-snapshots"
     _snapshot(root, "20261211-135613-pre-update")
     stale = root / ".20261209-124507-pre-update.4648.partial"
@@ -84,6 +84,7 @@ def test_prune_quick_snapshots_reclaims_only_stale_staging(tmp_path: Path) -> No
         staging.mkdir()
         (staging / "state.db").write_bytes(b"partial")
     _age(stale, _STALE_STAGING_SECONDS + 60)
+    monkeypatch.setattr(backup, "pid_exists_stdlib", lambda pid: False)
 
     deleted = _prune_quick_snapshots(root, keep=20)
 
@@ -91,6 +92,38 @@ def test_prune_quick_snapshots_reclaims_only_stale_staging(tmp_path: Path) -> No
     assert not stale.exists()
     assert fresh.exists()  # a snapshot in flight must survive the prune
     assert (root / "20261211-135613-pre-update").exists()
+
+
+def test_prune_quick_snapshots_keeps_live_staging_directory(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "state-snapshots"
+    live = root / f".20261212-000000-pre-update.{os.getpid()}.partial"
+    live.mkdir(parents=True)
+    (live / "state.db").write_bytes(b"partial")
+    _age(live, _STALE_STAGING_SECONDS + 60)
+    monkeypatch.setattr(backup, "pid_exists_stdlib", lambda pid: True)
+
+    deleted = _prune_quick_snapshots(root, keep=20)
+
+    assert deleted == 0
+    assert live.exists()
+
+
+def test_prune_quick_snapshots_ignores_malformed_partial_entries(tmp_path: Path) -> None:
+    root = tmp_path / "state-snapshots"
+    root.mkdir()
+    unrelated = root / ".notes.partial"
+    malformed = root / ".20261212-pre-update.4648.partial"
+    for entry in (unrelated, malformed):
+        entry.mkdir()
+        (entry / "keep.txt").write_text("keep", encoding="utf-8")
+    _age(unrelated, _STALE_STAGING_SECONDS + 60)
+    _age(malformed, _STALE_STAGING_SECONDS + 60)
+
+    deleted = _prune_quick_snapshots(root, keep=20)
+
+    assert deleted == 0
+    assert unrelated.exists()
+    assert malformed.exists()
 
 
 def test_prune_quick_snapshots_ignores_non_snapshot_entries(tmp_path: Path) -> None:

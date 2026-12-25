@@ -38,6 +38,25 @@ function sessionToastXml(title: string, body: string, sessionId: string, silent:
   )
 }
 
+// Only a plain "open this chat" toast: buttons, icons and plugin callbacks cannot
+// be expressed by the launch URL and keep the options-built toast.
+function withSessionLaunch<
+  T extends { title: string; body: string; silent: boolean; icon?: string; actions: unknown[] }
+>(options: T, payload: HermesNotification | undefined, isMsix: boolean): T & { toastXml?: string } {
+  if (
+    !isMsix ||
+    !payload?.focusSessionId ||
+    options.actions.length ||
+    options.icon ||
+    payload.activate ||
+    payload.notifyId
+  ) {
+    return options
+  }
+
+  return { ...options, toastXml: sessionToastXml(options.title, options.body, payload.focusSessionId, options.silent) }
+}
+
 const flashingWindows = new WeakSet<BrowserWindow>()
 
 export function requestAttention(window: BrowserWindow | null | undefined): void {
@@ -66,6 +85,7 @@ export function registerNativeNotifications({
   const isDuplicateNotification = createEventDeduper(dedupeIntervalMs)
   const deliveries = new Map<string, Promise<boolean>>()
   const isLinux = platform === 'linux'
+  const isMsix = platform === 'win32' && windowsStore
   let linuxController: ReturnType<typeof createLinuxNotifications> | undefined
   let linuxControllerPromise: Promise<ReturnType<typeof createLinuxNotifications>> | undefined
   let disposed = false
@@ -128,25 +148,12 @@ export function registerNativeNotifications({
       actions: actions.map(action => ({ type: 'button' as const, text: String(action?.text || '') }))
     }
 
-    // Only a plain "open this chat" toast: buttons, icons and plugin callbacks
-    // cannot be expressed by the launch URL and keep the options-built toast.
-    const toastXml =
-      platform === 'win32' &&
-      windowsStore &&
-      payload?.focusSessionId &&
-      !actions.length &&
-      !icon &&
-      !payload.activate &&
-      !payload.notifyId
-        ? sessionToastXml(options.title, options.body, payload.focusSessionId, options.silent)
-        : undefined
-
     // Register the shared delivery promise synchronously before any async import so
     // concurrent peer renderers on the first Linux toast await the same outcome.
     const delivery = (async () => {
       const notification = isLinux
         ? (await getLinuxNotifications()).create(options)
-        : new Notification(toastXml ? { ...options, toastXml } : options)
+        : new Notification(withSessionLaunch(options, payload, isMsix))
 
       notification.on('click', () => {
         const window = targetWindow()

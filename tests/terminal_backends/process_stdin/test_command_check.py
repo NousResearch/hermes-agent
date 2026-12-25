@@ -3,6 +3,9 @@
 ``terminal()`` checks the command that starts a background process; what is typed into that
 process afterwards used to reach it unchecked. Refs #161341 (item 1), #128674, #22557.
 
+The check judges finished lines: text split over several calls is judged as the line it forms
+when the line ends (a line end, an end-of-input character, or close).
+
 Real sinks, driven through the registered tool: a child on a real PTY (raw mode, so every byte it
 is sent is readable at once) and a child on a real pipe. Each child only records the bytes it
 reads; nothing typed here is ever run.
@@ -21,6 +24,7 @@ import hermes_cli.config as hermes_config
 from approval import gate
 from hermes_constants import get_hermes_home
 from terminal_backends import process_registry as pr
+from terminal_backends.process_stdin.command_check import MAX_KEPT_CHARS
 from tests.waiting import wait_until
 from tools import process_manage_tool as pm
 from tools import terminal_tool
@@ -220,3 +224,126 @@ def test_nobody_is_asked_about_a_process_that_cannot_take_input(registry, person
     assert [r["status"] for r in results] == ["already_exited", "already_exited", "error", "error"]
     assert "without stdin" in results[2]["error"]
     assert someone.asked == []
+
+
+_SPLITS = {
+    "two parts": [FLAGGED[:10], FLAGGED[10:]],
+    "one character a call": list(FLAGGED),
+    "uneven parts": [FLAGGED[:1], FLAGGED[1:7], FLAGGED[7:8], FLAGGED[8:20], FLAGGED[20:33], FLAGGED[33:]],
+}
+
+
+@pytest.mark.parametrize("parts", _SPLITS.values(), ids=_SPLITS.keys())
+@pytest.mark.parametrize("finish", ["write the line end", "submit nothing"])
+def test_a_line_split_over_calls_is_judged_as_the_line_it_forms(sink, person, parts, finish):
+    someone = person("deny")
+
+    typed = [sink.call("write", part)["status"] for part in parts]
+    refused = sink.call("write", sink.enter) if finish == "write the line end" else sink.call("submit", "")
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert typed == ["ok"] * len(parts)
+    assert refused["status"] == "blocked" and str(len(FLAGGED)) in refused["note"]
+    assert someone.asked == [FLAGGED]
+    sink.wait_seen(f"{FLAGGED}after".encode())  # the parts arrived; the line end that would run them did not
+
+
+def test_a_split_line_the_person_approves_arrives_and_is_asked_about_once(sink, person):
+    someone = person("once")
+
+    statuses = [sink.call("write", part)["status"] for part in (FLAGGED[:10], FLAGGED[10:], sink.enter)]
+
+    assert statuses == ["ok", "ok", "ok"]
+    assert someone.asked == [FLAGGED]
+    sink.wait_seen(f"{FLAGGED}{sink.enter}".encode())
+
+
+def test_a_refused_line_cannot_be_finished_by_a_later_call(sink, person):
+    """The process still holds what was typed, so it stays part of every later judgment."""
+    someone = person("deny")
+    assert sink.call("write", FLAGGED)["status"] == "ok"
+
+    statuses = [sink.call("submit", "")["status"], sink.call("write", "\n")["status"],
+                sink.call("submit", "echo done")["status"]]
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert statuses == ["blocked", "blocked", "blocked"]
+    assert someone.asked == [FLAGGED, FLAGGED, f"{FLAGGED}echo done"]
+    sink.wait_seen(f"{FLAGGED}after".encode())
+
+
+def test_closing_stdin_finishes_the_line_typed_so_far(sink, person):
+    someone = person("deny")
+    assert sink.call("write", FLAGGED)["status"] == "ok"
+
+    refused = sink.call("close")
+    assert sink.call("write", "after")["status"] == "ok"  # stdin is still open
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [FLAGGED]
+    sink.wait_seen(f"{FLAGGED}after".encode())
+
+
+def test_closing_stdin_after_ordinary_or_approved_text_works_as_before(sink, person):
+    someone = person("once")
+    assert sink.call("write", FLAGGED)["status"] == "ok"
+
+    closed = sink.call("close")
+
+    assert closed["status"] == "ok" and someone.asked == [FLAGGED]
+    assert sink.call("close")["status"] in ("ok", "error", "already_exited")  # nothing is left to judge
+    assert someone.asked == [FLAGGED]
+
+
+def test_an_end_of_input_character_finishes_the_line_typed_so_far(sink, person):
+    someone = person("deny")
+    assert sink.call("write", FLAGGED[:10])["status"] == "ok"
+
+    refused = sink.call("write", f"{FLAGGED[10:]}\x04")
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [FLAGGED]
+    sink.wait_seen(f"{FLAGGED[:10]}after".encode())
+
+
+def test_a_finished_line_is_also_judged_without_the_text_kept_before_it(sink, approvals):
+    """A key may have cleared what was typed (here Ctrl-U), so the line must pass on its own too."""
+    approvals(mode="off", deny=["touch *"])
+    assert sink.call("write", "echo ")["status"] == "ok"
+    assert sink.call("write", "\x15")["status"] == "ok"
+
+    refused = sink.call("submit", "touch marker")
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked" and "deny rule" in refused["error"]
+    sink.wait_seen(b"echo \x15after")
+
+
+def test_unfinished_text_longer_than_the_kept_limit_is_judged_when_it_passes_it(sink, person):
+    someone = person("deny")
+    filler = "x" * MAX_KEPT_CHARS
+
+    refused = sink.call("write", f"{FLAGGED} {filler}")
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [f"{FLAGGED} {filler}"]
+    sink.wait_seen(b"after")
+
+
+def test_a_line_longer_than_the_kept_limit_is_judged_in_overlapping_parts(sink, person):
+    """The kept tail carries a line's last part into the next judgment, and ordinary long lines pass."""
+    someone = person("deny")
+    piece = "word " * 300  # 1,500 characters a call, no line end
+    sent = [sink.call("write", piece)["status"] for _ in range(4)]
+    assert sink.call("submit", "")["status"] == "ok"
+    sink.wait_seen(f"{piece * 4}{sink.enter}".encode())
+    assert sent == ["ok"] * 4 and someone.asked == []
+
+    assert sink.call("write", f"{piece}{piece}; {FLAGGED[:10]}")["status"] == "ok"
+    refused = sink.call("submit", FLAGGED[10:])
+
+    assert refused["status"] == "blocked"
+    assert len(someone.asked) == 1 and someone.asked[0].endswith(f"; {FLAGGED}")
+    assert len(someone.asked[0]) <= MAX_KEPT_CHARS

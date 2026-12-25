@@ -211,10 +211,15 @@ class SSHEnvironment(BaseEnvironment):
         flags = [port_flag, str(self.port)] if self.port != 22 else []
         return flags + (["-o", "IdentitiesOnly=yes", "-i", self.key_path] if self.key_path else [])
 
-    def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = ()) -> list:
+    def _build_ssh_command(self, extra_args: list | None = None, send_env: Iterable[str] = (), *,
+                           own_connection: bool = False) -> list:
+        """``own_connection`` skips the shared ControlMaster. A Win32-OpenSSH server can lose the end of input
+        of a session on a shared connection: the data arrives but its reader waits forever."""
         send_env = tuple(sorted(send_env))
         cmd = ["ssh"]
-        if _SSH_MULTIPLEX:
+        if _SSH_MULTIPLEX and own_connection:
+            cmd.extend(["-o", "ControlPath=none"])
+        elif _SSH_MULTIPLEX:
             cmd.extend(["-o", f"ControlPath={self._control_socket_for(send_env)}",
                         "-o", "ControlMaster=auto", "-o", "ControlPersist=300"])
         cmd.extend(["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=10"])
@@ -340,7 +345,8 @@ class SSHEnvironment(BaseEnvironment):
                         raise
                     shutil.copy2(host_path, staged)
 
-            ssh_cmd = self._build_ssh_command() + [self._remote_extract_command(base)]
+            ssh_cmd = self._build_ssh_command(own_connection=self._remote_is_msys())
+            ssh_cmd.append(self._remote_extract_command(base))
             tar_proc = subprocess.Popen(["tar", "-chf", "-", "-C", staging, "."], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:

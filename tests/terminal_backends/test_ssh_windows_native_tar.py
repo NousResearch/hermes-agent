@@ -91,3 +91,29 @@ def test_base_with_spaces_is_quoted_in_both_branches(connect):
     cmd = env._remote_extract_command("/c/Users/Some One/.hermes")
     assert "-C \"$(cygpath -w '/c/Users/Some One/.hermes')\"" in cmd
     assert "--no-overwrite-dir -C '/c/Users/Some One/.hermes'; fi" in cmd
+
+
+@pytest.mark.parametrize("uname, shared", [("MINGW64_NT-10.0-19045", False), ("Linux", True)])
+def test_only_an_msys_upload_leaves_the_shared_connection(connect, monkeypatch, tmp_path, uname, shared):
+    """A session on a shared connection can lose its end of input there, and the extract then never exits."""
+    env, _ = connect(f"{HOME}\n{uname}\n")
+    monkeypatch.setattr(ssh_env, "_SSH_MULTIPLEX", True)
+    spawned = []
+
+    class _Done:
+        returncode, stdout, stderr = 0, SimpleNamespace(close=lambda: None), None
+
+        def __init__(self, cmd, **_kwargs):
+            spawned.append(cmd)
+
+        def communicate(self, timeout=None):
+            return b"", b""
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr(ssh_env.subprocess, "Popen", _Done)
+    (tmp_path / "skill.md").write_text("x", encoding="utf-8")
+    env._ssh_bulk_upload([(str(tmp_path / "skill.md"), f"{BASE}/skill.md")])
+    upload = next(cmd for cmd in spawned if cmd[0] == "ssh")
+    assert ("ControlMaster=auto" in upload) is shared and ("ControlPath=none" in upload) is not shared

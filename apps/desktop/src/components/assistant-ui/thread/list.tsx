@@ -1164,8 +1164,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // background run, a restored position or a trip into history as a send.
     const el = scrollRef.current
     if (
-      paneVisible && !isHistorical && el && hold.readerScroll &&
-      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      paneVisible && !isHistorical && el &&
+      (hold.fold || (hold.readerScroll && shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop))) &&
       !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
     ) {
       startJump('instant')

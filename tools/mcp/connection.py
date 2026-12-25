@@ -1268,7 +1268,7 @@ class MCPServerTask:
                 pids_before = _lifecycle._snapshot_child_pids()
                 read_stream, write_stream = await transport.enter_async_context(
                     stdio_client(server_params, errlog=stderr.sink))
-                new_pids = _lifecycle._stdio_spawn_pids(pids_before, spawn_id)
+                new_pids = await asyncio.to_thread(_lifecycle._stdio_spawn_pids, pids_before, spawn_id)
                 if new_pids:
                     _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)

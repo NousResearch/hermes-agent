@@ -475,13 +475,26 @@ def _snapshot_child_pids() -> set[int]:
 
 def _stdio_spawn_pids(before: set[int], spawn_id: str) -> set[int]:
     """The SDK returns streams, not a PID. Only this transport received this spawn ID."""
+    pending = _snapshot_child_pids() - before
     matched = set()
-    for pid in _snapshot_child_pids() - before:
-        try:
-            if psutil.Process(pid).environ().get(_STDIO_SPAWN_ID) == spawn_id:
+    # Linux can expose an empty environment during exec. Share one retry budget
+    # across the original candidates; never widen the snapshot or infer ownership.
+    for delay in (0, 0.005, 0.02, 0.05):
+        if not pending:
+            break
+        if delay:
+            time.sleep(delay)
+        retry = set()
+        for pid in pending:
+            try:
+                env = psutil.Process(pid).environ()
+            except (psutil.Error, OSError, SystemError):
+                continue
+            if not env:
+                retry.add(pid)
+            elif env.get(_STDIO_SPAWN_ID) == spawn_id:
                 matched.add(pid)
-        except (psutil.Error, OSError, SystemError):  # unreadable child environment is not proof of ownership
-            continue
+        pending = retry
     return matched if len(matched) == 1 else set()
 
 

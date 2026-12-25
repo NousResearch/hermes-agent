@@ -490,6 +490,46 @@ def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
     assert "123-45-6789" not in logged and "98765" not in logged
 
 
+@pytest.mark.parametrize(("reads", "expected"), [
+    ([{}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {}], set()),
+    ([{"HERMES_MCP_SPAWN_ID": "other"}], set()),
+    ([{"PATH": "/bin"}], set()),
+])
+def test_stdio_claim_during_exec(monkeypatch, reads, expected):
+    from tools.mcp import runtime
+
+    class Child:
+        def environ(self):
+            return reads.pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {42})
+    monkeypatch.setattr(runtime.psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == expected
+    assert not reads
+
+
+def test_stdio_retry_cannot_turn_a_delayed_duplicate_into_a_unique_claim(monkeypatch):
+    from tools.mcp import runtime
+
+    tag = {runtime._STDIO_SPAWN_ID: "mine"}
+    reads = {1: [tag], 2: [{}, tag], 3: [{"PATH": "/bin"}]}
+    snapshots = iter([{1, 2, 3}])
+
+    class Child:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def environ(self):
+            return reads[self.pid].pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: next(snapshots))
+    monkeypatch.setattr(runtime.psutil, "Process", Child)
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert not any(reads.values())
+
+
 def test_stdio_unreadable_or_ambiguous_children_are_not_claimed(monkeypatch):
     import psutil
     from tools.mcp import runtime

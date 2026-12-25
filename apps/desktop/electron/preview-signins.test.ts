@@ -14,6 +14,7 @@ import {
   migratePreviewSigninsForProfile,
   parseExportVerdict,
   PreviewSigninsRecord,
+  registerPreviewSigninsIpc,
   runSigninExport,
   syncPreviewSignins
 } from './preview-signins'
@@ -143,6 +144,25 @@ describe('syncPreviewSignins', () => {
 
     expect(result).toMatchObject({ status: 'disabled', cleared: 1 })
     expect(jar.size).toBe(0)
+  })
+
+  it('the sync request never runs the export for a name that is not a profile id', async () => {
+    const { deps, jarFor } = rig({ status: 'ok', cookies: [SESSION] })
+    const handlers = new Map<string, (event: unknown, payload: unknown) => Promise<unknown>>()
+
+    registerPreviewSigninsIpc({ handle: (channel, handler) => void handlers.set(channel, handler as never) }, deps)
+    const handler = () => handlers.get('hermes:preview-signins:sync')!
+    const sync = (profile: string) => handler()({ sender }, { enabled: true, profile })
+
+    for (const profile of ['work & more', '../notes', '-p']) {
+      expect(await sync(profile)).toMatchObject({ status: 'error', error: 'Invalid profile name.', imported: 0 })
+      expect(jarFor(profile).jar.size).toBe(0)
+    }
+
+    expect(deps.exportSignins).not.toHaveBeenCalled()
+
+    expect(await sync('Work')).toMatchObject({ status: 'imported', imported: 1 })
+    expect(deps.exportSignins).toHaveBeenCalledWith('Work')
   })
 
   it('a remote backend never runs the export and never touches the partition', async () => {

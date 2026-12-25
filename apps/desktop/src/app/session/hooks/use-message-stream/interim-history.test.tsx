@@ -64,7 +64,9 @@ it('keeps an explanation before a sign-in call visible when work folds, live and
     )
     // One line per call, each after the text that came before it.
     const toggles = await waitFor(() => {
-      const found = view.container.querySelectorAll<HTMLElement>('[data-slot="aui_turn-work-summary"] [aria-expanded="false"]')
+      const found = view.container.querySelectorAll<HTMLElement>(
+        '[data-slot="aui_turn-work-summary"] [aria-expanded="false"]'
+      )
       expect(found).toHaveLength(3)
 
       return [...found]
@@ -150,9 +152,7 @@ describe('intermediate assistant text survives Desktop lifecycle boundaries', ()
         display_reasoning: 'Real reasoning.',
         display_commentary: ['I will inspect the files.'],
         codex_message_items: JSON.stringify(items),
-        tool_calls: [
-          { id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }
-        ]
+        tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'terminal', arguments: '{"command":"pwd"}' } }]
       },
       { role: 'tool', content: 'ok', tool_call_id: 'call-1', name: 'terminal', timestamp: 4 },
       { role: 'assistant', content: 'All checks passed.', timestamp: 5 }

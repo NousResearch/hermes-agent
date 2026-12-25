@@ -90,10 +90,7 @@ function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionI
   }
 }
 
-function makeLifecycleCtx(
-  event: Record<string, unknown>,
-  fromActiveSource: boolean
-): GatewayEventContext {
+function makeLifecycleCtx(event: Record<string, unknown>, fromActiveSource: boolean): GatewayEventContext {
   return {
     deps: {
       activeSessionIdRef: { current: null },

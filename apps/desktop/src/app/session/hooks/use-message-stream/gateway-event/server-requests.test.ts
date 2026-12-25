@@ -729,7 +729,11 @@ describe('preview requests act for the session that asked (#73890)', () => {
       expect(back).not.toHaveBeenCalled()
 
       // Told to open a page, it gets one of its own instead of navigating the pinned one away.
-      openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b', 'rt-b')
+      openPreview(
+        { kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' },
+        'stored-b',
+        'rt-b'
+      )
       expect($previewTabs.get().map(tab => [tab.sessionId, tab.target.url])).toEqual([
         ['stored-a', 'https://a.example'],
         ['stored-b', 'https://b.example']

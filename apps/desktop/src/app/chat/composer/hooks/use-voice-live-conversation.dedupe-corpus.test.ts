@@ -10,7 +10,9 @@ import { admissionChat, useAdmissionChatSetup } from './use-voice-live-conversat
 // #142410's repeated-request check under busy_input_mode, over a generated corpus with main's hook
 // as the oracle (split from use-voice-live-conversation.busy-mode.test.ts, sharing its harness).
 
-vi.mock('@/lib/gemini-live', async () => (await import('./use-voice-live-conversation.busy-mode.fixture')).geminiLiveMock())
+vi.mock('@/lib/gemini-live', async () =>
+  (await import('./use-voice-live-conversation.busy-mode.fixture')).geminiLiveMock()
+)
 
 describe('Live voice: each queued request is its own owner admission', () => {
   useAdmissionChatSetup()
@@ -77,7 +79,12 @@ describe('Live voice: each queued request is its own owner admission', () => {
       let n = 0
       const trace: number[] = []
 
-      const words = (): Fragment => ({ endMs: (clock += 1_000), speaker: 'user', startMs: clock - 1_000, text: REQUEST })
+      const words = (): Fragment => ({
+        endMs: (clock += 1_000),
+        speaker: 'user',
+        startMs: clock - 1_000,
+        text: REQUEST
+      })
 
       const arrive = () => {
         if (pendingLate) {
@@ -92,7 +99,11 @@ describe('Live voice: each queued request is its own owner admission', () => {
         await act(async () => {
           void chat
             .handlersNow()
-            .onDelegation(`del-${n}`, [...context], engine === 'gemini' ? { action: 'ask', request: REQUEST } : undefined)
+            .onDelegation(
+              `del-${n}`,
+              [...context],
+              engine === 'gemini' ? { action: 'ask', request: REQUEST } : undefined
+            )
           await Promise.resolve()
           await Promise.resolve()
         })
@@ -107,7 +118,12 @@ describe('Live voice: each queued request is its own owner admission', () => {
       }
 
       const interrupted = (id: string) =>
-        chat.chat.messages.push({ id, interrupted: true, parts: [{ text: 'Building', type: 'text' }], role: 'assistant' } as ChatMessage)
+        chat.chat.messages.push({
+          id,
+          interrupted: true,
+          parts: [{ text: 'Building', type: 'text' }],
+          role: 'assistant'
+        } as ChatMessage)
 
       if (late) {
         pendingLate = words()
@@ -126,7 +142,11 @@ describe('Live voice: each queued request is its own owner admission', () => {
         } else if (step === 'respeak') {
           await chat.wait(3_000)
           arrive()
-          context = [...context, { endMs: (clock += 500), speaker: 'assistant', startMs: clock - 500, text: 'On it.' }, words()]
+          context = [
+            ...context,
+            { endMs: (clock += 500), speaker: 'assistant', startMs: clock - 500, text: 'On it.' },
+            words()
+          ]
           await handOff()
         } else if (step === 'end') {
           await chat.wait(500)
@@ -219,9 +239,14 @@ describe('Live voice: each queued request is its own owner admission', () => {
       // Review P2: Stop, then the same request genuinely said again, was swallowed.
       ['the same words said again after a Stop are sent', ['stop', 'respeak'], false, 2],
       // Review P2: Gemini's late transcript made one request submit twice.
-      ["a late transcript never sends one request twice", ['dup'], true, 1],
+      ['a late transcript never sends one request twice', ['dup'], true, 1],
       // Greptile 4999650322: a dropped duplicate made a later genuine repeat read as its missing words.
-      ['a transcribed request, its duplicate, Stop, then the same words again: sent again', ['dup', 'stop', 'respeak'], false, 2]
+      [
+        'a transcribed request, its duplicate, Stop, then the same words again: sent again',
+        ['dup', 'stop', 'respeak'],
+        false,
+        2
+      ]
     ] as [string, Step[], boolean, number][])('%s', async (_name, steps, late, expected) => {
       const trace = await play({ engine: 'gemini', late, mode: 'queue', steps })
 

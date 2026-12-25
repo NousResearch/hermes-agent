@@ -78,7 +78,10 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
                 {state || room.updatedAt ? (
                   <span className="inline-flex shrink-0 items-center gap-1.5" data-slot="canonical-group-meta">
                     {state ? (
-                      <span className="inline-flex shrink-0 items-center self-center text-[0.6875rem]" data-room-state={state}>
+                      <span
+                        className="inline-flex shrink-0 items-center self-center text-[0.6875rem]"
+                        data-room-state={state}
+                      >
                         {state === 'working' ? (
                           <span aria-hidden="true" className="text-(--ui-accent)">
                             <GlyphSpinner />
@@ -90,7 +93,11 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
                           />
                         )}
                         <span className="sr-only">
-                          {state === 'working' ? labels.rowWorking : state === 'failed' ? labels.rowFailed : labels.rowNeedsYou}
+                          {state === 'working'
+                            ? labels.rowWorking
+                            : state === 'failed'
+                              ? labels.rowFailed
+                              : labels.rowNeedsYou}
                         </span>
                       </span>
                     ) : null}
@@ -107,7 +114,14 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
                   <AvatarStack
                     avatars={room.members.map(member => ({
                       key: member.member_id,
-                      node: <RoomBotAvatar connectionId={room.binding.connectionId} member={member} name={member.profile || member.handle} size={14} />
+                      node: (
+                        <RoomBotAvatar
+                          connectionId={room.binding.connectionId}
+                          member={member}
+                          name={member.profile || member.handle}
+                          size={14}
+                        />
+                      )
                     }))}
                     max={4}
                   />
@@ -117,13 +131,17 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
             </span>
           </RowButton>
         </ContextMenuTrigger>
-        <ContextMenuContent onCloseAutoFocus={event => {
-          const action = pendingEdit.current
-          if (!action) {return}
-          pendingEdit.current = null
-          event.preventDefault()
-          requestRoomMenuAction(room.key, action)
-        }}>
+        <ContextMenuContent
+          onCloseAutoFocus={event => {
+            const action = pendingEdit.current
+            if (!action) {
+              return
+            }
+            pendingEdit.current = null
+            event.preventDefault()
+            requestRoomMenuAction(room.key, action)
+          }}
+        >
           <ContextMenuItem onSelect={onOpen}>{labels.openGroup}</ContextMenuItem>
           <ContextMenuItem onSelect={() => edit('rename')}>{labels.rename}</ContextMenuItem>
           <ContextMenuItem onSelect={() => edit('settings')}>{labels.roomSettings}</ContextMenuItem>

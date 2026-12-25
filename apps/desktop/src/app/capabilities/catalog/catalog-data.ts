@@ -95,7 +95,11 @@ export const catalogLabel = (value: string) =>
 
 /** The author line beside the source badge: empty when there is no author or it would only repeat the badge.
  *  A provider row's badge is its provider label (`catalog-metadata.tsx`), so that label counts as the badge too. */
-export const catalogAuthor = ({ author, source, provider }: Pick<CatalogEntry, 'author' | 'source'> & Partial<Pick<CatalogEntry, 'provider'>>) => {
+export const catalogAuthor = ({
+  author,
+  source,
+  provider
+}: Pick<CatalogEntry, 'author' | 'source'> & Partial<Pick<CatalogEntry, 'provider'>>) => {
   const badge = (provider?.label ?? catalogLabel(source)).toLowerCase()
 
   return author.toLowerCase() === badge || author.toLowerCase() === catalogLabel(source).toLowerCase() ? '' : author
@@ -133,7 +137,8 @@ function catalogLinks(kind: CatalogKind, row: any, rawName: string, source: stri
         : null,
     sourceUrl: webUrl(row.repo || row.sourceUrl),
     docsUrl:
-      webUrl(row.docsUrl) || (text(row.docsPath) ? `${CATALOG_ORIGIN}/docs/user-guide/skills/${text(row.docsPath)}` : null),
+      webUrl(row.docsUrl) ||
+      (text(row.docsPath) ? `${CATALOG_ORIGIN}/docs/user-guide/skills/${text(row.docsPath)}` : null),
     imageUrl: curationOwnsArtwork(kind, row) ? officialCatalogArtwork(kind, row) : catalogImageUrl(row.image),
     screenshots:
       kind === 'plugins'
@@ -225,7 +230,9 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     // cost ~180 ms on a one-letter search. The display label (`catalogLabel`) normalizes to the
     // same text as the name, so name and identifier cover it.
     searchNames: searchNames(name, identifier),
-    searchMetadata: searchText([...tools, ...commands, category, categoryLabel, author, ...tags].filter(Boolean).join(' '))
+    searchMetadata: searchText(
+      [...tools, ...commands, category, categoryLabel, author, ...tags].filter(Boolean).join(' ')
+    )
   }
 }
 
@@ -307,7 +314,9 @@ export async function fetchCatalog(kind: CatalogKind): Promise<CatalogEntry[]> {
     // Chromium can turn our abort into "The user aborted a request." The
     // controller, not that browser-dependent exception name, owns the cause.
     if (controller.signal.aborted) {
-      throw new Error(`Catalog download timed out after ${CATALOG_STALL_MS / 1000} seconds without progress. Please try again.`)
+      throw new Error(
+        `Catalog download timed out after ${CATALOG_STALL_MS / 1000} seconds without progress. Please try again.`
+      )
     }
 
     throw error
@@ -347,11 +356,14 @@ export function prefetchCatalogWhenIdle(kind: CatalogKind) {
   if (typeof window.requestIdleCallback === 'function') {
     let cancelled = false
 
-    const id = window.requestIdleCallback(() => {
-      if (!cancelled) {
-        prefetch()
-      }
-    }, { timeout: 5_000 })
+    const id = window.requestIdleCallback(
+      () => {
+        if (!cancelled) {
+          prefetch()
+        }
+      },
+      { timeout: 5_000 }
+    )
 
     return () => {
       cancelled = true

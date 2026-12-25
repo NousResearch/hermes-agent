@@ -41,7 +41,10 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
       assistant('a1', note, { interim: true }),
       {
         id: 'a2',
-        parts: [{ args: {}, toolCallId: 'tc', toolName: 'todo', type: 'tool-call' }, { text: answer, type: 'text' }],
+        parts: [
+          { args: {}, toolCallId: 'tc', toolName: 'todo', type: 'tool-call' },
+          { text: answer, type: 'text' }
+        ],
         role: 'assistant'
       } as ChatMessage
     ]
@@ -54,7 +57,9 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
 
     // While the turn runs nothing is the answer yet: the note streams in before its tool call does.
     const streamingNote = toChatMessages([ask, { content: note, role: 'assistant', timestamp: 2 }])
-    expect(collectUnspokenTurnSpeech(streamingNote, null, undefined, { answerOnly: true, turnRunning: true })).toBeNull()
+    expect(
+      collectUnspokenTurnSpeech(streamingNote, null, undefined, { answerOnly: true, turnRunning: true })
+    ).toBeNull()
     // A turn that ended right after its tool, with no words after it, still answers with what it said.
     const toolLast = toChatMessages([ask, { content: note, role: 'assistant', timestamp: 2, tool_calls: [tool] }])
     expect(collectUnspokenTurnSpeech(toolLast, null, undefined, { answerOnly: true, turnRunning: true })).toBeNull()
@@ -66,13 +71,22 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
     const running = (result: unknown, answerText: string): ChatMessage[] => [
       user('u1', ask.content),
       assistant('a1', note, { interim: true }),
-      { id: 'a2', parts: [{ ...toolPart, result }, { text: answerText, type: 'text' }], role: 'assistant' } as ChatMessage
+      {
+        id: 'a2',
+        parts: [
+          { ...toolPart, result },
+          { text: answerText, type: 'text' }
+        ],
+        role: 'assistant'
+      } as ChatMessage
     ]
     const streaming = { answerOnly: true, turnRunning: true }
     expect(collectUnspokenTurnSpeech(running('ok', `${answer} More`), null, undefined, streaming)?.text).toBe(answer)
     // A finished last sentence is not held here: only the reply's single newest-sentence hold applies.
     expect(collectUnspokenTurnSpeech(running('ok', answer), null, undefined, streaming)?.text).toBe(answer)
-    expect(collectUnspokenTurnSpeech(running('ok', 'You have seven open tasks. Two'), null, undefined, streaming)).toBeNull()
+    expect(
+      collectUnspokenTurnSpeech(running('ok', 'You have seven open tasks. Two'), null, undefined, streaming)
+    ).toBeNull()
     expect(collectUnspokenTurnSpeech(running(undefined, `${answer} More`), null, undefined, streaming)).toBeNull()
     const noTool = [user('u1', 'hi'), assistant('a1', 'Hello there. I am well. And')]
     expect(collectUnspokenTurnSpeech(noTool, null, undefined, streaming)?.text).toBe('Hello there. I am well.')
@@ -89,15 +103,24 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
       'Working on step 1.\n\nWorking on step 2.'
     )
     // A bubble the user stopped (Desktop Stop) is no finished answer: the selector says so.
-    const stopped = [user('u1', 'list'), assistant('a1', 'Task one is open. Task two', { interrupted: true, pending: false })]
+    const stopped = [
+      user('u1', 'list'),
+      assistant('a1', 'Task one is open. Task two', { interrupted: true, pending: false })
+    ]
     expect(collectUnspokenTurnSpeech(stopped, null, undefined, { answerOnly: true })?.stopped).toBe(true)
     // Reasoning streamed inside one sentence does not split it (its stored row is one text part).
     const thought = {
       id: 'a1',
-      parts: [{ text: 'It is', type: 'text' }, { text: 'checking', type: 'reasoning' }, { text: ' open.', type: 'text' }],
+      parts: [
+        { text: 'It is', type: 'text' },
+        { text: 'checking', type: 'reasoning' },
+        { text: ' open.', type: 'text' }
+      ],
       role: 'assistant'
     } as ChatMessage
-    expect(collectUnspokenTurnSpeech([user('u1', 'open?'), thought], null, undefined, { answerOnly: true })?.text).toBe('It is open.')
+    expect(collectUnspokenTurnSpeech([user('u1', 'open?'), thought], null, undefined, { answerOnly: true })?.text).toBe(
+      'It is open.'
+    )
   })
 
   /** What a live voice is handed of `answer` streamed in `chunks`, as the live hook hands it over
@@ -121,9 +144,14 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
       hand(speech ? replyHandOff(speech.text, { final: false, sealed: false }, false) : [])
     }
 
-    const done = collectUnspokenTurnSpeech([user('u1', 'what does the log say?'), assistant('a1', text)], null, undefined, {
-      answerOnly: true
-    })
+    const done = collectUnspokenTurnSpeech(
+      [user('u1', 'what does the log say?'), assistant('a1', text)],
+      null,
+      undefined,
+      {
+        answerOnly: true
+      }
+    )
     const final = replySentences(done?.text ?? '', { final: true, sealed: true })
     hand(final)
 
@@ -168,13 +196,13 @@ describe('collectUnspokenTurnSpeech for a live voice', () => {
     ]
     // A small seeded generator: the same chunkings on every run.
     let seed = 173912
-    const next = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648)
+    const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648
 
     for (const answer of answers) {
       for (let round = 0; round < 40; round += 1) {
         const chunks: string[] = []
 
-        for (let at = 0; at < answer.length; ) {
+        for (let at = 0; at < answer.length;) {
           const size = 1 + Math.floor(next() * 12)
           chunks.push(answer.slice(at, at + size))
           at += size

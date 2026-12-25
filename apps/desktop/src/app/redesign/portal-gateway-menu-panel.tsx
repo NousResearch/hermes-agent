@@ -387,7 +387,13 @@ function DetailRow({
     <div className="portal-device-detail">
       <span className="portal-device-detail-label">{label}</span>
       {mono ? (
-        <CopyButton appearance="inline" className="portal-device-address" iconClassName="shrink-0" text={value} title={value}>
+        <CopyButton
+          appearance="inline"
+          className="portal-device-address"
+          iconClassName="shrink-0"
+          text={value}
+          title={value}
+        >
           <span className="truncate">{value}</span>
         </CopyButton>
       ) : (

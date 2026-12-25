@@ -266,7 +266,10 @@ export function useSimplifiedPinWrites(
         'local',
         installIdOfRef.current
       )
-    const matchingKeys = <T extends { row: SessionInfo }>(map: ReadonlyMap<string, T>, currentKey: string): string[] => {
+    const matchingKeys = <T extends { row: SessionInfo }>(
+      map: ReadonlyMap<string, T>,
+      currentKey: string
+    ): string[] => {
       const matches: string[] = []
 
       for (const [storedKey, entry] of map) {

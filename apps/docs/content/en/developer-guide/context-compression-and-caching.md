@@ -716,7 +716,7 @@ pause covers only elective passes: provider-proven overflow recovery and manual
 `/compress` still run. A refill caused by one large new input (a single step of at
 least 25% of the threshold, such as an attachment) neither counts toward the pause
 nor resets it, and any compaction that frees real headroom lifts it. The state is
-in memory, so a rebuilt agent starts unpaused (`agent/context_compressor_refill.py`).
+in memory, so a rebuilt agent starts unpaused (`agent/compaction/context_compressor_refill.py`).
 
 ### In-turn convergence pause
 

@@ -12,7 +12,7 @@ from agent.context_compressor import (
     ContextCompressor,
     is_compaction_summary_message,
 )
-from agent.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
+from agent.compaction.context_compressor_handoff_drive import reference_handoff_would_drive_next_model_call
 
 # The observed #132934 shape: the bracketed marker survives, the boilerplate after it
 # is rewritten by the model (38 shared chars, then diverges).

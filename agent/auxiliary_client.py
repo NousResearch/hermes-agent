@@ -142,8 +142,8 @@ from agent.auxiliary_health import (
     _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
 )
 from agent.auxiliary_unavailable import (
-    AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
-    nous_credential_failure_detail, record_nous_credential_failure)
+    AuxiliaryClientUnavailable, clear_nous_credential_failure, codex_unavailable_reason,
+    missing_provider_credentials_message, nous_credential_failure_detail, record_nous_credential_failure)
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key
 from utils import base_url_host_matches, base_url_hostname, base_url_origin, base_url_path, env_float, is_truthy_value, normalize_proxy_env_vars
 
@@ -4773,18 +4773,18 @@ def _resolve_openai_codex_branch(req: _ResolveRequest) -> _ResolveResult:
                        "model; pass model explicitly (e.g. model.model in config.yaml "
                        "or auxiliary.<task>.model for per-task aux routing).")
         return None, None
-    no_token_msg = "resolve_provider_client: openai-codex requested but no Codex OAuth token found (run: hermes model)"
     if req.raw_codex:
         # Raw OpenAI client for callers needing responses.stream() (main agent loop).
         codex_token, base_url = _resolve_codex_credential_and_base(model)
         if not codex_token:
-            logger.warning(no_token_msg)
+            logger.warning("resolve_provider_client: %s", codex_unavailable_reason())
             return None, None
         raw_client = _create_openai_client(api_key=codex_token, base_url=base_url,
                                            default_headers=_codex_cloudflare_headers(codex_token, base_url=base_url))
         return raw_client, _normalize_resolved_model(model, req.provider)
     client, default = _build_codex_client(model)
-    return _route_or_warn(req, client, default, no_token_msg)
+    return _route_or_warn(req, client, default, "resolve_provider_client: %s",
+                          codex_unavailable_reason() if client is None else "")
 
 
 def _resolve_xai_oauth_branch(req: _ResolveRequest) -> _ResolveResult:

@@ -285,8 +285,10 @@ def reconcile_steer_tickets(agent) -> dict:
 
 
 def hand_back_unapplied_redirect(agent) -> None:
-    """The restart cap ended the turn with corrections it never took: buffer each as a steer again, with its
-    own voice and submission id, so they become the next user turn (``_drain_leftover_steer``)."""
+    """The restart cap ended the turn with corrections it never took: buffer each as a steer again, with
+    its own voice, submission id and platform message id, so they become the next user turn
+    (``_drain_leftover_steer``). The legacy fallback (no ``_redirect_unapplied_parts`` state) re-buffers
+    the text alone and carries no id."""
     text = agent._drain_pending_redirect(unapplied=True)
     parts = vars(agent).pop("_redirect_unapplied_parts", None) or ([SteerPart(None, text)] if text else [])
     for part in parts:
@@ -296,10 +298,14 @@ def hand_back_unapplied_redirect(agent) -> None:
 
 
 def _platform_message_id_of(parts: list) -> Optional[str]:
-    """The platform message id a row built from *parts* carries: the NEWEST part's. Several mid-turn
-    messages can merge into one row (steer concatenation, redirect's ``[Additional user correction]``
-    join) and one row holds one id, so it keeps the newest — the one reply ingress and restart
-    drain-window recovery compare against the newest row (#176284)."""
+    """The platform message id a row built from *parts* carries: the NEWEST part that has one. Several
+    mid-turn messages can merge into one row (steer concatenation, redirect's ``[Additional user
+    correction]`` join) and one row holds one id, so it keeps the newest id available — the one reply
+    ingress and restart drain-window recovery compare against the newest row (#176284). A newest part
+    with no id (a client-submitted steer) does not blank an older part's id. RESIDUAL LIMITATION: only
+    one id survives per merged row — the older messages' ids stay invisible to per-id dedup, so a
+    restart replaying one of them can still re-deliver it; a list of ids or a side table is the
+    follow-up that would close that."""
     for part in reversed(parts):
         if part.platform_message_id:
             return part.platform_message_id

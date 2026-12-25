@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from gateway.run import GatewayRunner
+from tests.waiting import wait_for_ctime_tick
 
 
 @pytest.fixture
@@ -64,7 +65,15 @@ def clock(monkeypatch):
     offset = [0.0]
     monkeypatch.setattr(model_catalog, "time",
                         SimpleNamespace(time=lambda: time.time() + offset[0], monotonic=time.monotonic))
-    return lambda seconds: offset.__setitem__(0, offset[0] + seconds)
+
+    def advance(seconds: float) -> None:
+        # Minutes "pass" here, so the file written next must not share the last one's timestamp:
+        # on a coarse filesystem clock the two writes can be one tick apart or less.
+        saved = model_catalog._cache_path()
+        if saved.exists():
+            wait_for_ctime_tick(saved.parent, saved.stat().st_ctime_ns)
+        offset[0] += seconds
+    return advance
 
 
 def _join_background_refreshes() -> None:

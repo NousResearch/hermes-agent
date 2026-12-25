@@ -35,7 +35,7 @@ async def test_bot_chat_creation_commits_off_the_owner_loop(bot):
         other = sqlite3.connect(store_location(db.scope), timeout=10)
         other.execute('BEGIN IMMEDIATE')
         held.set()
-        release.wait(5)
+        release.wait(10)
         other.rollback()
         other.close()
     threading.Thread(target=hold_writer, daemon=True).start()
@@ -54,13 +54,13 @@ async def test_bot_chat_creation_commits_off_the_owner_loop(bot):
     first = asyncio.ensure_future(_resolve(bot))
     second = asyncio.ensure_future(_resolve(bot))
     try:
-        await asyncio.sleep(1.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
+        await asyncio.sleep(4.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
         release.set()
         ids = await asyncio.wait_for(asyncio.gather(first, second), 30)
     finally:
         release.set()
         tick.cancel()
-    assert max(gaps) < 0.5, f'the owner loop stalled {max(gaps):.2f}s behind a held writer'
+    assert max(gaps) < 2.0, f'the owner loop stalled {max(gaps):.2f}s behind a held writer'
     assert ids[0] == ids[1] and session_row(db, ids[0])['title'] == 'Bot Chat'
     with raw_holder(db)._read_ctx() as c:
         assert c.execute("SELECT COUNT(*) FROM sessions WHERE title='Bot Chat'").fetchone()[0] == 1

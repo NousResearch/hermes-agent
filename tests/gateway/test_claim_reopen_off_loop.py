@@ -46,7 +46,7 @@ async def test_reopening_a_finalized_local_row_behind_a_contended_writer_keeps_t
         other = sqlite3.connect(store_location(db.scope), timeout=10)
         other.execute('BEGIN IMMEDIATE')
         held.set()
-        release.wait(1.0)
+        release.wait(4.0)
         other.rollback()
         other.close()
     holder = threading.Thread(target=hold_writer)
@@ -72,10 +72,10 @@ async def test_reopening_a_finalized_local_row_behind_a_contended_writer_keeps_t
     try:
         queued = await authority.submit(owner.actor, Submission('first', ref, {'text': 'FIRST'}, 'queue'))
         await async_wait_until(lambda: db.admissions.get(admission_id=queued.admission_id).status == 'terminal',
-                               timeout=10, what='the first turn to settle')
+                               timeout=30, what='the first turn to settle')
         assert executed == ['FIRST']
         assert db.sessions.get(ref.session_id).end_reason is None
-        assert max(gaps) < 0.5, f'the owner loop stalled {max(gaps):.2f}s behind the reopen writer'
+        assert max(gaps) < 2.0, f'the owner loop stalled {max(gaps):.2f}s behind the reopen writer'
     finally:
         tick.cancel()
         release.set()

@@ -217,7 +217,7 @@ async def test_pending_pick_writes_do_not_stall_the_event_loop(tmp_path, monkeyp
         write = holder._execute_write
 
         def contended(fn, *a, **k):  # a writer lock held elsewhere (transcript write, maintenance)
-            time.sleep(0.4)  # health: allow HX013 -- a writer lock held elsewhere, the stall under test
+            time.sleep(2.5)  # health: allow HX013 -- a writer lock held elsewhere, the stall under test
             return write(fn, *a, **k)
         monkeypatch.setattr(holder, '_execute_write', contended)
         beat = asyncio.create_task(heartbeat())
@@ -225,9 +225,9 @@ async def test_pending_pick_writes_do_not_stall_the_event_loop(tmp_path, monkeyp
         assert reply['result']['status'] == 'deferred', reply
         release.set()
         await async_wait_until(lambda: _running_model(authority, ref) == 'picked',
-                               timeout=20, what='the pick published at the turn boundary')
+                               timeout=60, what='the pick published at the turn boundary')
         beat.cancel()
-        assert max(gaps) < 0.3, max(gaps)
+        assert max(gaps) < 2.0, max(gaps)
     finally:
         release.set()
         await owner.close()

@@ -83,7 +83,22 @@ export function createBoundedMessageStore(limit = 512) {
     return msg;
   }
 
-  return { remember, get };
+  // Newest remembered message in a chat, optionally filtered by author: a reaction defaults
+  // to "the user's latest message", and the gateway does not hand the model a WhatsApp
+  // message id to aim at.
+  function lastFor(chatId, opts = {}) {
+    if (!chatId) return null;
+    const filterFromMe = typeof opts.fromMe === 'boolean' ? opts.fromMe : null;
+    let found = null;
+    for (const msg of byId.values()) {
+      if (msg?.key?.remoteJid !== chatId) continue;
+      if (filterFromMe !== null && Boolean(msg.key.fromMe) !== filterFromMe) continue;
+      found = msg;
+    }
+    return found;
+  }
+
+  return { remember, get, lastFor };
 }
 
 /**

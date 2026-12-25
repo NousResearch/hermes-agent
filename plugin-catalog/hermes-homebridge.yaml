@@ -1,0 +1,15 @@
+name: hermes-homebridge
+repo: https://github.com/movenstad/hermes-homebridge
+sha: 4fa5b6a39a4fcadd44e994e439217a8d77a7da34
+description: "Read and control Homebridge (HomeKit) accessories through the Homebridge UI: lights, switches, sensors, thermostats, locks, blinds and TVs. Disclosure: hb_set and hb_set_many change real devices with no confirmation step of their own. Unlocking, opening doors, garage doors and windows, and disarming are refused until the user turns on allow_unsecure_actions; valves and blinds are not covered by that guard. Connects only to the Homebridge UI address the user sets (http://homebridge.local:8581 when none is set, so plain HTTP by default) with a login from the Hermes .env. No telemetry, shell commands or background processes."
+maintainer: movenstad
+tier: community
+category: automation
+requires_hermes: ">=1.1.0"
+version: "0.13.2"
+image: https://raw.githubusercontent.com/movenstad/hermes-homebridge/4fa5b6a39a4fcadd44e994e439217a8d77a7da34/assets/banner.jpg
+capabilities:
+  provides_tools: [hb_get_accessory, hb_list_accessories, hb_set, hb_set_many]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [HOMEBRIDGE_USERNAME, HOMEBRIDGE_PASSWORD, HOMEBRIDGE_URL]

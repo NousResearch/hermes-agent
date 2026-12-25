@@ -158,26 +158,20 @@ class TestIssue78796NvidiaPrefixRepair:
         )
 
 
-class TestCustomOllamaAliasPrefixGatedOnEndpoint:
-    """#175788: an ``ollama/`` prefix on the ``custom`` bucket is redundant only
-    on a known Ollama endpoint; without a base_url (or on a proxy) it is a
-    real routing prefix and must survive."""
+@pytest.mark.parametrize("model, base_url, wire", [
+    ("ollama/muse-glimmer-1.5:latest", "http://127.0.0.1:11434/v1", "muse-glimmer-1.5:latest"),
+    ("ollama/glm-5.2", "https://proxy.example.com/v1", "ollama/glm-5.2"),
+    ("hf.co/user/model:Q4", "http://127.0.0.1:11434/v1", "hf.co/user/model:Q4"),
+    ("user/model", "http://127.0.0.1:11434/v1", "user/model"),
+])
+def test_agent_sends_ollama_prefix_only_to_a_proxy(model, base_url, wire):
+    """#175788: the agent every surface builds drops ``ollama/`` for an Ollama endpoint only; a proxy's
+    real ``ollama/<id>`` and an Ollama name that contains a slash reach the wire unchanged."""
+    from run_agent import AIAgent
 
-    def test_ollama_endpoint_strips_alias_prefix(self):
-        assert normalize_model_for_provider(
-            "ollama/muse-glimmer-1.5:latest", "custom",
-            base_url="http://127.0.0.1:11434/v1",
-        ) == "muse-glimmer-1.5:latest"
-
-    def test_no_base_url_keeps_alias_prefix(self):
-        assert normalize_model_for_provider(
-            "ollama/muse-glimmer-1.5:latest", "custom"
-        ) == "ollama/muse-glimmer-1.5:latest"
-
-    def test_proxy_endpoint_keeps_alias_prefix(self):
-        assert normalize_model_for_provider(
-            "ollama/glm-5.2", "custom", base_url="https://proxy.example.com/v1"
-        ) == "ollama/glm-5.2"
+    agent = AIAgent(model=model, provider="custom", base_url=base_url, api_key="x", quiet_mode=True,
+                    skip_context_files=True, skip_memory=True)
+    assert agent.model == wire
 
 
 class TestColonProviderPrefixIsStrippedLikeSlash:

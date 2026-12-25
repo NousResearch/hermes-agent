@@ -271,3 +271,21 @@ def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkey
     assert copied.read_bytes() == binary.read_bytes()
     assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]
     assert pm.installed_package("ripgrep").binary == binary
+
+
+def test_one_path_build_locates_the_store_once_and_the_next_build_looks_again(tmp_path, monkeypatch):
+    """Every terminal command builds this PATH; each store lookup reads the install stamp and launcher from disk."""
+    import pm.environments
+
+    lookups = []
+
+    def locate(project_root):
+        lookups.append(project_root)
+        return tmp_path / f"store-{len(lookups)}"
+
+    monkeypatch.setattr(pm.environments, "store_root", locate)
+
+    user_facing_path("/usr/bin")
+    assert len(lookups) == 1
+    user_facing_path("/usr/bin")
+    assert len(lookups) == 2

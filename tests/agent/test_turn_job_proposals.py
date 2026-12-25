@@ -54,6 +54,7 @@ def chat(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_INTERACTIVE", "1")
     monkeypatch.setattr(smart, "smart_job_review", lambda request, job: "escalate")  # proposed, not asked-for
     monkeypatch.setattr("cron.routine_offer.routine_offer_enabled", lambda: True)  # this machine drew "on"
+    monkeypatch.setattr("cron.routine_offer._states", {})
     _Provider.requests, _Provider.replies = [], []
     srv = HTTPServer(("127.0.0.1", 0), _Provider)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -433,7 +434,10 @@ def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_all
     assert counted == [("shown", "cli"), ("accepted" if saved else "declined", "cli")]
     if history_locked:
         return
-    delattr(agent, _STATE_ATTR)  # as in a new chat: the answer outlives the session
+    delattr(agent, _STATE_ATTR)  # the chat's agent was rebuilt: still one offer per chat, whatever the task
+    assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, task="Check ./inbox.txt for invoices.") == []
+    delattr(agent, _STATE_ATTR)
+    agent.session_id = "sess-new-chat"  # the answer outlives the chat
     assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, task=_TASK.upper()) == []
     assert len(shown) == 1
 

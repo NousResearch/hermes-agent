@@ -20,12 +20,13 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
+from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
-    GPT_FOLLOW_THROUGH_GUIDANCE, GPT_FOLLOW_THROUGH_MODELS, TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
+    TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
@@ -681,12 +682,14 @@ def _guidance_parts(agent: Any) -> list[str]:
     # matches the hardcoded model lists; true/false force; a list gives custom
     # model-name substrings.  Execution guidance is an independent gate so
     # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
-    if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS):
-        _model = (agent.model or "").lower()
-        # Only where a person is asking: a saved cron "check nginx" or a delegated check must not turn into a repair.
-        unattended = getattr(agent, "platform", None) in ("cron", "subagent") or getattr(agent, "_delegate_depth", 0) > 0
-        follow_through = not unattended and any(g in _model for g in GPT_FOLLOW_THROUGH_MODELS)
-        parts.append(GPT_FOLLOW_THROUGH_GUIDANCE if follow_through else TOOL_USE_ENFORCEMENT_GUIDANCE)
+    _model = (agent.model or "").lower()
+    # Follow-through only where a person is asking: a saved cron "check nginx" or a delegated check must not turn into a
+    # repair. Unattended GPT falls back to the general block, unattended Claude to none.
+    attended = getattr(agent, "platform", None) not in ("cron", "subagent") and not getattr(agent, "_delegate_depth", 0) > 0
+    follow_models = FOLLOW_THROUGH_MODELS if attended else ()
+    if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS + follow_models):
+        follows = any(g in _model for g in follow_models)
+        parts.append(FOLLOW_THROUGH_GUIDANCE if follows else TOOL_USE_ENFORCEMENT_GUIDANCE)
         if any(g in _model for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):

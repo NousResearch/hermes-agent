@@ -388,7 +388,14 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     // bare-string body). A hardcoded format is a 400 on every dictation elsewhere.
     form.set('response_format', 'json')
 
-    if (stt.language) {
+    if (stt.model === 'gpt-transcribe') {
+      // Takes a list, one code per item: "en, ko" as a single code is an HTTP 400.
+      for (const code of (stt.language ?? '').split(',')) {
+        if (code.trim()) {
+          form.append('languages[]', code.trim())
+        }
+      }
+    } else if (stt.language) {
       form.set('language', stt.language)
     }
 

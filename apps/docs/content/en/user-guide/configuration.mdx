@@ -2844,6 +2844,8 @@ stt.<provider>.language -> stt.language -> HERMES_LOCAL_STT_LANGUAGE -> no langu
 
 A blank value means **continue to the next source**, not "force auto-detection". ElevenLabs also accepts `stt.elevenlabs.language_code` as a provider-specific alias. **The global default is `stt.language: "en"`**, so leaving only the provider language blank still resolves to English. To pin another language, set a provider or global language code such as `"zh"`, `"es"`, or `"uk"`.
 
+If you mix languages, OpenAI's `gpt-transcribe` and `gpt-live-transcribe` accept several codes separated by commas, for example `stt.openai.language: "en, ko"`. Other models take one code, so set the list on the provider rather than on the global `stt.language`.
+
 Without a request-level plugin hook override:
 
 | Provider language | Global language | `HERMES_LOCAL_STT_LANGUAGE` | Resolved hint |

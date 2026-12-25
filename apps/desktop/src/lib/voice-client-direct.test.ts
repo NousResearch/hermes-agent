@@ -267,6 +267,23 @@ describe('transcribeAudioClientDirect', () => {
     expect((init.body as FormData).get('model')).toBe('grok-voice-transcribe-2.0')
   })
 
+  it('sends gpt-transcribe one languages[] field per configured code', async () => {
+    mockDesktopApi({
+      ok: true,
+      stt: { ...directStt, provider: 'openai', model: 'gpt-transcribe', language: 'en, ko' },
+      tts: relay
+    })
+
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"text":"ok"}', { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await transcribeAudioClientDirect(new Blob(['x']))
+
+    const form = fetchMock.mock.calls[0][1].body as FormData
+    expect(form.getAll('languages[]')).toEqual(['en', 'ko'])
+    expect(form.has('language')).toBe(false)
+  })
+
   it('drops format=true on the xai wire when no language is set (xAI answers HTTP 400 otherwise)', async () => {
     mockDesktopApi({
       ok: true,

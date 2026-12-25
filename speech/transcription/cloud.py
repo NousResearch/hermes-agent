@@ -27,7 +27,7 @@ from speech.transcription.settings import (
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    normalize_xai_stt_model, stt_provider_label)
+    normalize_xai_stt_model, openai_language_fields, stt_provider_label)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -182,11 +182,9 @@ def _transcribe_openai(
                 "model": model_name, "response_format": "text" if model_name == "whisper-1" else "json",
             }
             if language:
-                # gpt-transcribe takes a ``languages`` list and rejects the legacy field.
-                if model_name == "gpt-transcribe":
-                    create_kwargs["extra_body"] = {"languages": [language]}
-                else:
-                    create_kwargs["language"] = language
+                fields = openai_language_fields(model_name, language)
+                # The SDK has no ``languages`` argument, so the list travels in extra_body.
+                create_kwargs.update({"extra_body": fields} if "languages" in fields else fields)
                 logger.debug("Using language hint '%s' for OpenAI STT", language)
             if prompt:  # only when set so the bare request stays byte-identical
                 create_kwargs["prompt"] = prompt

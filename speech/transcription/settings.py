@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import subprocess
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from speech.command_provider import _get_provider_section as _get_stt_section
 
@@ -62,6 +62,8 @@ STT_MODEL_CONFIG_KEY = {"elevenlabs": "model_id"}
 OPENAI_MODELS = frozenset(STT_MODEL_CATALOG["openai"])
 GROQ_MODELS = frozenset(STT_MODEL_CATALOG["groq"])
 RETIRED_GROQ_MODELS = frozenset({"distil-whisper-large-v3-en"})
+# OpenAI models that take a ``languages`` list, one code per item, instead of a single ``language``.
+OPENAI_LANGUAGE_LIST_MODELS = frozenset({"gpt-transcribe", "gpt-live-transcribe"})
 
 # Providers with native handlers. ``agent.transcription_registry`` rejects plugins registering
 # under these names, and the dispatcher short-circuits them before command/plugin lookup.
@@ -142,6 +144,14 @@ def _process_error_detail(exc: subprocess.CalledProcessError) -> str:
 
 def _log_prompt_unsupported(label: str) -> None:
     logger.debug("%s does not support transcription prompts — proceeding without the prompt.", label)
+
+
+def openai_language_fields(model: str, language: Optional[str]) -> dict[str, Any]:
+    """The request field carrying a language hint to *model*; a comma-separated hint is several codes."""
+    if model not in OPENAI_LANGUAGE_LIST_MODELS:
+        return {"language": language} if language else {}
+    codes = [code.strip() for code in (language or "").split(",") if code.strip()]
+    return {"languages": codes} if codes else {}
 
 
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):

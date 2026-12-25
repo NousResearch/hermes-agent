@@ -7,7 +7,7 @@ def _wait_while_viewer_answers(answer):
     from gateway.run_turn_runner_clarify_delivery import _clarify_send_then_wait
     from gateway.session_events import SessionEvents
     from gateway.session_pending_controls import PendingControls
-    from tools import clarify_gateway
+    from approval import clarify_gateway
 
     controls = PendingControls(SessionEvents())
     entry = clarify_gateway.register('skip-question', 'skip-route', 'Pick one', ['a', 'b'])

@@ -1,0 +1,19 @@
+name: memory-manager
+title: "Memory Manager"
+repo: https://github.com/XijlI/hermes-memory-manager
+sha: 3ae704f72ef399fd32a65489f640bda76d2850d4
+description: "A Hermes Desktop page for manually editing the two things the agent writes for itself: the built-in memory (MEMORY.md / USER.md) entry by entry — character gauge, History backups, base_sha conflict detection — and the agent-learned skills (SKILL.md plus support files under references/, scripts/, templates/…) with a live Markdown preview, create, archive, restore and delete. Disclosure — reads and writes only the active profile's memories, skills and plugin-data/memory-manager (rolling backups, lock sidecars) and only when the user saves, edits, archives, restores, deletes or creates something in the page; no network calls, shell commands, credentials, telemetry, background processes, self-updaters or agent tools/hooks/middleware."
+maintainer: XijlI
+tier: community
+category: desktop
+requires_hermes: ">=0.21"
+docs_url: https://github.com/XijlI/hermes-memory-manager#readme
+version: "0.1.0"
+screenshots:
+  - https://raw.githubusercontent.com/XijlI/hermes-memory-manager/3ae704f72ef399fd32a65489f640bda76d2850d4/docs/screenshots/memory.png
+  - https://raw.githubusercontent.com/XijlI/hermes-memory-manager/3ae704f72ef399fd32a65489f640bda76d2850d4/docs/screenshots/learned-skills.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

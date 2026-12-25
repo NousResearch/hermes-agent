@@ -263,3 +263,24 @@ def test_delayed_cache_reply_keeps_its_arm_time_context_witness(monkeypatch, dur
     reply()  # a rewrite can commit after the caller's last witness comparison
     assert cache_window(agent).reason == "compacted"
     assert cache_window(agent).confidence == "unknown"
+
+
+def test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_prefix_must_be_rewritten(monkeypatch):
+    """The status bars' two states come from one end: live before the window's estimated end, cold after
+    it, cold at once when the next request rewrites the prefix, and nothing while no cache is known."""
+    from agent.prompt_cache_clock import prompt_cache_warm_until, render_prompt_cache_state
+
+    agent = _agent("anthropic", "https://api.anthropic.com", "claude-sonnet-4-6", api_mode="anthropic_messages")
+    assert prompt_cache_warm_until(agent) is None  # never cached: no indicator, not a guess
+    write = {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 4096,
+             "cache_creation": {"ephemeral_5m_input_tokens": 4096, "ephemeral_1h_input_tokens": 0}}
+    _turn(agent, _marked_request("5m"), write, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert prompt_cache_warm_until(agent) == 1_300.0
+    assert "live" in render_prompt_cache_state(1_300.0, now=1_100.0)
+    assert "cold" in render_prompt_cache_state(1_300.0, now=1_300.0)
+
+    agent.context_compressor.compression_count = 1  # compacted: the next request writes a new prefix
+    assert prompt_cache_warm_until(agent) == 0.0
+    agent.context_compressor.compression_count = 0
+    agent.base_url = "https://proxy.example/v1"  # another endpoint has never seen this prefix
+    assert prompt_cache_warm_until(agent) == 0.0

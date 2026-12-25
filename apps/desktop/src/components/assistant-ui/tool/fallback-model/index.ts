@@ -1,8 +1,10 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { connectorOutcomeUnknown } from '@/lib/connector-tools'
 import { normalizeExternalUrl } from '@/lib/external-link'
-import { isFileMediaPath, mediaKind } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
+import { shellCopy } from '@/lib/shell-copy'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
@@ -16,6 +18,7 @@ import {
   compactPreview,
   contextValue,
   formatDurationSeconds,
+  isLeftOut,
   isNeutralFailure,
   isRecord,
   numberValue,
@@ -224,6 +227,16 @@ const TOOL_META: Record<ToolTitleKey, ToolMetaSpec> = {
 function isToolTitleKey(name: string): name is ToolTitleKey {
   return name in TOOL_META
 }
+
+/** The tool a row is about: the call the `tool_call` bridge ran (`innerToolName`), else the row's own. */
+export function rowToolName(part: Pick<ToolPart, 'innerToolName' | 'toolName'>): string {
+  return part.innerToolName || part.toolName
+}
+
+// `cronjob_manage` is the current name of `cronjob`: one icon, subtitle and detail for both.
+const TOOL_ALIASES: Readonly<Record<string, string>> = { cronjob_manage: 'cronjob' }
+
+const canonicalTool = (name: string) => TOOL_ALIASES[name] ?? name
 
 const INLINE_CODE_SPLIT_RE = /(`[^`\n]+`)/g
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
@@ -702,6 +715,17 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
   return ''
 }
 
+/** The row's word for an app call that may have run although it failed, so it never reads like a plain
+ *  failure, and the sentence the expanded row leads with. Every other failure keeps the plain error row. */
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
+  return status !== 'success' && connectorOutcomeUnknown(part.result)
+    ? {
+        detail: translateNow('assistant.tool.connectorOutcome.unknownDetail'),
+        label: translateNow('assistant.tool.connectorOutcome.unknown')
+      }
+    : { detail: '' }
+}
+
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
   if (part.result === undefined && part.completedAt === undefined) {
     return 'running'
@@ -725,6 +749,11 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'success'
   }
 
+  // An app call that may have run is not a plain failure: retrying it blindly could repeat it.
+  if (connectorOutcomeUnknown(part.result)) {
+    return 'warning'
+  }
+
   // A guessed read path missing is routine exploration, not a broken tool.
   // Keep the explanation available without a destructive alarm. Writes and
   // permission failures deliberately do not take this path.
@@ -736,7 +765,7 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'notice'
   }
 
-  if (isNeutralFailure(part.toolName, part.result)) {
+  if (isNeutralFailure(part.toolName, part.result) || isLeftOut(part.result)) {
     return 'notice'
   }
 
@@ -804,7 +833,7 @@ function toolPreviewTarget(toolName: string, args: Record<string, unknown>, resu
 
 function toolImageUrl(args: Record<string, unknown>, result: Record<string, unknown>): string {
   const candidate =
-    firstStringField(result, ['image_url', 'url', 'path', 'image_path']) ||
+    firstStringField(result, ['image_url', 'screenshot_path', 'url', 'path', 'image_path']) ||
     firstStringField(args, ['image_url', 'url', 'path'])
 
   if (!candidate) {
@@ -816,7 +845,7 @@ function toolImageUrl(args: Record<string, unknown>, result: Record<string, unkn
   // vision_analyze, whose input commonly lives on the local or remote gateway.
   const isDataImage = candidate.toLowerCase().startsWith('data:image/')
   const isRemoteImage = /^https?:\/\//i.test(candidate) && /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(candidate)
-  const isLocalImage = isFileMediaPath(candidate) && mediaKind(candidate) === 'image'
+  const isLocalImage = isLocalFilesystemImageTarget(candidate) && mediaKind(candidate) === 'image'
 
   return isDataImage || isRemoteImage || isLocalImage ? candidate : ''
 }
@@ -933,7 +962,12 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const jobs = Array.isArray(resultRecord.jobs) ? resultRecord.jobs : null
 
   if (jobs) {
-    return jobs.length ? `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}` : 'No cron jobs'
+    return jobs.length
+      ? shellCopy({
+          classic: `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}`,
+          redesign: translateNow('cron.count', jobs.length)
+        })
+      : shellCopy({ classic: 'No cron jobs', redesign: translateNow('cron.emptyTitleNew') })
   }
 
   const message = firstStringField(resultRecord, ['message'])
@@ -946,7 +980,9 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const name = firstStringField(resultRecord, ['name']) || firstStringField(argsRecord, ['name', 'job_id'])
   const label = capitalize(action)
 
-  return name ? `${label} ${name}` : `Cron ${action}`
+  return name
+    ? `${label} ${name}`
+    : shellCopy({ classic: `Cron ${action}`, redesign: `${translateNow('cron.title')} · ${action}` })
 }
 
 function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record<string, unknown>): string {
@@ -954,14 +990,18 @@ function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record
 
   if (jobs) {
     if (!jobs.length) {
-      return 'No cron jobs scheduled'
+      return shellCopy({ classic: 'No cron jobs scheduled', redesign: translateNow('cron.emptyTitleNew') })
     }
 
     return jobs
       .slice(0, 20)
       .map(job => {
         const row = isRecord(job) ? job : {}
-        const name = firstStringField(row, ['name', 'id']) || 'job'
+
+        const name =
+          firstStringField(row, ['name', 'id']) ||
+          shellCopy({ classic: 'job', redesign: translateNow('assistant.tool.titles.cronjob.done') })
+
         const sched = firstStringField(row, ['schedule_display', 'schedule'])
 
         return sched ? `- ${name} · ${sched}` : `- ${name}`
@@ -1090,7 +1130,7 @@ function toolSubtitle(
     return firstStringField(resultRecord, ['message', 'error'])
   }
 
-  if (toolName === 'cronjob') {
+  if (canonicalTool(toolName) === 'cronjob') {
     return cronjobSubtitle(argsRecord, resultRecord)
   }
 
@@ -1217,7 +1257,7 @@ function toolDetailText(
       .replace(/\bDuration\s+S\s*:/gi, 'Duration:')
   }
 
-  if (part.toolName === 'cronjob') {
+  if (canonicalTool(part.toolName) === 'cronjob') {
     return cronjobDetail(argsRecord, resultRecord)
   }
 
@@ -1361,16 +1401,87 @@ function withoutLeadingAction(value: string, action: string): string {
   return text.slice(0, boundary).toLowerCase() === verb.toLowerCase() ? text.slice(boundary + 1).trimStart() : value
 }
 
+/** A title the tool alone decides, ahead of the per-tool heuristics in `dynamicTitle`. */
+function presetTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const skillTitle = skillActivityTitle(part)
+
+  if (skillTitle) {
+    return { title: skillTitle }
+  }
+
+  return canonicalTool(rowToolName(part)) === 'cronjob' ? cronRowTitle(part, args) : undefined
+}
+
+const CRON_ROW_ACTIONS: ReadonlySet<string> = new Set(['create', 'pause', 'remove', 'resume', 'update'])
+
+/** The failed twin of each action; pausing and resuming are updates to the job. */
+const CRON_ROW_FAILED: Record<string, string> = { create: 'cron.failedSave', remove: 'cron.failedDelete' }
+
+/** The one label a cron row gets, direct or through the tool_call bridge (whose gateway label would
+ *  otherwise read "Scheduling  create"): never the raw action verb. Other actions (list, run, ...)
+ *  keep the tool's own title. */
+function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleParts | undefined {
+  const action = firstStringField(args, ['action'])
+
+  if (!CRON_ROW_ACTIONS.has(action)) {
+    return undefined
+  }
+
+  if (part.result === undefined) {
+    return { title: translateNow('assistant.tool.cronRow.running') }
+  }
+
+  const result = toolResultRecord(part)
+
+  const name =
+    firstStringField(result, ['name']) ||
+    firstStringField(parseMaybeObject(result.job), ['name']) ||
+    firstStringField(parseMaybeObject(result.removed_job), ['name']) ||
+    firstStringField(args, ['name'])
+
+  if (isLeftOut(part.result)) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.leftOut', name)
+        : translateNow('assistant.tool.cronRow.leftOutUnnamed')
+    }
+  }
+
+  // The row's own status decides, so the title and the error mark never disagree.
+  if (toolStatus(part, result) !== 'success') {
+    if (result.job_saved === true) {
+      return { title: translateNow('assistant.tool.cronRow.savedNotScheduled') }
+    }
+
+    return { title: translateNow(CRON_ROW_FAILED[action] ?? 'cron.failedUpdate') }
+  }
+
+  // Kept for the turn-end card, not saved: never "Scheduled" before (or after a Deny of) the card.
+  if (result.proposed === true) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.proposed', name)
+        : translateNow('assistant.tool.cronRow.proposedUnnamed')
+    }
+  }
+
+  return {
+    title: name
+      ? translateNow(`assistant.tool.cronRow.done.${action}`, name)
+      : translateNow(`assistant.tool.cronRow.unnamed.${action}`)
+  }
+}
+
 function dynamicTitle(
   part: ToolPart,
   args: Record<string, unknown>,
   result: Record<string, unknown>,
   fallback: ToolTitleParts
 ): ToolTitleParts {
-  const skillTitle = skillActivityTitle(part)
+  const preset = presetTitle(part, args)
 
-  if (skillTitle) {
-    return { title: skillTitle }
+  if (preset) {
+    return preset
   }
 
   const verb = (gerund: string, past: string) => (part.result === undefined ? gerund : past)
@@ -1494,7 +1605,7 @@ export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; sta
 export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const argsRecord = parseMaybeObject(part.args)
   const resultRecord = toolResultRecord(part)
-  const meta = toolMeta(part.toolName)
+  const meta = toolMeta(canonicalTool(part.toolName))
   const status = toolStatus(part, resultRecord)
   // Skip residual error-heuristic text once status is success (stale isError
   // envelope over a landed memory write would otherwise foul the subtitle).
@@ -1533,8 +1644,10 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const subtitle = titleEnriched && !error && !keepSubtitleWithTitle ? '' : baseSubtitle
   const detailBody = stripDividerLines(toolDetailText(part, argsRecord, resultRecord))
 
+  const outcome = outcomeCopy(part, status)
+
   const detail = error
-    ? [error, detailBody]
+    ? [outcome.detail, error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1572,7 +1685,8 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
-    previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
+    outcomeLabel: outcome.label,
+    previewTarget: toolPreviewTarget(rowToolName(part), argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,
     searchHits: searchHits?.length ? searchHits : undefined,

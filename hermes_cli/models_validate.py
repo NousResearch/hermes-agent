@@ -426,17 +426,20 @@ def static_model_provider_conflict(model_name: str, provider: Optional[str], *, 
     providers, names in the provider's own family (a newer ``gpt-*`` the curated list lacks) and
     names no vendor lists (hidden or preview slugs) stay permissive. A conflict is a name outside
     the provider's family that another native vendor's catalog lists — or any foreign-family name
-    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817)."""
+    on the OAuth catalogs with a strict family gate (``_STATIC_FAMILY_PREFIXES``) (#96817).
+    The family exemption reads ``owned_models``: a relisted id (MiniMax's ``DeepSeek-Flash``)
+    does not claim its vendor's whole family for the reseller."""
     from hermes_cli import models as _m
+    from hermes_cli.models_detect import owned_models
 
     requested = (model_name or "").strip()
     normalized = _m.normalize_provider(provider)
-    catalog = list(_m._PROVIDER_MODELS.get(normalized, ()))
+    catalog = list(_m.static_catalog(normalized))
     if not requested or not catalog or normalized == "moa" or normalized in _m._AGGREGATOR_PROVIDERS:
         return None
     if _m._model_in_provider_catalog(requested.lower(), _m._provider_keys(normalized)):
         return None
-    if _family_head(requested) in {_family_head(m) for m in catalog}:
+    if _family_head(requested) in {_family_head(m) for m in owned_models(normalized)}:
         return None
     strict = normalized in _STATIC_FAMILY_PREFIXES
     if not strict and next(_m._static_catalog_matches(requested, normalized), None) is None:

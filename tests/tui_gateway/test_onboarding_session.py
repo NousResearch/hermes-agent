@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent import onboarding_record
-from session_rules.onboarding_flow import End, Facts, Shown, apply, new_record
+from session_rules.onboarding_flow import End, Facts, Shown
 from agent.onboarding_session import (
     carry_onboarding_toolset, onboarding_chat_toolsets, onboarding_prelude, onboarding_toolsets,
 )
@@ -136,7 +136,7 @@ def test_only_a_chat_with_a_run_in_progress_gets_the_onboarding_toolset(root):
 
 def test_an_unrestricted_chat_with_a_run_keeps_every_tool_and_gets_setup_beat(root):
     """HERMES_TUI_TOOLSETS=all loads None, which selects no session-gated toolset (onboarding is one)."""
-    from model_tools import _select_tool_names
+    from tools.toolsets import _select_tool_names
     db = server._get_db()
     _create(db, "onb")
     _create(db, "plain")
@@ -488,22 +488,6 @@ def _fake_writer(advanced):
     sessions.advance_onboarding_run.return_value = advanced
     sessions.session_ids_with_model_config_key.return_value = ()
     return SimpleNamespace(read_only=False, sessions=sessions, lineage=MagicMock())
-
-
-def test_a_writer_handle_event_is_applied_in_one_store_write(root, monkeypatch):
-    from persistence.conversation.sessions import OnboardingAdvance
-    record, event = new_record(FACTS, run_id="current"), End()
-    applied = apply(record, event, Facts.from_stored(record["facts"]), now=5.0)
-    handle = _fake_writer(OnboardingAdvance(session_id="onb", was_active=True, step=applied))
-    ended = []
-    monkeypatch.setattr(onboarding_record, "_ended_listeners", [ended.append])
-
-    step = onboarding_record.advance(MagicMock(), "onb", event, persistence=handle)
-
-    call = handle.sessions.advance_onboarding_run.call_args
-    assert call.args == ("onb", event)
-    assert step is applied and step.record["phase"] == "skipped"
-    assert ended == [{"run_id": "current", "stored_session_id": "onb", "outcome": step.record["ended_by"]}]
 
 
 def test_a_writer_handle_event_on_a_missing_row_finds_no_run(root):

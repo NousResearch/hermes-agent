@@ -1,0 +1,20 @@
+name: ajax
+title: Ajax
+repo: https://github.com/mevarx/Ajax
+sha: 31db90813d5585a3ef95da3cc31b4fe4db58340a
+version: "0.1.0"
+description: Offline security review of staged Git changes or pinned commit ranges, with two read-only stdio MCP tools and a review skill.
+maintainer: mevarx
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/mevarx/Ajax/blob/31db90813d5585a3ef95da3cc31b4fe4db58340a/plugins/hermes/README.md
+platforms: [linux, macos, windows]
+known_issues:
+  - Requires Git and the separately source-built Ajax CLI on PATH. The plugin does not build or download an executable.
+  - The optional swarm is a CLI handoff, not a catalog MCP tool. Native delegation was tested with an isolated harness and a loopback fixture, not normal desktop sessions or a live model.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

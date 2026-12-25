@@ -17,6 +17,7 @@ plugin is no longer installed.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, NamedTuple, Optional
 
 CARRIER_TYPE = "hermes.native_assistant"
@@ -56,6 +57,95 @@ def thought_signature(extra: Any) -> Optional[str]:
     google = extra.get("google")
     sig = google.get("thought_signature") if isinstance(google, dict) else extra.get("thought_signature")
     return sig if isinstance(sig, str) and sig.strip() else None
+
+
+def is_google_thought_delta(delta: Any) -> bool:
+    """True when a Google/Vertex OpenAI-compat stream delta marks ``content`` as internal thinking
+    (``delta.extra_content.google.thought is True``, or flat ``extra_content.thought is True``)."""
+    if isinstance(delta, Mapping):
+        extra = delta.get(_GEMINI_KEY)
+        dump = getattr(extra, "model_dump", None)
+        if callable(dump):
+            extra = dump()
+    else:
+        extra = field(delta, _GEMINI_KEY)
+    if not isinstance(extra, Mapping):
+        return False
+    google = extra.get("google")
+    if isinstance(google, Mapping):
+        return google.get("thought") is True
+    return extra.get("thought") is True
+
+
+def route_google_thought(delta: Any, content: Any, reasoning: Any) -> tuple[str, Any]:
+    """``(content, reasoning)`` for one stream delta: thought-flagged content joins (never replaces) the delta's own
+    reasoning and leaves visible content empty; any other content is just flattened."""
+    from session_rules.turns import flatten_message_text
+
+    text = flatten_message_text(content, sep="")
+    if text and is_google_thought_delta(delta):
+        return "", (reasoning or "") + text
+    return text, reasoning
+
+
+def _replay_reasoning(message: Any) -> tuple[str, str]:
+    """``(field, text)`` of a completed message's readable reasoning, as the live stream reads a delta's."""
+    extra = getattr(message, "model_extra", None)
+    for name in ("reasoning_content", "reasoning"):
+        value = getattr(message, name, None)
+        if value is None and isinstance(extra, dict):
+            value = extra.get(name)
+        if isinstance(value, str) and value:
+            return name, value
+    return "reasoning_content", ""
+
+
+def typed_block_reasoning(content: Any, *, include_signed: bool = False) -> str:
+    """Decode inline thinking (#21944). Never strip signatures into plain replay fields."""
+    from agent.reasoning_promotion import is_signed_thinking_block
+    from session_rules.turns import flatten_message_text
+
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if not include_signed and is_signed_thinking_block(block):
+            return ""
+        if isinstance(block, dict) and block.get("type") in ("thinking", "reasoning"):
+            # Some compatible backends send an array rather than a string (#106006).
+            text = flatten_message_text(block.get("thinking") or block.get("text") or "", sep="").strip()
+            if text and text not in parts:
+                parts.append(text)
+    return "\n\n".join(parts)
+
+
+def replay_message_parts(message: Any) -> tuple[str, str]:
+    """``(visible text, reasoning)`` a completed reply replays as deltas. Text is decoded exactly as final
+    intake stores the answer (``coerce_content_text``), so the replay never shows text history lacks. A Google
+    thought-flagged reply is moved IN PLACE onto the message's reasoning field (after its own reasoning) with
+    ``content`` cleared, as the live stream files it, so the thought never becomes the answer or history.
+    Typed thinking blocks replay as reasoning when the message has none, as intake stores them. Content
+    the transport replaces with a structured refusal is never replayed, its typed thinking included."""
+    from agent.stream_diag import has_kept_tool_call
+    from agent.transports.chat_completions import _attr_or_model_extra, refusal_replaces_content
+    from agent.turn_response_intake import coerce_content_text
+
+    name, reasoning = _replay_reasoning(message)
+    content = getattr(message, "content", None)
+    # Do not stream arbitrary objects via the intake decoder's JSON/str fallback.
+    text = coerce_content_text(content) if isinstance(content, (str, list)) else ""
+    if text and is_google_thought_delta(message):
+        reasoning = (reasoning or typed_block_reasoning(content)) + text
+        setattr(message, name, reasoning)
+        # Keep extra_content intact: the transport uses the same thought marker to veto promotion.
+        message.content = None
+        return "", reasoning
+    if refusal_replaces_content(content, _attr_or_model_extra(message, "refusal"),
+                                has_kept_tool_call(getattr(message, "tool_calls", None))):
+        # The transport swaps the whole list for the refusal: intake never sees its typed thinking.
+        return "", reasoning
+    # Typed thinking blocks are reasoning, as intake stores them (never the replayed text).
+    return text, reasoning or typed_block_reasoning(content)
 
 
 def carrier_record(assistant_message: Any) -> Optional[dict]:
@@ -118,7 +208,7 @@ class _WireRoute(NamedTuple):
     scope: Any  # who remembers a failed hook (``provider_route_hooks.ask_profile``): the agent, or None
 
 
-def _wire_route(model: Any, base_url: Any, scope: Any = None) -> _WireRoute:
+def _wire_route(model: Any, base_url: Any, scope: Any = None, *, provider: Any = None) -> _WireRoute:
     from providers import profile_for_host
     from agent.provider_route_hooks import ask_profile
     from agent.transports.chat_completions import _model_consumes_thought_signature
@@ -127,9 +217,8 @@ def _wire_route(model: Any, base_url: Any, scope: Any = None) -> _WireRoute:
     profile = profile_for_host(url)
     keep_fn_sig = profile is not None and bool(ask_profile(
         profile, "replays_function_thought_signature", False, model=model, base_url=url, scope=scope))
-    # Same gate as tool-call extra_content, so the two signature carriers can never disagree.
-    return _WireRoute(model, url, _model_consumes_thought_signature(model), profile, keep_fn_sig, _message_keys(),
-                      scope)
+    gemini = _model_consumes_thought_signature(model, url, provider, tool_call=False)
+    return _WireRoute(model, url, gemini, profile, keep_fn_sig, _message_keys(), scope)
 
 
 # ``replay_message_carriers`` answers by which carrier keys are present (providers/base.py), so its answer
@@ -220,13 +309,13 @@ def _shape(msg: Any, route: _WireRoute) -> Any:
     return out
 
 
-def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, scope: Any = None) -> list:
+def shape_wire_carriers(messages: list, *, model: Any, base_url: Any, provider: Any = None, scope: Any = None) -> list:
     """Wire copy of ``messages`` with each carrier on the route that reads it and nowhere else.
     Never mutates the input; unchanged messages are returned by identity. *scope* is the agent (failed
     profile hooks stay failed for it; see ``provider_route_hooks.ask_profile``)."""
     from agent.provider_route_hooks import hook_failed
 
-    route = _wire_route(model, base_url, scope)
+    route = _wire_route(model, base_url, scope, provider=provider)
     failed_before = route.profile is None or hook_failed(route.profile, "replay_message_carriers", scope)
     shaped = [_shape(m, route) for m in messages]
     if not failed_before and hook_failed(route.profile, "replay_message_carriers", scope):

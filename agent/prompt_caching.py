@@ -7,6 +7,7 @@ breakpoint plus the last 3 messages). All markers share one TTL (5m or 1h).
 
 import copy
 import json
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
@@ -82,7 +83,9 @@ def _scaffold_parts(msg: dict, cache_marker: dict | None = None) -> list | None:
     """``[scaffold, tail]`` parts of a string user message with a registered scaffold, the
     marker (if any) on the scaffold; ``find_stable_prefix`` keeps the tail non-blank."""
     content = msg.get("content")
-    prefix = find_stable_prefix(content) if msg.get("role") == "user" and isinstance(content, str) else None
+    if msg.get("role") != "user" or not isinstance(content, str):
+        return None
+    prefix = find_stable_prefix(content)
     return None if prefix is None else [_text_part(prefix, cache_marker), _text_part(content[len(prefix):])]
 
 
@@ -187,7 +190,7 @@ def auto_cache_ttl_for_agent(agent: Any) -> str:
 
 def auto_start_cache_ttl(agent: Any) -> str:
     """The tier an ``auto`` session starts on: the source's choice, a 1h choice starting on 5m until
-    the chat's first pause (``prompt_cache_lifecycle.tier``)."""
+    the chat's 5m entry first expires (``prompt_cache_lifecycle.tier``)."""
     from agent.prompt_cache_lifecycle.tier import adaptive_start_tier
 
     return adaptive_start_tier(agent, auto_cache_ttl_for_agent(agent))
@@ -230,6 +233,8 @@ def effective_cache_ttl(ttl: str | None, *, model: str = "", provider: str = "",
 # Seconds per tier name: Anthropic markers (5m/1h), OpenAI GPT-5.6+ ``prompt_cache_options.ttl`` (30m/12h).
 TTL_SECONDS = {"5m": 300, "30m": 1800, "1h": 3600, "12h": 43200}
 _CEILING_TIERS = ("5m", "1h")
+#: The prompt-cache clock's specs a provider profile may declare (``prompt_cache_spec``).
+_CACHE_SPECS = ("anthropic_spec", "openai_spec")
 
 
 def _route_names(provider: str, base_url: str) -> list[str]:
@@ -268,7 +273,11 @@ def catalog_cache_markers(provider: str, base_url: str = "", model: str = "", ap
     row = fetch_endpoint_model_metadata(base_url or profile.base_url, api_key=api_key or "").get(model)
     if not isinstance(row, dict) or not isinstance(row.get("pricing"), dict):
         return None
-    return row["pricing"].get("cache_write") not in (None, "", "0")
+    try:
+        rate = float(row["pricing"].get("cache_write") or 0)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(rate) and rate > 0  # the catalog lists free / automatic caching as "0.0000000000"
 
 
 def learned_or_catalog_markers(provider: str, base_url: str = "", model: str = "", api_key: str = "") -> bool | None:
@@ -303,6 +312,22 @@ def route_ttl_ceiling(provider: str, base_url: str = "") -> str | None:
         ceiling = getattr(get_provider_profile(name), "prompt_cache_max_ttl", None)
         if ceiling in _CEILING_TIERS:
             return ceiling
+    return None
+
+
+def declared_cache_spec(provider: str, base_url: str = "") -> str | None:
+    """The prompt-cache spec the route's provider profile declares (``prompt_cache_spec``), or None.
+
+    A runtime that places its own cache markers (Claude Code behind an external-process provider)
+    sends Hermes' payload without any, so the payload cannot tell the clock which spec governs it.
+    Read per call: a plugin that must also load on older cores assigns the field after construction.
+    """
+    from providers import get_provider_profile
+
+    for name in _route_names(provider, base_url):
+        spec = getattr(get_provider_profile(name), "prompt_cache_spec", None)
+        if spec in _CACHE_SPECS:
+            return spec
     return None
 
 

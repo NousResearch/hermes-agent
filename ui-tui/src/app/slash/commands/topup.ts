@@ -417,7 +417,7 @@ export const topupCommands: SlashCommand[] = [
   {
     help: 'Show your balance and manage billing — add funds, auto-reload, limits',
     name: 'topup',
-    // ZERO sub-commands (plan §0.4): any arg is ignored. Bare `/topup`
+    // ZERO sub-commands (plan §0.4): any arg is ignored. `/billing topup`
     // fetches state and opens the interactive overlay (CLI/TUI parity).
     run: (_arg, ctx) => {
       const sys: Sys = ctx.transcript.sys

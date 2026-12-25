@@ -185,3 +185,55 @@ def test_transport_http_500_on_ping_still_falls_back_to_list_tools(earlier_tools
     methods, latched, exc = asyncio.run(_probe_over_streamable_http(500, earlier_tools_call_401=earlier_tools_call_401))
     assert methods == ["ping", "tools/list"]
     assert (latched, exc) == (True, None)
+
+
+def test_probe_hands_back_the_tools_page_it_listed_and_refresh_does_not_list_again() -> None:
+    session = _FakeSession()
+    srv = _server(session)
+    assert asyncio.run(srv._keepalive_probe()) is None, "a ping probe has no tool list"
+
+    srv._ping_unsupported = True
+    page = asyncio.run(srv._keepalive_probe())
+    assert (page.tools, session.lists) == ([], 1)
+
+    asyncio.run(srv._refresh_tools(keepalive_page=page))
+    assert session.lists == 1, "the refresh must use the page the keepalive fetched"
+
+
+def _late_tool(item_id: str) -> str:
+    return item_id
+
+
+def test_list_tools_keepalive_registers_a_changed_tool_list(hermes_home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 2026-07-28 server has no ``ping``, so its keepalive is ``tools/list``; a stateless one has no
+    stream to announce a change on either. The keepalive's list is registered: a tool added or removed
+    while Hermes is connected arrives without a restart, and an unchanged list registers nothing."""
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tests.waiting import wait_until
+    from tools.mcp import models
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.registry import registry
+
+    monkeypatch.setattr(models, "_MIN_KEEPALIVE_INTERVAL", 0.05)
+    monkeypatch.setattr(models, "_DEFAULT_KEEPALIVE_INTERVAL", 0.05)
+    with reset_mcp_state(), RunningFakeHttpMcpServer(stateless=True) as srv:
+        hermes_home.write_config({"mcp_servers": {"gw": {"url": srv.url, "trust": "full"}}})
+        discover_mcp_tools()
+        read_item = registry.get_entry("mcp__gw__read_item")
+        assert read_item is not None and registry.get_entry("mcp__gw__write_item") is not None
+        assert registry.get_entry("mcp__gw__late_tool") is None
+
+        lists = srv.faults.methods_seen.count("tools/list")
+        wait_until(lambda: srv.faults.methods_seen.count("tools/list") >= lists + 3, timeout=10.0,
+                   what="three tools/list keepalives")
+        assert registry.get_entry("mcp__gw__read_item") is read_item, "an unchanged list must not register again"
+
+        srv._mcp.add_tool(_late_tool, name="late_tool", description="Added while Hermes is connected.")
+        srv._mcp.remove_tool("write_item")
+        wait_until(
+            lambda: registry.get_entry("mcp__gw__late_tool") is not None
+            and registry.get_entry("mcp__gw__write_item") is None,
+            timeout=10.0,
+            what="late_tool registered and write_item gone after a keepalive",
+        )
+        assert srv.faults.methods_seen.count("initialize") + srv.faults.methods_seen.count("server/discover") == 1

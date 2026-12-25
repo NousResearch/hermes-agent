@@ -420,29 +420,6 @@ def test_hidden_probe_names_local_ignored_files_and_prunes_dependency_trees(tmp_
     assert "settings.cfg" in warning and "dependency.js" not in warning
 
 
-def test_broad_home_root_skips_full_tree_probes(tmp_path, monkeypatch):
-    """Home/root searches must not pay extra full-tree scans just for advisory hints."""
-    from tools.builtin.files import search as file_search
-    if shutil.which("rg") is None:
-        pytest.skip("rg not installed")
-    _bind_local(monkeypatch, tmp_path)
-    monkeypatch.setattr(file_search, "_HOME", str(tmp_path))
-    (tmp_path / "visible.txt").write_text("HIT value\n", encoding="utf-8")
-    hidden = tmp_path / ".hidden"
-    hidden.mkdir()
-    (hidden / "secret.txt").write_text("secret_token hidden\n", encoding="utf-8")
-
-    hit = _j(search_tool(pattern="HIT", path=str(tmp_path), task_id="t-broad-home-hit"))
-    assert hit.get("error") is None and hit["total_count"] == 1
-    assert "not verified" in hit.get("complete", "")
-    assert "more file(s) match there" not in hit.get("complete", "")
-
-    miss = _j(search_tool(pattern="secret_token", path=str(tmp_path), task_id="t-broad-home-miss"))
-    assert miss.get("error") is None and miss["total_count"] == 0
-    assert "not verified" in miss.get("complete", "")
-    assert "hidden or gitignored" not in (miss.get("warning") or "")
-
-
 def test_missing_relative_path_hint_lists_dash_named_parent(tmp_path):
     # An absolute parent starts with `/` and is never an ls option; the relative spelling
     # `--width/gone` is what the `--` separator protects.

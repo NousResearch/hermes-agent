@@ -168,13 +168,13 @@ export function useGatewayScopeRefresh(
 ) {
   const gatewayScope = `${activeConnectionId ?? ''}\0${activeGatewayProfile}`
   const lastGatewayScopeRef = useRef({
-    composerScope: getComposerSelectionScope(),
     connectionId: activeConnectionId,
     profile: activeGatewayProfile,
     scope: gatewayScope
   })
-  const barePickOwnerRef = useRef<null | string>(
-    getComposerSelectionScope() === '' && activeConnectionId ? activeGatewayProfile : null
+  // The bare keys are the default profile's until another profile of a nameless descriptor saves into them.
+  const barePickOwnerRef = useRef(
+    getComposerSelectionScope() === '' && activeConnectionId ? activeGatewayProfile : 'default'
   )
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- subscribes to write-sequence events, not mirroring reactive state into a ref
@@ -197,7 +197,6 @@ export function useGatewayScopeRefresh(
     const nextComposerScope = getComposerSelectionScope()
 
     lastGatewayScopeRef.current = {
-      composerScope: nextComposerScope,
       connectionId: activeConnectionId,
       profile: activeGatewayProfile,
       scope: gatewayScope
@@ -216,11 +215,8 @@ export function useGatewayScopeRefresh(
       barePickOwnerRef.current = activeGatewayProfile
     }
 
-    const bareProfileChanged =
-      barePickOwnerRef.current !== null
-        ? barePickOwnerRef.current !== activeGatewayProfile
-        : !isInitialConnectionHydration && (prev.composerScope === '' || prev.connectionId === activeConnectionId)
-    const forceModelReseed = !isInitialConnectionHydration && nextComposerScope === '' && bareProfileChanged
+    const forceModelReseed =
+      !isInitialConnectionHydration && nextComposerScope === '' && barePickOwnerRef.current !== activeGatewayProfile
 
     // Always advance the model-refresh epoch on every scope change so slow in-flight
     // responses from an earlier profile/owner stand down even when force is false.

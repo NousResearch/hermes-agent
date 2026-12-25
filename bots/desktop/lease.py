@@ -344,6 +344,12 @@ def _records(profile_key: Optional[str], *, host: bool = False) -> tuple[Lease, 
     raise RuntimeError("screen binding changed repeatedly")
 
 
+def private_holds(profile_key: Optional[str] = None) -> bool:
+    """Whether the profile's own private record is human-held, whatever its screen binding says. A shared
+    takeover is a fact about the screen; a headless browser only cares about its profile's own record."""
+    return _read(_path(profile_key)).holder == HUMAN
+
+
 def _effective(private: Lease, shared: Optional[Lease]) -> Lease:
     """The lease that decides control: the shared record, unless only a private takeover (left by an older
     process or a crash) holds a human."""

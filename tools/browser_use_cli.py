@@ -388,6 +388,13 @@ def _export_real_profile_note(env: dict, key: str) -> None:
         env.setdefault(_REAL_PROFILE_FALLBACK_SENTINEL, note)
 
 
+def _fence_session(local_engine: str, real_profile: bool) -> dict:
+    """The record ``run_fenced`` judges a browser_exec call by: what kind of local browser it drove."""
+    features = {"local": True, **({"lightpanda": True} if local_engine == "lightpanda" and not real_profile else {}),
+                **({"real_profile": True} if real_profile else {})}
+    return {"features": features}
+
+
 def _mark_local_browser(env: dict, session: dict, key: str) -> None:
     """Flags for a LOCAL session browser: it runs on the Bot Desktop display (lease fence), and unless a
     persistent profile / the real-profile browser is shared by every key, it is exclusive to this key (no
@@ -1113,6 +1120,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         env["BU_NAME"] = sidecar_daemon_name(session)
     _exec_route_is_sidecar[route_key] = local_sidecar
     local_engine = env.pop(_BOT_DESKTOP_BROWSER_SENTINEL, None)
+    real_profile = _REAL_PROFILE_KEY_SENTINEL in env  # read before the key is popped below
     bot_desktop_browser = bool(local_engine)
     _exec_local_engine.set(local_engine)  # only local browsers carry the sentinel
 
@@ -1188,7 +1196,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
 
     if bot_desktop_browser:
         from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
+        dispatched = run_fenced(_fence_session(local_engine, real_profile), dispatch)
     else:
         dispatched = dispatch()
     _reload_if_republished(env, generation)

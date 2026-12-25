@@ -90,40 +90,103 @@ def build_browser_env() -> dict:
 
 # ── Bot Desktop fence ────────────────────────────────────────────────────────────────────────────────
 
+def _visible_on_screen(session_info: dict[str, Any]) -> bool:
+    """Whether a LOCAL session is a window a human on a shared or host screen could see and type into: a
+    headed browser, the real profile and the sandbox's always are, Lightpanda never is, and when headedness
+    cannot be read it counts as visible (an unreadable answer must not unfence a browser)."""
+    features = session_info.get("features") or {}
+    if features.get("lightpanda"):
+        return False
+    if features.get("real_profile") or features.get("sandbox"):
+        return True
+    try:
+        from browser.session_cloud import is_headed_mode
+        return bool(is_headed_mode())
+    except Exception:
+        logger.warning("Could not tell whether the local browser is headed; fencing it", exc_info=True)
+        return True
+
+
 def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
-    """Every LOCAL session is a browser Hermes launched with this profile's Bot Desktop DISPLAY, so it is the
-    screen a human who took over is typing into. Cloud / user-supplied CDP sessions are another browser. A
-    human lease with the screen already gone still fences (computer_use does the same)."""
+    """Whether the Bot Desktop lease fences this session. A LOCAL session is the screen a human who took
+    over is typing into when a DISPLAY is published for this profile or the human holds its PRIVATE lease
+    (headless or not, as before). A shared or host screen is only the browser's screen when the window is
+    visible there (:func:`_visible_on_screen`); a headless one keeps running. Cloud / user-supplied CDP
+    sessions are another browser, never fenced."""
     if not (session_info.get("features") or {}).get("local"):
         return False
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
-    return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
+    if _bd_runtime.published_env().get("DISPLAY") or _private_human_holds(_bd_lease):
+        return True
+    return _visible_on_screen(session_info)
+
+
+def _private_human_holds(_bd_lease) -> bool:
+    """The profile's own record only; a shared or host takeover says nothing about a browser nobody sees."""
+    return _bd_lease.private_holds()
 
 
 def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
-    """True while a human holds the Bot Desktop lease over the browser ``session_info`` shares with them; the
-    janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
-    if not shares_bot_desktop_browser(session_info):
+    """True while a human holds the screen the browser ``session_info`` shares with them; the janitor treats
+    that as activity (reaping it mid-login kills the human's session, #110064). Never raises: when the lease cannot be read the session is kept, not reaped."""
+    try:
+        if not shares_bot_desktop_browser(session_info):
+            return False
+        from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+        try:
+            _bd_runtime.screen_provider()  # a profile whose Screen was never opened is bound, so a held VM counts
+        except _bd_runtime.ScreenUnavailable:
+            pass  # a provider that cannot answer is not a human's hold; the records still say who holds
+        if _bd_lease.human_holds():  # this profile's screen, private or shared (unreadable counts as held)
+            return True
+        if not _bd_runtime.drives_host_screen():
+            return False
+        try:
+            _bd_lease.agent_admission(drives_host=True)  # only the host record can still refuse
+        except _bd_lease.HumanHasControl:
+            return True
         return False
-    from bots.desktop import lease as _bd_lease
-    return _bd_lease.human_holds()
+    except Exception:
+        logger.warning("Could not tell whether a human holds the browser's screen; keeping the session", exc_info=True)
+        return True
+
+
+def _epoch_moved(admitted: tuple) -> bool:
+    """Whether any record of the whole admission (this profile's, its shared screen's, the host's) changed
+    since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
+    voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
+    provider that failed meanwhile raises ``HumanHasControl`` with its own reason."""
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    try:
+        now = dict(_bd_runtime.agent_admission().epoch)
+    except _bd_lease.HumanHasControl as e:
+        if str(e) != _bd_lease.HUMAN_CONTROL_MESSAGE:
+            raise
+        return True
+    return any(now.get(label, epoch) != epoch for label, epoch in admitted) or not now.keys() <= dict(admitted).keys()
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-    """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is the bot's LOCAL browser.
+    """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is a LOCAL browser the fence covers.
 
-    While a human holds the lease every action AND read against it is refused (the page may show their
-    credential); the fence brackets the whole run so a takeover mid-command also voids the result.
+    While a human holds the screen every action AND read against it is refused (the page may show their
+    credential); the fence brackets the whole run so a takeover mid-command, even one made through another
+    profile on the same screen and already handed back, also voids the result. A provider that cannot answer
+    refuses with its own reason.
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from bots.desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     try:
-        admitted = _bd_lease.assert_agent_may_act()
+        admitted = _bd_runtime.agent_admission()
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
     result = fn()
-    if _bd_lease.get().epoch != admitted.epoch:
+    try:
+        moved = _epoch_moved(admitted.epoch)
+    except _bd_lease.HumanHasControl as e:
+        return {"success": False, "error": str(e), "code": "human_has_control"}
+    if moved:
         return {"success": False, "code": "human_has_control",
                 "error": "A human took over the bot's screen while this browser command ran; its result was "
                          "discarded, but the action may have taken effect. Tell the user what you need. Once they hand "

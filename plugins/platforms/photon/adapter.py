@@ -1239,7 +1239,13 @@ class PhotonAdapter(BasePlatformAdapter):
         await asyncio.to_thread(_check_sidecar_node, self._node_bin, windows_hide_flags())
         await self._ensure_sidecar_deps()
         await self._reap_stale_sidecar()
-        env = with_hermes_node_path()
+        from terminal_backends.local import hermes_subprocess_env
+        # The sidecar is a networked Node process with third-party deps: it gets its own project
+        # credentials below, never Hermes' other ones.
+        env = with_hermes_node_path(hermes_subprocess_env())
+        for name in ("PHOTON_TELEMETRY", "PHOTON_READ_RECEIPTS"):  # withheld with the plugin's declared names
+            if (value := _get_scoped_secret(name)) is not None:
+                env[name] = value
         env.update({
             "PHOTON_PROJECT_ID": self._project_id, "PHOTON_PROJECT_SECRET": self._project_secret,
             "PHOTON_SIDECAR_PORT": str(self._sidecar_port), "PHOTON_SIDECAR_BIND": self._sidecar_bind,

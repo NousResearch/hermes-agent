@@ -143,6 +143,7 @@ import {
   createPrimaryRecoveryHandler,
   createWakeRecovery,
   joinInFlightPrimaryReconnect,
+  probeForFollowThrough,
   type ReconnectAttemptSource,
   revalidateGatewayDescriptor,
   userWakeOpts,
@@ -1459,7 +1460,7 @@ export function useGatewayBoot({
       }
 
       if (gatewayOpen()) {
-        const outcome = await wakeRecovery.probeLiveness()
+        const outcome = await probeForFollowThrough(wakeRecovery, primaryRecovery)
 
         if (outcome.status !== 'dead') {
           return

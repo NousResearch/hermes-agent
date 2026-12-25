@@ -89,6 +89,7 @@ _LIKE_COALESCED_COLUMN_SQL = (
 )
 
 
+_LIKE_NEWEST_ORDER_BY = "ORDER BY m.timestamp DESC, m.id DESC"
 _FTS_RANK_ORDER_BY = "ORDER BY rank"
 _FTS_ORDER_BY = {"newest": "ORDER BY m.timestamp DESC, rank", "oldest": "ORDER BY m.timestamp ASC, rank"}
 
@@ -623,6 +624,75 @@ def _like_rows(holder: StoreHolder, where: list[str], params: list, *, order_by:
     return [dict(row) for row in holder._read_retrying_ioerr(read)]
 
 
+# First id window of a newest-first LIKE scan; each further window doubles.
+_NEWEST_WINDOW_IDS = 4_096
+# Both ``+id`` make this answer from the (session_id, timestamp) index instead of walking the message rows.
+_OLDEST_LATE_ID_SQL = "SELECT MIN(+id) FROM messages WHERE +id <= ? AND timestamp >= ?"
+_SESSION_PICKING_FILTERS = ("source_filter", "after_ts", "before_ts", "session_ids", "compacted_in_session", "sender_scope")
+
+
+def _newest_like_rows(holder: StoreHolder, where: list[str], params: list, *, limit: int, offset: int) -> list[dict[str, Any]]:
+    """``_like_rows`` for a newest-first page across the store, reading back only as far as the page needs.
+
+    LIKE has to read each candidate's whole text, so one pass over a store larger than the page cache costs its
+    size in disk reads. This walks back from the newest id instead. A hit is dated by its own row or by an earlier
+    copy (``search_timestamp_sql``), never later, so once the page's last hit is newer than every row still unread,
+    none of those can enter the page. When the newest ids show that the page needs most of the store, the single
+    pass reads it instead."""
+    wanted = offset + limit
+
+    def order(stamp: Any) -> tuple[int, Any]:
+        # SQLite sorts a damaged text timestamp after every number, and a blob after every text.
+        return (2 if isinstance(stamp, bytes) else 1 if isinstance(stamp, str) else 0), stamp
+
+    def read(conn: sqlite3.Connection) -> Optional[list[sqlite3.Row]]:
+        if not has_uid_index(conn):
+            return None  # the one-copy choice is then a grouped pass over the store, repeated for every window
+
+        def window_sql(ids: str) -> str:
+            return _search_select_sql(_LIKE_SNIPPET_SQL, "messages m", [*where, *_one_copy_terms(where, conn), ids],
+                                      _LIKE_NEWEST_ORDER_BY, "LIMIT ?", conn)
+
+        sql = window_sql("m.id > ? AND m.id <= ?")
+        high = newest = conn.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0]
+        end = conn.execute("SELECT COALESCE(MIN(id), 1) - 1 FROM messages").fetchone()[0]  # below the oldest row
+        low = max(high - _NEWEST_WINDOW_IDS, end)
+        page: list[sqlite3.Row] = []
+        while True:
+            page += conn.execute(sql, (*params, low, high, wanted)).fetchall()
+            page.sort(key=lambda row: (order(row["timestamp"]), row["id"]), reverse=True)
+            del page[wanted:]
+            if low <= end:
+                break
+            done = newest - low
+            if len(page) == wanted:
+                late = conn.execute(_OLDEST_LATE_ID_SQL, (low, page[-1]["timestamp"])).fetchone()[0]
+                if late is None:
+                    break
+                span = low - late + 1  # down to the oldest unread row that could still enter the page
+            else:
+                fills = len(page) * (newest - end) >= wanted * done
+                span = (high - low) * 2 if fills else low - end
+            if high == newest:
+                if span > done * 2:
+                    return None
+                if _displayed(where):
+                    # A removed row's flags are stored after its text, so skipping it in the table reads that text;
+                    # over more than the first window that adds up. The partial index holds only the rows a display
+                    # search can show; ``+id`` keeps the planner on it.
+                    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_messages_display_page'").fetchone() is None:
+                        return None
+                    sql = window_sql("m.id IN (SELECT shown.id FROM messages shown INDEXED BY idx_messages_display_page "
+                                     "WHERE (shown.active = 1 OR shown.compacted = 1) AND +shown.id > ? AND +shown.id <= ?)")
+            high, low = low, max(low - span, end)
+        return page[offset:]
+
+    rows = _in_one_read(holder, read)
+    if rows is None:
+        return _like_rows(holder, where, [*params, limit, offset], order_by=_LIKE_NEWEST_ORDER_BY, limit_sql="LIMIT ? OFFSET ?")
+    return [dict(row) for row in rows]
+
+
 def _compile_like_boolean_query(query: str) -> tuple[str, list[Any], Optional[str]]:
     """Compile the supported FTS boolean subset into LIKE predicates: terms within an OR
     group are ANDed (FTS5's implicit conjunction) and ``NOT`` negates the next term."""
@@ -669,9 +739,14 @@ def _search_messages_like_fallback(
         return []
     where = [f"({predicate})"]
     _search_filter_clauses(where, params, **filters)
-    order = "ASC" if isinstance(sort, str) and sort.strip().lower() == "oldest" else "DESC"
+    oldest = isinstance(sort, str) and sort.strip().lower() == "oldest"
+    # A filter that picks sessions reaches their rows through an index, without passing over the rest of the store.
+    picks_sessions = any(filters.get(name) is not None for name in _SESSION_PICKING_FILTERS)
+    if not oldest and not picks_sessions and limit > 0 and offset >= 0:
+        return _newest_like_rows(holder, where, [snippet_term, *params], limit=limit, offset=offset)
     return _like_rows(holder, where, [snippet_term, *params, limit, offset],
-                           order_by=f"ORDER BY m.timestamp {order}, m.id {order}", limit_sql="LIMIT ? OFFSET ?")
+                      order_by="ORDER BY m.timestamp ASC, m.id ASC" if oldest else _LIKE_NEWEST_ORDER_BY,
+                      limit_sql="LIMIT ? OFFSET ?")
 
 
 def _refresh_fts_stale_state(holder: StoreHolder) -> None:

@@ -279,12 +279,16 @@ def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
     raise ValueError(f"invalid_content_part:Unsupported attachment part type: {ptype!r}.")
 
 
+def _base64_decoded_size(data: str) -> int:
+    padding = 2 if data.endswith("==") else int(data.endswith("="))
+    return (len(data) // 4) * 3 - padding
+
+
 def _validate_base64(data: Any) -> str:
     if not isinstance(data, str) or not data.strip():
         raise ValueError("invalid_content_part:Audio data must be non-empty base64.")
     text = data.strip()
-    # Pre-decode cap: estimated decoded size, before touching the payload.
-    validate_inbound_media_size(len(text) * 3 // 4, media_type="audio",
+    validate_inbound_media_size(_base64_decoded_size(text), media_type="audio",
                                 max_bytes=get_inbound_media_max_bytes())
     try:
         base64.b64decode(text, validate=True)
@@ -387,11 +391,10 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     if max_bytes is None:
         max_bytes = get_inbound_media_max_bytes()
     if ref.source == "base64":
-        data = ref.data or ""
-        # Pre-decode cap check: estimated decoded size, before touching the payload.
-        validate_inbound_media_size(len(data) * 3 // 4, media_type="media", max_bytes=max_bytes)
+        data = (ref.data or "").strip()
+        validate_inbound_media_size(_base64_decoded_size(data), media_type="media", max_bytes=max_bytes)
         try:
-            raw = base64.b64decode(data.strip(), validate=True)
+            raw = base64.b64decode(data, validate=True)
         except (binascii.Error, ValueError):
             raise ValueError("invalid_content_part:Attachment base64 data is malformed.") from None
         validate_inbound_media_size(len(raw), media_type="media", max_bytes=max_bytes)

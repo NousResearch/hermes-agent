@@ -3314,7 +3314,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             "task": "compression",
             "main_runtime": {
                 "model": self.model, "provider": self.provider, "base_url": self.base_url, "api_key": self.api_key,
-                "api_mode": self.api_mode,
+                "api_mode": self.api_mode, "codex_session_id": getattr(self, "_session_id", "") or "",
             },
             "messages": list(messages), "route_info": _aux_route, "data_use": data_use,
             # NO max_tokens: a forwarded hard cap truncates summaries (thinking models burn it). Timeout: call_llm config.

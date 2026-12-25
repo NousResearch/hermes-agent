@@ -105,6 +105,13 @@ def test_a_file_attached_to_a_handed_room_lands_in_the_gateway_copy(home, monkey
     assert fenced is None  # nothing was written to the frozen standalone copy
 
 
+def test_standalone_driver_never_owns_or_advertises_a_workspace(home, monkeypatch):
+    _gateway(monkeypatch, "absent")
+    assert "groups.workspace.set" not in srv._methods["groups.capabilities"](1, {})["result"]["methods"]
+    reply = srv._methods["groups.workspace.set"](2, {"room_id": "room-desk", "event_id": "set", "cwd": str(home)})
+    assert reply["error"]["code"] == 4127, reply
+
+
 def test_discard_on_a_room_this_backend_drives_is_refused_locally(home, monkeypatch):
     _gateway(monkeypatch, "absent")
     srv._methods["groups.create"](1, {"room_id": "room-desk", "name": "Desk", "members": MEMBERS})

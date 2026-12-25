@@ -115,6 +115,19 @@ def unknown_sandbox_cwd(monkeypatch):
                         lambda self, **kw: c.RecordingSandboxEnvironment(self, kw["sandbox"], "relative-cwd"))
 
 
+@pytest.fixture
+def sandbox_file_is_empty(monkeypatch):
+    """The recording sandbox answers every command with nothing, which a read reports as a lost reply. Here it
+    counts the bytes and lines of an empty file."""
+    execute = c.RecordingSandboxEnvironment.execute
+
+    def counting(self, command, cwd="", **kw):
+        result = execute(self, command, cwd, **kw)
+        return {**result, "output": "0\n"} if "wc -" in command and "__HERMES" not in command else result
+
+    monkeypatch.setattr(c.RecordingSandboxEnvironment, "execute", counting)
+
+
 _RELATIVE_CALLS = [
     ("write_file", {"path": "rel.txt", "content": "x\n"}, "'rel.txt'"),
     ("read_file", {"path": "rel.txt"}, "'rel.txt'"),
@@ -152,7 +165,8 @@ def test_hosted_relative_path_with_no_known_sandbox_cwd_is_sent_as_written(provi
             assert host_path not in commands and host_path not in returned, (name, host_path, commands, result)
 
 
-def test_hosted_relative_write_then_read_address_the_same_sandbox_file(provider, host_paths, unknown_sandbox_cwd):
+def test_hosted_relative_write_then_read_address_the_same_sandbox_file(provider, host_paths, unknown_sandbox_cwd,
+        sandbox_file_is_empty):
     with c._bind(A):
         seen = len(provider.calls)
         written = c.call_tool("write_file", {"path": "rel.txt", "content": "x\n"}, task_id="t")
@@ -165,7 +179,8 @@ def test_hosted_relative_write_then_read_address_the_same_sandbox_file(provider,
     assert reads and all("'rel.txt'" in command for command in reads), reads
 
 
-def test_hosted_absolute_path_with_no_known_sandbox_cwd_still_works(provider, host_paths, unknown_sandbox_cwd):
+def test_hosted_absolute_path_with_no_known_sandbox_cwd_still_works(provider, host_paths, unknown_sandbox_cwd,
+        sandbox_file_is_empty):
     with c._bind(A):
         written = c.call_tool("write_file", {"path": "/workspace/abs.txt", "content": "x\n"}, task_id="t")
         read = c.call_tool("read_file", {"path": "/workspace/abs.txt"}, task_id="t")

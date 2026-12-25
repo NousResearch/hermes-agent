@@ -19,7 +19,7 @@ class ReadResult:
     """Result from reading a file."""
     content: str = ""
     total_lines: int = 0
-    file_size: int = 0
+    file_size: Optional[int] = 0  # None: the backend gave no usable size
     truncated: bool = False
     truncated_lines: Optional[bool] = None
     hint: Optional[str] = None

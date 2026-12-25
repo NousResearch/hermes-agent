@@ -19,7 +19,8 @@ import type {
 import {
   createSessionMutationClient,
   type SessionMutationIdentity,
-  type SessionMutationSnapshot
+  type SessionMutationSnapshot,
+  STALE_PRECONDITION_RETRIES
 } from '../../../shared/src/session-http-mutations'
 
 import {
@@ -443,7 +444,8 @@ class MissingMutationSnapshotRoute extends Error {}
 export function mutateSessionFenced<T>(
   key: string,
   read: () => Promise<SessionMutationSnapshot>,
-  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>
+  send: (identity: Partial<SessionMutationIdentity>) => Promise<T>,
+  stalePreconditionRetries = 0
 ): Promise<T> {
   return runSessionMutation(
     key,
@@ -457,7 +459,9 @@ export function mutateSessionFenced<T>(
 
         throw error
       }),
-    send
+    send,
+    false,
+    stalePreconditionRetries
   ).catch(error => {
     if (!(error instanceof MissingMutationSnapshotRoute)) {
       throw error
@@ -530,10 +534,19 @@ export async function mutateSessionHttp<T>(
     await after
   }
 
+  // Pin writes retry a moved fence: the sidebar and the pin-sync bookkeeping cannot
+  // surface a failed toggle to the user (they swallow or repaint it), so a 409 between
+  // the snapshot and the PATCH would silently revert the click and the next list page
+  // would re-adopt the server's stale flag. Re-reading the snapshot per attempt heals
+  // it on local and remote gateways alike. Every other mutation keeps the original
+  // contract: a conflict is shown, not retried behind the user's back.
+  const stalePreconditionRetries = 'pinned' in payload ? STALE_PRECONDITION_RETRIES : 0
+
   return mutateSessionFenced(
     key,
     () => hermesApi<SessionMutationSnapshot>({ ...scope, path: `${path}/mutation-snapshot${suffix}` }),
-    send
+    send,
+    stalePreconditionRetries
   )
 }
 

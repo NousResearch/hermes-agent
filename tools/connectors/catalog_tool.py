@@ -10,8 +10,9 @@ nothing else: the pin, scan, target profile and activation are the host's.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Optional
 
+from tools.cards.run import CardChannel
 from tools.registry import tool_error
 
 ACTIONS = ("search", "install")
@@ -117,7 +118,7 @@ def manage_catalog(
     *,
     session_id: Optional[str] = None,
     tool_call_id: Optional[str] = None,
-    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]] = None,
+    channel: Optional[CardChannel] = None,
     card_surface: bool = False,
     installer: Any = None,
 ) -> str:
@@ -125,17 +126,17 @@ def manage_catalog(
     error = _check_args(args)
     if error:
         return tool_error(error)
-    if connection_callback is None or not card_surface:
+    if channel is None or not card_surface:
         return tool_error(NOT_HERE)
     if args["action"] == "search":
         return json.dumps(search(str(args.get("query") or ""), args.get("kind"), installer=installer),
                           ensure_ascii=False)
     return install(args["items"], session_id=session_id, tool_call_id=tool_call_id,
-                   connection_callback=connection_callback, installer=installer)
+                   channel=channel, installer=installer)
 
 
 def install(items: list[dict[str, str]], *, session_id: Optional[str], tool_call_id: Optional[str],
-            connection_callback: Callable[[dict[str, Any]], Optional[str]], installer: Any = None) -> str:
+            channel: CardChannel, installer: Any = None) -> str:
     from tools.connectors.catalog import open_runner
     from tools.connectors.gateway.config import operation_session_key
     from tools.connectors.operation import Target
@@ -147,15 +148,14 @@ def install(items: list[dict[str, str]], *, session_id: Optional[str], tool_call
         if key not in seen:
             seen.add(key)
             targets.append(Target(name=key[1], kind=key[0], action="install"))
+    # A row is answered by its name, so two of one name could not be told apart.
+    if twice := sorted({name for _kind, name in seen if sum(name == other for _, other in seen) > 1}):
+        return tool_error(f"A plugin and a skill are both called {', '.join(twice)}. Offer them in separate calls.")
     runner = open_runner(installer)
-    try:
-        return run_operation(
-            targets, Kind(prepare=runner.prepare, observe=runner.observe, note=NOTE),
-            session_key=operation_session_key(session_id), tool_call_id=tool_call_id,
-            connection_callback=connection_callback, with_urls_in_result=False,
-        )
-    finally:
-        runner.close()
+    return run_operation(
+        targets, Kind(prepare=runner.prepare, observe=runner.observe, run=runner.approve, note=NOTE),
+        session_key=operation_session_key(session_id), tool_call_id=tool_call_id, channel=channel,
+    )
 
 
 def search(query: str, kind: Optional[str], *, installer: Any = None) -> dict[str, Any]:

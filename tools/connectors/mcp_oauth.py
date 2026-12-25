@@ -413,10 +413,12 @@ def start(
     server_name: str, *, url_timeout: float = URL_TIMEOUT_SECONDS,
     client_redirect_uri: Optional[str] = None, cfg: Optional[dict] = None,
     env: Optional[dict[str, str]] = None, on_commit: Optional[Callable[[], None]] = None,
+    on_flow: Callable[[Any], None] = lambda _flow: None,
 ) -> OAuthAttempt:
     """Start a card OAuth flow and wait until its authorization URL is published.
 
-    ``cfg`` is an install's in-memory configuration; without it the saved one is authorized."""
+    ``cfg`` is an install's in-memory configuration; without it the saved one is authorized. ``on_flow`` gets the
+    flow before any work starts: saved tokens can commit it before this returns."""
     from hermes_cli.mcp_config import _get_mcp_servers
     from hermes_constants import get_hermes_home
     from tools.mcp.auth.flows import DashboardOAuthFlow
@@ -440,6 +442,7 @@ def start(
     if older is not None and not older.worker_done:
         flow.inherited_backup = getattr(older, "backup", None)
         cancel_attempt(older)
+    on_flow(flow)
     httpd = choose_callback_receiver(flow, cfg, client_redirect_uri)
     mcp_oauth_sessions.register_flow(flow, httpd=httpd)
     threading.Thread(

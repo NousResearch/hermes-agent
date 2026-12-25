@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { ConnectionTarget } from '@/store/connection-request'
+import type { ConnectionTarget } from '@/store/connection-target'
 
 import { type AccountOperation, accountOperationFor, retryableAccount } from './account-operations'
 

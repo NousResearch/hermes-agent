@@ -3,7 +3,7 @@ import { useEffect, useRef } from 'react'
 
 import { $programStatusEnabled, $turnOutcome, deriveProgramStatus, encodeProgramStatus, markProgramStatusReported } from '../lib/programStatus.js'
 
-import { $connectionOperation } from './connectionOperationStore.js'
+import { $connectCard } from './connectCard.js'
 import { $overlayState } from './overlayStore.js'
 import { $uiState } from './uiStore.js'
 
@@ -18,7 +18,7 @@ export function useProgramStatus(stdout: NodeJS.WriteStream | undefined): void {
   const overlay = useStore($overlayState)
   const outcome = useStore($turnOutcome)
   const enabled = useStore($programStatusEnabled)
-  const connectionTargets = useStore($connectionOperation)?.targets
+  const connectionTargets = useStore($connectCard)?.data.targets
   const last = useRef('')
 
   useEffect(() => {

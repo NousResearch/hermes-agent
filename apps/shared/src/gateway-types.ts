@@ -2,7 +2,6 @@
 import type { UsageModelData } from './billing-types.js'
 import type {
   ApprovalJob,
-  ConnectionRequestPayload,
   GatewayEvent,
   GatewayEventMap,
   InflightTurn,
@@ -299,7 +298,6 @@ export interface SessionActivateResponse {
   info?: SessionInfo
   message_count?: number
   messages: TranscriptMessage[]
-  pending_connection?: ConnectionRequestPayload | null
   running?: boolean
   session_id: string
   session_key?: string

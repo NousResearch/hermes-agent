@@ -23,10 +23,9 @@ function accessLabel({ delete: remove, read, watch, write }: PortalGrantPermissi
  * the Portal over the person's own login, and Allow approves exactly that. The answer to the backend then only tells it
  * to look.
  */
-export function GrantBody({ card }: { card: ChatCard }) {
+export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
   const { t } = useI18n()
   const copy = t.connectors.grantCard
-  const data = card.card.data
 
   const { data: read, isPending } = useQuery({
     gcTime: 0,

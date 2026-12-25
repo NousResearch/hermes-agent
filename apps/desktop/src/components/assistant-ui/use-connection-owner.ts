@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { type ConnectionOwner, connectionOwnerFor } from '@/store/connection-request'
+import { type ConnectionOwner, connectionOwnerFor } from '@/store/connection-owner'
 
 /** The gateway route that owns a session's connection operation. Null until it resolves and null when it cannot: a card RPC must reach the
  *  gateway that holds the operation, never whichever one the window happens to have in front. */

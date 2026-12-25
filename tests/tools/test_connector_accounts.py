@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.connect_card import Person
 from tools.connectors import live
 from tools.connectors import operation as op
 from tools.connectors.gateway.client import ConnectorClient
@@ -107,7 +108,7 @@ def _run(args, gateway, accounts=()):
          patch("tools.connectors.managed.portal_accounts", return_value=list(accounts)), \
          patch("tools.connectors.gateway.client.session_platform", return_value="desktop"):
         return json.loads(manage_connections(args, client_factory=lambda: gateway,
-                                             connection_callback=lambda _payload: None, session_id="s1"))
+                                             card_channel=Person(), session_id="s1"))
 
 
 def test_connect_with_an_alias_asks_for_that_account_and_watches_the_one_it_mints():
@@ -172,7 +173,7 @@ def test_reconnect_of_a_name_no_account_has_yet_sends_the_alias():
 
 
 def test_try_again_on_a_named_account_repairs_the_account_it_minted_not_the_name(monkeypatch):
-    from tools.connectors import run
+    from tools.connectors import account
     from tools.connectors.contract import Actor, TargetState
 
     gateway = _Gateway()
@@ -181,7 +182,7 @@ def test_try_again_on_a_named_account_repairs_the_account_it_minted_not_the_name
     operation.transition("gmail", TargetState.initiated, Actor.backend_watcher, connection_id="ca_work")
     operation.transition("gmail", TargetState.failed, Actor.backend_watcher, detail="expired")
     with patch("tools.connectors.gateway.client.session_platform", return_value="desktop"):
-        assert run.reissue(operation, ["gmail"]) is None
+        assert account.reissue(operation, ["gmail"]) is None
     assert gateway.mints == [{"connectors": ("gmail",), "reinitiate": True, "alias": None, "connection_id": "ca_work"}]
 
 
@@ -192,7 +193,7 @@ def test_reconnect_with_an_alias_mints_nothing_when_the_account_list_cannot_be_r
     with patch("tools.connectors.managed.WATCH_TICK_SECONDS", 0.0), \
          patch("tools.connectors.managed.portal_accounts", side_effect=ToolGatewayError("down", status=503)):
         out = json.loads(manage_connections({"action": "reconnect", "connectors": [{"name": "gmail", "alias": "work"}]},
-                                            client_factory=lambda: gateway, connection_callback=lambda _p: None,
+                                            client_factory=lambda: gateway, card_channel=Person(),
                                             session_id="s1"))
     assert gateway.mints == []
     assert "error" in out

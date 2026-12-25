@@ -110,8 +110,8 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._openrouter_min_coding_score = None
     stub._single_query_mode = False
     stub._clarify_callback = None
-    stub._connection_callback = None
-    stub._connection_on_change = None
+    stub._ask_connect_card = None
+    stub._connection_close = None
     stub._confirm_owner_model_switch = lambda refusal: False
     stub._withdraw_gateway_modal = lambda method: None
     stub._current_reasoning_callback = lambda: None

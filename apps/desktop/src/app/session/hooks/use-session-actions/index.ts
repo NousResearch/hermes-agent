@@ -32,7 +32,6 @@ import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
-import { $connectionRequests } from '@/store/connection-request'
 import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
@@ -153,13 +152,13 @@ import { reconcilePersistedLiveTurn } from './persisted-live-turn'
 import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { holdCreatedSessionView, publishCreatedSessionView } from './publish-created-view'
 import { rememberedOwnerForResume } from './remembered-owner'
+import { openCardRevisions, projectOpenCards, restoreOpenCards } from './restore-open-cards'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
   pendingClarifyToolPayload,
   restorePendingClarifyFromSnapshot,
   withoutEarlyClarifyProjection
 } from './restore-pending-clarify'
-import { projectPendingConnection, restorePendingConnectionFromSnapshot } from './restore-pending-connection'
 import {
   activatedTurnAdmission,
   type GraftedTranscriptPage,
@@ -1362,7 +1361,7 @@ export function useSessionActions({
             const activateStartedAt = Date.now() / 1000
             const activateBaselineState = sessionStateByRuntimeIdRef.current.get(cachedRuntimeId) ?? cachedViewState
             const clarifyRequestIdAtActivateStart = $clarifyRequests.get()[cachedRuntimeId]?.requestId
-            const connectionOpIdAtActivateStart = $connectionRequests.get()[cachedRuntimeId]?.opId
+            const cardsAtActivateStart = openCardRevisions()
 
             try {
               activated = await requestForSession<SessionResumeResult>('session.activate', {
@@ -1413,12 +1412,7 @@ export function useSessionActions({
 
               const pendingClarify = pendingClarifyState.request
 
-              const pendingConnection = restorePendingConnectionFromSnapshot(
-                activated,
-                cachedRuntimeId,
-                activateStartedAt,
-                connectionOpIdAtActivateStart
-              ).request
+              const cardWaits = restoreOpenCards(activated, cachedRuntimeId, cardsAtActivateStart)
 
               const clarifyAuthoritativelyAbsent =
                 pendingClarifyState.authoritativeAbsent && !$clarifyRequests.get()[cachedRuntimeId]
@@ -1500,7 +1494,7 @@ export function useSessionActions({
                   needsInput:
                     pendingApproval ||
                     Boolean(pendingClarify) ||
-                    Boolean(pendingConnection) ||
+                    cardWaits ||
                     (clarifyAuthoritativelyAbsent ? false : state.needsInput),
                   // Adopting someone else's turn: we'll stream its reply
                   // without ever having received its prompt, so the settle
@@ -1674,13 +1668,13 @@ export function useSessionActions({
                   )
                 : null
 
-              const pendingConnectionProjection = projectPendingConnection(
+              const openCardsProjection = projectOpenCards(
                 pendingClarifyProjection?.messages ?? clearedClarifyProjection?.messages ?? activatedMessages,
-                pendingConnection
+                cachedRuntimeId
               )
 
               const visibleActivatedMessages = resumedViewMessages(activatedMessages, running, [
-                pendingConnectionProjection,
+                openCardsProjection,
                 pendingClarifyProjection,
                 clearedClarifyProjection
               ])
@@ -1708,7 +1702,7 @@ export function useSessionActions({
                     acceptedPersistedDisplayTranscript || hasValidProvenance
                       ? (expectedProvenance ?? undefined)
                       : undefined,
-                  ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
+                  ...livePromptStreamId(openCardsProjection, pendingClarifyProjection),
                   ...(clearedClarifyProjection
                     ? {
                         streamId: state.busy ? (clearedClarifyProjection.streamId ?? state.streamId) : null
@@ -1861,6 +1855,7 @@ export function useSessionActions({
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
+        const cardsAtResumeStart = openCardRevisions()
         // A resume binds the runtime before its awaited reads, so a settle can
         // land while this RPC is in flight. Every caller sharing the flight
         // compares against the flight's own start watermark, not its later join
@@ -2091,11 +2086,7 @@ export function useSessionActions({
         const pendingClarifyState = restorePendingClarifyFromSnapshot(resumed, resumed.session_id, resumeStartedAt)
         const pendingClarify = pendingClarifyState.request
 
-        const pendingConnection = restorePendingConnectionFromSnapshot(
-          resumed,
-          resumed.session_id,
-          resumeStartedAt
-        ).request
+        const cardWaits = restoreOpenCards(resumed, resumed.session_id, cardsAtResumeStart)
 
         const clarifyAuthoritativelyAbsent =
           pendingClarifyState.authoritativeAbsent && !$clarifyRequests.get()[resumed.session_id]
@@ -2116,12 +2107,12 @@ export function useSessionActions({
             )
           : null
 
-        const pendingConnectionProjection = projectPendingConnection(
+        const openCardsProjection = projectOpenCards(
           pendingClarifyProjection?.messages ?? clearedClarifyProjection?.messages ?? messagesForView,
-          pendingConnection
+          resumed.session_id
         )
 
-        const projections = [pendingConnectionProjection, pendingClarifyProjection, clearedClarifyProjection]
+        const projections = [openCardsProjection, pendingClarifyProjection, clearedClarifyProjection]
         const visibleMessagesForView = resumedViewMessages(messagesForView, resumedRunning, projections)
 
         // The eagerly painted REST page is persisted-display authority: stamp
@@ -2152,18 +2143,18 @@ export function useSessionActions({
             needsInput:
               pendingApproval ||
               Boolean(pendingClarify) ||
-              Boolean(pendingConnection) ||
+              cardWaits ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
             adoptedRunningTurn: resumedRunning ? state.adoptedRunningTurn || resumedRunning : false,
             ...(resumedRunning ? {} : { streamId: null }),
             ...recoveredTurnFields(inFlightRecovery, resumed, resumedRunning, state, statesAtResumeStart),
-            ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
+            ...livePromptStreamId(openCardsProjection, pendingClarifyProjection),
             ...(clearedClarifyProjection
               ? {
                   streamId: resumedRunning
                     ? resumedStreamTarget(visibleMessagesForView, resumed.session_id, [
                         clearedClarifyProjection.streamId,
-                        pendingConnectionProjection?.streamId,
+                        openCardsProjection?.streamId,
                         state.streamId,
                         inFlightRecovery.streamId
                       ])

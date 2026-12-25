@@ -24,7 +24,6 @@ import { type ComposerDraftRetry, draftRetry } from '@/store/composer-draft-retr
 import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
 import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
-import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
 import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
@@ -655,11 +654,6 @@ export function useComposerSubmit({
     }
 
     dismissCards(sessionId ?? '')
-
-    // Same for a pending connection card: ordinary typing continues the operation.
-    if (hasConnectionRequest(sessionId)) {
-      void skipConnectionRequest(sessionId)
-    }
 
     // And for the onboarding chat's setup and theme cards.
     if (classicSetup) {

@@ -15,16 +15,16 @@ export function forgetServerRequest(id: string): void {
   open.delete(id)
 }
 
-/** Answer request `id` and forget it. False when nothing is open under that id (expired / already answered). */
+/** Answer request `id` and forget it. False when nothing is open under that id, or the answer could not be sent: then
+ *  it stays open and can be answered again. */
 export function respondToServerRequest(id: string, result: Record<string, unknown>): boolean {
   const request = open.get(id)
 
-  if (!request) {
+  if (!request || request.respond(result) === false) {
     return false
   }
 
   open.delete(id)
-  request.respond(result)
 
   return true
 }

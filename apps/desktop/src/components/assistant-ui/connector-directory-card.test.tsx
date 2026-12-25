@@ -1,19 +1,16 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { SessionViewProvider } from '@/app/chat/session-view'
+import { SESSION_ID, sessionView } from '@/components/assistant-ui/cards/connect-card-harness'
 import { ConnectorDirectoryCard } from '@/components/assistant-ui/connector-directory-card'
 import { ConnectorTool } from '@/components/assistant-ui/connector-tool'
 import { I18nProvider } from '@/i18n'
-import { $connectionRequests } from '@/store/connection-request'
 import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
-
-const SESSION_ID = 'session-1'
 
 const row = (connector: string, connected: boolean) => ({
   connected,
@@ -47,33 +44,11 @@ function gateway() {
   return request
 }
 
-function view(): SessionView {
-  return {
-    $awaitingResponse: atom(false),
-    $busy: atom(false),
-    $cwd: atom(''),
-    $fast: atom(false),
-    $lastVisibleIsUser: atom(false),
-    $messages: atom([]),
-    $messagesEmpty: atom(false),
-    $model: atom(''),
-    $provider: atom(''),
-    $reasoningEffort: atom(''),
-    $reasoningEffortPending: atom(false),
-    $reasoningEffortWire: atom(''),
-    $runtimeId: atom(SESSION_ID),
-    $storedId: atom(SESSION_ID),
-    $transcriptStoredId: atom(SESSION_ID),
-    $turnStartedAt: atom(null),
-    kind: 'primary'
-  }
-}
-
 function inChat(children: ReactNode) {
   return render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <I18nProvider configClient={null} initialLocale="en">
-        <SessionViewProvider value={view()}>{children}</SessionViewProvider>
+        <SessionViewProvider value={sessionView()}>{children}</SessionViewProvider>
       </I18nProvider>
     </QueryClientProvider>
   )
@@ -85,7 +60,6 @@ const tileOrder = (container: HTMLElement) =>
 
 afterEach(() => {
   cleanup()
-  $connectionRequests.set({})
   setPrimaryGateway(null)
   _resetSessionOwnerHintsForTests({ storage: true })
   vi.clearAllMocks()

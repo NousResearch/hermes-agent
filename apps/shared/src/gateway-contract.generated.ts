@@ -1200,7 +1200,7 @@ export interface ConnectionOperationStatus {
 }
 /** ``tools/connectors/contract.py::SettleReason``. */
 export type ConnectionSettleReason = 'all_resolved' | 'continue' | 'deadline' | 'interrupt'
-/** ``Target.snapshot``: the link minted up front rides here, never in the model result. ``extra`` keys a leg records (``tools``, ``hint``) are typed here as they appear. */
+/** ``Target.snapshot``: ``connect_url`` rides here, never in the model result. */
 export interface ConnectionOperationTarget {
   name: string
   kind: ConnectionTargetKind
@@ -1247,9 +1247,7 @@ export interface ConnectionOperationTarget {
 }
 export type ConnectionTargetKind = 'connector' | 'mcp' | 'plugin' | 'skill'
 export type ConnectionTargetAction = 'authorize' | 'connect' | 'disable' | 'enable' | 'install' | 'reconnect' | 'remove'
-/** ``tools/connectors/contract.py::TargetState``. */
 export type ConnectionTargetState = 'pending' | 'initiated' | 'connected' | 'skipped' | 'failed' | 'expired' | 'not_connected'
-/** One credential an MCP install still needs; the card renders a field per entry and sends the values back with the approval. */
 export interface ConnectionTargetEnvField {
   name: string
   required: boolean
@@ -1257,7 +1255,7 @@ export interface ConnectionTargetEnvField {
   default: string
   prompt?: string | null
 }
-/** What an MCP row will run (``stdio`` command line) or contact (``remote`` URL); scrubbed display text, never env values or headers. */
+/** Scrubbed MCP launch display text; never env values or headers. */
 export interface ConnectionTargetLaunch {
   kind: ConnectionTargetLaunchKind
   target: string
@@ -1267,23 +1265,19 @@ export interface ConnectionTargetLaunch {
 }
 export type ConnectionTargetLaunchKind = 'remote' | 'stdio'
 export type CatalogTier = 'official' | 'verified' | 'community'
-/** The catalog's security scan of the pinned commit; read-only on the card. */
 export interface CatalogScan {
   status: CatalogScanStatus
   summary: string
 }
 export type CatalogScanStatus = 'passed' | 'warnings' | 'failed'
-/** The desktop app a catalog plugin drives, from its ``hermes_platform`` declaration. */
 export type CatalogAppState = 'present' | 'missing_app' | 'app_not_running' | 'unknown'
 /** The slow steps of an install, as ids; the desktop catalog card words them in its own language. */
 export type InstallPhase = 'downloading' | 'python_packages' | 'loading_tools'
-/** The non-secret Advanced choices the user approved on a catalog row; a Try again after the operation settled repeats them. */
 export interface CatalogApproved {
   force: boolean
   enable: boolean
   ref?: string | null
 }
-/** An MCP server an installed plugin brought that did not connect, with the raw reason. */
 export interface CatalogServerError {
   name: string
   error: string
@@ -1310,7 +1304,7 @@ export interface ConnectionAnswerTarget {
   detail?: string | null
   env?: Record<string, string> | null
 }
-/** What the card says about one row: ``tools/connectors/mcp.py::apply_answer``. */
+/** What the user said about one row. */
 export type ConnectionAnswerStatus = 'approved' | 'skipped'
 export interface ConnectionRespondResult {
   status: 'ok'
@@ -3720,8 +3714,9 @@ export interface OpenRequestEntry {
   method: string
   params: Record<string, unknown>
 }
-/** ``ConnectionOperation.request_payload``: opens the card; also the ``pending_connection`` resume snapshot so a client that missed the event restores the card with the server's deadline. */
+/** ``event_clients.request_payload``: a Connect card for a client that draws none; also the ``pending_connection`` a resume restores it from. */
 export interface ConnectionRequestPayload {
+  card_id: string
   op_id: string
   seq: number
   deadline_at: number
@@ -3730,7 +3725,6 @@ export interface ConnectionRequestPayload {
   tool_call_id?: string | null
   display?: ConnectionDisplay | null
 }
-/** ``manage_connections`` action ``display``: the directory card, with these slugs pinned as Suggested. */
 export interface ConnectionDisplay {
   suggested: string[]
 }
@@ -6568,7 +6562,7 @@ export interface CardRequestParams {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: GrantCard
+  card: ConnectCard | GrantCard
 }
 export type CardState = 'open' | 'working' | 'done' | 'declined' | 'dismissed' | 'expired' | 'withdrawn'
 export interface CardView {
@@ -6595,10 +6589,21 @@ export interface CardAction {
   id: string
   label: string
   role: 'primary' | 'secondary' | 'decline'
+  fields?: string[] | null
 }
 export interface CardLink {
   label: string
   url: string
+}
+export interface ConnectCard {
+  type: 'connect'
+  data: ConnectData
+}
+export interface ConnectData {
+  op_id: string
+  targets: ConnectionOperationTarget[]
+  working?: string[]
+  display?: ConnectionDisplay | null
 }
 export interface GrantCard {
   type: 'grant'
@@ -6635,7 +6640,7 @@ export interface CardUpdatePayload {
   tool_call_id?: string | null
   outcome?: string | null
   view: CardView
-  card: GrantCard
+  card: ConnectCard | GrantCard
 }
 /** ``methods_connectors._connection_update``: one target transition (``target``/``from``/``to``/ ``actor``) or the settlement (none of those), with the full snapshot. */
 export interface ConnectionUpdatePayload {
@@ -6647,6 +6652,7 @@ export interface ConnectionUpdatePayload {
   settled_by?: ConnectionSettleReason | null
   targets: ConnectionOperationTarget[]
   owner: SessionOwner | AccountOwner
+  card_id?: string | null
   target?: string | null
   from?: ConnectionTargetState | null
   to?: ConnectionTargetState | null
@@ -8307,7 +8313,7 @@ export interface BackendGatewayEventMap {
   'btw.complete': SideAgentCompletePayload
   /** A card changed or settled; sent to every client attached to the session. */
   'card.update': CardUpdatePayload
-  /** A connection operation opened on this session; the desktop renders its card. */
+  /** A Connect card opened on this session, for clients that do not draw cards. */
   'connection.request': ConnectionRequestPayload
   /** One transition or the settlement of an open connection operation. */
   'connection.update': ConnectionUpdatePayload

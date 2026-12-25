@@ -1,11 +1,6 @@
-import type { ConnectionUpdatePayload, ConnectorAccountRow } from '@hermes/shared/gateway-events'
+import type { ConnectorAccountRow } from '@hermes/shared/gateway-events'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import {
-  applyConnectionRequest,
-  applyConnectionUpdate,
-  resetConnectionOperationsForTests
-} from '../app/connectionOperationStore.js'
 import { getOverlayState, hasPromptOpen, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
 import {
   accountRowText,
@@ -79,26 +74,6 @@ describe('panel letter shortcuts', () => {
     expect(panelShortcut('c', { ctrl: true, meta: false })).toBeNull()
     expect(panelShortcut('x', { ctrl: false, meta: true })).toBeNull()
     expect(panelShortcut('z', {})).toBeNull()
-  })
-})
-
-describe('settled connection lines', () => {
-  afterEach(resetConnectionOperationsForTests)
-
-  it('tell the user the name the agent chose once an aliased account connects', () => {
-    const target = { action: 'connect', alias: 'work', kind: 'connector', name: 'gmail', state: 'initiated' }
-
-    applyConnectionRequest({ deadline_at: 0, op_id: 'op', seq: 1, targets: [target] } as never)
-
-    const lines = applyConnectionUpdate({
-      deadline_at: 0,
-      op_id: 'op',
-      seq: 2,
-      settled: true,
-      targets: [{ ...target, state: 'connected' }]
-    } as unknown as ConnectionUpdatePayload)
-
-    expect(lines).toEqual(['gmail (work): connected', 'Hermes named this gmail account work. Rename it anytime.'])
   })
 })
 

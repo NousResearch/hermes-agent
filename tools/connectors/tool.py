@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Optional
 
+from tools.cards.run import CardChannel, channel_for
 from tools.connectors.catalog_tool import MANAGE_CATALOG_SCHEMA, manage_catalog
 from tools.connectors.gateway import config as gateway_config
 from tools.connectors.grants import PERMISSIONS, permissions_from, request_access
@@ -59,9 +60,7 @@ def _unified_status(
     session_id: Optional[str],
     tool_call_id: Optional[str],
     turn_id: Optional[str],
-    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]],
     connectors_available: Optional[Callable[[], bool]],
-    card_surface: bool,
 ) -> str:
     flt, filter_error = parse_status_filter(args)
     if filter_error:
@@ -82,8 +81,7 @@ def _unified_status(
         raw_hosted = run_managed_action(
             "status", managed, args,
             client_factory=client_factory, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
-            connection_callback=connection_callback, connectors_available=connectors_available,
-            card_surface=card_surface,
+            connectors_available=connectors_available,
         )
         parsed = json.loads(raw_hosted)
         if "error" in parsed and not want_mcp:
@@ -122,11 +120,10 @@ def manage_connections(
     session_id: Optional[str] = None,
     tool_call_id: Optional[str] = None,
     turn_id: Optional[str] = None,
-    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]] = None,
     connectors_available: Optional[Callable[[], bool]] = None,
     card_surface: bool = False,
     client_redirect_uri: Optional[str] = None,
-    card_channel: Optional[Callable[[], Any]] = None,
+    card_channel: Optional[Callable[[], Optional[CardChannel]]] = None,
 ) -> str:
     action = str(args.get("action") or "status").strip().lower()
     managed, mcp_targets, target_error = normalize_targets(args.get("connectors"))
@@ -140,14 +137,13 @@ def manage_connections(
         return _unified_status(
             managed, mcp_targets, args,
             client_factory=client_factory, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
-            connection_callback=connection_callback, connectors_available=connectors_available,
-            card_surface=card_surface,
+            connectors_available=connectors_available,
         )
 
     if action in MCP_ACTIONS:
         return run_mcp_operation(
             mcp_targets, action, backend=mcp_backend,
-            connection_callback=connection_callback, session_id=session_id, tool_call_id=tool_call_id,
+            channel=channel_for("connect", card_channel), session_id=session_id, tool_call_id=tool_call_id,
             client_redirect_uri=client_redirect_uri,
         )
 
@@ -161,12 +157,12 @@ def manage_connections(
         if access_error:
             return tool_error(access_error)
         return request_access(managed[0].name, permissions, args.get("reason"),
-                              channel=card_channel() if card_channel is not None else None, tool_call_id=tool_call_id)
+                              channel=channel_for("grant", card_channel), tool_call_id=tool_call_id)
 
     return run_managed_action(
         action, managed, args,
         client_factory=client_factory, session_id=session_id, tool_call_id=tool_call_id, turn_id=turn_id,
-        connection_callback=connection_callback, connectors_available=connectors_available,
+        channel=channel_for("connect", card_channel), connectors_available=connectors_available,
         card_surface=card_surface,
     )
 

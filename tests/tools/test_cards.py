@@ -33,8 +33,12 @@ class Person:
             threading.Thread(target=on_answer, args=(answer and {"rev": request["rev"], **answer},)).start()
         return self.withdrawn.append
 
-    def publish(self, update):
-        self.updates.append(update)
+    def draws(self, _card_type):
+        return True
+
+    def send(self, event, payload):
+        assert event == "card.update"
+        self.updates.append(payload)
 
 
 def _run(person, *, on_answer=lambda card, answer: card.change(state=CardState.done), timeout=5, **options):
@@ -103,4 +107,18 @@ def test_a_card_that_changes_under_the_person_is_asked_again():
 
     assert _run(person, observe=observe).state == "declined"
     assert [shown["card"]["data"]["place"] for shown in person.shown] == ["Blue Tokai", "Third Wave"]
-    assert person.withdrawn == ["resolved"]
+    assert set(person.withdrawn) == {"resolved"}
+
+
+def test_a_connect_press_carries_the_fields_of_its_own_row_only():
+    from tools.cards.connect import CONNECT, ConnectData
+    from tools.cards.model import CardAnswer, InvalidAnswer, check_answer
+
+    token = {"name": "TOKEN", "prompt": "Token", "required": True, "secret": True, "default": "saved-secret"}
+    row = lambda name: {"name": name, "kind": "mcp", "action": "install", "state": "pending", "required_env": [token]}
+    view = CONNECT.view(ConnectData.model_validate({"op_id": "op-1", "targets": [row("linear"), row("notion")]}))
+    check_answer(view, 1, CardAnswer(rev=1, action="run:linear", values={"TOKEN:linear": "x"}))
+    for action, values in (("run:linear", {"TOKEN:linear": "x", "TOKEN:notion": "y"}), ("run:notion", {"TOKEN:linear": "x"}),
+                           ("skip:linear", {"TOKEN:linear": "x"})):
+        with pytest.raises(InvalidAnswer):
+            check_answer(view, 1, CardAnswer(rev=1, action=action, values=values))

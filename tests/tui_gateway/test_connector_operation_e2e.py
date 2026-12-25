@@ -1,4 +1,4 @@
-"""Real-path desktop connection-operation lifecycle through the TUI gateway."""
+"""``manage_connections`` through the TUI gateway: the real tool, the real card request, a real client's answers."""
 
 import json
 import os
@@ -8,10 +8,12 @@ from contextlib import ExitStack, suppress
 
 import pytest
 
-from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
+from gateway.session_context import clear_session_vars, reset_session_vars
+from tests.waiting import wait_until
 from tools.connectors import live
 from tools.connectors.tool import manage_connections
-from tui_gateway import server
+from tui_gateway import server, server_requests
+from tui_gateway.connection_capabilities import apply_client_capabilities
 from tui_gateway.transport import StdioTransport
 
 SID = "connector-operation-e2e"
@@ -126,8 +128,9 @@ def owned_session(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(home))
     reset_session_vars()
     live._open.clear()
+    server_requests.reset_for_tests()
     with ExitStack() as stack:
-        owner, stranger = PipeClient(stack), PipeClient(stack)
+        owner = PipeClient(stack)
         session = {
             "transport": owner.transport,
             "agent": None,
@@ -140,139 +143,108 @@ def owned_session(monkeypatch, tmp_path):
             "source": "desktop",
         }
         monkeypatch.setitem(server._sessions, SID, session)
-        yield owner, stranger
+        monkeypatch.setattr(server, "_transport_is_live_peer", lambda _peer: True)
+        yield owner
     live._open.clear()
     reset_session_vars()
 
 
-def _rpc(client, method, **params):
+def _draws_cards(client):
+    apply_client_capabilities(client.transport, {"server_requests": True, "cards": True})
+
+
+def _cards(client):
     with client._frames_lock:
-        before = len(client.frames)
-    response = server.dispatch(
-        {
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": method,
-            "params": {"owner": {"type": "session", "session_id": SID}, **params},
-        },
-        client.transport,
-    )
-    if response is not None:
-        return response
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        with client._frames_lock:
-            replies = [frame for frame in client.frames[before:] if frame.get("id") == 7]
-        if replies:
-            return replies[-1]
-        time.sleep(0.01)
-    raise AssertionError("no reply")
+        return [frame for frame in client.frames if frame.get("method") == "card"]
 
 
-def test_desktop_connect_settles_through_callback_response(owned_session, monkeypatch):
-    """The actual tool thread waits for the gateway card outcome, not a fake callback."""
-    owner, _ = owned_session
-    client = FakeConnectorClient()
-    monkeypatch.setattr("tools.connectors.managed.WATCH_TICK_SECONDS", 0.05)
-    result = {}
-    finished = threading.Event()
-
-    def run_tool():
-        # Bind the way the server binds a turn: the desktop surface arrives as the session's
-        # `source`, not as a messaging platform.
-        tokens = server._set_session_context(SID)
-        try:
-            # The agent's durable session_id is not the gateway session key (compaction rotates it
-            # mid-turn); the operation must register under the key every RPC looks it up by.
-            result["raw"] = manage_connections(
-                {"action": "connect", "connectors": ["gmail", "notion"]},
-                client_factory=lambda: client,
-                session_id="20260914_rotated_agent_id",
-                connection_callback=server._agent_cbs(SID)["connection_callback"],
-            )
-        except BaseException as exc:  # assertion below reports any real-path failure
-            result["error"] = exc
-        finally:
-            clear_session_vars(tokens)
-            finished.set()
-
-    tool_thread = threading.Thread(target=run_tool, daemon=True)
-    tool_thread.start()
-
-    (request,) = owner.events("connection.request")
-    assert request["op_id"]
-    assert len(request["targets"]) == 2
-    assert request["deadline_at"] > time.time()
-
-    initiated = _rpc(owner, "connectors.operation.status", op_id=request["op_id"])["result"]
-    by_name = {target["name"]: target for target in initiated["targets"]}
-    assert {name: target["state"] for name, target in by_name.items()} == {
-        "gmail": "initiated",
-        "notion": "initiated",
-    }
-    assert all(target["connect_url"] == f"https://connect.example/{name}" for name, target in by_name.items())
-
-    client.set_connected("gmail")
-    assert owner.events(
-        "connection.update",
-        lambda payload: payload.get("target") == "gmail" and payload.get("to") == "connected",
-    )
-
-    response = _rpc(
-        owner,
-        "connection.respond",
-        op_id=request["op_id"],
-        result={"targets": [{"name": "notion", "status": "skipped"}]},
-    )
-    assert response["result"] == {"status": "ok", "settled": True}
-
-    assert finished.wait(5), "connection.respond must release the callback bridge"
-    tool_thread.join(timeout=5)
-    assert not tool_thread.is_alive()
-    assert "error" not in result
-
-    settled = json.loads(result["raw"])
-    assert settled["status"] == "settled"
-    assert settled["settled_by"] == "all_resolved"
-    assert {target["name"]: target["state"] for target in settled["targets"]} == {
-        "gmail": "connected",
-        "notion": "skipped",
-    }
-    assert "connect_url" not in json.dumps(settled)
-    assert live.current(SID) is None
-
-    # A settled operation leaves the registry: the frozen result travelled in the tool result and
-    # in the last connection.update; the status RPC has nothing left to serve.
-    closed = _rpc(owner, "connectors.operation.status", op_id=request["op_id"])
-    assert closed["error"]["code"] == 4004
-    final_update = owner.events("connection.update", lambda payload: payload.get("settled") is True)[-1]
-    assert {target["name"]: target["state"] for target in final_update["targets"]} == {
-        "gmail": "connected",
-        "notion": "skipped",
-    }
+def _card_where(client, predicate):
+    """The newest card question whose rows fit."""
+    wait_until(lambda: any(predicate(_rows(frame)) for frame in _cards(client)), timeout=10, what="the card to get there")
+    return next(frame for frame in reversed(_cards(client)) if predicate(_rows(frame)))
 
 
-def test_cli_connect_returns_urls_without_emitting_a_card(owned_session):
-    owner, _ = owned_session
-    client = FakeConnectorClient()
-    tokens = set_session_vars(platform="cli", session_key=SID, session_id=SID)
+def _rows(frame):
+    return {target["name"]: target for target in frame["params"]["card"]["data"]["targets"]}
+
+
+def _connect(card_channel, client):
+    tokens = server._set_session_context(SID)
     try:
-        result = json.loads(
-            manage_connections(
-                {"action": "connect", "connectors": ["gmail", "notion"]},
-                client_factory=lambda: client,
-                session_id=SID,
-                # No card exists where no callback is attached (registry dispatch, messaging);
-                # the classic CLI attaches one now and draws its own panel.
-                connection_callback=None,
-            )
-        )
+        # The agent's durable session_id is not the gateway session key: compaction rotates it mid-turn.
+        return json.loads(manage_connections(
+            {"action": "connect", "connectors": ["gmail", "notion"]}, client_factory=lambda: client,
+            session_id="20260914_rotated_agent_id", tool_call_id="call-1", card_channel=card_channel))
     finally:
         clear_session_vars(tokens)
 
-    assert result["status"] == "initiated"
-    assert all(target["connect_url"] for target in result["targets"])
-    assert owner.events("connection.request") == []
-    assert live.current(SID) is None
+
+def test_a_client_that_draws_cards_settles_the_operation_row_by_row(owned_session, monkeypatch):
+    client = FakeConnectorClient()
+    monkeypatch.setattr("tools.connectors.managed.WATCH_TICK_SECONDS", 0.05)
+    _draws_cards(owned_session)
+    result = {}
+    tool = threading.Thread(target=lambda: result.update(_connect(server._agent_cbs(SID)["card_channel"], client)), daemon=True)
+    tool.start()
+
+    first = _card_where(owned_session, lambda rows: {row["state"] for row in rows.values()} == {"initiated"})
+    assert first["params"]["tool_call_id"] == "call-1" and first["params"]["deadline_at"] > time.time()
+    assert {name: row["connect_url"] for name, row in _rows(first).items()} == {
+        "gmail": "https://connect.example/gmail", "notion": "https://connect.example/notion"}
+
+    client.set_connected("gmail")
+    second = _card_where(owned_session, lambda rows: rows["gmail"]["state"] == "connected")
+    assert second["params"]["rev"] > first["params"]["rev"]
+    # A window that attaches now is handed the card as it stands, not as it was first shown.
+    assert [entry["id"] for entry in server._open_requests(SID)] == [second["id"]]
+
+    server_requests.resolve_response({"id": second["id"], "result": {
+        "rev": second["params"]["rev"], "action": "skip:notion", "values": {}}}, owned_session.transport)
+    tool.join(timeout=10)
+    assert not tool.is_alive()
+    assert (result["status"], result["settled_by"]) == ("settled", "all_resolved")
+    assert {target["name"]: target["state"] for target in result["targets"]} == {"gmail": "connected", "notion": "skipped"}
+    assert "connect_url" not in json.dumps(result)
+    final = owned_session.events("card.update", lambda payload: payload["state"] == "done")[-1]
+    assert [target["state"] for target in final["card"]["data"]["targets"]] == ["connected", "skipped"]
+    assert not live._open and not server._open_requests(SID)
 
 
+def _call(client, method, **params):
+    owner = {"type": "session", "session_id": SID}
+    before = len(client.frames)
+    reply = server.dispatch({"jsonrpc": "2.0", "id": 9, "method": method, "params": {"owner": owner, **params}}, client.transport)
+    if reply is None:
+        wait_until(lambda: any(frame.get("id") == 9 for frame in client.frames[before:]), timeout=10, what="the reply")
+        reply = next(frame for frame in client.frames[before:] if frame.get("id") == 9)
+    return reply
+
+
+def test_a_client_that_draws_no_cards_settles_the_operation_by_events_and_calls(owned_session, monkeypatch):
+    """Hermes Tern, and Desktop 1.1."""
+    client = FakeConnectorClient()
+    monkeypatch.setattr("tools.connectors.managed.WATCH_TICK_SECONDS", 0.05)
+    result = {}
+    tool = threading.Thread(target=lambda: result.update(_connect(server._agent_cbs(SID)["card_channel"], client)), daemon=True)
+    tool.start()
+    wait_until(lambda: owned_session.events("connection.request"), timeout=10, what="the request event")
+    request = owned_session.events("connection.request")[0]
+    assert request["tool_call_id"] == "call-1"
+    assert {t["name"]: t["connect_url"] for t in request["targets"]} == {
+        "gmail": "https://connect.example/gmail", "notion": "https://connect.example/notion"}
+    assert server._pending_connection_request_payload(SID)["op_id"] == request["op_id"]
+    status = _call(owned_session, "connectors.operation.status", op_id=request["op_id"])
+    assert {t["state"] for t in status["result"]["targets"]} == {"initiated"}
+
+    client.set_connected("gmail")
+    wait_until(lambda: any(update.get("target") == "gmail" and update.get("to") == "connected"
+                           for update in owned_session.events("connection.update")), timeout=10, what="gmail to connect")
+    reply = _call(owned_session, "connection.respond", op_id=request["op_id"],
+                  result={"targets": [{"name": "notion", "status": "skipped"}]})
+    assert reply["result"] == {"status": "ok", "settled": True}
+    tool.join(timeout=10)
+    assert {target["name"]: target["state"] for target in result["targets"]} == {"gmail": "connected", "notion": "skipped"}
+    last = owned_session.events("connection.update")[-1]
+    assert (last["settled"], last["settled_by"], last["card_id"]) == (True, "all_resolved", request["card_id"])
+    assert _call(owned_session, "connection.respond", op_id=request["op_id"], result={"settled_by": "continue"})["error"]["code"] == 4004
+    assert not live._open and server._pending_connection_request_payload(SID) is None

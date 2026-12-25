@@ -37,7 +37,7 @@ def test_a_criterion_button_that_cannot_act_is_refused(tmp_path):
     assert probe(tmp_path, 'control_refusals')['refused']
 
 
-def test_the_connection_card_drives_the_sessions_open_operation(tmp_path):
+def test_the_connect_card_is_asked_resumed_and_pressed_over_the_socket(tmp_path):
     assert probe(tmp_path, 'connection_card')['card']
 
 

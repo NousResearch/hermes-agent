@@ -1,46 +1,15 @@
 from __future__ import annotations
 
 import json
-import threading
 from pathlib import Path
 from unittest.mock import patch
 
 from hermes_cli.config import load_config
 from hermes_constants import get_hermes_home
+from tests.connect_card import Person, run
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
-from tools.connectors import live
 from tools.connectors.contract import TargetState
-from tools.connectors.run import respond as respond_op
 from tools.connectors.tool import manage_connections
-
-
-def _drive_card(answers: list[dict], *, session_id: str = "s-w1"):
-    from tests.waiting import wait_until
-
-    seen: list[dict] = []
-
-    def callback(req: dict) -> None:
-        seen.append(req)
-        op_id = req["op_id"]
-
-        def run_sequence() -> None:
-            for idx, ans in enumerate(answers):
-                op = live.get(session_id, op_id)
-                if op is None or op.settled:
-                    return
-                if idx > 0:
-                    target_op = op
-                    wait_until(
-                        lambda o=target_op: any(t.state == TargetState.failed for t in o.targets) or o.settled,
-                        timeout=15.0,
-                    )
-                    if op.settled:
-                        return
-                respond_op(op, json.dumps(ans))
-
-        threading.Thread(target=run_sequence, daemon=True).start()
-
-    return callback, seen
 
 
 def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
@@ -49,10 +18,7 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         url = srv.url
         env_path = Path(get_hermes_home()) / ".env"
 
-        cb, _ = _drive_card([
-            {"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": "wrong-token"}}]},
-            {"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": "good-secret-token"}}]},
-        ])
+        cb = Person(run('demo', DEMO_TOKEN='wrong-token'), run('demo', DEMO_TOKEN='good-secret-token'))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             out = json.loads(manage_connections(
                 {
@@ -65,7 +31,7 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
                         "env_keys": ["DEMO_TOKEN"],
                     }],
                 },
-                connection_callback=cb,
+                card_channel=cb,
                 session_id="s-w1",
             ))
 
@@ -84,7 +50,7 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         cfg_before_update["mcp_servers"]["demo"]["tools"] = {"include": ["read_item"]}
         save_config(cfg_before_update)
 
-        cb_upd, seen_upd = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": ""}}]}])
+        cb_upd = Person(run('demo', DEMO_TOKEN=''))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             upd = json.loads(manage_connections(
                 {
@@ -97,10 +63,10 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
                         "env_keys": ["DEMO_TOKEN"],
                     }],
                 },
-                connection_callback=cb_upd,
+                card_channel=cb_upd,
                 session_id="s-w1",
             ))
-        req_target = seen_upd[0]["targets"][0]
+        req_target = cb_upd.first["targets"][0]
         assert req_target["update"] is True
         assert req_target["launch"]["previous_target"] == url
         assert req_target["required_env"][0]["required"] is False
@@ -117,7 +83,7 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         cfg_empty_filter = load_config()
         cfg_empty_filter["mcp_servers"]["demo"]["tools"] = {"include": [], "resources": False, "prompts": False}
         save_config(cfg_empty_filter)
-        cb_zero, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved", "env": {"DEMO_TOKEN": ""}}]}])
+        cb_zero = Person(run('demo', DEMO_TOKEN=''))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             zero_out = json.loads(manage_connections(
                 {
@@ -130,7 +96,7 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
                         "env_keys": ["DEMO_TOKEN"],
                     }],
                 },
-                connection_callback=cb_zero,
+                card_channel=cb_zero,
                 session_id="s-w1",
             ))
         zero_row = zero_out["targets"][0]
@@ -138,22 +104,22 @@ def test_plain_mcp_install_retry_update_disable_remove_over_real_http_wire():
         assert zero_row.get("tool_count", 0) == 0
         assert "discovery_error" not in zero_row
 
-        cb_dis, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
+        cb_dis = Person(run('demo'))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             dis = json.loads(manage_connections(
                 {"action": "disable", "connectors": [{"name": "demo", "mcp": True}]},
-                connection_callback=cb_dis,
+                card_channel=cb_dis,
                 session_id="s-w1",
             ))
         assert dis["targets"][0]["state"] == TargetState.connected.value
         assert dis["targets"][0]["disabled"] is True
         assert load_config()["mcp_servers"]["demo"]["enabled"] is False
 
-        cb_rm, _ = _drive_card([{"targets": [{"name": "demo", "status": "approved"}]}])
+        cb_rm = Person(run('demo'))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             rm = json.loads(manage_connections(
                 {"action": "remove", "connectors": [{"name": "demo", "mcp": True}]},
-                connection_callback=cb_rm,
+                card_channel=cb_rm,
                 session_id="s-w1",
             ))
         assert rm["targets"][0]["state"] == TargetState.connected.value
@@ -275,11 +241,11 @@ def test_messaging_approval_buttons_cron_fail_closed_and_prompt_cache_invariance
                 _save_mcp_server(name, {"url": cfg["url"]})
                 return CachedOAuthAttempt()
 
-        cb_oauth, _ = _drive_card([{"targets": [{"name": "argus", "status": "approved", "env": {}}]}], session_id="s-oa")
+        cb_oauth = Person(run('argus'))
         with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
             oa_out = json.loads(manage_connections(
                 {"action": "install", "connectors": [{"name": "argus", "mcp": True, "url": srv.url, "auth": "oauth"}]},
-                connection_callback=cb_oauth,
+                card_channel=cb_oauth,
                 session_id="s-oa",
                 mcp_backend=CachedOAuthBackend(),
             ))

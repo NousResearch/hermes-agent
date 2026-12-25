@@ -133,7 +133,7 @@ def _session_connector_rpc(rid, request, session, action):
     import uuid
 
     from tools.connectors import live
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
@@ -187,7 +187,7 @@ def _session_connector_rpc(rid, request, session, action):
 
 def _connector_rows(rows):
     from tools.connectors.gateway.wire import ConnectorListItem
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
 
     return connector_ui_payload([
         ConnectorListItem.model_validate(row).model_dump(mode="json", by_alias=False)
@@ -212,7 +212,7 @@ def _account_connector_list(rid):
 def _account_connector_connect(rid, request):
     from tools.connectors import account
     from tools.connectors.managed import DESKTOP_PAGE
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
     action = "reconnect" if request.reconnect else "connect"
     try:
         start = account.find_or_start_operation(
@@ -266,11 +266,14 @@ def _connector_rpc(rid, params, action):
 
 
 def _reissue(rid, operation, args, *, initiator=None):
-    from tools.connectors.run import reissue
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors import event_clients
+    from tools.connectors.account import reissue
+    from tools.connectors.ui_payload import connector_ui_payload
     from tui_gateway.connector_refusals import REISSUE_REFUSALS
 
-    reason = reissue(operation, args["connectors"], initiator=initiator)
+    clients = event_clients.of(operation)
+    reason = (clients.run_again(args["connectors"]) if clients is not None
+              else reissue(operation, args["connectors"], initiator=initiator))
     if reason in REISSUE_REFUSALS:
         return _connector_rpc_error(rid, *REISSUE_REFUSALS[reason])
     return _ok(rid, connector_ui_payload(_operation_view(operation)))
@@ -322,7 +325,8 @@ def _account_scope(request):
 def _operation_for_request(rid, request, session):
     from tools.connectors import live
     if request.owner.type == "session":
-        operation = live.get(session["session_key"], request.op_id, profile_home=session.get("profile_home"))
+        operation = live.current(session["session_key"], profile_home=session.get("profile_home"))
+        operation = operation if operation is not None and operation.op_id == request.op_id else None
     else:
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
@@ -336,7 +340,7 @@ def _operation_for_request(rid, request, session):
 @method("connectors.operation.status")
 @_connector_guard
 def _(rid, params):
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
 
     request, session, error = _operation_params(rid, params)
     if error:
@@ -385,13 +389,21 @@ def _(rid, params):
 
 
 def _apply_connection_answer(rid, answer, operation):
+    from tools.cards.model import InvalidAnswer
+    from tools.connectors import account, event_clients
     from tools.connectors.operation import IllegalTransition
-    from tools.connectors.run import respond
     from tui_gateway.connector_refusals import INVALID_ANSWER
 
+    rows, end = answer.rows(), answer.settled_by is not None
+    clients = event_clients.of(operation)
     try:
-        settled = respond(operation, answer.model_dump_json(exclude_none=True))
-    except IllegalTransition:
+        if clients is not None:
+            settled = clients.respond(rows, said=answer.said, end=end)
+        elif any(env is not None for _, env in rows):  # the Connectors page only skips an app or stops waiting
+            return _connector_rpc_error(rid, *INVALID_ANSWER)
+        else:
+            settled = account.respond(operation, [name for name, _ in rows], end=end)
+    except (IllegalTransition, InvalidAnswer):
         return _connector_rpc_error(rid, *INVALID_ANSWER)
     return _ok(rid, {"status": "ok", "settled": settled})
 
@@ -406,8 +418,9 @@ def _operation_view(operation):
 
 def _connection_update(operation, change, snapshot):
     from hermes_constants import get_process_hermes_home, hermes_home_key
+    from tools.connectors import event_clients
+    from tools.connectors.ui_payload import connector_ui_payload
     from tui_gateway import server
-    from tui_gateway.connector_payload import connector_ui_payload
 
     payload = _snapshot_view(snapshot)
     if change:
@@ -431,7 +444,7 @@ def _connection_update(operation, change, snapshot):
             None,
         )
     if sid is not None:
-        payload["owner"] = {"type": "session", "session_id": sid}
+        payload.update(owner={"type": "session", "session_id": sid}, card_id=event_clients.card_id(operation))
         server._emit("connection.update", sid, connector_ui_payload(payload))
 
 

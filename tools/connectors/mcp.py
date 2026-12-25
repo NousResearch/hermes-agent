@@ -12,6 +12,7 @@ from approval import preapproved
 from approval.context import get_current_session_key
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
+from tools.cards.run import CardChannel
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.gateway.config import operation_session_key
 from tools.connectors.mcp_launch import launch_for
@@ -106,6 +107,7 @@ class _McpBackend:
         env: Optional[dict[str, str]] = None,
         on_commit: Optional[Callable[[], None]] = None,
         client_redirect_uri: Optional[str] = None,
+        on_flow: Callable[[Any], None],
     ) -> Any:
         from tools.connectors import mcp_oauth
 
@@ -115,6 +117,7 @@ class _McpBackend:
             cfg=cfg,
             env=env,
             on_commit=on_commit,
+            on_flow=on_flow,
         )
 
     def install(self, name: str, cfg: dict[str, Any], submitted_env: dict[str, str]) -> McpInstallOutcome:
@@ -138,7 +141,7 @@ def _default_backend() -> Any:
 
 
 # ---------------------------------------------------------------------------
-# the runner: per-operation work, reachable from the RPC thread by op_id
+# the runner: per-operation work
 # ---------------------------------------------------------------------------
 
 
@@ -147,6 +150,10 @@ class _Work:
     """One target's OAuth attempt in flight, which the watcher polls."""
 
     attempt: Any = None
+
+
+AUTHORIZATION_KEPT = ("the authorization had already completed when this was canceled, so it was "
+                      "kept; run the same action again to list the tools")
 
 
 class _Runner:
@@ -165,15 +172,52 @@ class _Runner:
         self.plans: dict[str, McpInstallPlan] = plans or {}
         self.client_redirect_uri = client_redirect_uri
         self.submitted_env: dict[str, dict[str, str]] = {}
-        self.op_id: Optional[str] = None
+        self._needed: dict[str, set[str]] = {}
+        self._given: dict[str, dict[str, str]] = {}
         self.work: dict[str, _Work] = {}
+        self._flows: dict[str, Any] = {}  # each target's newest sign-in, from the moment it starts
+        self._called_off: set[str] = set()
+        self._flows_lock = threading.Lock()
 
     def run(self, table: Mapping[str, Callable[..., Any]], operation: ConnectionOperation, target: Target) -> None:
         table[self.action](self, operation, target)
 
+    def start(self, operation: ConnectionOperation, target: Target, env: dict[str, str]) -> None:
+        """The person approved a waiting row, or pressed Try again on a failed one. A value they had to give is kept
+        for the next try; one they could leave blank to keep what is saved is taken as it stands now."""
+        needed = self._needed.setdefault(target.name, {field["name"] for field in target.required_env if field["required"]})
+        given = {key: value for key, value in env.items() if value.strip()}
+        kept = self._given[target.name] = {**self._given.get(target.name, {}), **{k: v for k, v in given.items() if k in needed}}
+        self.submitted_env[target.name] = {**kept, **given}
+        target.required_env = [{**field, "required": field["required"] and field["name"] not in kept}
+                               for field in target.required_env]
+        with self._flows_lock:
+            self._called_off.discard(target.name)
+        self.run(_APPROVE if target.state == TargetState.pending else _RETRY, operation, target)
+
+    def signing_in(self, name: str, flow: Any) -> None:
+        """A sign-in called off before it began must not commit with tokens it already has."""
+        with self._flows_lock:
+            self._flows[name] = flow
+            called_off = name in self._called_off
+        if called_off:
+            _cancel_flow(flow)
+
+    def call_off(self, name: str) -> str:
+        """End a sign-in, also one that has not started yet; a completed one is kept, and said so."""
+        self.work.pop(name, None)
+        with self._flows_lock:
+            self._called_off.add(name)
+            flow = self._flows.get(name)
+        return AUTHORIZATION_KEPT if flow is not None and _cancel_flow(flow) else ""
+
+    def cancel(self, target: Target, running: bool) -> Optional[str]:
+        """Not now. An install that is already running cannot be stopped, a sign-in can."""
+        plan = self.plans.get(target.name)
+        signs_in = plan.needs_oauth if plan is not None else self.action == "authorize"
+        return self.call_off(target.name) if signs_in else None if running else ""
+
     def prepare(self, operation: ConnectionOperation) -> None:
-        _RUNNERS[operation.op_id] = self
-        self.op_id = operation.op_id
         self.operation = operation
         if self.action == "authorize" and len(operation.targets) > 1:
             self._prepare_together(operation)
@@ -198,19 +242,20 @@ class _Runner:
             _OBSERVE[self.action](self, operation, target)
 
     def close(self) -> None:
-        if self.op_id is not None:
-            _RUNNERS.pop(self.op_id, None)
         operation = getattr(self, "operation", None)
+        if operation is not None and operation.settled_by == SettleReason.interrupt:
+            for target in operation.targets:
+                self.call_off(target.name)
         for name, work in list(self.work.items()):
-            if work.attempt is None or operation is None:
-                continue
-            if operation.settled_by == SettleReason.interrupt:
-                from tools.connectors.mcp_oauth import cancel_attempt
-
-                cancel_attempt(work.attempt.flow)
-            else:
+            if work.attempt is not None and operation is not None:
                 _LATE_ATTEMPTS.setdefault(_late_key(operation), {})[name] = work.attempt
         self.work.clear()
+
+
+def _cancel_flow(flow: Any) -> bool:
+    from tools.connectors.mcp_oauth import cancel_attempt  # health: allow PLC0415 -- avoid mcp<->mcp_oauth startup import
+
+    return cancel_attempt(flow)
 
 
 def _late_key(operation: ConnectionOperation) -> tuple[str, str]:
@@ -245,9 +290,6 @@ def adopt_late_connections(agent: Any) -> list[str]:
     if adopted and enabled is not None and "no_mcp" not in enabled:
         agent.enabled_toolsets = [*enabled, *(n for n in adopted if n not in enabled)]
     return adopted
-
-
-_RUNNERS: dict[str, _Runner] = {}
 
 
 def open_runner(
@@ -372,7 +414,7 @@ def _call_start_oauth(
     env: Optional[dict[str, str]] = None,
     on_commit: Optional[Callable[[], None]] = None,
 ) -> Any:
-    kwargs: dict[str, Any] = {}
+    kwargs: dict[str, Any] = {"on_flow": lambda flow: runner.signing_in(name, flow)}
     if cfg is not None:
         kwargs["cfg"] = cfg
     if env:
@@ -381,9 +423,7 @@ def _call_start_oauth(
         kwargs["on_commit"] = on_commit
     if runner.client_redirect_uri is not None:
         kwargs["client_redirect_uri"] = runner.client_redirect_uri
-    if kwargs:
-        return runner.backend.start_oauth(name, **kwargs)
-    return runner.backend.start_oauth(name)
+    return runner.backend.start_oauth(name, **kwargs)
 
 
 def _begin_oauth_attempt(
@@ -483,6 +523,11 @@ def _do_install(runner: _Runner, operation: ConnectionOperation, target: Target)
 
 
 def _do_enable(runner: _Runner, operation: ConnectionOperation, target: Target) -> None:
+    launch = launch_for("enable", target.name)
+    if launch != target.launch:
+        target.launch = launch  # the row shows it now, so Try again approves what runs
+        _fail(operation, target, "This server's command or address changed after you were asked. Check it, then try again.")
+        return
     actor = _actor(target)
     if not _move(operation, target, TargetState.initiated, actor, detail=""):
         return
@@ -587,75 +632,6 @@ _OBSERVE = {
 
 
 # ---------------------------------------------------------------------------
-# the card's answer and its Try again
-# ---------------------------------------------------------------------------
-
-
-def apply_answer(operation: ConnectionOperation, raw: str) -> None:
-    try:
-        answer = json.loads(raw)
-    except (TypeError, ValueError):
-        answer = {}
-    if not isinstance(answer, dict):
-        answer = {}
-    runner = _RUNNERS.get(operation.op_id)
-    for entry in answer.get("targets") or ():
-        if not isinstance(entry, dict):
-            continue
-        target = operation.target(str(entry.get("name") or "").strip().lower())
-        if target is None:
-            continue
-        status = str(entry.get("status") or "").lower()
-        if status == "skipped":
-            kept = _cancel_attempt(runner, target)
-            try:
-                operation.transition(target.name, TargetState.skipped, Actor.user,
-                                     **({"detail": kept} if kept else {}))
-            except IllegalTransition:
-                if not target.resolved and not operation.settled:
-                    raise
-        elif status == "approved" and runner is not None:
-            raw_env = entry.get("env")
-            if isinstance(raw_env, dict):
-                runner.submitted_env[target.name] = {
-                    str(k): str(v) for k, v in raw_env.items() if isinstance(k, str) and v is not None
-                }
-            if target.state == TargetState.pending:
-                runner.run(_APPROVE, operation, target)
-            elif target.state in (TargetState.failed, TargetState.expired):
-                runner.run(_RETRY, operation, target)
-    if answer.get("settled_by") == SettleReason.continue_.value and not operation.all_resolved:
-        operation.settle(SettleReason.continue_)
-
-
-AUTHORIZATION_KEPT = ("the authorization had already completed when this was canceled, so it was "
-                      "kept; run the same action again to list the tools")
-
-
-def _cancel_attempt(runner: Optional[_Runner], target: Target) -> str:
-    work = runner.work.pop(target.name, None) if runner is not None else None
-    flow = getattr(getattr(work, "attempt", None), "flow", None)
-    if flow is None:
-        return ""
-    from tools.connectors.mcp_oauth import cancel_attempt
-
-    return AUTHORIZATION_KEPT if cancel_attempt(flow) else ""
-
-
-def retry(operation: ConnectionOperation, names: list[str]) -> Optional[str]:
-    runner = _RUNNERS.get(operation.op_id)
-    if runner is None:
-        return "this operation has no MCP work to re-run"
-    if operation.settled:
-        return "this operation has settled; its result is frozen"
-    for name in names:
-        target = operation.target(name)
-        if target is not None:
-            runner.run(_RETRY, operation, target)
-    return None
-
-
-# ---------------------------------------------------------------------------
 # the tool entry point
 # ---------------------------------------------------------------------------
 
@@ -741,7 +717,7 @@ def run_mcp_operation(
     targets: Sequence[McpTarget | str],
     action: str,
     *,
-    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]],
+    channel: Optional[CardChannel],
     session_id: Optional[str],
     tool_call_id: Optional[str] = None,
     backend: Any = None,
@@ -760,16 +736,15 @@ def run_mcp_operation(
     plans = _plans(action, normalized)
     runner = open_runner(action, backend, plans=plans, client_redirect_uri=client_redirect_uri)
     session_key = operation_session_key(session_id)
-    if connection_callback is None:
+    if channel is None:
         return _no_card_result(runner, normalized, action, session_key, plans)
     try:
         return run_operation(
             _build_card_targets(action, normalized, plans),
-            Kind(prepare=runner.prepare, observe=runner.observe, note=NOTE),
+            Kind(prepare=runner.prepare, observe=runner.observe, run=runner.start, cancel=runner.cancel, note=NOTE),
             session_key=session_key,
             tool_call_id=tool_call_id,
-            connection_callback=connection_callback,
-            with_urls_in_result=False,
+            channel=channel,
         )
     finally:
         runner.close()

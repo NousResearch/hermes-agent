@@ -47,7 +47,7 @@ describe('OSC 7501 program status', () => {
   })
 
   it('a connection card blocks only while a row waits on the user; backend interrupts read idle', () => {
-    patchOverlayState({ connection: { opId: 'op' } })
+    patchOverlayState({ connection: { cardId: 'card-1' } })
     const target = (state: string, connect_url?: string) => ({ connect_url, name: 'x', state }) as never
 
     expect(deriveProgramStatus(true, getOverlayState(), null, [target('initiated')])).toEqual({ state: 'working' })

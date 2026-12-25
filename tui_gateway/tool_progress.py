@@ -263,7 +263,7 @@ def _connector_lifecycle_is_stale(sid: str, name: str, args: dict) -> bool:
 def _emit_tool_lifecycle(event, sid, name, args, payload):
     if not _connector_tool_lifecycle(name, args):
         return _emit(event, sid, payload)
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
     from tui_gateway.event_replay import _stamp_event
 
     payload = connector_ui_payload(payload)

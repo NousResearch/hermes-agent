@@ -39,14 +39,18 @@ import { isTodoToolName } from '@/lib/todos'
 import { type CardToolName, isCardTool, isCardToolName } from '@/lib/tool-render-class'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
-import { toolCard } from '@/store/cards'
+import { isCardSettled, toolCard } from '@/store/cards'
+import { connectOffer } from '@/store/connect-card'
 import { onboardingChatStore } from '@/store/onboarding-session'
 import { $reasoningCollapsedByDefault, $showReasoning } from '@/store/reasoning-disclosure'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { useForcedTextDirection } from '@/store/text-direction'
 import { $showToolActivity } from '@/store/tool-activity'
 
-type TimelineToolCallProps = ToolCallMessagePartProps & { completedAt?: number; timestamp?: number }
+type TimelineToolCallProps = ToolCallMessagePartProps & {
+  completedAt?: number
+  timestamp?: number
+}
 
 // A call sealed without a result (turn stopped, completion event lost) is
 // neither pending nor successful; only the generic row can say so.
@@ -130,9 +134,23 @@ const SetupBeatToolPart: FC<TimelineToolCallProps> = props => {
   return <SetupBeatTool {...props} />
 }
 
-const ConnectionsToolPart: FC<TimelineToolCallProps> = props => {
+/** The card this call opened. A browsed list ends as the call's result, so its row draws that. */
+function useCallCard(props: TimelineToolCallProps) {
   const runtimeId = useStore(useSessionView().$runtimeId)
-  const card = useStore(useMemo(() => toolCard(runtimeId, props.toolCallId), [props.toolCallId, runtimeId]))
+  const running = props.result === undefined
+
+  const card = useStore(
+    useMemo(
+      () => toolCard(runtimeId, props.toolCallId, props.args, running),
+      [props.args, props.toolCallId, running, runtimeId]
+    )
+  )
+
+  return card && isCardSettled(card) && connectOffer(card)?.data.display ? null : card
+}
+
+const ConnectionsToolPart: FC<TimelineToolCallProps> = props => {
+  const card = useCallCard(props)
 
   if (card) {
     return <CardHost card={card} />
@@ -141,11 +159,18 @@ const ConnectionsToolPart: FC<TimelineToolCallProps> = props => {
   return mcpTargets(props.toolName, props.args).length > 0 ? <McpSetupTool {...props} /> : <ConnectorTool {...props} />
 }
 
+const CatalogToolPart: FC<TimelineToolCallProps> = props => {
+  const card = useCallCard(props)
+
+  // Only an install asks. A search that shares its call id with a later install keeps its own row.
+  return card && props.args.action !== 'search' ? <CardHost card={card} /> : <CatalogInstallTool {...props} />
+}
+
 const TOOL_CARDS: Record<CardToolName, FC<TimelineToolCallProps>> = {
   clarify: ClarifyToolPart,
   delegate_task: DelegateToolPart,
   image_generate: ImageGenerateTool,
-  manage_catalog: CatalogInstallTool,
+  manage_catalog: CatalogToolPart,
   manage_connections: ConnectionsToolPart,
   set_theme: ThemeToolPart,
   setup_beat: SetupBeatToolPart
@@ -226,7 +251,10 @@ const ChainToolFallback: FC<TimelineToolCallProps> = props => {
 // Match the compact terminal/log viewers rather than the full thread's slack.
 const PREVIEW_RELOCK_THRESHOLD_PX = 24
 
-type TimelineTextPartProps = TextMessagePartProps & { completedAt?: number; timestamp?: number }
+type TimelineTextPartProps = TextMessagePartProps & {
+  completedAt?: number
+  timestamp?: number
+}
 
 // Quoting is prose-only: the markdown surface carries the reply-content marker, not the message
 // container that also wraps tool drawers, reasoning accordions and stopped/error notices.
@@ -429,11 +457,11 @@ const ThinkingSnippet: FC<{ live: boolean; snippet: string }> = ({ live, snippet
 // `thread.isRunning` directly would flicker shimmer/timer on every old
 // assistant whenever the external-store runtime clears+reimports its
 // repository (one ref-identity bump per streaming delta).
-const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; startIndex: number }> = ({
-  children,
-  endIndex,
-  startIndex
-}) => {
+const ReasoningAccordionGroup: FC<{
+  children?: ReactNode
+  endIndex: number
+  startIndex: number
+}> = ({ children, endIndex, startIndex }) => {
   const showReasoning = useStore($showReasoning)
   const messageId = useAuiState(s => s.message.id)
   // The turn's list key, not its id: settling re-reads the turn under its stored
@@ -550,7 +578,6 @@ function clipGraphemes(text: string, max: number, end: 'head' | 'tail'): string 
 
   return ''
 }
-
 
 /** One readable line of reasoning: markdown markers stripped. Settled, the opening of its first
  *  line; live, the TAIL of its newest line, so a model reasoning in one long paragraph visibly

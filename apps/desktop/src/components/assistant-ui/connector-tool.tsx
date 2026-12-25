@@ -1,13 +1,12 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import type { ConnectionTargetState, ConnectorsConnectResult } from '@hermes/shared'
+import type { ConnectionTargetState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
 import { accountRenameRoute } from '@/app/capabilities/connectors/data/deep-link'
 import { useSessionView } from '@/app/chat/session-view'
 import { sessionRoute } from '@/app/routes'
-import { ConnectorDirectoryCard } from '@/components/assistant-ui/connector-directory-card'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
 import { TypedAnswer } from '@/components/assistant-ui/typed-answer'
 import { useConnectionOwner } from '@/components/assistant-ui/use-connection-owner'
@@ -17,7 +16,6 @@ import { ConnectorCard, ConnectorRow, type ConnectorRowMark, ConnectorSummary } 
 import { ConnectorLogo } from '@/components/ui/connector-logo'
 import { useI18n } from '@/i18n'
 import {
-  connectorAuthorizationUrl,
   connectorIconUrl,
   connectorText,
   connectorTitle,
@@ -25,167 +23,44 @@ import {
   toolLabels,
   toolLabelTitle
 } from '@/lib/connector-tools'
-import {
-  $connectionRequests,
-  connectionOpOf,
-  type ConnectionOwner,
-  connectionOwnerFor,
-  type ConnectionRequest,
-  connectionRequestOpen,
-  type ConnectionTarget,
-  continueConnectionRequest,
-  skipRemainingTargets,
-  toolConnectionRequest
-} from '@/store/connection-request'
-import { requestGatewayForAgent } from '@/store/gateway'
+import { $cards } from '@/store/cards'
+import { connectOffer, type ConnectOffer, runTarget, skipRemainingTargets } from '@/store/connect-card'
+import type { ConnectionOwner } from '@/store/connection-owner'
+import type { ConnectionTarget } from '@/store/connection-target'
 import { notifyError } from '@/store/notifications'
 
-/** The browser leg of a connection came back through `hermes://connections/done`. Show the session
- *  that opened the operation and tell its backend to read the account now instead of at its next
- *  tick. Nothing in the link is trusted to move a row: the op id only names which card to show, and
- *  the backend reads the account itself. An operation this window holds no card for, or one that
- *  already settled, is ignored: the tab can come back long after Continue, and a stale link must
- *  not pull the user away from where they are. */
-export async function openConnectionDoneLink(
+/** The browser leg of a connection came back through `hermes://connections/done`: show the chat whose card opened it.
+ *  Nothing in the link is trusted to move a row, and the backend reads the account by itself. An operation this
+ *  window holds no card for, or one that already settled, is ignored: the tab can come back long after Continue, and
+ *  a stale link must not pull the user away from where they are. */
+export function openConnectionDoneLink(
   op: string,
   navigate: (to: string) => void,
   storedSessionIdFor: (runtimeSessionId: string) => string
-): Promise<void> {
-  const request = Object.values($connectionRequests.get()).find(entry => entry.opId === op)
+): void {
+  const offer = Object.values($cards.get())
+    .map(connectOffer)
+    .find(entry => entry?.data.op_id === op)
 
-  if (!request?.sessionId || request.settled) {
-    return
-  }
-
-  const storedId = storedSessionIdFor(request.sessionId)
-  navigate(sessionRoute(storedId))
-
-  const owner = await connectionOwnerFor(storedId, 'connectors.operation.wake')
-
-  if (!owner) {
-    return
-  }
-
-  try {
-    await requestGatewayForAgent(owner.connectionId, owner.profile, 'connectors.operation.wake', {
-      op_id: op,
-      owner: { session_id: request.sessionId, type: 'session' }
-    })
-  } catch {
-    // The wake only shortens the wait. The operation can settle and leave the live registry between
-    // the link and this RPC (4004); the watcher reads the account at its next tick regardless.
+  if (offer && !offer.settled) {
+    navigate(sessionRoute(storedSessionIdFor(offer.sessionId)))
   }
 }
 
-/** Try again for one target of the open operation: one RPC, and the fresh link when the backend
- *  minted one. The backend re-mints only what is actually dead. A settled operation is dead: the
- *  RPC would open a second one that no card on this row can answer. */
-export async function reissueConnectionTarget(
-  owner: ConnectionOwner,
-  request: ConnectionRequest,
-  name: string
-): Promise<null | string> {
-  if (!connectionRequestOpen(request)) {
-    return null
-  }
-
-  const reply = await requestGatewayForAgent<ConnectorsConnectResult>(
-    owner.connectionId,
-    owner.profile,
-    'connectors.connect',
-    {
-      connectors: [name],
-      owner: { session_id: request.sessionId, type: 'session' },
-      reconnect: true
-    },
-    45000
-  )
-
-  const minted = reply.targets.find(target => target.name === name)
-
-  return connectorAuthorizationUrl(minted?.connect_url)
-}
-
-/** Names requested by a manage_connections part, including an event-projected row. */
-function requestedConnectorNames(args: ToolCallMessagePartProps['args']): string[] {
-  const connectors = recordOf(args).connectors
-  const entries = Array.isArray(connectors) ? connectors : [connectors]
-
-  return entries.flatMap(entry => {
-    const row = recordOf(entry)
-    const name = connectorText(entry) ?? connectorText(row.name) ?? connectorText(row.connector)
-    const trimmed = name?.trim()
-
-    return trimmed ? [trimmed] : []
-  })
-}
-
-/** The card lives on the tool row whose id opened the operation and on no other. */
-export function connectionRequestOwnsPart(props: ToolCallMessagePartProps, request: ConnectionRequest | null): boolean {
-  return Boolean(request && props.toolCallId === request.toolCallId)
-}
-
+/** A `manage_connections` row without an open card: what a browsed list ended with, else the call itself. */
 export function ConnectorTool(props: ToolCallMessagePartProps) {
-  const view = useSessionView()
-  const runtimeId = useStore(view.$runtimeId)
-  const storedId = useStore(view.$storedId)
-  const opId = connectionOpOf(props.args)
-  const running = props.result === undefined
-
-  const $request = useMemo(
-    () => toolConnectionRequest(runtimeId, props.toolCallId, opId, running),
-    [opId, props.toolCallId, running, runtimeId]
-  )
-
-  const request = useStore($request)
-  const targetNames = requestedConnectorNames(props.args)
-
-  const untargetedStatus =
-    props.toolName === 'manage_connections' &&
-    (recordOf(props.args).action ?? 'status') === 'status' &&
-    targetNames.length === 0
-
-  const live = !untargetedStatus && connectionRequestOwnsPart(props, request)
-  // Owner routes and hints are keyed by the stored id, not the runtime id the events carry.
-  const owner = useConnectionOwner(storedId, live)
-
-  if (recordOf(props.args).action === 'display') {
-    return <ConnectorDirectoryTool live={live} part={props} request={request} />
-  }
-
-  if (!live || !request) {
+  if (recordOf(props.args).action !== 'display') {
     return <ToolFallback {...props} />
   }
 
-  return owner ? <ConnectorOffer owner={owner} request={request} /> : null
-}
-
-interface ConnectorDirectoryToolProps {
-  live: boolean
-  part: ToolCallMessagePartProps
-  request: ConnectionRequest | null
-}
-
-/** The display card while its operation is open; afterwards the one line the result says, or the generic row
- *  for a call that failed. */
-function ConnectorDirectoryTool({ live, part, request }: ConnectorDirectoryToolProps) {
-  if (live && request && !request.settled) {
-    return (
-      <ConnectorDirectoryCard
-        onContinue={() => void continueConnectionRequest(request)}
-        suggested={request.display?.suggested}
-      />
-    )
-  }
-
-  if (part.result === undefined) {
+  if (props.result === undefined) {
     return null
   }
 
-  return part.isError || recordOf(part.result).error !== undefined ? (
-    <ToolFallback {...part} />
+  return props.isError || recordOf(props.result).error !== undefined ? (
+    <ToolFallback {...props} />
   ) : (
-    <ConnectorDirectoryReceipt result={part.result} />
+    <ConnectorDirectoryReceipt result={props.result} />
   )
 }
 
@@ -320,57 +195,44 @@ export const MARK_LABEL = {
   waiting: (copy: ConnectorCopy) => copy.waiting
 } satisfies Record<ConnectorRowMark, (copy: ConnectorCopy) => string>
 
-interface ConnectorOfferProps {
-  owner: ConnectionOwner
-  request: ConnectionRequest
+/** Says so when a new link could not be made: the row alone goes back to how it was. */
+function useRefusedRetryNotice(offer: ConnectOffer, copy: ConnectorCopy): void {
+  const wasBusy = useRef<ReadonlySet<string>>(new Set())
+
+  // Compares two frames only; nothing renders from it.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
+  useEffect(() => {
+    for (const target of offer.targets) {
+      if (wasBusy.current.has(target.name) && !offer.busy(target.name) && target.state === 'failed') {
+        notifyError(new Error(target.detail), copy.connectErrorFor(connectorTitle(target.name)))
+      }
+    }
+
+    wasBusy.current = new Set(offer.targets.map(target => target.name).filter(offer.busy))
+  }, [copy, offer])
 }
 
-export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
+export function ConnectorOffer({ offer }: { offer: ConnectOffer }) {
   const { t } = useI18n()
   const copy = t.connectors
-  const [reissuing, setReissuing] = useState<ReadonlySet<string>>(new Set())
   // Rows whose link the user opened from this card. `initiated` only means a link was minted: the
   // connect-first handoff (D85) mints on the watcher's first pass, before anyone clicks, so the
-  // "Waiting for your browser…" cue belongs to a row the user actually opened.
+  // "Waiting for your browser…" cue belongs to a row the user actually opened. Keyed by link: a new one is unopened.
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
-  const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
+  const unresolved = offer.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
   // One row already answered: dismissing now skips only what is left, keeping that confirmation.
-  const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
+  const anyResolved = offer.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
   // A DOM handle for the focus handoff, never rendered state.
   const cardRef = useRef<HTMLDivElement | null>(null)
 
-  useConnectorFocusHandoff(request.targets, cardRef)
-
-  // The update frame paints the row as waiting with the fresh link; the user opens it from the row.
-  // A refused re-mint is a click that changed nothing, so it gets a toast; the row stays as it was.
-  const reissue = async (target: ConnectionTarget): Promise<void> => {
-    setReissuing(current => new Set(current).add(target.name))
-    setOpened(current => {
-      const next = new Set(current)
-      next.delete(target.name)
-
-      return next
-    })
-
-    try {
-      await reissueConnectionTarget(owner, request, target.name)
-    } catch (error) {
-      notifyError(error, copy.connectErrorFor(connectorTitle(target.name)))
-    } finally {
-      setReissuing(current => {
-        const next = new Set(current)
-        next.delete(target.name)
-
-        return next
-      })
-    }
-  }
+  useConnectorFocusHandoff(offer.targets, cardRef)
+  useRefusedRetryNotice(offer, copy)
 
   // A settled operation is a static per-target summary: no controls, no polling, nothing live.
-  if (request.settled) {
+  if (offer.settled) {
     return (
       <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer>
-        {request.targets.map(target => {
+        {offer.targets.map(target => {
           const { meta, tone } = CONNECTOR_CARD_PHASES[target.state].settled(copy)
 
           return (
@@ -386,7 +248,7 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
             />
           )
         })}
-        <NamedAccountNotices owner={owner} targets={request.targets} />
+        <NamedAccountNotices targets={offer.targets} />
       </div>
     )
   }
@@ -394,15 +256,15 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer ref={cardRef}>
       <ConnectorCard title={copy.title}>
-        {request.targets.map(target => {
+        {offer.targets.map(target => {
           const phase = CONNECTOR_CARD_PHASES[target.state]
-          const busy = reissuing.has(target.name)
+          const busy = offer.busy(target.name)
           // The click is the only thing that turns a Connect row into a waiting one; every other row
           // keeps its own verb, so connecting one app never stalls another.
           const mark =
             (target.state === 'pending' || target.state === 'initiated') &&
-            opened.has(target.name) &&
-            target.connectUrl !== null
+            target.connectUrl !== null &&
+            opened.has(target.connectUrl)
               ? 'waiting'
               : phase.mark
 
@@ -416,12 +278,13 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
                   label: phase.verb === 'open' ? copy.connect : copy.retry,
                   onClick: () => {
                     if (phase.verb === 'open' && target.connectUrl && window.hermesDesktop?.openExternal) {
-                      void window.hermesDesktop.openExternal(target.connectUrl)
-                      setOpened(current => new Set(current).add(target.name))
+                      const url = target.connectUrl
+                      void window.hermesDesktop.openExternal(url)
+                      setOpened(current => new Set(current).add(url))
                     }
 
                     if (phase.verb === 'reissue') {
-                      void reissue(target)
+                      runTarget(offer, target.name)
                     }
                   }
                 }
@@ -442,15 +305,10 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
           )
         })}
       </ConnectorCard>
-      <NamedAccountNotices owner={owner} targets={request.targets} />
+      <NamedAccountNotices targets={offer.targets} />
       {unresolved ? (
         <div className="px-3.5">
-          <Button
-            className="connector-skip"
-            onClick={() => void skipRemainingTargets(request)}
-            size="xs"
-            variant="secondary"
-          >
+          <Button className="connector-skip" onClick={() => skipRemainingTargets(offer)} size="xs" variant="secondary">
             {anyResolved ? copy.skipRemaining : copy.skip}
           </Button>
         </div>
@@ -460,8 +318,10 @@ export function ConnectorOffer({ owner, request }: ConnectorOfferProps) {
 }
 
 /** One line per account Hermes named and connected; Rename opens that account's editor on the Connectors tab. */
-function NamedAccountNotices({ owner, targets }: { owner: ConnectionOwner; targets: readonly ConnectionTarget[] }) {
+function NamedAccountNotices({ targets }: { targets: readonly ConnectionTarget[] }) {
   const named = targets.filter(target => target.state === 'connected' && target.alias)
+  // Owner routes and hints are keyed by the stored id, not the runtime id the events carry.
+  const owner = useConnectionOwner(useStore(useSessionView().$storedId), named.length > 0)
 
   if (named.length === 0) {
     return null
@@ -487,7 +347,8 @@ interface NamedAccountProps {
   /** The account the line is about; the Rename link goes by it, since the name can change hands. */
   connectionId: string
   name: string
-  owner: ConnectionOwner
+  /** Null until the chat's owner resolves; only the Rename link needs it. */
+  owner: ConnectionOwner | null
 }
 
 function NamedAccountNotice({ alias, connectionId, name, owner }: NamedAccountProps) {
@@ -497,15 +358,23 @@ function NamedAccountNotice({ alias, connectionId, name, owner }: NamedAccountPr
   return (
     <p className="flex flex-wrap items-center gap-x-1.5 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)">
       {t.connectors.namedAccount(connectorTitle(name), alias)}
-      {inRouter && connectionId ? (
-        <RenameAccountLink alias={alias} connectionId={connectionId} name={name} owner={owner} />
+      {inRouter && connectionId && owner ? (
+        <RenameAccountLink connectionId={connectionId} name={name} owner={owner} />
       ) : null}
     </p>
   )
 }
 
 // useNavigate() throws outside a Router; the parent mounts this only inside one.
-function RenameAccountLink({ connectionId, name, owner }: NamedAccountProps) {
+function RenameAccountLink({
+  connectionId,
+  name,
+  owner
+}: {
+  connectionId: string
+  name: string
+  owner: ConnectionOwner
+}) {
   const { t } = useI18n()
   const navigate = useNavigate()
 

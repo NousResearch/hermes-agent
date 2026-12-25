@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
+from tools.cards.run import CardChannel
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
 from tools.connectors.effects import forget_accounts
 from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
@@ -54,6 +55,8 @@ GUEST_SETUP_FAILED = "GUEST_SETUP_FAILED"
 # The row a watcher leaves when the gateway refuses the Nous sign-in: no later read can succeed.
 SIGN_IN_REFUSED = "The Nous sign-in was refused. Sign in again, then try again."
 
+NO_NEW_LINK = "A new link could not be made. Try again in a moment."
+
 # The connect request's ``initiator``: manage_connections, the Connectors page, the card's Try again.
 AGENT_TOOL: Literal["agent_tool"] = "agent_tool"
 DESKTOP_PAGE: Literal["desktop_page"] = "desktop_page"
@@ -83,7 +86,20 @@ def managed_kind(client: Any, action: str, force: bool) -> Kind:
         return run
 
     return Kind(prepare=noting(_prepare(client, action, force)),
-                observe=noting(lambda operation: _observe(client, operation)), note=NOTE)
+                observe=noting(lambda operation: _observe(client, operation)), run=_try_again, note=NOTE,
+                cancel=lambda _target, _running: "")  # a link nobody opens connects nothing
+
+
+def _try_again(operation: ConnectionOperation, target: Target, _values: dict[str, str]) -> None:
+    """A new link for an app whose sign-in failed. A refusal leaves the row failed and says why."""
+    try:
+        client = managed_client(creates_guest=True, initiator=CARD_RETRY, call=operation.call)
+        mint(client, operation, [target.name], reinitiate=True, actor=Actor.user)
+    except ToolGatewayError as exc:
+        logger.warning("connector %s: a new link was refused: %s", target.name, exc)
+        signed_out = isinstance(exc, GatewayAuthError)
+        operation.refresh(target.name, connect_url=None, actor=Actor.backend_watcher,
+                          detail=SIGN_IN_REFUSED if signed_out else NO_NEW_LINK)
 
 
 def _note_connected(operation: ConnectionOperation, noted: set[str]) -> None:
@@ -374,14 +390,14 @@ def _status_result(client: Any, connectors: list[str]) -> str:
 
 
 def _display_result(client: Any, suggested: list[str], *, session_id: Optional[str], tool_call_id: Optional[str],
-                    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]], call: Any) -> str:
+                    channel: Optional[CardChannel], call: Any) -> str:
     """The desktop card when one can draw; elsewhere the status list and where to connect."""
     from tools.connectors.display import OFF_DESKTOP_NOTE, run_display
 
-    if connection_callback is None:
+    if channel is None:
         return json.dumps({**json.loads(_status_result(client, [])), "note": OFF_DESKTOP_NOTE}, ensure_ascii=False)
     return run_display(client, suggested, session_key=operation_session_key(session_id), tool_call_id=tool_call_id,
-                       connection_callback=connection_callback, call=call)
+                       channel=channel, call=call)
 
 
 def _rename_result(target: HostedTarget) -> str:
@@ -441,7 +457,7 @@ def run_managed_action(
     session_id: Optional[str] = None,
     tool_call_id: Optional[str] = None,
     turn_id: Optional[str] = None,
-    connection_callback: Optional[Callable[[dict[str, Any]], Optional[str]]] = None,
+    channel: Optional[CardChannel] = None,
     connectors_available: Optional[Callable[[], bool]] = None,
     card_surface: bool = False,
 ) -> str:
@@ -461,7 +477,7 @@ def run_managed_action(
         client = client_factory() if client_factory else managed_client(creates_guest=True, call=call)
         if action == "display":
             return _display_result(client, [t.name for t in targets], session_id=session_id, tool_call_id=tool_call_id,
-                                   connection_callback=connection_callback if card_surface else None, call=call)
+                                   channel=channel if card_surface else None, call=call)
         if action == "status":
             return _status_result(client, [t.name for t in targets])
         if not targets:
@@ -479,14 +495,14 @@ def run_managed_action(
             return tool_error(refusal)
         force = bool(args.get("force", False))
         session_key = operation_session_key(session_id)
-        if connection_callback is None:
+        if channel is None:
             result = _no_card_result(client, action, targets, force, session_key)
         else:
             result = run_operation(
                 _targets(targets, action),
                 managed_kind(client, action, force),
                 session_key=session_key, tool_call_id=tool_call_id, tick_seconds=WATCH_TICK_SECONDS,
-                connection_callback=connection_callback, with_urls_in_result=False, call=call,
+                channel=channel, call=call,
             )
         return _with_refused(result, off, refusal)
     except Exception as exc:

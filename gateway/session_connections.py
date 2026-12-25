@@ -1,6 +1,10 @@
-"""The ``manage_connections`` card on the session authority: ``connection.respond``, the operation's ``status``/``wake`` and the card's Try again (``connectors.connect`` with ``reconnect``), plus the open card a resume restores (``pending_connection``).
+"""The Connect card of a chat for viewers that draw no cards (``tools/connectors/event_clients.py``): their calls on
+the session authority. ``connection.respond`` answers it, ``connectors.connect`` with ``reconnect`` tries a row again,
+``connectors.operation.status`` and ``wake`` read it, and a resume restores it (``pending_connection``).
 
-The operation lives in ``tools/connectors/live.py`` under the turn's session key (the live session's route) and profile, so a card can only drive its own session's operation. Account-owned calls (the Connectors page) are not the session's and stay on the legacy handlers (``tui_gateway/methods_connectors.py``). Answers and refusals share that file's code (``tools.connectors.run.respond``, ``tui_gateway/connector_refusals.py``); ``ConnectorRefusal`` carries a refusal through the authority's error path.
+The operation lives in ``tools/connectors/live.py`` under the turn's session key (the live session's route) and
+profile, so a call only reaches its own session's card. Account-owned calls (the Connectors page) stay on
+``tui_gateway/methods_connectors.py``. ``ConnectorRefusal`` carries a refusal through the authority's error path.
 """
 import asyncio
 from functools import partial
@@ -28,10 +32,9 @@ def handlers(connection):
 
 
 def pending_connection(authority, session_id):
-    """The open operation of a live session as its ``connection.request`` payload, or None."""
-    from tools.connectors import live
-    operation = live.current(authority.sessions[session_id].route, profile_home=authority.profile_id)
-    return operation.request_payload() if operation is not None else None
+    """The open Connect card of a live session as its ``connection.request`` payload, or None."""
+    from tools.connectors import event_clients, live
+    return event_clients.request_payload(live.current(authority.sessions[session_id].route, profile_home=authority.profile_id))
 
 
 def _request(method, params):
@@ -55,7 +58,7 @@ def _request(method, params):
 
 
 def _view(operation):
-    from tui_gateway.connector_payload import connector_ui_payload
+    from tools.connectors.ui_payload import connector_ui_payload
     snapshot = operation.snapshot()
     return connector_ui_payload({**snapshot, 'settled': snapshot.get('settled_at') is not None})
 
@@ -73,11 +76,8 @@ async def _handle(connection, method, _ref, params):
     if ref.session_id not in authority.sessions:
         raise AuthorityRefusal('not_found')
     route = authority.sessions[ref.session_id].route
-    if method == 'connectors.connect':
-        operation = live.current(route, profile_home=authority.profile_id)
-    else:
-        operation = live.get(route, request.op_id, profile_home=authority.profile_id)
-    if operation is None:
+    operation = live.current(route, profile_home=authority.profile_id)
+    if operation is None or (method != 'connectors.connect' and operation.op_id != request.op_id):
         raise ConnectorRefusal(*refusals.UNKNOWN_OPERATION)
     if method == 'connectors.operation.status':
         return _view(operation)
@@ -86,82 +86,38 @@ async def _handle(connection, method, _ref, params):
         return {'status': 'ok'}
     if method == 'connection.respond':
         return await asyncio.to_thread(_respond, operation, answer)
-    return await asyncio.to_thread(_retry, authority, ref, operation, request)
+    return await asyncio.to_thread(_retry, operation, request)
 
 
 def _respond(operation, answer):
-    from tools.connectors.operation import IllegalTransition
-    from tools.connectors.run import respond
-    from tui_gateway.connector_refusals import INVALID_ANSWER
+    from tools.cards.model import InvalidAnswer
+    from tools.connectors import event_clients
+    from tui_gateway.connector_refusals import INVALID_ANSWER, UNKNOWN_OPERATION
+    clients = event_clients.of(operation)
+    if clients is None:
+        raise ConnectorRefusal(*UNKNOWN_OPERATION)
     try:
-        return {'status': 'ok', 'settled': respond(operation, answer.model_dump_json(exclude_none=True))}
-    except IllegalTransition as exc:
+        return {'status': 'ok', 'settled': clients.respond(answer.rows(), said=answer.said, end=answer.settled_by is not None)}
+    except InvalidAnswer as exc:
         raise ConnectorRefusal(*INVALID_ANSWER) from exc
 
 
-def _retry(authority, ref, operation, request):
-    """The card's Try again, under the session's own context, as the sidecar ran it for its session."""
-    from tools.connectors import run
-    from tools.connectors.gateway.errors import GatewayAuthError
-    from tui_gateway.connector_refusals import (INVALID_PARAMS, REISSUE_REFUSALS, REISSUE_REFUSED, REQUEST_FAILED,
-                                                UNKNOWN_TARGET_REFUSAL, auth_refusal)
+def _retry(operation, request):
+    """The card's Try again. The row runs in the turn that shows it, with that turn's identity and tools."""
+    from tools.connectors import event_clients
+    from tui_gateway.connector_refusals import INVALID_PARAMS, REISSUE_REFUSALS, UNKNOWN_OPERATION, UNKNOWN_TARGET_REFUSAL
     if not request.reconnect:
         raise ConnectorRefusal(*INVALID_PARAMS)
+    clients = event_clients.of(operation)
+    if clients is None:
+        raise ConnectorRefusal(*UNKNOWN_OPERATION)
     for name in request.connectors:
         target = operation.target(name)
         # A retry naming another account must not re-mint this one.
         if target is not None and ((request.alias is not None and target.alias != request.alias)
                                    or request.connection_id not in (None, target.repair_id, target.connection_id)):
             raise ConnectorRefusal(*UNKNOWN_TARGET_REFUSAL)
-    with _session_context(authority, ref):
-        is_non_hosted = bool(request.connectors) and all(
-            (target := operation.target(name)) is not None and target.kind != 'connector'
-            for name in request.connectors
-        )
-        _require_connectors(authority, ref, require_hosted=not is_non_hosted)
-        try:
-            reason = run.reissue(operation, request.connectors)
-        except AuthorityRefusal:
-            raise
-        except GatewayAuthError as exc:
-            raise ConnectorRefusal(*auth_refusal(exc)) from exc
-        except Exception as exc:  # health: allow BLE001 -- the sidecar's _connector_guard: one named failure
-            raise ConnectorRefusal(*REQUEST_FAILED) from exc
+    reason = clients.run_again(request.connectors)
     if reason is not None:
-        raise ConnectorRefusal(*REISSUE_REFUSALS.get(reason, REISSUE_REFUSED))
+        raise ConnectorRefusal(*REISSUE_REFUSALS[reason])
     return _view(operation)
-
-
-def _require_connectors(authority, ref, *, require_hosted: bool = True):
-    from tools import toolsets
-    from tools.connectors import connectors_available
-    from tui_gateway import connector_refusals as refusals
-    enabled, disabled = _session_toolsets(authority, ref)
-    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
-        raise ConnectorRefusal(*refusals.CONNECTORS_UNAVAILABLE)
-
-
-def _session_toolsets(authority, ref):
-    agent = authority.agent(ref)
-    if agent is not None:
-        return getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
-    from agent.skill_utils import parse_config_string_list
-    from gateway.session_policy import policy_for_source
-    from tools.toolsets import session_disabled_toolsets
-    policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
-    config = policy.config(authority, secrets=False) if policy is not None else {}
-    enabled = list(policy.current_toolsets(config)) if policy is not None else None
-    disabled = session_disabled_toolsets(parse_config_string_list((config.get('agent') or {}).get('disabled_toolsets')) or None,
-                                         policy.platform if policy is not None else 'cli',
-                                         oneshot=policy is not None and policy.source == 'oneshot')
-    return enabled, disabled
-
-
-def _session_context(authority, ref):
-    """The session vars a turn of this session binds (``GatewayRunner._session_env_scope``), so a re-mint carries the turn's caller identity and session key."""
-    from gateway.session import SessionContext
-    from gateway.session_ancillary import physical_target
-    live = authority.sessions[ref.session_id]
-    context = SessionContext(source=live.source, connected_platforms=[], home_channels={},
-                             session_key=live.route, session_id=physical_target(authority, ref))
-    return authority.runner._session_env_scope(context)

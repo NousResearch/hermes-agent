@@ -25,6 +25,9 @@ def dismiss_cards(session_key: str) -> None:
 
 
 class MessagingCards:
+    def draws(self, card_type):
+        return card_type != "connect"
+
     def __init__(self, turn):
         self._turn = turn
         self._session_key = str(turn._ctx.session_key or "")
@@ -38,7 +41,7 @@ class MessagingCards:
             self._send(card_text(CardView.model_validate(request["view"])), lambda: on_answer(None))
         return lambda reason: _open.pop(self._session_key, None)
 
-    def publish(self, update):
+    def send(self, event, payload):
         pass
 
     def _send(self, text: str | None, undelivered: Callable[[], None]) -> None:

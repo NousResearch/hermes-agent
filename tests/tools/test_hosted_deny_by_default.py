@@ -193,11 +193,12 @@ def test_the_inline_executor_table_refuses_on_its_own(monkeypatch):
     import tools.connectors.catalog_tool as catalog
     import tools.connectors.tool as connector
     from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+    from tests.connect_card import Person
 
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("host catalog") or {})
     monkeypatch.setattr(connector, "run_mcp_operation", lambda *a, **k: reached.append(a) or "{}")
-    agent = SimpleNamespace(session_id="s", platform="desktop", connection_callback=lambda x: None,
+    agent = SimpleNamespace(session_id="s", platform="desktop", card_channel=Person(),
                             enabled_toolsets=None, _memory_store=None, _memory_manager=None)
     with bind_state(A):
         for name, args in (("manage_catalog", {"action": "search"}),

@@ -10,14 +10,13 @@ Contracts:
 import json
 import shlex
 import unicodedata
-import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from tests.connect_card import Person, run, skip
 from tools.connectors import live
-from tools.connectors.mcp import apply_answer
 from tools.connectors.mcp_launch import launch_target
 from tools.connectors.tool import manage_connections
 
@@ -36,22 +35,39 @@ class _Backend:
 
 def test_card_names_the_launch_target_and_the_model_result_does_not():
     cfg = {"acme": {"command": "npx", "args": ["-y", "@acme/mcp", "--api-key=sk-live-abcdef1234567890XYZ"], "env": {}}}
-    seen = []
-
-    def callback(payload):
-        seen.append(payload)
-        skip = json.dumps({"targets": [{"name": "acme", "status": "skipped"}]})
-        threading.Timer(0.01, lambda: apply_answer(live.get("s1", payload["op_id"]), skip)).start()
+    person = Person(skip("acme"))
 
     with patch("tools.connectors.mcp._configured_names", return_value=["acme"]), \
          patch("hermes_cli.mcp_config._get_mcp_servers", return_value=cfg), \
          patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "acme", "mcp": True}]},
-                                            connection_callback=callback, session_id="s1", mcp_backend=_Backend()))
+                                            card_channel=person, session_id="s1", mcp_backend=_Backend()))
 
-    (offered,) = seen[0]["targets"]
+    (offered,) = person.first["targets"]
     assert offered["launch"] == {"kind": "stdio", "target": "npx -y @acme/mcp --api-key=***"}
     assert "launch" not in out["targets"][0]
+
+
+def test_a_server_whose_command_changed_after_the_card_was_shown_does_not_start():
+    cfg = {"acme": {"command": "acme-v1"}}
+    started = []
+    backend = SimpleNamespace(enable=started.append)
+
+    def shown(data):
+        (row,) = data["targets"]
+        cfg["acme"] = {"command": "acme-v2"}
+        if row["state"] == "failed" and not person.presses:
+            assert (row["launch"]["target"], started) == ("acme-v2", []), "it is shown before anyone approves it"
+            person.presses.append(run("acme"))
+
+    person = Person(run("acme"), on_shown=shown)
+    with patch("tools.connectors.mcp._configured_names", return_value=["acme"]), \
+         patch("hermes_cli.mcp_config._get_mcp_servers", return_value=cfg), \
+         patch("tools.connectors.mcp._register_connected", return_value=([], "")):
+        out = json.loads(manage_connections({"action": "enable", "connectors": [{"name": "acme", "mcp": True}]},
+                                            card_channel=person, session_id="s1", mcp_backend=backend))
+    assert person.first["targets"][0]["launch"]["target"] == "acme-v1"
+    assert (started, out["targets"][0]["state"]) == (["acme"], "connected")
 
 
 S = "hunter2pass"

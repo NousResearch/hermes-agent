@@ -261,7 +261,10 @@ class CLIModalMixin:
     """Modal overlays for the interactive CLI: clarify, approval, sudo/secret capture, command
     palette, slash-confirm, external editor."""
 
-    _connection_state = None
+    _connection_state: dict[str, Any] | None = None
+    _connection_deadline = 0.0
+    # Where the open Connect question takes its press; None while there is no question.
+    _connection_answers: queue.Queue | None = None
 
     def _open_external_editor(self, buffer=None) -> bool:
         """Open the active input buffer in an external editor."""
@@ -763,27 +766,32 @@ class CLIModalMixin:
         self._paint_now()
 
     # --- Connection setup --------------------------------------------------
-    # The gateway runs the manage_connections operation; this card renders its connection.request /
-    # connection.update events (delivered on the agent thread) and answers through the agent's
-    # connection.respond / connectors.connect calls, never an in-process operation.
+    # The gateway runs the manage_connections operation and asks with a Connect card; every change of a row is
+    # the same card asked again. The agent thread waits here for one press at a time, while the panel stays up.
     def _connection_close(self) -> None:
-        self._connection_state = None
+        state, self._connection_state = self._connection_state, None
+        self._connection_reply(None)
+        if state is None:
+            return
         self._restore_modal_input_snapshot()
         self._paint_now()
 
     @staticmethod
     def _connection_fields(target) -> list[dict]:
-        return [dict(field) for field in target.get("required_env") or () if isinstance(field, dict)]
+        return [{"type": "secret" if field.get("secret") else "plain", **field}
+                for field in target.get("required_env") or () if isinstance(field, dict)]
 
     @staticmethod
-    def _connection_opening_phase(target) -> str:
-        """The phase a target opens in. A pending install or enable waits for the user's Connect
+    def _connection_phase(payload, target) -> str:
+        """The phase a target is in before the user acts on it. A pending install or enable waits for the user's Connect
         even with no fields to fill; a pending OAuth authorize is the backend still minting the link,
         while one that replaces saved credentials asks for them."""
         target_state = target.get("state")
+        if target.get("name") in (payload.get("working") or ()):
+            return "waiting"
         if target_state == "initiated" and target.get("connect_url"):
             return "url"
-        if target_state == "failed":
+        if target_state in ("failed", "expired"):
             return "failed"
         if target_state == "pending" and (target.get("action") != "authorize" or target.get("required_env")):
             return "form"
@@ -801,8 +809,6 @@ class CLIModalMixin:
         drafts = previous.setdefault("drafts", {})
         target_draft = drafts.setdefault(target.get("name", ""), {})
         for field in fields:
-            if "type" not in field:
-                field["type"] = "secret" if field.get("secret") else "plain"
             if field.get("type") != "secret" and field.get("name") not in target_draft:
                 target_draft[field.get("name")] = str(field.get("default") or "")
         self._connection_state = {
@@ -813,7 +819,7 @@ class CLIModalMixin:
             "fields": fields,
             "field_index": 0,
             "selected": 0,
-            "phase": self._connection_opening_phase(target),
+            "phase": self._connection_phase(payload, target),
             "drafts": drafts,
         }
         self._connection_sync_input_buffer()
@@ -861,17 +867,30 @@ class CLIModalMixin:
                 pass
         _apply()
 
-    def _connection_callback(self, payload):
-        if not isinstance(payload, dict):
-            return
+    def _connection_reply(self, press: dict | None) -> bool:
+        """Answer the open question; False when there is none."""
+        answers, self._connection_answers = self._connection_answers, None
+        if answers is not None:
+            answers.put(press)
+        return answers is not None
+
+    def _ask_connect_card(self, params) -> dict | None:
+        """Show the Connect card as it stands and wait for a press: ``{"action", "values"}``, or None when the
+        question was withdrawn or the card closed."""
+        payload = {**params["card"]["data"], "deadline_at": params["deadline_at"]}
+        # Before the panel is drawn: a withdrawal can arrive at any moment from here on.
+        self._connection_answers = answers = queue.Queue()
+        self._connection_deadline = _time.monotonic() + max(0.0, float(params["deadline_at"]) - _time.time())
         state = self._connection_state
-        if state is not None and state["payload"].get("op_id") == payload.get("op_id"):
-            # A replay-gap re-open of the card already shown: apply it as an update so the active
-            # target, field and unsent input survive; an identical snapshot changes nothing.
-            if int(payload.get("seq") or 0) > int(state["payload"].get("seq") or 0):
-                self._connection_on_change(payload)
-            return
-        if state is None:
+        if state is not None and state["payload"]["op_id"] == payload["op_id"]:
+            self._connection_redraw(payload)
+        else:
+            self._connection_open(payload)
+        press = self._poll_modal_queue(answers, "_connection_deadline")
+        return press if isinstance(press, dict) else None
+
+    def _connection_open(self, payload) -> None:
+        if self._connection_state is None:
             self._capture_modal_input_snapshot()
         targets = payload.get("targets") or []
         # Open on the first app that still needs the user, not one already connected or skipped.
@@ -881,66 +900,35 @@ class CLIModalMixin:
         if state is not None and state["phase"] != "waiting":
             self._ring_bell(prompt=True, context=t("cli.connect.bell_context"))
 
-    def _connection_send(self, call, *args) -> None:
-        """One card answer to the gateway, off the UI thread; its outcome arrives as connection.update."""
+    def _connection_press(self, action: str, values: dict[str, str]) -> None:
+        """Answer the open question. Between two questions there is none, and a key does nothing."""
         state = self._connection_state
-        agent = getattr(self, "agent", None)
-        if not state or agent is None:
-            self._connection_close()
+        if not state or self._connection_answers is None:
             return
-        op_id = state["payload"].get("op_id")
+        state["phase"] = "waiting"
+        self._paint_now()  # ty: ignore[missing-attribute]  # HermesCLI mixin
+        self._connection_reply({"action": action, "values": values})
 
-        def _run() -> None:
-            from hermes_cli.gateway_client import GatewayClientError
-            try:
-                getattr(agent, call)(*args)
-            except GatewayClientError as exc:  # the gateway refused or was unreachable: say so on the card
-                current = self._connection_state
-                if current and current["payload"].get("op_id") == op_id:
-                    current["target"] = {**current["target"], "detail": str(exc) or t("cli.connect.cannot_restart")}
-                    current["phase"] = "failed"
-                    self._paint_now()
-
-        from agent.memory_provider import spawn_context_thread
-        spawn_context_thread(_run, name="hermes-connection-answer").start()
-
-    def _connection_answer(self, *, approve: bool) -> None:
+    def _connection_run(self) -> None:
+        """Connect, or Try again: run the row with what was typed, once every required field has text."""
         state = self._connection_state
         if not state:
             return
-        target = state["target"]
-        name = str(target.get("name") or "")
-        answer = {"name": name, "status": "approved" if approve else "skipped"}
-        if approve:
-            answer["env"] = dict(state.get("drafts", {}).get(name, {}))
-        state["phase"] = "waiting"
-        self._paint_now()
-        self._connection_send("connection_respond", state["payload"].get("op_id"), {"targets": [answer]})
+        name = str(state["target"].get("name") or "")
+        draft = state.get("drafts", {}).get(name, {})
+        empty = self._connection_first_empty_field(state)
+        if empty is not None:
+            state["field_index"] = empty
+            self._connection_sync_input_buffer()
+            self._paint_now()  # ty: ignore[missing-attribute]  # HermesCLI mixin
+            return
+        self._connection_press(f"run:{name}", {f"{key}:{name}": value for key, value in draft.items()})
 
-    def _connection_retry(self) -> None:
-        state = self._connection_state
-        if not state:
-            return
-        target = state["target"]
-        if not (target.get("kind") == "connector" and target.get("state") in {"failed", "expired"}) \
-                and target.get("state") in {"pending", "failed", "expired"}:
-            # Connect on a pending or failed install row is the same attempt with the draft's values.
-            self._connection_answer(approve=True)
-            return
-        # A dead sign-in link (or any other re-run): the gateway re-mints it on the open operation.
-        state["phase"] = "waiting"
-        self._paint_now()
-        self._connection_send("connection_retry", str(target.get("name") or ""))
-
-    def _connection_continue(self) -> None:
-        # Stays open (waiting) until the gateway's settling update closes it, so a refused answer
-        # shows on the card instead of vanishing with it.
-        state = self._connection_state
-        if not state:
-            return
-        state["phase"] = "waiting"
-        self._paint_now()
-        self._connection_send("connection_respond", state["payload"].get("op_id"), {"settled_by": "continue"})
+    @staticmethod
+    def _connection_first_empty_field(state) -> int | None:
+        draft = state.get("drafts", {}).get(state["target"].get("name", ""), {})
+        return next((i for i, field in enumerate(state.get("fields") or ())
+                     if field.get("required") and not str(draft.get(field.get("name")) or "").strip()), None)
 
     def _connection_open_url(self) -> None:
         state = self._connection_state
@@ -948,62 +936,41 @@ class CLIModalMixin:
             webbrowser.open(state["target"]["connect_url"])
 
     def _connection_cancel(self) -> None:
-        self._connection_answer(approve=False)
-
-    def _connection_interrupt(self) -> None:
-        # The turn's interrupt reaches the gateway, which ends the operation; only the card is ours.
-        self._connection_close()
-
-    def _connection_on_change(self, snapshot) -> None:
         state = self._connection_state
-        if not state or not isinstance(snapshot, dict):
+        if state:
+            # A connected row is done; what is left to end is the card.
+            done = state["phase"] == "authorized"
+            self._connection_press("continue" if done else f"skip:{state['target'].get('name') or ''}", {})
+
+    def _connection_redraw(self, payload) -> None:
+        """The card changed: keep the active row, field and unsent input unless the row itself moved."""
+        if (state := self._connection_state) is None:
             return
-        if "op_id" not in snapshot and snapshot.get("settled"):
-            self._connection_close()  # a replay-gap recovery found no open operation: the card is stale
-            return
-        if snapshot.get("op_id") != state["payload"].get("op_id"):
-            return
-        if int(snapshot.get("seq") or 0) < int(state["payload"].get("seq") or 0):
-            return  # an older frame than the one the card holds
-        if snapshot.get("settled") or snapshot.get("settled_at") is not None:
-            self._connection_close()
-            return
-        active_name = state["target"].get("name")
-        target = next((item for item in snapshot.get("targets") or () if item.get("name") == active_name), None)
+        targets = payload.get("targets") or []
+        name = state["target"].get("name")
+        target = next((item for item in targets if item.get("name") == name), None)
         if target is None:
             return
-        state["payload"] = snapshot
-        state["target"] = target
-        target_state = target.get("state")
-        if target_state == "initiated" and target.get("connect_url"):
-            state["phase"] = "url"
-        elif target_state == "failed":
-            state["phase"] = "failed"
-        elif target_state == "pending" and self._connection_fields(target):
-            if state["phase"] == "form":
-                state["payload"] = snapshot  # still being filled in: keep the field and unsent input
-                return
-            # The backend refused the answer because a required field is still empty: reopen the
-            # form on the first one it named, over the draft the panel kept.
-            missing = {field.get("name") for field in self._connection_fields(target)}
-            names = [field.get("name") for field in state.get("fields") or []]
-            state["field_index"] = next((i for i, name in enumerate(names) if name in missing), 0)
-            state["phase"] = "form"
-            self._connection_sync_input_buffer()
-        elif target_state == "connected" and target.get("discovery_error"):
+        # A try again may leave out what was given before, so which fields are required can change too.
+        state["payload"], state["target"], state["fields"] = payload, target, self._connection_fields(target)
+        if target.get("state") == "connected" and target.get("discovery_error"):
             state["phase"] = "authorized"
-        elif target_state in {"connected", "skipped"}:
-            unresolved = [
-                item for item in snapshot.get("targets") or ()
-                if item.get("state") not in {"connected", "skipped"}
-            ]
-            if unresolved:
-                self._connection_show_target(snapshot, (snapshot.get("targets") or []).index(unresolved[0]))
+        elif target.get("state") in {"connected", "skipped"}:
+            unresolved = next((i for i, item in enumerate(targets)
+                               if item.get("state") not in {"connected", "skipped"}), None)
+            if unresolved is not None:
+                self._connection_show_target(payload, unresolved)
                 return
             state["phase"] = "connected"
         else:
-            state["phase"] = "waiting"
-        self._paint_now()
+            phase = self._connection_phase(payload, target)
+            if phase == state["phase"]:
+                return
+            state["phase"] = phase
+            if phase in {"form", "failed"}:
+                state["field_index"] = self._connection_first_empty_field(state) or 0
+                self._connection_sync_input_buffer()
+        self._paint_now()  # ty: ignore[missing-attribute]  # HermesCLI mixin
 
     def _connection_set_field(self, value: str) -> None:
         """Save the active input row in the private draft and advance to the next row/action."""
@@ -1029,9 +996,9 @@ class CLIModalMixin:
         if phase == "url":
             self._connection_open_url()
         elif phase == "authorized":
-            self._connection_continue()
+            self._connection_press("continue", {})
         elif phase in {"form", "failed"} and state.get("field_index", 0) >= len(state.get("fields") or []):
-            (self._connection_retry if state.get("selected", 0) == 0 else self._connection_cancel)()
+            (self._connection_run if state.get("selected", 0) == 0 else self._connection_cancel)()
 
     def _connection_field_lines(self, state, target) -> list[str]:
         return connection_field_lines(state, target)
@@ -1183,7 +1150,9 @@ class CLIModalMixin:
         the blocked agent thread returns. Called from the gateway connection's thread. ``owner`` is the
         thread asking: its clarify question may still wait behind another asker's, which stays open."""
         # Each modal's response queue is an unbounded queue.Queue: put() never blocks or raises.
-        method = "clarify" if method == "card" else method  # a card is asked on the clarify panel
+        if method == "card" and self._connection_reply(None):
+            return  # the Connect panel stays: the same card comes back, or its card.update closes it
+        method = "clarify" if method == "card" else method  # any other card is asked on the clarify panel
         if method == "clarify" and owner is not None:
             state = self._clarify_line.withdraw(owner)  # a question not yet showing never opens
             if state is not None:
@@ -1459,7 +1428,7 @@ class CLIModalMixin:
             _put(self._approval_state, "deny")
             self._approval_state = None
         if self._connection_state:
-            self._connection_interrupt()
+            self._connection_close()
         if self._clarify_state:
             _put(self._clarify_state, None)
             self._clarify_state = None

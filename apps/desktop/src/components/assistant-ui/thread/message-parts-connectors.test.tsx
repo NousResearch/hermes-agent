@@ -1,56 +1,38 @@
 import type { ToolCallMessagePartProps } from '@assistant-ui/react'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
-import { atom } from 'nanostores'
+import type { ConnectionOperationTarget } from '@hermes/shared'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { SessionViewProvider } from '@/app/chat/session-view'
+import { resetCards, SESSION_ID, sessionView, show } from '@/components/assistant-ui/cards/connect-card-harness'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { I18nProvider } from '@/i18n'
-import { $connectionRequests, type ConnectionRequest, setConnectionRequest } from '@/store/connection-request'
-import { $gateway } from '@/store/gateway'
-import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
-// Runtime id (events, operation store) and stored id (owner hints) differ in the app.
-const SESSION_ID = 'runtime-1'
-const STORED_ID = 'stored-1'
-const OWNER = { connectionId: 'connection-1', profile: 'default' }
+vi.mock('@/components/assistant-ui/tool/fallback', async original => ({
+  ...(await original<object>()),
+  ToolFallback: ({ toolName }: { toolName: string }) => <p>{toolName} row</p>
+}))
 
-const REQUEST: ConnectionRequest = {
-  deadlineAt: 1_800_000_000,
-  opId: 'operation-1',
-  seq: 0,
-  toolCallId: 'connector-call-1',
-  sessionId: SESSION_ID,
-  settled: false,
-  settledBy: null,
-  targets: [
-    {
-      action: 'connect',
-      connectUrl: 'https://connect.example/gmail',
-      connectionId: '',
-      detail: '',
-      discoveryError: null,
-      kind: 'connector',
-      instructions: null,
-      name: 'gmail',
-      requiredEnv: [],
-      state: 'initiated',
-      tools: []
-    },
-    {
-      action: 'connect',
-      connectUrl: 'https://connect.example/notion',
-      connectionId: '',
-      detail: '',
-      discoveryError: null,
-      kind: 'connector',
-      instructions: null,
-      name: 'notion',
-      requiredEnv: [],
-      state: 'initiated',
-      tools: []
-    }
-  ]
+const app = (name: string): ConnectionOperationTarget => ({
+  action: 'connect',
+  connect_url: `https://connect.example/${name}`,
+  kind: 'connector',
+  name,
+  state: 'initiated'
+})
+
+function renderRow(part: ToolCallMessagePartProps) {
+  const Fallback = MESSAGE_PARTS_COMPONENTS.tools.Fallback
+
+  show({ targets: [app('gmail'), app('notion')] })
+
+  return render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <SessionViewProvider value={sessionView(SESSION_ID, 'stored-1')}>
+        <Fallback {...part} />
+      </SessionViewProvider>
+    </I18nProvider>
+  )
 }
 
 function props(): ToolCallMessagePartProps {
@@ -65,61 +47,22 @@ function props(): ToolCallMessagePartProps {
     result: undefined,
     resume: vi.fn(),
     status: { type: 'running' },
-    toolCallId: 'connector-call-1',
+    toolCallId: 'call-1',
     toolName: 'manage_connections',
     type: 'tool-call'
   }
 }
 
-function view(sessionId: string, storedId: string): SessionView {
-  return {
-    $awaitingResponse: atom(false),
-    $busy: atom(false),
-    $cwd: atom(''),
-    $fast: atom(false),
-    $lastVisibleIsUser: atom(false),
-    $messages: atom([]),
-    $messagesEmpty: atom(false),
-    $model: atom(''),
-    $provider: atom(''),
-    $reasoningEffort: atom(''),
-    $reasoningEffortPending: atom(false),
-    $reasoningEffortWire: atom(''),
-    $runtimeId: atom(sessionId),
-    $storedId: atom(storedId),
-    $transcriptStoredId: atom(storedId),
-    $turnStartedAt: atom(null),
-    kind: 'primary'
-  }
-}
-
 afterEach(() => {
   cleanup()
-  $connectionRequests.set({})
-  $gateway.set(null)
-  _resetSessionOwnerHintsForTests({ storage: true })
+  resetCards()
   vi.clearAllMocks()
 })
 
 describe('manage_connections routing outside guided onboarding', () => {
-  it('renders the operation card for a plain chat session', async () => {
-    const Fallback = MESSAGE_PARTS_COMPONENTS.tools.Fallback
-    setSessionOwnerHint(STORED_ID, OWNER)
-    setConnectionRequest(REQUEST)
-    // SAFETY: the card reads only `request` off the client in this test.
-    $gateway.set({ request: vi.fn().mockResolvedValue({ status: 'ok' }) } as never)
-
-    render(
-      <I18nProvider configClient={null} initialLocale="en">
-        <SessionViewProvider value={view(SESSION_ID, STORED_ID)}>
-          <Fallback {...props()} />
-        </SessionViewProvider>
-      </I18nProvider>
-    )
-
-    await waitFor(() => {
-      expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2)
-    })
+  it('renders the card on the row whose call opened it', () => {
+    renderRow(props())
+    expect(screen.getAllByRole('button', { name: 'Connect' })).toHaveLength(2)
     expect(screen.queryByText(/running manage connections/i)).toBeNull()
 
     // A row waiting on one decision carries no empty circle and no catalog type badge.
@@ -128,5 +71,13 @@ describe('manage_connections routing outside guided onboarding', () => {
     }
     expect(screen.queryByText('Plugin')).toBeNull()
     expect(screen.queryByText('Skill')).toBeNull()
+  })
+
+  it('keeps the row of a finished catalog search when an install that reused its call id ends', () => {
+    const args = { action: 'search', query: 'notes' }
+
+    renderRow({ ...props(), args, argsText: JSON.stringify(args), result: { results: [] }, toolName: 'manage_catalog' })
+    act(() => show({ seq: 2, settled: true, targets: [{ ...app('notes'), kind: 'plugin', state: 'connected' }] }))
+    expect(screen.getByText('manage_catalog row')).toBeTruthy()
   })
 })

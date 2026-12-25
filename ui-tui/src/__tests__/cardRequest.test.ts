@@ -64,6 +64,7 @@ describe('a card in the terminal', () => {
     show({ ...card(1), card_id: 'card_2' })
     // SAFETY: only the fields reportSettledCard reads.
     const settled = {
+      card: { data: {}, type: 'grant' },
       card_id: 'card_2',
       outcome: 'Gmail: access allowed',
       state: 'done'

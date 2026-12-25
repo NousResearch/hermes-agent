@@ -297,7 +297,7 @@ if DRY:
     proof["bridge_call"] = call_path.handle_function_call(
         "tool_call", {"calls": [{"name": "connectors__notion__SEARCH_PAGES", "arguments": {"query": "x"}}]}, enabled_toolsets=TOOLSETS)
     try:
-        connectors_tool.run_mcp_operation([], "install")
+        connectors_tool.run_mcp_operation([], "install", channel=None, session_id=None)
         proof["real_backend"] = "RAN"
     except RuntimeError as exc:
         proof["real_backend"] = f"raises: {exc}"

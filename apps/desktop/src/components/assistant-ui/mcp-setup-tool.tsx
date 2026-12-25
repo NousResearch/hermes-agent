@@ -2,19 +2,10 @@
 
 import { type ToolCallMessagePartProps, useAuiState } from '@assistant-ui/react'
 import type { ConnectionTargetLaunchKind } from '@hermes/shared'
-import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
-import {
-  connectionRequestOwnsPart,
-  CONNECTOR_CARD_PHASES,
-  MARK_LABEL,
-  reissueConnectionTarget,
-  useConnectorFocusHandoff
-} from '@/components/assistant-ui/connector-tool'
+import { CONNECTOR_CARD_PHASES, MARK_LABEL, useConnectorFocusHandoff } from '@/components/assistant-ui/connector-tool'
 import { ToolFallback } from '@/components/assistant-ui/tool/fallback'
-import { useConnectionOwner } from '@/components/assistant-ui/use-connection-owner'
 import { WIDGET_SHELL_CLASS } from '@/components/chat/widget-shell'
 import { Button } from '@/components/ui/button'
 import { ConnectorCard, ConnectorRow, type ConnectorRowAction, ConnectorSummary } from '@/components/ui/connector-card'
@@ -24,16 +15,8 @@ import { connectorText, type McpTarget, mcpTargets } from '@/lib/connector-tools
 import { Loader2 } from '@/lib/icons'
 import { prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
-import {
-  connectionOpOf,
-  type ConnectionOwner,
-  type ConnectionRequest,
-  type ConnectionTarget,
-  type ConnectionTargetState,
-  respondToConnectionRequest,
-  skipRemainingTargets,
-  toolConnectionRequest
-} from '@/store/connection-request'
+import { type ConnectOffer, runTarget, skipRemainingTargets, skipTarget } from '@/store/connect-card'
+import type { ConnectionTarget, ConnectionTargetState } from '@/store/connection-target'
 import { notifyError } from '@/store/notifications'
 
 import { selectMessageRunning } from './tool/fallback-model'
@@ -101,6 +84,9 @@ const rowVerb = (target: ConnectionTarget, action: SetupAction): McpVerb => {
 
   return MCP_VERBS[target.state]
 }
+
+const setupAction = (target: ConnectionTarget | undefined): SetupAction =>
+  target && target.action !== 'connect' && target.action !== 'reconnect' ? target.action : 'install'
 
 function readSetupAction(args: unknown): SetupAction {
   const [target] = mcpTargets('manage_connections', parseMaybeObject(args))
@@ -184,23 +170,9 @@ function readSetupResult(result: unknown): SettledTarget[] {
   })
 }
 
-export const McpSetupTool = (props: ToolCallMessagePartProps) => {
-  if (props.result !== undefined) {
-    return <McpSetupSettled {...props} />
-  }
-
-  return <McpSetupLive {...props} />
-}
-
-const McpSetupLive = (props: ToolCallMessagePartProps) => {
-  const messageRunning = useAuiState(selectMessageRunning)
-
-  if (!messageRunning) {
-    return <ToolFallback {...props} />
-  }
-
-  return <McpSetupPending {...props} />
-}
+/** An MCP setup call without an open card: its result, or a spinner until the card arrives. */
+export const McpSetupTool = (props: ToolCallMessagePartProps) =>
+  props.result === undefined ? <McpSetupWaiting {...props} /> : <McpSetupSettled {...props} />
 
 function McpSetupSettled({ args, result }: ToolCallMessagePartProps) {
   const action = useMemo(() => readSetupAction(args), [args])
@@ -209,126 +181,64 @@ function McpSetupSettled({ args, result }: ToolCallMessagePartProps) {
   return <McpSetupSummary action={action} rows={rows} />
 }
 
-export function McpSetupPending(props: ToolCallMessagePartProps) {
+function McpSetupWaiting(props: ToolCallMessagePartProps) {
   const { t } = useI18n()
-  const copy = t.assistant.mcpSetup
-  const view = useSessionView()
-  // Use the rendering transcript's session, not the globally active one.
-  const sessionId = useStore(view.$runtimeId)
-  // Owner routes and hints are keyed by the stored id, not the runtime id the events carry.
-  const storedId = useStore(view.$storedId)
-  const opId = connectionOpOf(props.args)
-  const running = props.result === undefined
+  const messageRunning = useAuiState(selectMessageRunning)
 
-  const $request = useMemo(
-    () => toolConnectionRequest(sessionId, props.toolCallId, opId, running),
-    [opId, props.toolCallId, running, sessionId]
-  )
-
-  const request = useStore($request)
-  const action = useMemo(() => readSetupAction(props.args), [props.args])
-  // The session's operation belongs to one tool call; another call's request never paints here.
-  const live = connectionRequestOwnsPart(props, request)
-  const owner = useConnectionOwner(storedId, live)
-
-  // `tool.start` arrives before `connection.request`.
-  if (!live || !request) {
-    return (
-      <div className={cn(SHELL_CLASS, 'my-1.5 flex items-center gap-2')} data-slot="connector-card">
-        <Loader2 aria-hidden className="size-4 animate-spin text-(--ui-text-tertiary)" />
-        <span className="text-(--ui-text-tertiary)">{TITLE[action](copy)}</span>
-      </div>
-    )
+  if (!messageRunning) {
+    return <ToolFallback {...props} />
   }
 
-  return <McpSetupOffer action={action} owner={owner} request={request} />
+  return (
+    <div className={cn(SHELL_CLASS, 'my-1.5 flex items-center gap-2')} data-slot="connector-card">
+      <Loader2 aria-hidden className="size-4 animate-spin text-(--ui-text-tertiary)" />
+      <span className="text-(--ui-text-tertiary)">{TITLE[readSetupAction(props.args)](t.assistant.mcpSetup)}</span>
+    </div>
+  )
 }
 
-interface McpSetupOfferProps {
-  action: SetupAction
-  /** Null until the session's owner resolves; only Try again needs it, so the rest of the card works. */
-  owner: ConnectionOwner | null
-  request: ConnectionRequest
-}
-
-/** The card is a projection of the operation: one row per target, one verb per row, Continue below. */
-export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
+/** One row per target, one verb per row, Not now below. */
+export function McpSetupOffer({ offer }: { offer: ConnectOffer }) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
-  const [reissuing, setReissuing] = useState<ReadonlySet<string>>(new Set())
-  const unresolved = request.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
+  // One call sets one action for all of its servers.
+  const action = setupAction(offer.targets[0])
+  const unresolved = offer.targets.some(target => !CONNECTOR_CARD_PHASES[target.state].resolved)
   // A resolved row is a confirmation worth keeping; dismissing now skips only the rest.
-  const anyResolved = request.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
-
-  const settledRows = request.targets.map(target => ({
-    name: target.name,
-    state: target.state,
-    tools: target.tools.length,
-    toolsUnavailable: Boolean(target.discoveryError),
-    update: target.update
-  }))
+  const anyResolved = offer.targets.some(target => CONNECTOR_CARD_PHASES[target.state].resolved)
 
   const cardAction: DisplayAction =
-    request.targets.length > 0 && request.targets.every(target => target.action === 'install' && target.update)
+    offer.targets.length > 0 && offer.targets.every(target => target.action === 'install' && target.update)
       ? 'update'
       : action
 
   // A DOM handle for the focus handoff, never rendered state.
   const cardRef = useRef<HTMLDivElement | null>(null)
 
-  useConnectorFocusHandoff(request.targets, cardRef)
+  useConnectorFocusHandoff(offer.targets, cardRef)
 
-  // Try again is one RPC on the open operation. An authorize target comes back with a fresh link,
-  // which opens at once; install and enable simply run again and report through connection.update.
-  const reissue = async (name: string): Promise<void> => {
-    if (!owner) {
-      return
-    }
+  if (offer.settled) {
+    const settledRows = offer.targets.map(target => ({
+      name: target.name,
+      state: target.state,
+      tools: target.tools.length,
+      toolsUnavailable: Boolean(target.discoveryError),
+      update: target.update
+    }))
 
-    setReissuing(current => new Set(current).add(name))
-
-    try {
-      // The re-minted link reaches the row through connection.update; the user opens it from the row.
-      await reissueConnectionTarget(owner, request, name)
-    } catch (error) {
-      notifyError(error, copy.failed(prettyName(name)))
-    } finally {
-      setReissuing(current => {
-        const next = new Set(current)
-        next.delete(name)
-
-        return next
-      })
-    }
-  }
-
-  if (request.settled) {
     return <McpSetupSummary action={action} rows={settledRows} />
   }
 
   return (
     <div className="my-2 grid min-w-0 max-w-lg gap-1" data-connector-offer ref={cardRef}>
       <ConnectorCard title={TITLE[cardAction](copy)}>
-        {request.targets.map(target => (
-          <McpSetupRow
-            action={action}
-            key={target.name}
-            onReissue={() => void reissue(target.name)}
-            reissueBlocked={!owner || reissuing.size > 0}
-            reissuing={reissuing.has(target.name)}
-            request={request}
-            target={target}
-          />
+        {offer.targets.map(target => (
+          <McpSetupRow action={action} key={target.name} offer={offer} target={target} />
         ))}
       </ConnectorCard>
       {unresolved ? (
         <div className="px-3.5">
-          <Button
-            className="connector-skip"
-            onClick={() => void skipRemainingTargets(request)}
-            size="xs"
-            variant="secondary"
-          >
+          <Button className="connector-skip" onClick={() => skipRemainingTargets(offer)} size="xs" variant="secondary">
             {anyResolved ? t.connectors.skipRemaining : t.connectors.skip}
           </Button>
         </div>
@@ -339,24 +249,19 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
 
 interface McpSetupRowProps {
   action: SetupAction
-  onReissue: () => void
-  /** The owner has not resolved, or another row's Try again is in flight. */
-  reissueBlocked: boolean
-  reissuing: boolean
-  request: ConnectionRequest
+  offer: ConnectOffer
   target: ConnectionTarget
 }
 
-function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, target }: McpSetupRowProps) {
+function McpSetupRow({ action, offer, target }: McpSetupRowProps) {
   const { t } = useI18n()
   const copy = t.assistant.mcpSetup
   const [setupOpen, setSetupOpen] = useState(false)
-  // The operation's seq when the consent was sent; null when nothing is in flight.
-  const [sentAtSeq, setSentAtSeq] = useState<null | number>(null)
   const server = target.name
   const phase = CONNECTOR_CARD_PHASES[target.state]
   const verb = rowVerb(target, action)
   const fields = target.requiredEnv
+  const busy = offer.busy(server)
 
   useEffect(() => {
     if (target.state === 'connected') {
@@ -368,48 +273,27 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
     }
   }, [target.discoveryError, target.state])
 
-  // The verb stays held until the backend answers with a frame, not until the RPC returns: a second
-  // click in that window would send the consent twice. The answer is any frame past the seq the
-  // click saw: usually the row moves, but a partial approval (a required credential missing) leaves
-  // the row where it was with a new detail, and the verb must come back for the retry. A send the
-  // store refused (the operation is gone or settled under the card) sent nothing, so nothing is held.
-  const sending = sentAtSeq !== null && request.seq <= sentAtSeq
-
-  const approve = async (env?: Record<string, string>) => {
-    setSentAtSeq(request.seq)
-
-    try {
-      const sent = await respondToConnectionRequest(request, {
-        targets: [env ? { env, name: server, status: 'approved' } : { name: server, status: 'approved' }]
-      })
-
-      if (!sent) {
-        setSentAtSeq(null)
-      }
-    } catch (error) {
-      notifyError(error, copy.sendFailed)
-      setSentAtSeq(null)
+  const send = (sent: boolean) => {
+    if (!sent) {
+      notifyError(new Error(copy.sendFailed), copy.sendFailed)
     }
   }
 
-  const cancelSetup = async () => {
-    setSetupOpen(false)
+  const approve = (env?: Record<string, string>) => send(runTarget(offer, server, env))
 
-    try {
-      await respondToConnectionRequest(request, { targets: [{ name: server, status: 'skipped' }] })
-    } catch (error) {
-      notifyError(error, copy.sendFailed)
-    }
+  const cancelSetup = () => {
+    setSetupOpen(false)
+    send(skipTarget(offer, server))
   }
 
   const label = VERB[displayAction(action, target.update)](copy)
 
   const ACTIONS = {
     approve: {
-      busy: fields.length === 0 && sending,
-      disabled: fields.length === 0 && sending,
+      busy: fields.length === 0 && busy,
+      disabled: fields.length === 0 && busy,
       label,
-      onClick: () => (fields.length > 0 ? setSetupOpen(true) : void approve())
+      onClick: () => (fields.length > 0 ? setSetupOpen(true) : approve())
     },
     open: {
       disabled: target.connectUrl === null,
@@ -421,7 +305,13 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
         }
       }
     },
-    reissue: { busy: reissuing, disabled: reissueBlocked && !reissuing, label: t.connectors.retry, onClick: onReissue },
+    // The credentials given before are kept: a plain retry repeats them, and the form changes them.
+    reissue: {
+      busy,
+      disabled: busy,
+      label: t.connectors.retry,
+      onClick: () => approve()
+    },
     working: { busy: true, label, onClick: () => {} }
   } satisfies Record<Exclude<McpVerb, 'none'>, ConnectorRowAction>
 
@@ -454,7 +344,9 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
             data-slot="mcp-launch-target"
           >
             {LAUNCH_LINE[launch.kind](copy, launch.target)}
-            {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
+            {launch.previous_target ? (
+              <span className="block">{copy.launchPrevious(launch.previous_target)}</span>
+            ) : null}
             {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
             {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
           </p>
@@ -470,15 +362,15 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
         detail={target.detail}
         fields={fields}
         instructions={target.instructions}
-        onCancel={() => void cancelSetup()}
-        onConnect={env => void approve(env)}
+        onCancel={cancelSetup}
+        onConnect={approve}
         onOpenBrowser={() => {
           if (target.connectUrl) {
             void window.hermesDesktop?.openExternal?.(target.connectUrl)
           }
         }}
         open={setupOpen}
-        pending={sending || target.state === 'initiated'}
+        pending={busy || target.state === 'initiated'}
         server={displayServer}
         status={target.state}
         url={target.connectUrl}

@@ -47,17 +47,21 @@ const strList = (v: unknown): null | string[] =>
 export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (request: ServerRequest) => boolean {
   const { focusedSessionId = () => getUiState().sid, ringPromptBell, setStatus } = ctx
 
-  const open = (request: ServerRequest, status: string) => {
+  // A card is asked again whenever it changes; the person is called to it once.
+  const announcedCards = new Set<string>()
+
+  const open = (request: ServerRequest, status: string, ring = !request.replayed) => {
     rememberServerRequest(request)
     setStatus(status)
 
-    if (!request.replayed) {
+    if (ring) {
       ringPromptBell()
     }
   }
 
-  const opened = (request: ServerRequest, status: string) => {
-    open(request, status)
+  const openedCard = (request: ServerRequest, cardId: string) => {
+    open(request, t('session.status.waitingForInput'), !request.replayed && !announcedCards.has(cardId))
+    announcedCards.add(cardId)
 
     return true
   }
@@ -173,7 +177,7 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
       }
 
       case 'card':
-        return openCard(request, ctx.sys) && opened(request, t('session.status.waitingForInput'))
+        return openCard(request, ctx.sys) && openedCard(request, str(p.card_id))
 
       default:
         return false

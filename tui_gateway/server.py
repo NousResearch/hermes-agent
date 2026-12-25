@@ -672,14 +672,13 @@ def _open_requests(sid: str) -> list[dict]:
 
 
 def _pending_connection_request_payload(sid: str) -> dict | None:
-    """The open connection operation on *sid* as its ``connection.request`` payload, so a client
-    that missed the event (or restarted) restores the card with the server's deadline."""
-    from tools.connectors import live
+    """The open Connect card on *sid* as its ``connection.request`` payload, for a client that draws no cards."""
+    from tools.connectors import event_clients, live
 
     session = _sessions.get(sid)
     operation = (live.current(str(session.get("session_key") or ""), profile_home=session.get("profile_home"))
                  if session else None)
-    return operation.request_payload() if operation is not None else None
+    return event_clients.request_payload(operation)
 
 
 def _pending_approval_request_payload(session_key: str) -> dict | None:

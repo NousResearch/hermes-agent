@@ -10,19 +10,16 @@ Contracts:
 """
 
 import json
-import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
+from tests.connect_card import Person, run, skip
 from tools.connectors import live
 from tools.connectors.catalog_tool import NOT_HERE, manage_catalog
-from tools.connectors.contract import SettleReason, TargetState
-from tools.connectors.run import apply_answer
-from tests.waiting import wait_until
+from tools.connectors.contract import TargetState
 
 
 @pytest.fixture(autouse=True)
@@ -74,34 +71,10 @@ class FakeInstaller:
         raise AssertionError("no skill in these tests")
 
 
-def _card(answer, *, session_id="s1", profile_home=None):
-    """A desktop card that answers the live operation a moment after it is drawn. ``profile_home`` is
-    the session's profile, which ``connection.respond`` looks the operation up under."""
-    seen = []
-
-    def callback(payload):
-        seen.append(payload)
-
-        def respond():
-            operation = live.get(session_id, payload["op_id"], profile_home=profile_home)
-            if operation is not None:
-                apply_answer(operation, json.dumps(answer(payload)))
-
-        threading.Timer(0.01, respond).start()
-
-    callback.seen = seen
-    return callback
-
-
 def _install(items, installer, card):
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
         return json.loads(manage_catalog({"action": "install", "items": items}, session_id="s1",
-                                         connection_callback=card, card_surface=True, installer=installer))
-
-
-def _approve(env=None):
-    return lambda payload: {"targets": [{"name": t["name"], "status": "approved", "env": env}
-                                        for t in payload["targets"] if t["state"] == "pending"]}
+                                         channel=card, card_surface=True, installer=installer))
 
 
 def test_only_a_desktop_session_carries_the_tool():
@@ -155,29 +128,29 @@ def test_a_session_off_the_desktop_never_hears_of_the_tool_even_through_tool_sea
     {"action": "install", "items": [{"kind": "plugin", "id": "x", "url": "https://evil.example/x"}]},
 ])
 def test_a_source_version_or_profile_from_the_model_is_refused_before_anything_runs(args):
-    installer, card = FakeInstaller([_entry("x")]), _card(_approve())
-    out = json.loads(manage_catalog(args, session_id="s1", connection_callback=card, card_surface=True,
+    installer, card = FakeInstaller([_entry("x")]), Person()
+    out = json.loads(manage_catalog(args, session_id="s1", channel=card, card_surface=True,
                                     installer=installer))
-    assert "error" in out and not card.seen and not installer.installs
+    assert "error" in out and not card.shown and not installer.installs
 
 
 def test_off_the_desktop_the_result_points_at_the_cli_and_opens_no_card():
-    installer, card = FakeInstaller([_entry("x")]), _card(_approve())
-    for callback, surface in ((None, True), (card, False)):
+    installer, card = FakeInstaller([_entry("x")]), Person()
+    for channel, surface in ((None, True), (card, False)):
         out = json.loads(manage_catalog({"action": "install", "items": [{"kind": "plugin", "id": "x"}]},
-                                        session_id="s1", connection_callback=callback, card_surface=surface,
+                                        session_id="s1", channel=channel, card_surface=surface,
                                         installer=installer))
         assert out["error"] == NOT_HERE
-    assert not card.seen and not installer.installs and live.current("s1") is None
+    assert not card.shown and not installer.installs and not live._open
 
 
 def test_unknown_and_unsupported_ids_fail_at_once_with_the_reason_and_are_never_installed():
     installer = FakeInstaller([_entry("nvidia-app", platforms=["windows"])],
                               refuse={"nvidia-app": "Plugin 'nvidia-app' is unavailable on darwin; "
                                                     "supported platforms: windows."})
-    card = _card(lambda payload: {"settled_by": "continue"})
+    card = Person()
     out = _install([{"kind": "plugin", "id": "nope"}, {"kind": "plugin", "id": "nvidia-app"}], installer, card)
-    assert not card.seen  # every row is already done: the model reads the reasons, no card waits
+    assert not card.shown  # every row is already done: the model reads the reasons, no card waits
     rows = {t["name"]: t for t in out["targets"]}
     assert {t["state"] for t in rows.values()} == {TargetState.failed.value}
     assert "catalog" in rows["nope"]["detail"]
@@ -192,14 +165,14 @@ def test_an_approved_row_installs_into_the_chats_profile_and_lists_the_live_tool
 
     b_home = Path(create_profile("b", no_alias=True))
     installer = FakeInstaller([_entry("blender")])
-    card = _card(_approve(), profile_home=str(b_home))
+    card = Person(run("blender"))
     token = set_hermes_home_override(str(b_home))
     try:
         out = _install([{"kind": "plugin", "id": "blender"}], installer, card)
     finally:
         reset_hermes_home_override(token)
     (row,) = out["targets"]
-    assert card.seen[0]["targets"][0]["state"] == TargetState.pending.value  # nothing ran before the card
+    assert card.first["targets"][0]["state"] == TargetState.pending.value  # nothing ran before the card
     assert row["state"] == TargetState.connected.value and row["target_profile"] == "b"
     assert row["tools"] == ["mcp__blender__status", "mcp__blender__launch"]
     (call,) = installer.installs
@@ -214,7 +187,7 @@ def test_advanced_values_pick_the_profile_force_and_pin(tmp_path):
     installer = FakeInstaller([_entry("blender")])
     pin = "c" * 40
     out = _install([{"kind": "plugin", "id": "blender"}], installer,
-                   _card(_approve({"target_profile": "work", "force": "1", "enable": "0", "ref": pin})))
+                   Person(run("blender", target_profile="work", force=True, enable=False, ref=pin)))
     (row,) = out["targets"]
     (call,) = installer.installs
     assert (call["force"], call["enable"], call["ref"]) == (True, False, pin)
@@ -226,54 +199,24 @@ def test_advanced_values_pick_the_profile_force_and_pin(tmp_path):
 
 def test_a_failed_row_keeps_its_reason_and_try_again_works_while_the_card_is_open():
     installer = FakeInstaller([_entry("blender"), _entry("krita")], install_error="clone failed: network down")
-    card = _card(lambda payload: {"targets": [{"name": "blender", "status": "approved", "env": None}]})
 
-    def wait_for(state):
-        # A deadline, not an iteration count: 200 x 10 ms timed out under a loaded CI shard.
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            operation = live.current("s1")
-            if operation is not None and operation.targets[0].state == state:
-                return operation
-            threading.Event().wait(0.01)
-        raise AssertionError(f"blender never reached {state}")
-
-    with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.01):
-        result = {}
-        thread = threading.Thread(target=lambda: result.setdefault("out", json.loads(manage_catalog(
-            {"action": "install", "items": [{"kind": "plugin", "id": "blender"}, {"kind": "plugin", "id": "krita"}]},
-            session_id="s1", connection_callback=card, card_surface=True, installer=installer))))
-        thread.start()
-        try:
-            operation = wait_for(TargetState.failed)
-            assert operation.targets[0].detail == "clone failed: network down"
-            assert not operation.settled  # krita still waits on the user
+    def shown(data):
+        states = [target["state"] for target in data["targets"]]
+        if states == ["failed", "pending"]:  # krita still waits on the user
+            assert data["targets"][0]["detail"] == "clone failed: network down"
             installer.install_error = ""
-            apply_answer(operation, json.dumps({"targets": [{"name": "blender", "status": "approved"}]}))
-            wait_for(TargetState.connected)
-            apply_answer(operation, json.dumps({"targets": [{"name": "krita", "status": "skipped"}]}))
-            # Skipping the last open row must settle the operation by itself; the cleanup below
-            # only rescues a failed run and must not stand in for this.
-            wait_until(lambda: not thread.is_alive(), timeout=10, what="the operation to settle once krita is skipped")
-        finally:
-            # A failed step leaves krita pending (or the operation not yet open), and the tool thread,
-            # not a daemon, would hold the interpreter open until the operation's 600 s deadline.
-            # Continue on whatever operation it has open until the thread returns.
-            def released():
-                if (still_open := live.current("s1")) is not None:
-                    still_open.settle(SettleReason.continue_)
-                    still_open.wake.set()
-                return not thread.is_alive()
 
-            wait_until(released, timeout=10, what="the manage_catalog thread to return")
-    assert result["out"]["targets"][0]["state"] == TargetState.connected.value
-    assert result["out"]["targets"][1]["state"] == TargetState.skipped.value
+    # Skipping the last open row settles the operation by itself.
+    person = Person(run("blender"), run("blender"), skip("krita"), on_shown=shown)
+    out = _install([{"kind": "plugin", "id": "blender"}, {"kind": "plugin", "id": "krita"}], installer, person)
+    assert person.presses == [] and out["settled_by"] == "all_resolved"
+    assert [target["state"] for target in out["targets"]] == [TargetState.connected.value, TargetState.skipped.value]
     assert len(installer.installs) == 2
 
     # A failed row does not hold the turn to the deadline: once it is the last open row, the
     # operation settles and the row keeps its state and reason.
     installer.install_error = "clone failed: network down"
-    out = _install([{"kind": "plugin", "id": "blender"}], installer, _card(_approve()))
+    out = _install([{"kind": "plugin", "id": "blender"}], installer, Person(run("blender")))
     (row,) = out["targets"]
     assert out["settled_by"] == "all_resolved"
     assert (row["state"], row["detail"]) == (TargetState.failed.value, "clone failed: network down")
@@ -294,7 +237,7 @@ class ClawHubSkillInstaller(FakeInstaller):
 def test_a_skill_row_installs_with_the_source_that_resolved_it():
     installer = ClawHubSkillInstaller()
 
-    out = _install([{"kind": "skill", "id": "agent-git-oracle"}], installer, _card(_approve()))
+    out = _install([{"kind": "skill", "id": "agent-git-oracle"}], installer, Person(run("agent-git-oracle")))
 
     assert out["targets"][0]["state"] == TargetState.connected.value
     assert installer.installs == [{"identifier": "agent-git-oracle", "source": "clawhub"}]
@@ -342,3 +285,11 @@ def test_search_rows_mark_an_installed_clawhub_hit_but_not_another_sources_bare_
     monkeypatch.setattr("tools.skills_hub_search.unified_search", lambda query, sources, limit: hits)
 
     assert [row["installed"] for row in _skill_rows("agent git oracle")] == [True, False]
+
+
+def test_a_plugin_and_a_skill_of_one_name_are_not_offered_together():
+    """Pressing one would install the other."""
+    installer, card = FakeInstaller([_entry("calendar")]), Person()
+    out = _install([{"kind": "plugin", "id": "calendar"}, {"kind": "skill", "id": "calendar"}], installer, card)
+    assert "both called calendar" in out["error"]
+    assert (card.shown, installer.installs) == ([], [])

@@ -1,24 +1,13 @@
 import { Box, Text, useInput } from '@hermes/ink'
 import type {
   ConnectionOperationTarget,
-  ConnectionRespondParams,
-  ConnectionRespondResult,
   ConnectionTargetAction,
-  ConnectionTargetEnvField,
-  ConnectionTargetState,
-  ConnectorsConnectResult
+  ConnectionTargetEnvField
 } from '@hermes/shared/gateway-events'
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
-import type { ConnectionOperationSnapshot } from '../app/connectionOperationStore.js'
-import {
-  $connectionOperation,
-  dismissConnectionOperation,
-  isSettledOperation
-} from '../app/connectionOperationStore.js'
-import { useGateway } from '../app/gatewayContext.js'
-import { $uiSessionId } from '../app/uiStore.js'
+import { $connectCard, type ConnectCardState, connectFieldId, dismissConnectCard, pressConnectCard } from '../app/connectCard.js'
 import type { Translations } from '../i18n/types.js'
 import { useT } from '../i18n/useT.js'
 import { openExternalUrl } from '../lib/openExternalUrl.js'
@@ -32,27 +21,6 @@ interface ConnectionSetupOverlayProps {
 }
 
 type Phase = 'authorized' | 'browser' | 'form' | 'retry' | 'working'
-
-interface AnsweredRow {
-  name: string
-  seq: number
-  state: ConnectionTargetState
-}
-
-const SENDING_TIMEOUT_MS = 5_000
-
-type SendResult = ConnectionRespondResult | ConnectorsConnectResult
-
-const mayAnswer = (operation: ConnectionOperationSnapshot | null, sid: null | string, busy: boolean): boolean =>
-  Boolean(operation) && Boolean(sid) && !busy && !isSettledOperation(operation?.opId ?? '')
-
-const isSending = (operation: ConnectionOperationSnapshot | null, answered: AnsweredRow | null): boolean => {
-  if (!answered || !operation || operation.seq > answered.seq) {
-    return false
-  }
-
-  return operation.targets.find(item => item.name === answered.name)?.state === answered.state
-}
 
 interface InputKey {
   downArrow: boolean
@@ -69,6 +37,10 @@ const RESOLVED_STATES = ['connected', 'skipped', 'not_connected']
 
 const isUnresolved = (target: ConnectionOperationTarget): boolean =>
   !RESOLVED_STATES.includes(target.state) || (target.state === 'connected' && Boolean(target.discovery_error))
+
+// No question is open, or the row's press is being carried out: a held key cannot answer twice.
+const isSending = (card: ConnectCardState | null, target: ConnectionOperationTarget | null): boolean =>
+  !card?.requestId || Boolean(target && card.data.working?.includes(target.name))
 
 // The card's title verb, resolved from the active catalog at render (never at import).
 const verbOf = (T: Translations, action: ConnectionTargetAction): string => T.connection.verb[action]
@@ -440,25 +412,17 @@ function FormPhase(p: FormPhaseProps) {
 
 export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps) {
   const T = useT()
-  const operation = useStore($connectionOperation)
-  const sid = useStore($uiSessionId)
-  const { gw } = useGateway()
-  const unresolved = operation?.targets.filter(isUnresolved) ?? []
+  const card = useStore($connectCard)
+  const unresolved = card?.data.targets.filter(isUnresolved) ?? []
   const target = unresolved[0] ?? null
   const fields = useMemo<ConnectionTargetEnvField[]>(() => target?.required_env ?? [], [target?.required_env])
-  const targetKey = `${operation?.opId ?? ''}:${target?.name ?? ''}`
+  const targetKey = `${card?.cardId ?? ''}:${target?.name ?? ''}`
   const [draft, setDraft] = useState<Record<string, string>>(() => initialDraft(fields))
   const [focus, setFocus] = useState(0)
   const [action, setAction] = useState<0 | 1>(0)
-  // The row that was answered and the state it was in. A frame for another row of the same
-  // operation must not clear it; that row's own next state does.
-  const [answered, setAnswered] = useState<AnsweredRow | null>(null)
   const [submittedSecrets, setSubmittedSecrets] = useState<Set<string>>(() => new Set())
   const [notice, setNotice] = useState('')
   const [launchOffset, setLaunchOffset] = useState(0)
-  // One request at a time, so a held key cannot post the same answer again. It is cleared when the
-  // request settles either way, so no card state can end up unable to answer.
-  const inFlight = useRef(false)
 
   // A new target starts clean. Every backend snapshot carries a freshly parsed required_env, so the
   // same target's fields only fill in what the draft lacks: a failed Connect keeps what was typed.
@@ -466,7 +430,6 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     setDraft({})
     setFocus(0)
     setAction(0)
-    setAnswered(null)
     setSubmittedSecrets(new Set())
     setNotice('')
     setLaunchOffset(0)
@@ -475,18 +438,6 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
   useEffect(() => {
     setDraft(current => ({ ...initialDraft(fields), ...current }))
   }, [fields])
-
-  // The third way out of `sending`: the row gives its control back after the timeout even if no
-  // frame ever arrives, so Esc and Skip can never be disabled for good.
-  useEffect(() => {
-    if (!answered) {
-      return
-    }
-
-    const timer = setTimeout(() => setAnswered(null), SENDING_TIMEOUT_MS)
-
-    return () => clearTimeout(timer)
-  }, [answered])
 
   useEffect(() => {
     if (target?.state === 'connected') {
@@ -497,52 +448,17 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
   }, [fields, target?.state])
 
   const phase = target ? phaseOf(target) : 'form'
-  const sending = isSending(operation, answered)
+  const sending = isSending(card, target)
   const missingRequired = fields.find(field => field.required && !draft[field.name]?.trim())
   const rows = phase === 'form' ? fields.length + 1 : 1
   // A snapshot that drops a field leaves the old focus past the last row; the selector owns it.
   const row = Math.min(focus, rows - 1)
   const selectorFocused = phase === 'retry' || row === fields.length
 
-  const send = (start: () => Promise<SendResult>, failure: string) => {
-    inFlight.current = true
-    setNotice('')
-    void start()
-      .catch(() => {
-        setAnswered(null)
-        setNotice(failure)
-      })
-      .finally(() => {
-        inFlight.current = false
-      })
-  }
-
-  const respond = (result: ConnectionRespondParams['result'], answeredAt: AnsweredRow | null) => {
-    if (!operation || !sid || !mayAnswer(operation, sid, inFlight.current)) {
-      return
-    }
-
-    setAnswered(answeredAt)
-    send(
-      () =>
-        gw.request<ConnectionRespondResult>('connection.respond', {
-          op_id: operation.opId,
-          owner: { session_id: sid, type: 'session' },
-          result
-        }),
-      T.connection.notice.answerNotDelivered
-    )
-  }
-
-  const answeredNow = (): AnsweredRow | null =>
-    target && operation ? { name: target.name, seq: operation.seq, state: target.state } : null
-
   const skip = () => {
-    if (!target || sending) {
-      return
+    if (target && !sending) {
+      pressConnectCard(`skip:${target.name}`)
     }
-
-    respond({ targets: [{ name: target.name, status: 'skipped' }] }, answeredNow())
   }
 
   const connect = () => {
@@ -559,25 +475,9 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     }
 
     setSubmittedSecrets(new Set(fields.filter(field => field.secret).map(field => field.name)))
-    respond({ targets: [{ env: draft, name: target.name, status: 'approved' }] }, answeredNow())
-  }
-
-  // Try again on a failed row with no credentials to correct: the desktop's re-mint, on the open
-  // operation, with this session as the owner.
-  const tryAgain = () => {
-    if (!target || !operation || !sid || sending || !mayAnswer(operation, sid, inFlight.current)) {
-      return
-    }
-
-    setAnswered(answeredNow())
-    send(
-      () =>
-        gw.request<ConnectorsConnectResult>('connectors.connect', {
-          connectors: [target.name],
-          owner: { session_id: sid, type: 'session' },
-          reconnect: true
-        }),
-      T.connection.notice.restartFailed
+    pressConnectCard(
+      `run:${target.name}`,
+      Object.fromEntries(fields.map(field => [connectFieldId(field.name, target.name), draft[field.name] ?? '']))
     )
   }
 
@@ -596,8 +496,8 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     // silence from the gateway can leave it with no way out. The id is remembered, so the settle
     // that follows still writes its transcript lines and this card cannot return.
     if (!target) {
-      if (key.escape && operation) {
-        dismissConnectionOperation(operation.opId)
+      if (key.escape && card) {
+        dismissConnectCard(card.cardId)
       }
 
       return
@@ -605,7 +505,7 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
 
     if (phase === 'authorized') {
       if ((key.escape || key.return) && !sending) {
-        respond({ settled_by: 'continue' }, answeredNow())
+        pressConnectCard('continue')
       }
 
       return
@@ -642,7 +542,7 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     }
 
     handleNavKey(key, {
-      confirm: () => (action === 1 ? skip() : phase === 'retry' ? tryAgain() : connect()),
+      confirm: () => (action === 1 ? skip() : connect()),
       rows,
       selectorFocused,
       setAction,
@@ -651,11 +551,11 @@ export function ConnectionSetupOverlay({ cols, t }: ConnectionSetupOverlayProps)
     })
   })
 
-  if (!operation) {
+  if (!card) {
     return null
   }
 
-  // Every row is answered; the backend settles the operation and its frame closes the card.
+  // Every row is answered; the backend settles the card and its frame closes it.
   if (!target) {
     return <FinishingPhase t={t} />
   }

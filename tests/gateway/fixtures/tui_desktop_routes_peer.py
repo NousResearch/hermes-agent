@@ -238,102 +238,88 @@ async def _control_refusals(authority, ws, reader, sid, marker, receipt):
 
 
 async def _connection_card(authority, ws, reader, sid, marker, receipt):
-    """RT-2: the manage_connections card's calls reach the session's own open operation, with the legacy handlers' policy and error shape."""
-    from pathlib import Path
-    from tests.gateway.fixtures.local_recovery_probe import rpc
+    """The Connect card over the authenticated socket: asked, handed over again on a resume, and pressed."""
+    import threading
+    from types import SimpleNamespace
+
+    from gateway.local_desktop_ui import _card_channel
     from gateway.run import _profile_runtime_scope
-    from tools.connectors import live, run
+    from tests.gateway.fixtures.local_recovery_probe import rpc
     from tools.connectors.contract import Actor, TargetState
-    from tools import connectors
-    from tools.connectors.gateway.errors import GatewayAuthError
-    from tools.connectors.operation import ConnectionOperation, Target
+    from tools.connectors.operation import Target
+    from tools.connectors.run import Kind, run_operation
 
-    created = await rpc(ws, 'session.create', request_id='routes-card', source='gui', toolsets=['connections'],
-                        cwd=str(Path(authority.profile_id) / 'session-work'))
-    sid = created['result']['session_id']
-    owner = {'type': 'session', 'session_id': sid}
-    connectors.connectors_available = lambda *a, **k: True
-    with _profile_runtime_scope(Path(authority.profile_id)):
-        operation = ConnectionOperation([Target('linear', 'mcp', 'install')], session_key=authority.sessions[sid].route)
-        live.open(operation)
-    # A resume restores the open card.
+    async def question(rev):
+        async with asyncio.timeout(20):
+            while True:
+                frame = json.loads(await ws.recv())
+                if frame.get('method') == 'card' and frame['params']['rev'] >= rev:
+                    return frame
+
+    events = []
+    turn = SimpleNamespace(_approval_owner=(authority, sid, 1), _publish_execution=lambda *event: events.append(event))
+    authority.check_approval_generation = lambda *_: None
+    assert not _card_channel(turn).draws('grant'), 'a client that never said it draws cards is sent none'
+    assert 'result' in await rpc(ws, 'client.capabilities', cards=True)
+
+    given = {}
+
+    def run(operation, target, env):
+        given.update(env)
+        operation.transition(target.name, TargetState.initiated, Actor.backend_watcher)
+        operation.transition(target.name, TargetState.connected, Actor.backend_watcher)
+
+    target = Target('linear', 'mcp', 'install')
+    target.required_env = [{'name': 'TOKEN', 'prompt': 'Token', 'required': True, 'secret': True, 'default': ''}]
+    result = {}
+
+    def call():
+        with _profile_runtime_scope(Path(authority.profile_id)):
+            kind = Kind(prepare=lambda _op: None, observe=lambda _op: None, run=run, note='')
+            result.update(json.loads(run_operation([target, Target('notion', 'mcp', 'install')], kind, session_key=authority.sessions[sid].route,
+                                                   tool_call_id='call-1', channel=_card_channel(turn))))
+    tool = threading.Thread(target=call, daemon=True)
+    tool.start()
+
+    first = await question(1)
     resumed = await rpc(ws, 'session.resume', session_id=sid)
-    assert resumed['result']['pending_connection']['op_id'] == operation.op_id, resumed
-    status = await rpc(ws, 'connectors.operation.status', owner=owner, op_id=operation.op_id)
-    assert status.get('result', {}).get('op_id') == operation.op_id, status
-    assert (await rpc(ws, 'connectors.operation.wake', owner=owner, op_id=operation.op_id)).get('result') == {'status': 'ok'}
+    assert [entry['id'] for entry in resumed['result']['open_requests']] == [first['id']], resumed
 
-    # Try again on a failed target re-runs it under the session's own context and returns the operation.
-    operation.transition('linear', TargetState.failed, Actor.backend_watcher)
-    seen = {}
+    def press(frame, action, **values):
+        return {'jsonrpc': '2.0', 'id': frame['id'],
+                'result': {'rev': frame['params']['rev'], 'action': action, 'values': values}}
 
-    def rerun(op, names):
-        from gateway.session_context import get_session_env
-        seen.update(names=names, key=get_session_env('HERMES_SESSION_KEY'), platform=get_session_env('HERMES_SESSION_PLATFORM'))
-        op.transition('linear', TargetState.initiated, Actor.user)
+    # A read-only grant answers nothing, by a press or by a call.
+    await reader.dispatch(press(first, 'run:linear', **{'TOKEN:linear': 'stolen'}))
+    data = first['params']['card']['data']
+    owner = {'type': 'session', 'session_id': sid}
+    for target_session in (sid, 'no-such-session'):  # refused before the id is looked up: it cannot probe for sessions
+        denied = await _call(reader, 'connection.respond', owner={'type': 'session', 'session_id': target_session},
+                             op_id=data['op_id'], result={'settled_by': 'continue'})
+        assert _error(denied) == 'permission_denied', denied
+    assert tool.is_alive() and given == {}
 
-    run.reissue = rerun
-    retried = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
-    assert retried.get('result', {}).get('targets', [{}])[0].get('state') == 'initiated', retried
-    assert seen == {'names': ['linear'], 'key': authority.sessions[sid].route, 'platform': 'local'}, seen
-
-    def auth_failure(op, names):
-        raise GatewayAuthError('expired', code='invalid_token', status=401)
-
-    run.reissue = auth_failure
-    refused = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
-    assert refused['error']['code'] == 4032 and refused['error']['data']['reason'] == 'NEEDS_NOUS_AUTH', refused
-
-    def broken(op, names):
-        raise OSError('transport down')
-
-    run.reissue = broken
-    failed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
-    assert failed['error']['code'] == 5034 and failed['error']['data']['reason'] == 'CONNECTOR_REQUEST_FAILED', failed
-    connectors.connectors_available = lambda *a, **k: False
-    with _profile_runtime_scope(Path(authority.profile_id)):
-        live.close(operation)
-        hosted_op = ConnectionOperation([Target('gmail', 'connector', 'connect')], session_key=authority.sessions[sid].route)
-        live.open(hosted_op)
-    hosted_op.transition('gmail', TargetState.failed, Actor.backend_watcher)
-    gated = await rpc(ws, 'connectors.connect', owner=owner, connectors=['gmail'], reconnect=True)
-    assert gated['error']['code'] == 4031 and gated['error']['data']['reason'] == 'CONNECTORS_UNAVAILABLE', gated
-    with _profile_runtime_scope(Path(authority.profile_id)):
-        live.close(hosted_op)
-        live.open(operation)
-    connectors.connectors_available = lambda *a, **k: True
-    # A session whose tools leave out manage_connections cannot re-run a target, even with connectors on.
-    toolless = (await rpc(ws, 'session.create', request_id='routes-toolless', source='gui', toolsets=[],
-                          cwd=str(Path(authority.profile_id) / 'session-work')))['result']['session_id']
-    with _profile_runtime_scope(Path(authority.profile_id)):
-        foreign = ConnectionOperation([Target('linear', 'mcp', 'install')], session_key=authority.sessions[toolless].route)
-        live.open(foreign)
-    foreign.transition('linear', TargetState.failed, Actor.backend_watcher)
-    seen.clear()
-    run.reissue = rerun
-    untooled = await rpc(ws, 'connectors.connect', owner={'type': 'session', 'session_id': toolless},
-                         connectors=['linear'], reconnect=True)
-    assert untooled['error']['code'] == 4031 and seen == {}, untooled
-    # A well-formed envelope with a bad answer is an invalid answer, not invalid parameters.
-    for result in ({'targets': [{'name': 'linear', 'status': 'connected'}]}, None):
-        bad = await rpc(ws, 'connection.respond', owner=owner, op_id=operation.op_id,
-                        **({'result': result} if result is not None else {}))
-        assert bad['error']['code'] == 4002 and bad['error']['data']['reason'] == 'INVALID_ANSWER', bad
-
-    answered = await rpc(ws, 'connection.respond', owner=owner, op_id=operation.op_id,
-                         result={'targets': [{'name': 'linear', 'status': 'skipped'}]})
-    assert answered.get('result') == {'status': 'ok', 'settled': True}, answered
-    assert operation.settled and operation.target('linear').state.value == 'skipped'
-    closed = await rpc(ws, 'connectors.connect', owner=owner, connectors=['linear'], reconnect=True)
-    assert closed['error']['code'] == 4004 and closed['error']['data']['reason'] == 'UNKNOWN_OPERATION', closed
-    assert (await rpc(ws, 'session.resume', session_id=sid))['result'].get('pending_connection') is None
+    # A viewer without cards holds the same card as an event and answers by call.
+    assert resumed['result']['pending_connection']['op_id'] == data['op_id'], resumed
+    for bad in ({'targets': [{'name': 'linear', 'status': 'connected'}]}, {'targets': [{'name': 'linear', 'status': 'approved'}]}):
+        refused = await rpc(ws, 'connection.respond', owner=owner, op_id=data['op_id'], result=bad)
+        assert refused['error']['data']['reason'] == 'INVALID_ANSWER', refused
     missing = await rpc(ws, 'connection.respond', owner=owner, op_id='no-such-op', result={'targets': []})
     assert missing['error']['code'] == 4004, missing
-    # A read-only caller is refused before the session id is looked up, so it cannot probe for sessions.
-    for target in (sid, 'no-such-session'):
-        denied = await _call(reader, 'connection.respond', owner={'type': 'session', 'session_id': target},
-                             op_id='no-such-op', result={'targets': []})
-        assert _error(denied) == 'permission_denied', denied
+    await ws.send(json.dumps({'jsonrpc': '2.0', 'id': 'respond', 'method': 'connection.respond', 'params': {
+        'owner': owner, 'op_id': data['op_id'],
+        'result': {'targets': [{'name': 'linear', 'status': 'approved', 'env': {'TOKEN': 'mine'}}]}}}))
+    second = await question(first['params']['rev'] + 1)
+    while {row['name']: row['state'] for row in second['params']['card']['data']['targets']}['linear'] != 'connected':
+        second = await question(second['params']['rev'] + 1)
+    assert given == {'TOKEN': 'mine'} and 'mine' not in json.dumps(second)
+    await ws.send(json.dumps(press(second, 'skip:notion')))
+    await asyncio.to_thread(tool.join, 10)
+    assert result['settled_by'] == 'all_resolved', result
+    assert {row['name']: row['state'] for row in result['targets']} == {'linear': 'connected', 'notion': 'skipped'}
+    assert events[-1][0] == 'card.update' and events[-1][1]['state'] == 'done'
+    assert (await rpc(ws, 'session.resume', session_id=sid))['result']['open_requests'] == []
+    assert (await rpc(ws, 'session.resume', session_id=sid))['result'].get('pending_connection') is None
     receipt['card'] = True
 
 

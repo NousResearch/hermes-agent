@@ -1,6 +1,7 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
+import type { FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import type { ReleasedOperation } from '@/store/released-connection-card'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
 
 import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
@@ -974,8 +975,8 @@ export interface SessionResumeResult {
   // handlers before this response resolves; listed here so resume can tell an
   // authoritative "nothing pending" from a request the handler declined.
   open_requests?: Array<{ id: string; method: string; params: Record<string, unknown> & { session_id?: string } }>
-  // The connection operation still blocking this session; resume restores the backend-owned card projection.
-  pending_connection?: ConnectionRequestPayload
+  // A gateway of version 1.1 or older lists its open connection operation here (store/released-connection-card.ts).
+  pending_connection?: null | ReleasedOperation
   info?: SessionRuntimeInfo
   message_count: number
   messages: SessionMessage[]

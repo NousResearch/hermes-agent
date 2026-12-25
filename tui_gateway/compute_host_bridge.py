@@ -192,9 +192,12 @@ def _compute_host_request_session(request_id: str) -> tuple[str, dict] | None:
     return None
 
 
-def _relay_compute_host_response(frame: dict) -> bool:
+def _relay_compute_host_response(frame: dict, transport=None) -> bool:
     """Forward a client's response frame to the compute-host child that owns the request. False when no
-    child owns that id."""
+    child owns that id. The child cannot tell clients apart, so one client's decline is counted here and
+    forwarded only once nobody is left to answer."""
+    from tui_gateway import server_requests
+    from tui_gateway.session_cards import answered_by_events
     located = _compute_host_request_session(str(frame.get("id") or ""))
     if located is None or not _session_uses_compute_host(located[1]):
         return False
@@ -202,7 +205,21 @@ def _relay_compute_host_response(frame: dict) -> bool:
     with _history_lock(session):
         mirrored = session.get("_compute_host_open_request")
         method = mirrored.get("method") if isinstance(mirrored, dict) else None
-        session.pop("_compute_host_open_request", None)
+    declined = server_requests.is_decline(frame, transport, method)
+    clients = server_requests.clients_to_answer(sid, method) if declined else set()
+    params = mirrored.get("params") if declined and method == "card" and isinstance(mirrored, dict) else None
+    by_events = params is not None and answered_by_events(
+        params["card"], _session_live_transports(session))  # ty: ignore[unresolved-reference]  # server globals
+    with _history_lock(session):
+        if declined:
+            request_id, decliners = session.get("_compute_host_declines") or (None, set())
+            decliners = {transport, *(decliners if request_id == frame["id"] else ())}
+            session["_compute_host_declines"] = (frame["id"], decliners)
+            if by_events or not clients or not clients <= decliners:
+                return True
+        session.pop("_compute_host_declines", None)
+        if _open_request_matches(session, str(frame.get("id") or "")):
+            session.pop("_compute_host_open_request", None)
     # Vault-secret egress across the process boundary (#150283): a UI key-button fill registers the
     # filled password in THIS (parent) process's redaction registry, keyed by the owning profile; the
     # compute-host child has a separate registry, so a preview read/action it runs would forward an

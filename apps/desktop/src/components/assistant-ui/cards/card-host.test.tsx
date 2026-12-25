@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $cards, closeCardRequest, parkCard, toolCard, updateCard } from '@/store/cards'
+import { $cards, CARD_ARG, closeCardRequest, parkCard, toolCard, updateCard } from '@/store/cards'
 import { rememberServerRequest, resetServerRequestsForTests } from '@/store/server-requests'
 import { $openCardSessions } from '@/store/session-card-wait'
 
@@ -53,7 +53,7 @@ const unknownType = {
   // SAFETY: a newer backend sends a card type outside the generated union.
 } as unknown as CardRequestParams
 
-const $row = toolCard('s1', 'call_1')
+const $row = toolCard('s1', 'call_1', { [CARD_ARG]: 'card_1' }, true)
 
 function Row() {
   const card = useStore($row)

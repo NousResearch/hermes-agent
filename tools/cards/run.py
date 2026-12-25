@@ -34,17 +34,25 @@ _WAIT_SLICE_SECONDS = 0.25
 
 
 class CardChannel(Protocol):
+    def draws(self, card_type: str) -> bool:
+        ...
+
     def ask(self, request: dict[str, Any], on_answer: Callable[[dict[str, Any] | None], None]) -> Callable[[str], None]:
         ...
 
-    def publish(self, update: dict[str, Any]) -> None:
+    def send(self, event: str, payload: dict[str, Any]) -> None:
         ...
+
+
+def channel_for(card_type: str, card_channel: Callable[[], CardChannel | None] | None) -> CardChannel | None:
+    channel = card_channel() if card_channel is not None else None
+    return channel if channel is not None and channel.draws(card_type) else None
 
 
 class Card(Generic[D]):
     def __init__(self, definition: CardDefinition[D], data: D, *, timeout_seconds: float,
-                 tool_call_id: str | None = None):
-        self.id = f"card_{uuid.uuid4().hex[:12]}"
+                 tool_call_id: str | None = None, card_id: str | None = None):
+        self.id = card_id or f"card_{uuid.uuid4().hex[:12]}"
         self.definition = definition
         self.data = data
         self.state = CardState.open
@@ -74,7 +82,7 @@ class Card(Generic[D]):
     def wire(self) -> dict[str, Any]:
         return {"card_id": self.id, "rev": self.rev, "state": self.state.value, "deadline_at": self.deadline_at,
                 "tool_call_id": self.tool_call_id, "outcome": self.outcome, "view": self.view().model_dump(mode="json"),
-                "card": {"type": self.definition.type, "data": self.data.model_dump(mode="json")}}
+                "card": {"type": self.definition.type, "data": self.data.model_dump(mode="json", exclude_none=True)}}
 
 
 def run_card(
@@ -100,6 +108,9 @@ def run_card(
                 shown_rev = card.rev
                 withdraw = channel.ask(card.wire(), answers.put)
             if (raw := _next_answer(answers)) is not _NOTHING:
+                # Closes the question still on screen when the answer was to one before it.
+                if withdraw is not None:
+                    withdraw("resolved")
                 withdraw = None
                 _take(card, raw, on_answer, observe, channel)
             if not card.settled and time.monotonic() >= next_look:
@@ -114,7 +125,7 @@ def run_card(
     finally:
         if withdraw is not None:
             withdraw(_WITHDRAW_REASONS.get(card.state, "resolved"))
-        channel.publish(card.wire())
+        channel.send("card.update", card.wire())
     logger.info("card %s (%s) settled: %s", card.id, card.definition.type, card.state.value)
     return card
 
@@ -154,5 +165,5 @@ def _take(card: Card[D], raw: dict[str, Any] | None, on_answer: Callable[[Card[D
         _end(card, CardState.declined, observe)
     else:
         card.change(state=CardState.working)
-        channel.publish(card.wire())
+        channel.send("card.update", card.wire())
         on_answer(card, answer)

@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.connect_card import CONTINUE, Person, say
 from tools.connectors import live
-from tools.connectors.run import apply_answer
 from tools.connectors.tool import manage_connections
 
 
@@ -32,40 +32,33 @@ class ListFake:
         return [{"connector": s, "connected": s in self.connected} for s in ("gmail", "linear", "slack")]
 
 
-def _display(gw, *, callback, card_surface):
+def _display(gw, *, person, card_surface):
     return json.loads(manage_connections(
         {"action": "display", "connectors": ["slack", "linear"]}, client_factory=lambda: gw,
-        connection_callback=callback, card_surface=card_surface, session_id="s1",
+        card_channel=person, card_surface=card_surface, session_id="s1",
     ))
 
 
-@pytest.mark.parametrize("ending", ["continue", "deadline", "said"])
-def test_display_waits_for_the_user_and_reports_what_they_connected(ending):
+@pytest.mark.parametrize("ending, extra", [
+    ([CONTINUE], {}), ([], {"timed_out": True}), ([say(" maybe later ")], {"said": "maybe later"}),
+], ids=["continue", "deadline", "said"])
+def test_display_waits_for_the_user_and_reports_what_they_connected(ending, extra):
     gw = ListFake({"gmail"})
-    seen = []
+    # The user connects Slack while the card is open, then presses Continue, walks away or types an answer.
+    person = Person(*ending, on_shown=lambda _data: gw.connected.add("slack"))
 
-    def card(payload):
-        # The user connects Slack while the card is open, then presses Continue, types an answer or walks away.
-        seen.append(payload)
-        gw.connected.add("slack")
-        if ending != "deadline":
-            answer = {"settled_by": "continue"} if ending == "continue" else {"said": " maybe later "}
-            apply_answer(live.get("s1", payload["op_id"]), json.dumps(answer))
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 60 if ending else 1):
+        out = _display(gw, person=person, card_surface=True)
 
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 2 if ending == "deadline" else 60):
-        out = _display(gw, callback=card, card_surface=True)
-
-    (payload,) = seen
-    assert payload["targets"] == [] and payload["display"] == {"suggested": ["slack", "linear"]}
-    expected = {"connected": ["gmail", "slack"], "newly_connected": ["slack"], "suggested": ["slack", "linear"]}
-    extra = {"deadline": {"timed_out": True}, "said": {"said": "maybe later"}}.get(ending, {})
-    assert out == {**expected, **extra}
-    assert live.current("s1") is None
+    assert len(person.shown) == 1
+    assert person.first["targets"] == [] and person.first["display"] == {"suggested": ["slack", "linear"]}
+    assert out == {"connected": ["gmail", "slack"], "newly_connected": ["slack"], "suggested": ["slack", "linear"], **extra}
+    assert not live._open
 
 
 def test_display_without_a_card_returns_the_status_list_at_once():
-    out = _display(ListFake({"gmail"}), callback=lambda _payload: None, card_surface=False)
+    out = _display(ListFake({"gmail"}), person=Person(), card_surface=False)
 
     assert {row["connector"]: row["connected"] for row in out["connectors"]}["gmail"] is True
     assert "desktop app" in out["note"]
-    assert live.current("s1") is None
+    assert not live._open

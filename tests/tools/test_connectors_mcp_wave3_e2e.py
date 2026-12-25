@@ -31,9 +31,9 @@ from hermes_cli.config import load_config, save_config
 from hermes_constants import get_hermes_home
 from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, RunningFakeOAuthServer, reset_mcp_state
 from tests.waiting import wait_until
+from tests.connect_card import Person, run, skip
 from tools.connectors import live
 from tools.connectors.contract import TargetState
-from tools.connectors.run import respond as respond_op
 from tools.connectors.tool import manage_connections
 from tools.registry import registry
 
@@ -85,31 +85,34 @@ def _config_text() -> str:
     return p.read_text(encoding="utf-8") if p.exists() else ""
 
 
-class Card:
-    """A simulated connection card: the callback the tool draws its card through, and a scripted user.
+class Card(Person):
+    """A connection card with a scripted user.
 
     ``script(op, card)`` runs on its own thread against the live operation, so it can wait for a
-    target's state, read ``connect_url`` and answer, exactly as the panel's RPCs do."""
+    target's state, read ``connect_url`` and press."""
 
     def __init__(self, session_id: str, script: Callable[[Any, Card], None]) -> None:
+        super().__init__()
         self.session_id = session_id
         self.script = script
         self.requests: list[dict[str, Any]] = []
         self.snapshots: list[dict[str, Any]] = []
         self.errors: list[BaseException] = []
 
-    def __call__(self, req: dict[str, Any]) -> None:
-        self.requests.append(json.loads(json.dumps(req, default=str)))
-        op = live.get(self.session_id, req["op_id"])
-        assert op is not None, "operation not published to the live table"
+    def ask(self, request: dict[str, Any], on_answer: Callable[[Any], None]) -> Callable[[str], None]:
+        first = not self.requests
+        self.requests.append(request["card"]["data"])
+        withdraw = super().ask(request, on_answer)
+        if first:
+            op = next(op for op in live._open.values() if op.op_id == request["card"]["data"]["op_id"])
+            threading.Thread(target=self._run_script, args=(op,), daemon=True, name="ns1212-card").start()
+        return withdraw
 
-        def run() -> None:
-            try:
-                self.script(op, self)
-            except BaseException as exc:  # surfaced by the test after the tool returns
-                self.errors.append(exc)
-
-        threading.Thread(target=run, daemon=True, name="ns1212-card").start()
+    def _run_script(self, op: Any) -> None:
+        try:
+            self.script(op, self)
+        except BaseException as exc:  # surfaced by the test after the tool returns
+            self.errors.append(exc)
 
     # script helpers
     @staticmethod
@@ -123,7 +126,7 @@ class Card:
 
     def answer(self, op: Any, **targets: dict[str, Any]) -> None:
         self.snapshots.append(json.loads(json.dumps(op.snapshot(), default=str)))
-        respond_op(op, json.dumps({"targets": [{"name": n, **a} for n, a in targets.items()]}))
+        self.press(*(run(n, **a.get("env", {})) if a["status"] == "approved" else skip(n) for n, a in targets.items()))
 
 
 def _approve(name: str, env: Optional[dict[str, str]] = None) -> Callable[[Any, Card], None]:
@@ -134,7 +137,7 @@ def _approve(name: str, env: Optional[dict[str, str]] = None) -> Callable[[Any, 
 
 def _run(args: dict[str, Any], card: Optional[Card] = None, **kw: Any) -> tuple[dict[str, Any], str]:
     with patch("tools.connectors.run.WATCH_INTERVAL_SECONDS", 0.02):
-        raw = manage_connections(args, connection_callback=card, session_id=card.session_id if card else None, **kw)
+        raw = manage_connections(args, card_channel=card, session_id=card.session_id if card else None, **kw)
     if card is not None:
         assert not card.errors, card.errors
     return json.loads(raw), raw
@@ -479,14 +482,14 @@ _MCP_REMOTE_SHAPES = [
 
 @pytest.mark.parametrize("command,args", _MCP_REMOTE_SHAPES, ids=[f"{c}:{' '.join(a[:2])}" for c, a in _MCP_REMOTE_SHAPES])
 def test_s7_npx_mcp_remote_is_refused_before_any_card_or_spawn(command, args):
-    drawn: list[dict] = []
+    drawn = Person()
     cfg_before = _config_text()
     out = json.loads(manage_connections(
         {"action": "install", "connectors": [{"name": "wrapped", "mcp": True, "command": command, "args": args}]},
-        connection_callback=drawn.append, session_id="s7"))
+        card_channel=drawn, session_id="s7"))
     assert "mcp-remote" in out.get("error", ""), out
     assert '"url": "https://mcp.example.test/mcp"' in out["error"], out["error"]
-    assert drawn == [], "a card was drawn for a refused mcp-remote install"
+    assert drawn.shown == [], "a card was drawn for a refused mcp-remote install"
     assert _config_text() == cfg_before
 
 
@@ -550,10 +553,10 @@ def test_s8_hosted_plugin_and_missing_mcp_flag_targets_stay_isolated():
     cfg = load_config()
     cfg.setdefault("nous", {})["guest"] = False
     save_config(cfg)
-    drawn: list[dict] = []
+    drawn = Person()
 
     def call(args: dict[str, Any]) -> dict[str, Any]:
-        return json.loads(manage_connections(args, connection_callback=drawn.append, session_id="s8"))
+        return json.loads(manage_connections(args, card_channel=drawn, session_id="s8"))
 
     # install fields without mcp:true never reach the MCP path
     missing_flag = call({"action": "install", "connectors": [{"name": "linear", "url": "https://linear.example.test/mcp"}]})
@@ -585,7 +588,7 @@ def test_s8_hosted_plugin_and_missing_mcp_flag_targets_stay_isolated():
                            ("authorize", {"name": "plugsrv", "mcp": True})):
         out = call({"action": action, "connectors": [target]})
         assert "ns1212-plug" in out.get("error", ""), (action, out)
-    assert drawn == [], "a card was drawn for an isolated/refused target"
+    assert drawn.shown == [], "a card was drawn for an isolated/refused target"
     assert "plugsrv" not in _servers() and not _servers()
     assert {p.name: p.read_bytes() for p in plugin_root.iterdir()} == plugin_files
 
@@ -677,7 +680,7 @@ def test_s11_mid_session_mcp_installs_keep_the_prompt_prefix_byte_stable(monkeyp
         rows: dict[int, dict[str, Any]] = {}
         for n, server in ((20, "mcp20"), (200, "mcp200")):
             card = Card(agent.session_id, _approve(server))
-            agent.connection_callback = card
+            agent.card_channel = card
             tool = _mcp_name(server, "tool_007")
             first_req = len(srv.main_requests())
             srv.push(
@@ -875,8 +878,8 @@ def test_s12_stdio_api_key_rotation_via_authorize_keeps_args_env_and_reconnects(
     # the Classic CLI card opens that request on its masked form, not on an OAuth wait
     from hermes_cli.cli_modal_mixin import CLIModalMixin
 
-    assert req["action"] == "authorize" and CLIModalMixin._connection_opening_phase(req) == "form", req
-    assert CLIModalMixin._connection_opening_phase({**req, "required_env": []}) == "waiting"
+    assert req["action"] == "authorize" and CLIModalMixin._connection_phase({}, req) == "form", req
+    assert CLIModalMixin._connection_phase({}, {**req, "required_env": []}) == "waiting"
     # .env rotated (0600), config.yaml never written: every field the user saved survives byte for byte
     assert spy.writes == [], spy.writes
     assert _config_text() == config_before

@@ -10,7 +10,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, ClassVar, Dict, List, Optional
 
-from tools.connectors.contract import Actor, SettleReason, TargetState, allowed, resolves
+from tools.connectors.contract import (
+    LINK_STILL_VALID, SETTLED, UNKNOWN_TARGET, Actor, SettleReason, TargetState, allowed, resolves)
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ class Target:
 
 @dataclass
 class ConnectionOperation:
-    # The gateway installs its ``connection.update`` emitter here once; pure data otherwise.
+    # The gateway installs its ``connection.update`` emitter for account operations here; pure data otherwise.
     on_change: ClassVar[
         Optional[Callable[[ConnectionOperation, Optional[dict[str, Any]], dict[str, Any]], None]]
     ] = None
@@ -102,6 +103,8 @@ class ConnectionOperation:
     deadline_at: float = 0.0
     settled_at: Optional[float] = None
     settled_by: Optional[SettleReason] = None
+    # Words the person sent from a display card instead of connecting apps.
+    said: Optional[str] = None
     # Monotonic write counter. Every frame carries the seq of the snapshot it was built from, so a
     # renderer that keeps the highest seq per op can drop a frame that arrives after a newer one.
     seq: int = 0
@@ -271,24 +274,19 @@ class ConnectionOperation:
                 target["tools_listing"] = listing
         return result
 
-    def request_payload(self) -> dict[str, Any]:
-        """The ``connection.request`` payload and the resume snapshot: identity, live target snapshots
-        (links included, the panel owns them), server-owned deadline."""
-        with self._lock:
-            targets = [t.snapshot() for t in self.targets]
-            seq = self.seq
-        payload: dict[str, Any] = {
-            "op_id": self.op_id,
-            "seq": seq,
-            "deadline_at": self.deadline_at,
-            "timeout_seconds": OPERATION_DEADLINE_SECONDS,
-            "targets": targets,
-        }
-        if self.tool_call_id:
-            payload["tool_call_id"] = self.tool_call_id
-        return payload
-
 
 class DetachedOperation(ConnectionOperation):
 
     on_change = None
+
+
+def validate_retry_targets(operation: ConnectionOperation, names: list[str]) -> tuple[list[Target] | None, str | None]:
+    raw_targets = [operation.target(name) for name in names]
+    if any(target is None for target in raw_targets):
+        return None, UNKNOWN_TARGET
+    targets = [target for target in raw_targets if target is not None]
+    if any(target.state not in (TargetState.failed, TargetState.expired) for target in targets):
+        return None, LINK_STILL_VALID
+    if operation.settled:
+        return None, SETTLED
+    return targets, None

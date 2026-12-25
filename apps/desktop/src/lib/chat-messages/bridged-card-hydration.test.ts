@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { projectPendingConnection } from '@/app/session/hooks/use-session-actions/restore-pending-connection'
-import type { ConnectionRequest } from '@/store/connection-request'
+import { projectOpenCards } from '@/app/session/hooks/use-session-actions/restore-open-cards'
+import { CARD_ARG } from '@/store/cards'
+import { askReleased } from '@/store/released-connection-card'
 import type { SessionMessage } from '@/types/hermes'
 
 import { toChatMessages } from './hydration'
@@ -16,7 +17,11 @@ function bridgedRow(name: string, args: Record<string, unknown>): SessionMessage
     role: 'assistant',
     timestamp: 2,
     tool_calls: [
-      { function: { arguments: JSON.stringify({ calls: [{ arguments: args, name }] }), name: 'tool_call' }, id: 'call_1', type: 'function' }
+      {
+        function: { arguments: JSON.stringify({ calls: [{ arguments: args, name }] }), name: 'tool_call' },
+        id: 'call_1',
+        type: 'function'
+      }
     ]
   } as SessionMessage
 }
@@ -38,22 +43,27 @@ describe('a card tool reached through the tool_call bridge', () => {
   })
 
   it('is re-armed in place when a resume restores its open card', () => {
-    const request: ConnectionRequest = {
-      deadlineAt: 9e9,
-      display: null,
-      opId: 'op_1',
-      receivedAt: 1,
-      seq: 1,
-      sessionId: 's1',
-      settled: false,
-      settledBy: null,
-      targets: [{ action: 'install', kind: 'mcp', name: 'linear' } as ConnectionRequest['targets'][number]],
-      toolCallId: 'call_1'
-    }
+    askReleased(
+      {
+        deadline_at: 9e9,
+        op_id: 'op_1',
+        seq: 1,
+        targets: [{ action: 'install', kind: 'mcp', name: 'linear', state: 'pending' }],
+        tool_call_id: 'call_1'
+      },
+      's1'
+    )
 
-    const projected = projectPendingConnection(toChatMessages([user, bridgedRow('manage_connections', install)]), request)
+    const projected = projectOpenCards(toChatMessages([user, bridgedRow('manage_connections', install)]), 's1')
+    const [part, ...others] = partsWithId(projected!.messages)
 
-    expect(partsWithId(projected!.messages).map(part => part.toolName)).toEqual(['manage_connections'])
+    expect(others).toEqual([])
+    expect(part.toolName).toBe('manage_connections')
+    expect(part.args).toMatchObject({
+      ...install,
+      [CARD_ARG]: 'connection:op_1'
+    })
+    expect(projectOpenCards([], 's2')).toBeNull()
   })
 
   it('leaves a bridged activity tool as the bridge', () => {

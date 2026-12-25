@@ -6,9 +6,7 @@ import React from 'react'
 import stripAnsi from 'strip-ansi'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $connectionOperation } from '../app/connectionOperationStore.js'
-import { GatewayProvider } from '../app/gatewayContext.js'
-import { $uiState } from '../app/uiStore.js'
+import { $connectCard } from '../app/connectCard.js'
 import { ConnectionSetupOverlay } from '../components/connectionSetupOverlay.js'
 import { DEFAULT_THEME } from '../theme.js'
 
@@ -42,33 +40,33 @@ class FakeInput extends EventEmitter {
 const settle = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms))
 
 afterEach(() => {
-  $connectionOperation.set(null)
-  $uiState.set({ ...$uiState.get(), sid: null })
+  $connectCard.set(null)
 })
 
 describe('ConnectionSetupOverlay MCP launch details and verbs', () => {
   it('shows Update copy, caps long launch lines to keep controls visible on 80x24, and pages on PgDn', async () => {
     const longTarget = `npx -y @acme/mcp ${Array.from({ length: 18 }, (_, i) => `--flag-${i}=val${i}`).join(' ')}`
-    $uiState.set({ ...$uiState.get(), sid: 's1' })
-    $connectionOperation.set({
-      deadlineAt: Date.now() / 1000 + 300,
-      opId: 'op-1',
-      seq: 1,
-      targets: [
-        {
-          action: 'install',
-          kind: 'mcp',
-          launch: {
-            kind: 'stdio',
-            previous_target: 'npx -y @acme/old-mcp',
-            target: longTarget
-          },
-          name: 'demo',
-          state: 'pending',
-          update: true
-        }
-      ],
-      toolCallId: 'call-1'
+    $connectCard.set({
+      cardId: 'card-1',
+      data: {
+        op_id: 'op-1',
+        targets: [
+          {
+            action: 'install',
+            kind: 'mcp',
+            launch: {
+              kind: 'stdio',
+              previous_target: 'npx -y @acme/old-mcp',
+              target: longTarget
+            },
+            name: 'demo',
+            state: 'pending',
+            update: true
+          }
+        ]
+      },
+      requestId: 'srq-1',
+      rev: 1
     })
 
     const stdin = new FakeInput()
@@ -76,11 +74,8 @@ describe('ConnectionSetupOverlay MCP launch details and verbs', () => {
     const frames: string[] = []
     stdout.on('data', chunk => frames.push(chunk.toString()))
 
-    const gw = { request: vi.fn().mockResolvedValue({ status: 'ok' }) } as never
     const instance = renderSync(
-      <GatewayProvider value={{ gw } as never}>
-        <ConnectionSetupOverlay cols={80} t={DEFAULT_THEME} />
-      </GatewayProvider>,
+      <ConnectionSetupOverlay cols={80} t={DEFAULT_THEME} />,
       {
         patchConsole: false,
         stdin: stdin as unknown as NodeJS.ReadStream,

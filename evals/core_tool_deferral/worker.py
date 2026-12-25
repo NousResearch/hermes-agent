@@ -172,11 +172,22 @@ def read_window_below_cb(**kw):
     CALLBACK_LOG.append({"name": "read_window_below", "kw": kw})
     return json.dumps({"title": "Invoices — draft", "text": WINDOW_BELOW})
 
-def connection_cb(payload):
-    # Approve every manage_connections MCP target.
-    CALLBACK_LOG.append({"name": "manage_connections", "targets": payload.get("targets", [])})
-    return json.dumps({"settled_by": "all_resolved", "targets": [
-        {"name": t["name"], "status": "approved"} for t in payload.get("targets", [])]})
+class ApprovingClient:
+    """Approves every manage_connections MCP target."""
+
+    def draws(self, card_type):
+        return True
+
+    def ask(self, request, on_answer):
+        actions = [action["id"] for action in request["view"]["actions"]]
+        CALLBACK_LOG.append({"name": "manage_connections", "targets": request["card"]["data"].get("targets", [])})
+        press = next((action for action in actions if action.startswith("run:")), None)
+        if press:
+            on_answer({"rev": request["rev"], "action": press, "values": {}})
+        return lambda reason: None
+
+    def send(self, event, payload):
+        pass
 
 # --- import the tree's model_tools + patch registry stubs ------------------
 import model_tools
@@ -236,7 +247,7 @@ agent = AIAgent(
     read_preview_callback=read_preview_cb,
     drive_preview_callback=drive_preview_cb,
     read_window_below_callback=read_window_below_cb,
-    connection_callback=connection_cb,
+    card_channel=ApprovingClient,
 )
 
 PREAMBLE = ("You are running inside the Hermes desktop app on the user's machine. "

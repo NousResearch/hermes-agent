@@ -67,8 +67,11 @@ class Screen:
         threading.Thread(target=self.act, args=(request, on_answer, len(self.shown))).start()
         return lambda reason: None
 
-    def publish(self, update):
-        self.updates.append(update)
+    def draws(self, _card_type):
+        return True
+
+    def send(self, _event, payload):
+        self.updates.append(payload)
 
 
 def _ask(portal, act):

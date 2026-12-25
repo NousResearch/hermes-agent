@@ -908,11 +908,11 @@ test('sensitiveFileBlockReason sees through the spellings Windows opens as the s
   ]
 
   for (const filePath of refused) {
-    assert.ok(sensitiveFileBlockReason(filePath), filePath)
+    assert.ok(sensitiveFileBlockReason(filePath, 'win32'), filePath)
   }
 
   for (const filePath of allowed) {
-    assert.equal(sensitiveFileBlockReason(filePath), null, filePath)
+    assert.equal(sensitiveFileBlockReason(filePath, 'win32'), null, filePath)
   }
 
   // A drive root keeps its colon, so a store under a Hermes home on a drive is still found.
@@ -920,8 +920,30 @@ test('sensitiveFileBlockReason sees through the spellings Windows opens as the s
   setSensitiveHermesHome(hermesHome)
 
   try {
-    assert.ok(sensitiveFileBlockReason(`${hermesHome}\\auth.json::$DATA`))
-    assert.equal(sensitiveFileBlockReason(`${hermesHome}\\notes.md::$DATA`), null)
+    assert.ok(sensitiveFileBlockReason(`${hermesHome}\\auth.json::$DATA`, 'win32'))
+    assert.equal(sensitiveFileBlockReason(`${hermesHome}\\notes.md::$DATA`, 'win32'), null)
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
+test('sensitiveFileBlockReason keeps such names apart where they are files of their own', () => {
+  const hermesHome = path.resolve('/home/me/.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    for (const platform of ['linux', 'darwin'] as const) {
+      for (const filePath of [
+        `${hermesHome}:demo/vault/notes.md`,
+        '/project/server.pem: renewal notes.md',
+        '/home/me/.ssh./notes.md',
+        '/home/me/.npmrc.'
+      ]) {
+        assert.equal(sensitiveFileBlockReason(filePath, platform), null, filePath)
+      }
+
+      assert.ok(sensitiveFileBlockReason('/home/me/.npmrc', platform))
+    }
   } finally {
     setSensitiveHermesHome(null)
   }

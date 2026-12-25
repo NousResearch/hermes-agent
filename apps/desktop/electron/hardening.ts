@@ -560,6 +560,7 @@ function hermesCredentialStoreReason(normalized: string): null | string {
 }
 
 // Windows opens `name.`, `name ` and `name::$DATA` as `name`, in folder names too.
+// Elsewhere each is a file of its own, so the fold is for Windows only.
 function foldWindowsNameSpellings(normalized: string): string {
   return normalized
     .split('/')
@@ -569,10 +570,13 @@ function foldWindowsNameSpellings(normalized: string): string {
     .join('/')
 }
 
-function sensitiveFileBlockReason(filePath) {
+function sensitiveFileBlockReason(filePath, platform: NodeJS.Platform = process.platform) {
   const normalized = normalizeSensitivePath(filePath)
 
-  return sensitiveNameReason(normalized) ?? sensitiveNameReason(foldWindowsNameSpellings(normalized))
+  return (
+    sensitiveNameReason(normalized) ??
+    (platform === 'win32' ? sensitiveNameReason(foldWindowsNameSpellings(normalized)) : null)
+  )
 }
 
 function sensitiveNameReason(normalized: string): null | string {

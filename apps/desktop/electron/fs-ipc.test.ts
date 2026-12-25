@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const electron = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -251,18 +251,38 @@ describe('hermes:fs:writeText on names file reads refuse', () => {
     expect(fs.readdirSync(path.join(dir, '.ssh'))).toEqual([])
   })
 
-  // Windows opens `name.`, `name ` and `name::$DATA` as `name`.
-  it.each(['server.pem.', 'server.pem::$DATA', 'id_ed25519::$DATA', '.env::$DATA', '.npmrc. ', '.ssh./config'])(
-    'refuses the Windows spelling %s and writes nothing',
-    async name => {
-      const dir = fs.mkdtempSync(path.join(scratch, 'spellings-'))
-      const file = path.join(dir, name)
-      fs.mkdirSync(path.dirname(file), { recursive: true })
+  // Windows opens `name.`, `name ` and `name::$DATA` as `name`; elsewhere each is a file of its own.
+  describe.each([
+    { platform: 'win32', refused: true },
+    { platform: 'linux', refused: false }
+  ] as const)('with a Windows spelling of such a name on $platform', ({ platform, refused }) => {
+    const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
 
-      await expect(save(file, 'new\n')).rejects.toMatchObject({ code: 'sensitive-file' })
-      expect(fs.existsSync(file)).toBe(false)
-    }
-  )
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { ...realPlatform, value: platform })
+    })
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', realPlatform)
+    })
+
+    it.each(['server.pem.', 'server.pem::$DATA', 'id_ed25519::$DATA', '.env::$DATA', '.npmrc .', '.ssh./config'])(
+      `${refused ? 'refuses' : 'saves'} %s`,
+      async name => {
+        const dir = fs.mkdtempSync(path.join(scratch, 'spellings-'))
+        const file = path.join(dir, name)
+        fs.mkdirSync(path.dirname(file), { recursive: true })
+
+        if (refused) {
+          await expect(save(file, 'new\n')).rejects.toMatchObject({ code: 'sensitive-file' })
+          expect(fs.existsSync(file)).toBe(false)
+        } else {
+          await expect(save(file, 'new\n')).resolves.toEqual({ path: file })
+          expect(fs.readFileSync(file, 'utf8')).toBe('new\n')
+        }
+      }
+    )
+  })
 
   it('still saves an example env file and an ordinary dotfile', async () => {
     const dir = fs.mkdtempSync(path.join(scratch, 'plain-'))

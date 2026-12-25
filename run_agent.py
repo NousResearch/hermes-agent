@@ -391,6 +391,9 @@ class AIAgent(
             _call_engine_hook(engine, "on_session_end", old_session_id, previous_messages)
         if reset_engine:
             _call_engine_hook(engine, "on_session_reset")
+            # Host-owned: a plugin's on_session_reset need not know the compaction wait the host armed.
+            from agent.turn_usage import discard_pending_compaction_verdict
+            discard_pending_compaction_verdict(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
         target_session_id = new_session_id or getattr(self, "session_id", "") or ""

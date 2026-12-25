@@ -1205,13 +1205,65 @@ def test_only_current_turn_progress_reaches_hermes_activity_clock():
     assert agent._last_activity_desc == "codex app-server: item/agentMessage/delta"
 
 
-@pytest.mark.parametrize("info, exceeded", [("contextWindowExceeded", True), ("serverOverloaded", False), (None, False)])
-def test_failed_turn_records_whether_the_thread_overflowed_its_window(info, exceeded):
-    """codex-rs TurnError.codexErrorInfo is the typed overflow verdict; Hermes keeps it, not a message guess."""
+_OVERFLOW_TEXT = "Codex ran out of room in the model's context window."
+
+
+@pytest.mark.parametrize("message, info, exceeded", [
+    (_OVERFLOW_TEXT, "contextWindowExceeded", True),
+    # A custom provider's overflow that codex does not map to the typed code: the overflow classifier decides.
+    (_OVERFLOW_TEXT, None, True),
+    ("This model's maximum context length is 128000 tokens.", "other", True),
+    # Ordinary transient failures keep the post-compaction wait.
+    ("Server is overloaded, try again later.", "serverOverloaded", False),
+    ("Server is overloaded, try again later.", None, False),
+])
+def test_failed_turn_records_whether_the_thread_overflowed_its_window(message, info, exceeded):
+    """codex-rs TurnError.codexErrorInfo is the typed overflow verdict; an untyped one falls back to the shared
+    overflow classifier, so an overflow ends the compaction wait whichever provider reported it."""
     client = FakeClient()
     client.queue_notification("turn/completed", threadId="t", turn={
-        "id": "tu1", "status": "failed",
-        "error": {"message": "Codex ran out of room in the model's context window.", "codexErrorInfo": info}})
+        "id": "tu1", "status": "failed", "error": {"message": message, "codexErrorInfo": info}})
     r = make_session(client).run_turn("hi", turn_timeout=2.0)
     assert r.error is not None
     assert r.context_window_exceeded is exceeded
+
+
+@pytest.mark.parametrize("drained_before_approval", [False, True])
+def test_typed_overflow_error_notification_survives_an_untyped_turn_completed(drained_before_approval):
+    client = FakeClient()
+    client.queue_notification("error", threadId="t", turnId="tu1", willRetry=False, error={
+        "message": _OVERFLOW_TEXT, "codexErrorInfo": "contextWindowExceeded"})
+    if drained_before_approval:
+        client.queue_server_request("item/commandExecution/requestApproval", threadId="t", turnId="tu1",
+                                    itemId="i1", command="ls")
+    client.queue_notification("turn/completed", threadId="t", turn={
+        "id": "tu1", "status": "failed", "error": {"message": "turn failed", "codexErrorInfo": None}})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is True
+
+
+@pytest.mark.parametrize("message, exceeded", [(_OVERFLOW_TEXT, True), ("Server is overloaded, try again later.", False)])
+def test_turn_start_rejected_for_overflow_records_it(message, exceeded):
+    from agent.transports.codex_app_server import CodexAppServerError
+
+    client = FakeClient()
+
+    def handler(method, params):
+        if method == "turn/start":
+            raise CodexAppServerError(code=-32603, message=message)
+        return FakeClient().request(method, params)
+
+    client._request_handler = handler
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.error is not None
+    assert r.context_window_exceeded is exceeded
+
+
+def test_server_interrupted_turn_without_usage_is_reported_interrupted():
+    """turn/completed status=interrupted must not read as a completed reply that omitted usage."""
+    client = FakeClient()
+    client.queue_notification("turn/completed", threadId="t", turn={"id": "tu1", "status": "interrupted"})
+    r = make_session(client).run_turn("hi", turn_timeout=2.0)
+    assert r.interrupted is True
+    assert r.token_usage_last is None

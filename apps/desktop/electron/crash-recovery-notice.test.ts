@@ -48,4 +48,42 @@ describe('crash recovery notice', () => {
     expect(tracker.take()).toEqual([{ kind: 'renderer-recovered', reason: 'killed', at: 5 }])
     expect(tracker.take()).toEqual([])
   })
+
+  it('records shutdown signals as an intended exit on Linux so a reboot is not reported as a crash', () => {
+    for (const signal of ['SIGTERM', 'SIGHUP']) {
+      const store = memoryStore()
+      const listeners = new Map<string, () => void>()
+      const exits: number[] = []
+      const tracker = createCrashRecoveryTracker({
+        store,
+        version: '1.0.0',
+        now: () => 100,
+        platform: 'linux',
+        onSignal: (name, listener) => void listeners.set(name, listener),
+        exitProcess: code => void exits.push(code)
+      })
+
+      tracker.beginRun()
+      listeners.get(signal)!()
+      expect(exits).toEqual([0])
+
+      // The next launch reads the marker the signal handler wrote: no notice.
+      const next = createCrashRecoveryTracker({ store, version: '1.0.0', now: () => 200, onSignal: () => undefined })
+      next.beginRun()
+      expect(next.take()).toEqual([])
+    }
+  })
+
+  it('leaves non-Linux platforms on their existing shutdown paths (no listener registered)', () => {
+    const listeners = new Map<string, () => void>()
+    const tracker = createCrashRecoveryTracker({
+      store: memoryStore(),
+      version: '1.0.0',
+      platform: 'win32',
+      onSignal: (name, listener) => void listeners.set(name, listener)
+    })
+
+    tracker.beginRun()
+    expect(listeners.size).toBe(0)
+  })
 })

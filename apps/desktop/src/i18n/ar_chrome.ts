@@ -431,6 +431,10 @@ export const arChrome = {
         time
           ? `بلغ ${provider} حد الاستخدام. يُعاد ضبطه في ${time}، ويمكنك اختيار نموذج لما بعد ذلك من الآن.`
           : `بلغ ${provider} حد الاستخدام. يمكنك اختيار نموذج لما بعد إعادة الضبط من الآن.`,
+      retiring: 'سيتوقف',
+      retired: 'توقف',
+      retiresOn: (date: string) => `يتوقف في ${date}`,
+      retiredOn: (date: string) => `توقف في ${date}`,
       modelResets: (time: string) => `يعود ${time}`,
       modelLimitedTip: (time: string) => `بلغ هذا النموذج حده الخاص ويعود في ${time}. النماذج الأخرى هنا ما زالت تعمل.`,
       allowanceUsed: (percent: string) => `${percent}٪ مستخدم`,

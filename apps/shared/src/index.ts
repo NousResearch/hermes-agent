@@ -122,6 +122,7 @@ export {
   WS_CLOSE_GATEWAY_LOST,
   WS_CLOSE_GATEWAY_UNAVAILABLE
 } from './json-rpc-gateway'
+export { type ModelRetirement, modelRetirement } from './model-retirement'
 export { modelSearchText } from './model-search-text'
 export {
   formatUsageMultiplier,

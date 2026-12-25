@@ -38,6 +38,8 @@ export interface ChatBarState {
     supportsUltrafast?: boolean
     /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
     contextWindow?: null | number
+    /** The provider's published retirement day for this model (`YYYY-MM-DD`). */
+    retiresOn?: string
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }

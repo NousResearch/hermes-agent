@@ -256,9 +256,12 @@ def _summary_text(result):
 
 
 def _model_text(label, fields):
+    from hermes_cli.catalog_retirement import retirement_line
     lines = [f"{label}: {fields.get('model') or 'unknown'}"]
     if fields.get('provider'):
         lines.append(f"Provider: {fields['provider']}")
+    if retires := retirement_line(fields.get('retires_on')):
+        lines.append(retires)
     return '\n'.join(lines)
 
 

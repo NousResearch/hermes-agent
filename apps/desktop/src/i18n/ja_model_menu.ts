@@ -25,6 +25,10 @@ export const jaModelMenu = {
     time
       ? `${provider} が利用上限に達しました。${time} にリセットされます。リセット後に使うモデルは今のうちに選べます。`
       : `${provider} が利用上限に達しました。リセット後に使うモデルは今のうちに選べます。`,
+  retiring: '終了予定',
+  retired: '提供終了',
+  retiresOn: (date: string) => `${date} に提供終了予定`,
+  retiredOn: (date: string) => `${date} に提供終了`,
   modelResets: (time: string) => `${time} に再開`,
   modelLimitedTip: (time: string) =>
     `このモデルは個別の上限に達しており、${time} に再開します。ここにある他のモデルは引き続き使えます。`,

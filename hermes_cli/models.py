@@ -89,7 +89,6 @@ def _get_json(
         return json.loads(body.decode())
 
 
-
 def _read_json_cache(path: Path, *, errors=Exception) -> Optional[dict]:
     """Load a JSON-object cache file; None when missing, unreadable, or not a dict."""
     try:
@@ -2346,7 +2345,8 @@ def probe_api_models(
         if _neg_key is not None:
             _probe_neg_cache.pop(_neg_key, None)
         from hermes_cli.chat_catalog import note_catalog_item
-
+        from hermes_cli.catalog_retirement import note_catalog
+        note_catalog(url, data.get("data"))
         probed = []
         for item in data.get("data", []):
             if isinstance(item, dict) and note_catalog_item(item):

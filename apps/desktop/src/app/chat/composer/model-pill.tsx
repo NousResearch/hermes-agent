@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
+import { useModelRetirement } from '@/components/model-retirement-tag'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,7 +15,7 @@ import { releaseTypingFocus } from '@/components/ui/keyboard-first'
 import { HOVERABLE_TIP_DELAY_MS, Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
-import { ChevronDown } from '@/lib/icons'
+import { ChevronDown, Clock } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
@@ -151,6 +152,8 @@ export function ModelPill({
   // the text changes, and a provider that declines leaves the core label.
   const pillLabel = useComposerModelPillLabel({ compact, model: currentModel, reasoningEffort: reasoningEffort || '' })
 
+  const retirement = useModelRetirement(model.retiresOn)
+
   // Portal keeps one caret per lane: beside the Effort pill the model caret is hidden by CSS
   // (`data-caret-hidden`), never dropped from the DOM, so a narrow lane that folds Effort into
   // `…` can show it again.
@@ -164,6 +167,7 @@ export function ModelPill({
       pillLabel={pillLabel}
       pinnedLabel={copy.modelPinned}
       pinnedOverride={pinnedOverride}
+      retiring={Boolean(retirement)}
       runtimeId={runtimeId}
       serviceTier={serviceTier}
     />
@@ -182,7 +186,7 @@ export function ModelPill({
     ? copy.modelTitle(providerDisplayName(currentProvider), currentModel || copy.modelNone)
     : copy.switchModel
 
-  const title = pinnedOverride ? `${baseTitle} — ${copy.modelPinned}` : baseTitle
+  const title = [baseTitle, pinnedOverride ? copy.modelPinned : null, retirement?.detail].filter(Boolean).join(' — ')
 
   if (!model.modelMenuContent) {
     return (
@@ -279,6 +283,7 @@ function ModelPillLabel({
   pillLabel,
   pinnedLabel,
   pinnedOverride,
+  retiring,
   runtimeId,
   serviceTier
 }: {
@@ -289,6 +294,7 @@ function ModelPillLabel({
   pillLabel: null | string | undefined
   pinnedLabel: string
   pinnedOverride: boolean
+  retiring: boolean
   runtimeId: null | string
   serviceTier: string
 }) {
@@ -324,6 +330,7 @@ function ModelPillLabel({
           role="img"
         />
       )}
+      {retiring && <Clock aria-hidden className="size-3 shrink-0 opacity-60" data-testid="model-pill-retiring" />}
       <ChevronDown className="portal-composer-pill-caret size-2.5 shrink-0 opacity-50" />
     </>
   )

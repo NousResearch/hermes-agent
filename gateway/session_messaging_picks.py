@@ -75,6 +75,8 @@ async def _pick_model(authority, owner, live, payload, row):
     # next turn builds from, and the record step evicts the cached agent.
     await runner._record_model_switch(result, ctx, source=live.source, one_turn=False, picker=True)
     fields = {'model': result.new_model, 'provider': result.target_provider}
+    if result.retires_on:
+        fields['retires_on'] = result.retires_on
     if 'reasoning' in payload:
         _apply_reasoning(runner, live, payload['reasoning'])
         fields['effort'] = payload['reasoning']

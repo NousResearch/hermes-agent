@@ -27,6 +27,10 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
     time
       ? `${provider} hit its usage limit. It resets at ${time}; you can still pick a model for after.`
       : `${provider} hit its usage limit. You can still pick a model for after it resets.`,
+  retiring: 'Retiring',
+  retired: 'Retired',
+  retiresOn: (date: string) => `Retires ${date}`,
+  retiredOn: (date: string) => `Retired ${date}`,
   modelResets: (time: string) => `resets ${time}`,
   modelLimitedTip: (time: string) =>
     `This model hit its own limit and resets at ${time}. Other models here still work.`,

@@ -1108,8 +1108,11 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
     """Set ``row["pricing"] = {model_id: {input, output, cache | None, free}}``; for Nous also
     ``free_tier`` (account is free-tier) and ``unavailable_models`` (paid models a free user can't pick).
     A usage-window row keeps ``pricing`` alongside ``plan_usage``: the picker decides which to paint.
+    ``retiring`` = ``{model_id: "YYYY-MM-DD"}`` covers the whole catalog, not only the listed models:
+    the session's current model may be a typed id the curated row lacks.
     ``cached_only`` never hits the network: unknown Nous entitlement fails closed (``free_tier_pending``,
     all models locked) and missing pricing is marked ``pricing_pending``."""
+    from hermes_cli.catalog_retirement import retirement_day
     from hermes_cli.models_pricing import (
         _format_price_per_mtok,
         compute_sale_discount,
@@ -1139,6 +1142,8 @@ def _apply_pricing(rows: list[dict], *, force_fresh_nous_tier: bool = False, cac
             raw_pricing = get_pricing_for_provider(slug, **pricing_kwargs) or {}
         except Exception:
             raw_pricing = {}
+        if retiring := {mid: day for mid, p in raw_pricing.items() if (day := retirement_day(p))}:
+            row["retiring"] = retiring
         cached_nous_tier: Optional[bool] = None
         plan_usage = _attach_nous_plan_usage(row, warm=not cached_only) if slug == "nous" and allow_nous_plan else None
         if slug == "nous" and cached_only:

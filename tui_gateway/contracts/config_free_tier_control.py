@@ -723,6 +723,7 @@ class ModelOptionProvider(OpenModel):
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
     unavailable_models: list[str] | None = None
+    retiring: dict[str, str] | None = None  # model id -> the provider's published retirement day, YYYY-MM-DD
     plan_usage: PlanUsage | None = None
     # Usage-window plans only: the gateway's cost multiplier per priced model (already rounded), the base
     # model they are against (``1×``) with the gateway's name for it, and the models that draw nothing

@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.request
 from typing import Any, Optional
+from hermes_cli.catalog_retirement import note_catalog, retirement_day
 from hermes_cli.models_reasoning_caps import _seed_reasoning_caps
 
 
@@ -258,12 +259,15 @@ def fetch_models_with_pricing(
     # Same document the reasoning-capability fetch would pull — mirror it so a later hot-path
     # lookup (and the next process) has an answer without its own round-trip.
     _seed_reasoning_caps(url, payload.get("data"))
+    note_catalog(url, payload.get("data"))
 
     result: dict[str, dict[str, Any]] = {}
     for item in payload.get("data", []):
         mid, pricing = item.get("id"), item.get("pricing")
         if mid and isinstance(pricing, dict):
             entry = _pricing_entry(pricing)
+            if day := retirement_day(item):
+                entry["expiration_date"] = day
             # Sale chrome is Nous Portal-only; never copy pricing.original for other catalogs.
             original = pricing.get("original") if include_sale_original else None
             if isinstance(original, dict):

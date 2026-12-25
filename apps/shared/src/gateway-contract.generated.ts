@@ -955,6 +955,7 @@ export interface ModelOptionProvider {
   free_tier_pending?: boolean | null
   free_tier_row?: boolean | null
   unavailable_models?: string[] | null
+  retiring?: Record<string, string> | null
   plan_usage?: PlanUsage | null
   usage_multipliers?: Record<string, number> | null
   usage_basis?: string | null

@@ -70,6 +70,8 @@ gateway:
     cost_label: "비용: {cost}"
     capabilities_label: "기능: {capabilities}"
     prompt_caching_enabled: "프롬프트 캐싱: 활성화됨"
+    retires: "{date} 지원 종료 예정"
+    retired: "{date} 지원 종료됨"
     warning_prefix: "경고: {warning}"
     saved_global: "config.yaml에 저장됨 (`--global`)"
     session_only_hint: "_(세션 한정 — 영구 저장하려면 `--global`을 추가하세요)_"

@@ -70,6 +70,8 @@ gateway:
     cost_label: "コスト: {cost}"
     capabilities_label: "機能: {capabilities}"
     prompt_caching_enabled: "プロンプトキャッシュ: 有効"
+    retires: "{date} に提供終了予定"
+    retired: "{date} に提供終了"
     warning_prefix: "警告: {warning}"
     saved_global: "config.yaml に保存しました (`--global`)"
     session_only_hint: "_(このセッションのみ — 永続化するには `--global` を追加)_"

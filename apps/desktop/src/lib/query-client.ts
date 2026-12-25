@@ -147,6 +147,7 @@ const WARM_NOUS_FIELDS = [
   'usage_free_models',
   'pricing',
   'unavailable_models',
+  'retiring',
   'free_tier',
   'warning'
 ] as const

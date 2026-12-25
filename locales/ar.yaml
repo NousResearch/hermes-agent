@@ -70,6 +70,8 @@ gateway:
     cost_label: "التكلفة: {cost}"
     capabilities_label: "القدرات: {capabilities}"
     prompt_caching_enabled: "التخزين المؤقت للموجِّه: مُفعّل"
+    retires: "يتوقف في {date}"
+    retired: "توقف في {date}"
     warning_prefix: "تحذير: {warning}"
     saved_global: "حُفظ في config.yaml (‏`--global`)"
     session_only_hint: "_(هذه الجلسة فقط — أضف `--global` للحفظ الدائم)_"

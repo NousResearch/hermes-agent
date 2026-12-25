@@ -327,6 +327,10 @@ export const zhHantChrome = {
         time
           ? `${provider} 已達到用量上限，將於 ${time} 重設；現在就可以先選好之後要用的模型。`
           : `${provider} 已達到用量上限；現在就可以先選好重設後要用的模型。`,
+      retiring: '即將停用',
+      retired: '已停用',
+      retiresOn: (date: string) => `將於 ${date} 停用`,
+      retiredOn: (date: string) => `已於 ${date} 停用`,
       modelResets: (time: string) => `${time} 恢復`,
       modelLimitedTip: (time: string) => `此模型已達到自身上限，將於 ${time} 恢復。這裡的其他模型仍可使用。`,
       allowanceUsed: (percent: string) => `${percent}% 已用`,

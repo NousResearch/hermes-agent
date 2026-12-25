@@ -70,6 +70,8 @@ gateway:
     cost_label: "Вартість: {cost}"
     capabilities_label: "Можливості: {capabilities}"
     prompt_caching_enabled: "Кешування промптів: увімкнено"
+    retires: "Вимикається {date}"
+    retired: "Вимкнено {date}"
     warning_prefix: "Попередження: {warning}"
     saved_global: "Збережено в config.yaml (`--global`)"
     session_only_hint: "_(лише для цього сеансу — додайте `--global`, щоб зберегти)_"

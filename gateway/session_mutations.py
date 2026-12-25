@@ -373,6 +373,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 # guarded model target awaits the user's confirmation: no receipt, no publication,
                 # no eviction.
                 return {'session_id': ref.session_id, 'operation': operation, **prepared}
+    # For the reply only, never the stored receipt: the catalog's date can change.
+    retires_on = (prepared or {}).pop('retires_on', None)
     applied = False
     result = None
     async with commit_lock or nullcontext():
@@ -407,6 +409,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
                     outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
+                if retires_on:
+                    result = {**result, 'retires_on': retires_on}
             finally:
                 if operation == 'compress':
                     # Before the projection's boundary eviction ends the resident agent's engine

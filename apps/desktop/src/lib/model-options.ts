@@ -87,6 +87,18 @@ export function currentModelCapabilities(
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
 }
 
+/** The provider's published retirement day (`YYYY-MM-DD`) for the current pick, if its catalog gives one.
+ *  A `…-900k` pick is the same upstream model as its base id. */
+export function currentModelRetiresOn(
+  options: ModelOptionsResult | null | undefined,
+  provider: string,
+  model: string
+): string | undefined {
+  const retiring = findCatalogProvider(options?.providers ?? [], provider)?.retiring
+
+  return retiring?.[model] ?? retiring?.[contextPickBase(model) ?? '']
+}
+
 /** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
  *  the owner's cached `model.options` catalog — this session's query, else the same owner's
  *  `global` one, never another profile's or connection's — for callers outside the menu's React

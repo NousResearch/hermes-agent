@@ -171,6 +171,7 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
     context-resolution errors propagate; the picker path swallows them.
     """
     from cli import _cprint
+    from hermes_cli.catalog_retirement import retirement_line
     from hermes_cli.model_switch import format_model_for_display, resolve_display_context_length
     _display_old = format_model_for_display(old_model)
     _display_new = format_model_for_display(result.new_model)
@@ -219,6 +220,8 @@ def _print_switch_summary(cli, result, old_model, *, one_turn: bool, strict_cont
         or result.api_mode == "anthropic_messages")
     if cache_enabled:
         _cprint(f"    {t('gateway.model.prompt_caching_enabled')}")
+    if retires := retirement_line(result.retires_on):
+        _cprint(f"    {retires}")
     if result.warning_message:
         _cprint(f"    ⚠ {result.warning_message}")
 

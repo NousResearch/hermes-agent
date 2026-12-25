@@ -25,6 +25,7 @@ import {
 
 import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
+import { ModelRetirementTag } from '@/components/model-retirement-tag'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { PersistentUsageHeading } from '@/components/provider-usage-heading'
 import { Badge } from '@/components/ui/badge'
@@ -1146,11 +1147,13 @@ function ModelFamilyRow({
     Boolean(pricing?.free || pricing?.input || pricing?.output) &&
     !(windowPlan && pricing?.free)
 
+  const retiresOn = provider.retiring?.[activeId ?? family.id] ?? provider.retiring?.[family.id]
+
   // The row's right-hand column exists only when it has something to say:
   // otherwise its `gap-2` would leave a spacer between the name and the
   // checkmark/chevron.
   const hasSecondaryFacts =
-    limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
+    Boolean(retiresOn) || limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
   // Clicking the row commits the model and closes; the edit submenu
   // (reasoning/fast) is reached by HOVER, so you can tweak those without
@@ -1244,6 +1247,7 @@ function ModelFamilyRow({
             absent when empty so it cannot push the name off the checkmark. */}
         {hasSecondaryFacts ? (
           <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-0.5">
+            <ModelRetirementTag day={retiresOn} />
             <ModelResetBadge time={limit.reset} />
             {loadProgress ? (
               <span className="flex shrink-0 items-center gap-1.5" title={copyPicker.loadingIntoMemory}>

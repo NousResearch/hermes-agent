@@ -308,6 +308,7 @@ class GatewayModelCommandsMixin:
     ) -> str:
         """Confirmation text with full metadata (display form shortens opaque Palantir IDs)."""
         from gateway.run import _load_gateway_config
+        from hermes_cli.catalog_retirement import retirement_line
         from hermes_cli.model_switch import (
             effective_context_pin, format_model_for_display, resolve_display_context_length_async)
 
@@ -348,6 +349,8 @@ class GatewayModelCommandsMixin:
         )
         if not picker and (openrouter_claude or result.api_mode == "anthropic_messages"):
             lines.append(t("gateway.model.prompt_caching_enabled"))
+        if retires := retirement_line(result.retires_on):
+            lines.append(retires)
         if result.warning_message:
             lines.append(t("gateway.model.warning_prefix", warning=result.warning_message))
         if ctx.persist_global and global_error is not None:

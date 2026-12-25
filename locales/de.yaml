@@ -70,6 +70,8 @@ gateway:
     cost_label: "Kosten: {cost}"
     capabilities_label: "Fähigkeiten: {capabilities}"
     prompt_caching_enabled: "Prompt-Caching: aktiviert"
+    retires: "Wird am {date} eingestellt"
+    retired: "Am {date} eingestellt"
     warning_prefix: "Warnung: {warning}"
     saved_global: "In config.yaml gespeichert (`--global`)"
     session_only_hint: "_(nur für diese Sitzung — `--global` ergänzen, um zu speichern)_"

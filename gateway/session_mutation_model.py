@@ -190,7 +190,7 @@ async def prepare_model(authority, live, payload, prepared):
         key = None
     policy = bind_launch_key(authority, prepared['snapshot']['receipt']['session_id'], policy, key,
                              config_secrets=secrets)
-    return dict(prepared, policy=asdict(policy))
+    return dict(prepared, policy=asdict(policy), retires_on=result.retires_on)
 
 
 def is_model_reset(payload):

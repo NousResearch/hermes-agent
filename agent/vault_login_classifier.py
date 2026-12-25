@@ -47,6 +47,11 @@ _CHECKOUT_HEURISTICS = (
     (re.compile(r"\b(?:zip|postal|postcode)\b"), "postal-code"),
     (re.compile(r"\b(?:country)\b"), "country-name"),
 )
+# The label heuristics read "card number" and "security code" off gift-card, coupon and loyalty boxes
+# too, which sit on the same checkout page as the (often iframed, so unseen) payment fields. A box
+# that names one of those and no payment card is never a card target. Prefixes on normalised text.
+_RE_OTHER_CARD_KIND = re.compile(r"\b(?:gift|loyalty|reward|coupon|promo|voucher|discount)")
+_RE_PAYMENT_CARD_KIND = re.compile(r"\b(?:credit|debit|payment|bank|cc)")
 
 _EXCLUDED_AUTOCOMPLETE = {"new-password", "one-time-code"}
 
@@ -188,7 +193,8 @@ def select_password_fill(
 
 def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLoginControl]:
     """Classify one control as a payment/address fill target (autocomplete token exact match 100,
-    label/name heuristic 70), or None. Password/email inputs are never checkout targets."""
+    label/name heuristic 70), or None. Password/email inputs are never checkout targets, and a box
+    whose own text names another kind of card or code takes no card value by heuristic."""
     tokens = [t for t in control.autocomplete.lower().split() if t]
     for token in PAYMENT_AUTOFILL_TOKENS + ADDRESS_AUTOFILL_TOKENS:
         if token in tokens:
@@ -196,7 +202,10 @@ def classify_checkout_control(control: LoginControl) -> Optional[ClassifiedLogin
     if control.type in ("password", "email"):
         return None
     searchable = _normalize_text(" ".join(part for part in (control.name, control.label) if part))
+    other_card = bool(_RE_OTHER_CARD_KIND.search(searchable)) and not _RE_PAYMENT_CARD_KIND.search(searchable)
     for pattern, token in _CHECKOUT_HEURISTICS:
+        if other_card and token in PAYMENT_AUTOFILL_TOKENS:
+            continue
         if pattern.search(searchable):
             return ClassifiedLoginControl(control, 70, token)
     return None

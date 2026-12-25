@@ -28,26 +28,15 @@ from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.session_detached import batch_admission_route, detached_session_id, follow_detached_pin
 from gateway.session_local_recovery import restore_completion_route
 from gateway.run_profile_home import completion_event_scope_or_refuse
-from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
-from gateway.run_notifications_restart import GatewayRestartNoticeMixin
+from gateway.run_notifications_restart import GatewayRestartNoticeMixin, _served_notice_target_key
 from gateway import run_notifications_ledger as _ledger
 from session_rules.automation import process_completion_identity
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
-
-
-def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_id, thread_id) -> tuple:
-    """Notice-dedupe key for one SERVED profile's home channel.
-
-    A secondary uses the ``<profile>:<platform>`` key convention the runtime status already
-    stamps in ``gateway_state.json``; the launch profile keeps the bare platform value so a
-    marker written before this change still matches its delivered targets.
-    """
-    return _notice_target_key(
-        platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
 
 
 def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[str] = None):
@@ -504,7 +493,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     _planned_restart_notice_lock: Optional[asyncio.Lock] = None
 
-    async def _replay_pending_planned_restart_notification(self) -> None:
+    async def _replay_pending_planned_restart_notification(
+        self, *, delivered_requester: tuple[str, str, Optional[str]] | None = None,
+    ) -> None:
         """Send the planned-restart online notice to every home channel still owed one; clear
         ``.restart_pending.json`` only once all of them were reached.
 
@@ -527,6 +518,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             try:
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 delivered = {tuple(target) for target in data.get("delivered_targets", [])}
+                if delivered_requester is not None:
+                    delivered.add(delivered_requester)
                 # Owed targets come from config, not live transports: a removed home or an opt-out
                 # (gateway_restart_notification=false) must not keep the marker alive forever.
                 owed = {

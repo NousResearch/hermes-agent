@@ -506,6 +506,10 @@ gateway:
 
 在嘈杂或低优先级的平台上禁用，同时在主要聊天上保持启用。无论有多少会话正在进行，每次重启只发送一次通知。
 
+网关冷启动、崩溃恢复、由守护进程重新拉起，或依次执行 `hermes gateway stop` 和 `hermes gateway start` 时，也会向主频道发送上线通知。在对应平台设置 `gateway_restart_notification: false` 即可关闭这些通知。未配置主频道时，网关会静默启动。为避免反复崩溃时频繁通知，同一 Hermes 主目录下的普通启动通知共用五分钟的限频窗口，发送时间记录在 `.startup_notice.json` 的 `sent_at` 字段中。
+
+启动 CLI 会话（`hermes`、`hermes -q` 或 TUI）不会触发主频道通知。可使用 `hermes gateway status` 检查网关是否正在运行。
+
 ### 正在输入指示器
 
 当 agent 正在处理消息时，网关会在支持的平台上显示实时的输入状态——Telegram/Discord/Signal 上的"正在输入……"气泡，或 Slack 上的"is thinking…"助手状态。这由 `config.yaml` 中每个平台的 `typing_indicator` 标志控制，默认为 `true`：

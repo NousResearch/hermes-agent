@@ -84,7 +84,7 @@ class RfbClientFilter:
             if not self._version_parsed:
                 if len(self._buf) < 12:
                     return bytes(out)
-                self._handshake_left = 12 + _handshake_tail(self._buf[:12])
+                self._handshake_left = 12 + _handshake_tail(bytes(self._buf[:12]))
                 self._version_parsed = True
             take = min(self._handshake_left, len(self._buf))
             if take:

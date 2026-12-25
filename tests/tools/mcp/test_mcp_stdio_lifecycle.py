@@ -628,3 +628,39 @@ def test_a_stopped_discovery_judges_no_servers_and_leaves_no_retry_wait(hermes_h
     store = get_runtime_store()
     assert seen == {"discover": "stopped", "pass": "stopped"} and registered == []
     assert "late" not in store.connecting and store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_still_waiting(
+        hermes_home, tmp_path: Path) -> None:
+    """No turn to interrupt, so only the cancelled discovery task can stop it: the lock frees after MCP
+    teardown, and nothing would ever close a server started then."""
+    from gateway.run_mcp_startup import _run_queued, queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery waiting
+
+    async def stop_while_it_waits() -> threading.Thread:
+        queued = queue_mcp_discovery([("default", None)])
+        task = asyncio.create_task(_run_queued(queued))
+        for _ in range(200):
+            if (discovery := mcp_startup._mcp_discovery_thread.get(next(iter(queued)))) is not None:
+                break
+            await asyncio.sleep(0.01)
+        task.cancel()  # the stop's background-task cancel; no interrupt came before it
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        return discovery
+
+    try:
+        discovery = asyncio.run(stop_while_it_waits())
+        assert discovery is not None and discovery.is_alive()
+        mcp_runtime.shutdown_mcp_servers()  # MCP teardown, then the other process lets go
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}

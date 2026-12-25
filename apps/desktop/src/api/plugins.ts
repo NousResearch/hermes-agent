@@ -79,6 +79,28 @@ export interface PluginRestOptions {
   /** Single-file multipart upload (see HermesApiRequest.upload). */
   upload?: { filename: string; contentType?: string; bytes: ArrayBuffer }
   timeoutMs?: number
+  /** Pin this call to one saved connection and its source-local profile (`host.profileRoutes()`),
+   *  ahead of the focused agent and the ambient scope, without changing either. Both halves are
+   *  required; `'local'` pins this device. Feature-detect with `ctx.restFeatures?.scope`. */
+  scope?: { connectionId: string; profile: string }
+}
+
+const nonEmpty = (value: unknown): value is string => typeof value === 'string' && value.trim() !== ''
+
+// A half pin must not fall through to the focused agent or the ambient scope: that would
+// silently read another machine's or profile's data under the caller's chosen label.
+function explicitRestScope(scope: PluginRestOptions['scope']): null | OwnerScope {
+  if (scope === undefined) {
+    return null
+  }
+
+  if (!scope || !nonEmpty(scope.connectionId) || !nonEmpty(scope.profile)) {
+    throw new Error(
+      'pluginRest: scope needs a non-empty connectionId and profile; pass both (from host.profileRoutes()) or omit scope'
+    )
+  }
+
+  return scope
 }
 
 // Normalize `path` to a leading-slash suffix relative to `/api/plugins/<id>`.
@@ -98,18 +120,19 @@ function pluginPathSuffix(caller: string, path: string): string {
 /** The plugin REST door. Every call is scoped BY CONSTRUCTION to the plugin's
  *  own backend namespace — `path` is relative to `/api/plugins/<pluginId>`
  *  ('/board' → `/api/plugins/kanban/board`), so a plugin can't address another
- *  plugin's API or a core route through it. It goes to the backend of the agent
- *  the plugin is used for (ENGINEERING.md § Plugin scoping), else the ambient
- *  profile like every desktop REST call. Broader reach (core endpoints, another
- *  namespace) is the future declared-capability seam; today the namespace IS
- *  the boundary. */
+ *  plugin's API or a core route through it. It goes to `opts.scope` when given,
+ *  else the backend of the agent the plugin is used for (ENGINEERING.md § Plugin
+ *  scoping), else the ambient profile like every desktop REST call. Broader
+ *  reach (core endpoints, another namespace) is the future declared-capability
+ *  seam; today the namespace IS the boundary. */
 export async function pluginRest<T>(pluginId: string, path: string, opts: PluginRestOptions = {}): Promise<T> {
   if (!window.hermesDesktop?.api) {
     throw new Error('Hermes desktop bridge unavailable')
   }
 
   const suffix = pluginPathSuffix('pluginRest', path)
-  const owner = $pluginOwner?.get()
+  // Precedence: an explicit pin, then the agent the plugin is used for, then the ambient scope.
+  const owner = explicitRestScope(opts.scope) ?? $pluginOwner?.get()
 
   return hermesApi<T>({
     path: `/api/plugins/${pluginId}${suffix}`,

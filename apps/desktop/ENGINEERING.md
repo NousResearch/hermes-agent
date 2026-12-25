@@ -184,7 +184,8 @@ A unified plugin package has two halves, and each one has a single scope:
   names it as `?profile=` through `pluginSocketPathFor`, whatever credential the dial
   rides on). A plugin that has to
   fence work to the socket reads `host.state.gatewayProfile` with `connectionId` and
-  `gateway`.
+  `gateway`. A `ctx.rest` call that passes `opts.scope` goes to that exact (connection,
+  profile) instead: a per-call pin that changes neither the current agent nor the socket.
 - **A mismatch is shown, never resolved silently.** When an agent's installed package
   (its manifest's version, or the catalog commit when both name one) differs from
   the app's copy (the package marker stamps both), the plugin's detail sheet and

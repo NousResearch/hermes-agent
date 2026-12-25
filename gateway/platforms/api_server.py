@@ -454,8 +454,9 @@ def _content_has_visible_payload(content: Any) -> bool:
         for part in content:
             if isinstance(part, dict):
                 ptype = str(part.get("type") or "").strip().lower()
-                if ptype in _IMAGE_PART_TYPES or ptype == "__attachment__" or ptype == "input_audio" or (
-                        ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip()):
+                if (ptype in _IMAGE_PART_TYPES or ptype in _FILE_PART_TYPES or ptype == "__attachment__"
+                        or ptype == "input_audio"
+                        or (ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip())):
                     return True
     return False
 
@@ -467,6 +468,12 @@ def _multimodal_validation_error(exc: ValueError, *, param: str) -> web.Response
     if not message:
         code, message = "invalid_content_part", raw
     return _error_response(message, 404 if code == "file_not_found" else 400, code=code, param=param)
+
+
+def _normalize_mime_type(value: Any) -> str:
+    """Bare lowercase media type for stored uploads (``text/plain; charset=utf-8`` → ``text/plain``)."""
+    media_type = str(value or "").split(";", 1)[0].strip().lower()
+    return media_type or "application/octet-stream"
 
 
 def _reap_disconnected_agent_processes(
@@ -2402,7 +2409,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             chunks.append(chunk)
         try:
             record = FilesStore().upload(b"".join(chunks), request.query.get("filename") or "file",
-                                         request.headers.get("Content-Type", ""))
+                                         _normalize_mime_type(request.headers.get("Content-Type")))
         except ValueError:
             return _error_response("File too large.", 400, code="file_too_large")
         return web.json_response(record)

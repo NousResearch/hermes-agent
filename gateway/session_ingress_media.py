@@ -204,12 +204,19 @@ def admit_attachments(attachments, *, admitted=None):
     mimes = [item['mime'] for item in attachments]
     row = admitted() if admitted is not None else None
     committed = row['payload'].get('attachments_v1') if row is not None else None
+    if row is None or committed is None:  # no digests to compare: the capture hashes the bytes as it copies them
+        try:
+            for path in paths:
+                _check_staged(path)
+        except OSError as exc:
+            raise AuthorityRefusal('invalid_params') from exc
+        return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
     try:
         hashes = _attachment_hashes(paths)
     except (OSError, ValueError) as exc:
         raise AuthorityRefusal('invalid_params') from exc
     if None in hashes:
-        if (committed is None or [Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
+        if ([Path(r['path']).name for r in committed['media']] != [p.name for p in paths]
                 or committed['media_types'] != mimes):
             raise AuthorityRefusal('invalid_params')
         if any(digest is not None and digest != reference['sha256']
@@ -218,15 +225,39 @@ def admit_attachments(attachments, *, admitted=None):
         retry = True
     else:
         # Retry identity is the committed bytes, not the disposable staging name.
-        retry = (committed is not None and committed['media_types'] == mimes
+        retry = (committed['media_types'] == mimes
                  and [r['sha256'] for r in committed['media']] == hashes)
-    if retry and row is not None and committed is not None:
+    if retry:
         # A live row still executes these bytes, so they must verify; a terminal row is
         # exact-retry evidence by digest only. ``admissions.admit`` still checks the digest.
         if row['status'] != 'terminal':
             restore_native_media(committed['media'])
         return {'attachments_v1': committed}
     return {'attachments_v1': {'media': capture_native_media(paths), 'media_types': mimes}}
+
+
+async def admit_attachments_off_loop(authority, attachments, *, admitted=None):
+    """``admit_attachments`` in a worker: its copy, hash and fsyncs held up every session the loop serves.
+
+    A caller cancelled meanwhile sees the cancellation at its next await, as when this ran on the loop:
+    the thread cannot be stopped, the paths it publishes must land in the caller's open
+    ``capture_lease``, and input that reached the authority still commits (``tracked_write``)."""
+    import asyncio
+    if attachments is None:
+        return {}
+    from gateway.session_runtime_workers import track_mutation
+    work = track_mutation(authority, asyncio.to_thread(admit_attachments, attachments, admitted=admitted))
+    task, cancelled = asyncio.current_task(), None
+    assert task is not None  # a coroutine always runs in one
+    while not work.done():
+        try:
+            await asyncio.wait({work})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            task.uncancel()
+    if cancelled is not None:
+        task.cancel(*cancelled.args)
+    return work.result()
 
 
 def ingress_fingerprint(payload, raw=None):
@@ -319,13 +350,17 @@ def reconcile_native_retry(store, *, principal_id, session_id, request_id, paylo
         release_unheld_media(store, unowned, retain_history=False)
     return resolved
 
+def _check_staged(path):
+    """Staging must not provide a second name for a file outside it."""
+    if path.lstat().st_nlink != 1:
+        raise AuthorityRefusal('invalid_params')
+
+
 def _attachment_hashes(paths):
     hashes = []
     for path in paths:
         try:
-            # Staging must not provide a second name for a file outside it.
-            if path.lstat().st_nlink != 1:
-                raise AuthorityRefusal('invalid_params')
+            _check_staged(path)
             hashes.append(_sha256(path))
         except FileNotFoundError:
             # One pruned file cannot skip validation of the remaining batch.
@@ -476,7 +511,6 @@ def capture_native_media(paths):
             total = sum(reference['size'] for reference in references)
         for temporary, reference in zip(staged, references):
             target = Path(reference['path'])
-            root = target.parent.parent
             if target.parent.resolve() != target.parent:
                 raise AuthorityRefusal('invalid_params')
             make_user_dir(native_inputs_store() / target.parent.name, mode=0o700, exist_ok=True)
@@ -492,7 +526,10 @@ def capture_native_media(paths):
                 else:
                     os.replace(temporary, target)
                 short_media_path(target, publish=True)
-            for directory in (target.parent, root, root.parent, root.parent.parent, root.parent.parent.parent):
+            fsync_directory(target.parent)
+        # The store and its parents hold every file's directory: one sync covers the batch.
+        for root in dict.fromkeys(Path(reference['path']).parent.parent for reference in references):
+            for directory in (root, root.parent, root.parent.parent, root.parent.parent.parent):
                 fsync_directory(directory)
     finally:
         for temporary in staged:

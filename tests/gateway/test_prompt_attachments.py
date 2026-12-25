@@ -201,3 +201,108 @@ async def test_refused_image_capture_is_released_without_masking_the_refusal(tmp
     from session_retention import collect_retired_media
     collect_retired_media(authority.persistence, authority.persistence.scope.profile_dir)
     assert retained() == accepted
+
+
+def _paused_capture(monkeypatch):
+    """``capture_native_media`` parked in its worker until ``release``: (entered, release)."""
+    import threading
+
+    import gateway.session_ingress_media as media
+    entered, release, original = threading.Event(), threading.Event(), media.capture_native_media
+
+    def paused(paths):
+        entered.set()
+        assert release.wait(5), 'the event loop never ran while the capture did'
+        return original(paths)
+    monkeypatch.setattr(media, 'capture_native_media', paused)
+    return entered, release
+
+
+async def _submitting(tmp_path, monkeypatch, **submit):
+    """An image submission parked inside its capture, on an authority that starts no turn."""
+    import asyncio
+
+    from gateway.platforms.base import cache_image_from_bytes
+    from gateway.session_authority import SessionAuthority
+    from gateway.session_contract import SessionActor, SessionRef, Submission
+    authority = await _authority(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: None)
+    entered, release = _paused_capture(monkeypatch)
+    actor = SessionActor('human', 'p', frozenset({'session:submit'}), 't')
+    task = asyncio.create_task(authority.submit(actor, Submission('r', SessionRef('p', 's'), {
+        'text': 'look', 'attachments': [{'path': cache_image_from_bytes(_ONE_PX_PNG, '.png'), 'mime': 'image/png'}],
+    }, 'queue'), **submit))
+    assert await asyncio.to_thread(entered.wait, 5)
+    return authority, task, release
+
+
+@pytest.mark.asyncio
+async def test_the_loop_runs_while_a_submitted_attachment_is_captured(tmp_path, monkeypatch):
+    authority, task, release = await _submitting(tmp_path, monkeypatch)
+    release.set()  # only a loop that still turns gets here before the capture gives up
+    assert (await task).status == 'queued'
+    assert len(authority.persistence.admissions.list(session_id='s')) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_submit_cancelled_during_its_capture_still_commits_and_leaks_no_lease(tmp_path, monkeypatch):
+    """As when the capture held the loop: the cancellation lands after it, and the shielded write commits."""
+    import asyncio
+
+    import gateway.session_ingress_media as media
+    from gateway.session_runtime_workers import mutation_tasks
+    from tests.waiting import async_wait_until
+    monkeypatch.setattr(media, '_leases', media.Counter())
+    authority, task, release = await _submitting(tmp_path, monkeypatch)
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done() and authority.sessions['s'].mutation_lock.locked()  # later input keeps its place
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await async_wait_until(lambda: not mutation_tasks(authority), timeout=5, what='the shielded admission')
+    (row,) = authority.persistence.admissions.list(session_id='s')
+    assert os.path.exists(row.payload['attachments_v1']['media'][0]['path'])
+    assert not media._leases
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stopped', [False, True])
+async def test_a_stop_during_the_capture_outranks_the_input(tmp_path, monkeypatch, stopped):
+    authority, task, release = await _submitting(tmp_path, monkeypatch, resumes_hold=True)
+    seen, admissions = [], type(authority.persistence.admissions)
+    admit = admissions.admit
+    monkeypatch.setattr(admissions, 'admit',
+                        lambda self, **kwargs: seen.append(kwargs['resumes_hold']) or admit(self, **kwargs))
+    authority.sessions['s'].hold_stops += stopped
+    release.set()
+    await task
+    assert seen == [not stopped]
+
+
+def test_a_fresh_batch_is_read_once_and_syncs_shared_parents_once(monkeypatch):
+    from pathlib import Path
+
+    import gateway.session_ingress_media as media
+    from gateway.platforms.base import cache_image_from_bytes
+    synced, sync = [], media.fsync_directory
+    monkeypatch.setattr(media, 'fsync_directory', lambda path: synced.append(Path(path)) or sync(path))
+    monkeypatch.setattr(media, '_attachment_hashes', lambda paths: pytest.fail('hashed with nothing to compare'))
+    staged = [cache_image_from_bytes(_ONE_PX_PNG + bytes([i]), '.png') for i in range(3)]
+    fields = media.admit_attachments([{'path': path, 'mime': 'image/png'} for path in staged], admitted=lambda: None)
+    folders = [Path(ref['path']).parent for ref in fields['attachments_v1']['media']]
+    root = media.native_inputs_root()
+    # Every directory a rename or mkdir touched, each once, children before the parents that name them.
+    # (The short attachment names sync their own folder in between.)
+    assert synced[-4:] == [root, root.parent, root.parent.parent, root.parent.parent.parent]
+    assert [path for path in synced if path in {*folders, root, root.parent}] == [*folders, root, root.parent]
+
+
+def test_a_fresh_attachment_with_a_second_name_is_refused(tmp_path):
+    from gateway.platforms.base import cache_image_from_bytes
+    from gateway.session_ingress_media import admit_attachments, native_inputs_root
+    staged = cache_image_from_bytes(_ONE_PX_PNG, '.png')
+    os.link(staged, tmp_path / 'outside.png')
+    with pytest.raises(AuthorityRefusal, match='invalid_params'):
+        admit_attachments([{'path': staged, 'mime': 'image/png'}], admitted=lambda: None)
+    assert not native_inputs_root().exists()

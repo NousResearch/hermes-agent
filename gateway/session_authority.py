@@ -1079,7 +1079,7 @@ class SessionAuthority:
                 'clarify_batch', 'observe_computer', 'client'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
-        from gateway.session_ingress_media import admit_attachments
+        from gateway.session_ingress_media import admit_attachments_off_loop
         from gateway.session_finite import admit_finite
         from gateway.session_surface import admit_surface
         from gateway.session_display import admit_display
@@ -1092,11 +1092,14 @@ class SessionAuthority:
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
         payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
-                   **admit_display(request.payload), **admit_cli_turn(request.payload),
-                   **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
+                   **admit_display(request.payload), **admit_cli_turn(request.payload)}
+        live = self.sessions[request.ref.session_id]
+        source, stops = live.source, live.hold_stops  # a Stop after this enqueue outranks this input
+        payload.update(await admit_attachments_off_loop(
+            self, request.payload.get('attachments'), admitted=admitted))
+        lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop during that capture stored its hold first
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
-        source = self.sessions[request.ref.session_id].source
         from gateway.owner_identity import same_owner
         if source is not None and not same_owner(source.user_id, actor.subject):
             # Durable server authorization, not a client payload field. The original
@@ -1114,7 +1117,7 @@ class SessionAuthority:
                     request_id=request.request_id, payload=payload,
                     intent='redirect' if request.interrupt_admission_id else request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted, resumes_hold=bool(resumes_hold), hold_result=decision)
+                    api_target=api_target, hosted=hosted, resumes_hold=lifts, hold_result=decision)
                 return admission_row(row), created, decision.kept
             except Exception:
                 self._release_refused_capture(request, payload)
@@ -1132,7 +1135,6 @@ class SessionAuthority:
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it
             session_queue_hold.retire(self, request.ref, request.request_id)
             return self._wake_full_fifo(request.ref, exc)
-        stops = self.sessions[request.ref.session_id].hold_stops  # a Stop after this enqueue outranks this input
         # A refused media capture can run filesystem collection; keep that path off the store pool.
         hop = None if payload.get('attachments_v1', {}).get('media') else store.aio.call
         return await tracked_write(self, admit, then=admitted, ordered=True, runner=hop,

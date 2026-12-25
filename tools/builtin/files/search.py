@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
@@ -1424,6 +1424,12 @@ class Searcher:
                                           rg_executable=self.shell.resolve_command("rg") or "rg")
         elif self.shell.has_command('grep'):
             result = self._search_with_grep(pattern, path, file_glob, limit, offset, output_mode, context)
+            # grep -o enumerates all matches; rescanning an ERE such as error.*timeout
+            # can take quadratic time on a log stored as one long line. Only locate literals.
+            if context == 0 and re.fullmatch(r"[\w /:=@,-]+", pattern.removeprefix("(?i)")):
+                find_match = " ".join(self._grep_cmd(["grep", "-nobF"], pattern, "content", 0))
+                self._window_long_matches(
+                    result, lambda p: f"{find_match} {self.shell.quote(p)} 2>/dev/null | cut -d: -f1,2")
         else:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
@@ -1500,13 +1506,17 @@ class Searcher:
         ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
-            self._window_long_matches(result, pattern, rg_executable)
+            find_match = (f"{self._quote_executable(rg_executable)} -n -o -b -E none --max-columns 64"
+                          f" -e {self.shell.quote(pattern, translate_path=False)} --")
+            self._window_long_matches(  # rg is native
+                result, lambda p: f"{find_match} {self.shell.quote_native(p)} 2>/dev/null")
         return result
 
-    def _window_long_matches(self, result: SearchResult, pattern: str, rg_executable: str) -> None:
+    def _window_long_matches(self, result: SearchResult, find_match: Callable[[str], str]) -> None:
         """A long matched line previewed its first 500 characters, which in a minified bundle or a
         JSON dump rarely include the match. One fenced shell call re-reads only a byte window per
-        row: rg (``-n -o -b -E none``, the caller's pattern unchanged, columns capped) reports the first
+        row: ``find_match(path)``, the engine that found the row (rg ``-n -o -b -E none`` or grep
+        ``-nob``, the caller's pattern unchanged, columns capped), reports the first
         match's absolute byte offset on that line in the file's RAW bytes (no BOM transcoding, so
         the offset is the one ``tail -c`` seeks), and ``tail -c | head -c`` streams the bytes
         around it, base64-wrapped so a cut multibyte character is trimmed here instead of turning
@@ -1517,12 +1527,11 @@ class Searcher:
             return
         half = (_PREVIEW_CHARS - 6) // 2
         span = 4 * half  # bytes on each side: room for `half` characters of 4-byte UTF-8
-        rg, pat = self._quote_executable(rg_executable), self.shell.quote(pattern, translate_path=False)
         reads = []
         for m in long_rows:
-            path, rg_path = self.shell.quote(m.path), self.shell.quote_native(m.path)  # rg is native
+            path = self.shell.quote(m.path)
             reads.append(
-                f"o=$({rg} -n -o -b -E none --max-columns 64 -e {pat} -- {rg_path} 2>/dev/null | grep -m1 '^{m.line_number}:'"
+                f"o=$({find_match(m.path)} | grep -m1 '^{m.line_number}:'"
                 f" | cut -d: -f2); case \"$o\" in ''|*[!0-9]*) ;; *) s=$((o > {span} ? o - {span} : 0)); "
                 f"echo $((o - s)); tail -c +$((s + 1)) -- {path} 2>/dev/null | head -c {2 * span} | base64;; esac")
         segments, _, _ = self.shell.fenced_read(*reads)

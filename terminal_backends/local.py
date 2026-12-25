@@ -1103,8 +1103,9 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
 def _prepare_background_command(cmd_string: str, parent_path: str, shell: str) -> str:
     """The foreground's PATH and alias repairs for a background login *shell*, which has no snapshot.
     bash parses line by line and execs the last command in place (the job keeps its own pid and name);
-    zsh parses the whole string first, so only ``eval`` makes it see the repaired aliases."""
-    if os.path.basename(shell) not in ("bash", "bash.exe"):
+    zsh parses the whole string first, so only ``eval`` makes it see the repaired aliases. ``eval`` keeps
+    a zsh parent that ignores SIGTERM, so a command naming none of the four keeps running in place."""
+    if os.path.basename(shell) not in ("bash", "bash.exe") and re.search(r"\b(rm|cp|mv|ln)\b", cmd_string):
         cmd_string = f"eval {shlex.quote(cmd_string)}"
     return f"{_DROP_CONFIRMATION_ALIASES}; " + (_append_dropped_path_entries("", parent_path) or "\n") + cmd_string
 

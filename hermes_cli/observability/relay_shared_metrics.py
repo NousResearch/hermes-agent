@@ -1784,9 +1784,11 @@ def _terminal_flags(result: dict[str, Any] | None, error: BaseException | None) 
     terminal = result if isinstance(result, dict) else {}
     completed = terminal.get("completed") is True
     interrupted = terminal.get("interrupted") is True
+    failed_flag = terminal.get("failed")
     # The native Codex runtime reports a failed turn as ``completed: False`` + ``error``, no ``failed``.
-    failed = terminal.get("failed") is True or (
-        not completed and not interrupted and bool(terminal.get("error")))
+    # Respect explicit ``failed=False`` (e.g. transient compression deferral with retry guidance in ``error``).
+    failed = failed_flag is True or (
+        failed_flag is not False and not completed and not interrupted and bool(terminal.get("error")))
     reason = str(terminal.get("turn_exit_reason") or terminal.get("failure_reason") or "")
     return {
         "completed": completed,

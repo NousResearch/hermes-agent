@@ -64,10 +64,15 @@ def _apply_own_write(known: dict[str, list[str]], args: Any, result: Any) -> Non
     for index, op in enumerate(operations or [args], 1):
         def saved(batch_key: str, single_key: str) -> Optional[str]:
             return (result.get(batch_key) or {}).get(str(index)) if operations else result.get(single_key)
-        old = saved("patched_entries", "patched_entry_before") or saved("removed_entries", "removed_entry")
+        old = (saved("patched_entries", "patched_entry_before") or saved("removed_entries", "removed_entry")
+               or saved("replaced_entries", "replaced_entry"))  # ``replace`` survives only in older transcripts
         new = saved("patched_entries_after", "patched_entry_after")
-        if op.get("action") == "add":
-            new = _disk_text((op.get("content") or op.get("new_text") or "").strip())
+        if op.get("action") in ("add", "replace"):
+            new = op.get("content") or op.get("new_text") or ""
+        # A batch reports the text before the file trims it and normalizes its line endings.
+        old, new = (None if text is None else _disk_text(text).strip() for text in (old, new))
+        if old == new:
+            continue
         _swap(entries, old if old is None or old in entries else prompt_safe_entry(old, result["target"]), new)
 
 

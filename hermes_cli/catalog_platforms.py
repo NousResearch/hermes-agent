@@ -74,6 +74,16 @@ def _left_core_env() -> set[str]:
     return {name for feature in LEFT_CORE if feature.platform for name in feature.enable_env}
 
 
+def _platform_supported(entry) -> bool:
+    """True when *entry* runs on this host: same check the installer applies, so the
+    startup offer never names a plugin the install step would immediately refuse."""
+    if not entry.platforms:
+        return True
+    from hermes_platform.host.facts import os_family
+    from hermes_cli.plugins_cmd_catalog import normalized_platforms
+    return os_family() in normalized_platforms(entry.platforms)
+
+
 def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     """Platform entries *home* has the credentials for and has never had installed. Read-only.
 
@@ -92,7 +102,8 @@ def pending_entries(home: Path, *, _catalog: list | None = None) -> list:
     candidates = [entry for entry in catalog
                   if entry.category == "platform" and entry.name not in owned and entry.name not in done
                   and _configured(entry, home) and _installed_dir(home, entry) is None
-                  and not _plugins_listed(home, plugin_identity(entry.name))[1]]
+                  and not _plugins_listed(home, plugin_identity(entry.name))[1]
+                  and _platform_supported(entry)]
     served = _served_env(home) | _left_core_env() if candidates else set()
     return [entry for entry in candidates if not set(entry.capabilities.requires_env) <= served]
 

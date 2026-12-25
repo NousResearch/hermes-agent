@@ -212,9 +212,13 @@ ends that screen for every profile using it, so providers should detach a
 profile instead of stopping a machine that other profiles still need. Core's
 idle cleanup never stops a provider screen or hands back its takeover. A
 provider-screen takeover left behind after a dropped connection or crash has no
-idle expiry: someone must reconnect and hand back. If a crash interrupted a
-lease carry, taking over and handing back from any profile on that screen clears
-the leftover takeover.
+idle expiry. To recover, choose **Take over** and then **Hand back** from any
+profile sharing the screen.
+
+If Hermes crashed while moving a private takeover to a shared screen, reopen
+**the profile that was being moved** and choose **Take over**, then **Hand back**
+there. Using another profile can leave the private takeover in place and pause
+the screen again when the original profile reconnects.
 
 When several profiles share a screen, stop every older Hermes process before
 the first new version starts. An older process may leave a takeover in only its

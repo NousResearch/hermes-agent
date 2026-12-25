@@ -173,8 +173,11 @@ profile and carries its lease to the shared record. An epoch-checked release doe
 private takeover. The watcher announces it only after it is carried; do not rely on mixed-version
 processes to coordinate the shared screen.
 
-If a process crashes during a carry and leaves an unused shared takeover, agents stay refused. From
-any profile on that screen, Take Over followed by Hand Back clears it.
+If only the shared takeover remains after a crash, Take Over followed by Hand Back from any profile
+on that screen clears it. If the crash interrupted a carry, the original profile can still hold a
+private takeover. Reopen that profile with the provider loaded so it binds to the shared screen,
+then use Take Over and Hand Back there. Handing back from a different profile clears only the shared
+record; the next bind of the original profile can pause the screen again.
 
 A provider's own start or stop performed outside Hermes is not announced to agents and does not update
 the Screen pane. Changes made through Hermes are the ones the gateway observes.

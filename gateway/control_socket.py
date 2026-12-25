@@ -693,6 +693,23 @@ def _read_response_line(read: Callable[[], bytes], deadline: float) -> Optional[
     return b"".join(chunks).partition(b"\n")[0] or None
 
 
+def _listener_account_trusted(sock: socket.socket, home: Path, path: Path) -> bool:
+    """Whether the process listening on the connected ``sock`` runs as this user, as the owner of
+    ``home`` (a root CLI asking a service account's gateway) or as root. The pointer can outlive
+    the directory it names (a shared temp dir is emptied at boot), where any local account can then
+    bind that path; the kernel names who listens (``socket_peer_uid``). Platforms it cannot ask
+    keep the path alone, as before."""
+    from hermes_cli.gateway_runtime_discovery import socket_peer_uid
+    try:
+        uid = socket_peer_uid(sock)
+        trusted = uid is None or uid in {0, os.getuid(), home.stat().st_uid}  # windows-footgun: ok — POSIX socket peer only
+    except OSError:
+        return False
+    if not trusted:
+        logger.warning("Ignoring control socket %s: its listener runs as uid %s", path, uid)
+    return trusted
+
+
 def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -> tuple[Optional[bytes], bool]:
     path = resolve_client_socket_path(home)
     if path is None:
@@ -706,6 +723,8 @@ def _query_unix_socket_with_status(home: Path, request: bytes, timeout: float) -
             sock.connect(str(path))
         except OSError:
             return None, False
+        if not _listener_account_trusted(sock, home, path):
+            return None, False  # nothing was sent: the same answer as no listener
         with contextlib.suppress(OSError):
             sock.sendall(request)
             return _read_response_line(lambda: sock.recv(65536), time.monotonic() + timeout), True

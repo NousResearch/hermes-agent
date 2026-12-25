@@ -6,6 +6,7 @@ import httpx
 import openai
 import pytest
 
+from agent.credential_auth_recovery import key_was_judged
 from agent.error_classifier import FailoverReason, classify_api_error
 
 
@@ -21,9 +22,10 @@ def _classify(status: int, error: dict, provider: str = "custom"):
     {"message": "slow down", "type": "rate_limit_error", "code": 1302},
     {"message": "Your account has reached its usage limit. Please try again later.", "code": "usage_limit_reached"},
 ])
-def test_limit_named_by_code_or_type_is_retried(status, error):
+def test_limit_named_by_code_or_type_is_retried_without_judging_the_key(status, error):
     result = _classify(status, error)
     assert (result.reason, result.retryable) == (FailoverReason.rate_limit, True)
+    assert not key_was_judged(result)  # no forced OAuth refresh for a key that was never refused
 
 
 @pytest.mark.parametrize("status", [401, 403])
@@ -34,6 +36,7 @@ def test_limit_named_by_code_or_type_is_retried(status, error):
 def test_refused_key_stays_auth(status, error):
     result = _classify(status, error)
     assert (result.reason, result.retryable) == (FailoverReason.auth, False)
+    assert key_was_judged(result)
 
 
 @pytest.mark.parametrize(("error", "reason"), [

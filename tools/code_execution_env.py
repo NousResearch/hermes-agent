@@ -60,7 +60,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
-    omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and plugin-secret names are blocked; (3) safe prefixes pass,
+    omitted; (2) secret-substring, Tier-1 (``_is_always_strip``) and
+    plugin-secret names are blocked; (3) safe prefixes pass,
     as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.

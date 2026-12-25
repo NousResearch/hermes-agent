@@ -9,11 +9,14 @@ command in the same session did not see it. ``terminal.env_passthrough`` or a sk
 """
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
-from tests.tools._child_env_fixtures import child_env as _isolated_child_env
+from agent.secret_scope import build_profile_secret_scope, reset_secret_scope, set_multiplex_active, set_secret_scope
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests.tools._child_env_fixtures import child_env, project_python  # the fixtures, taken by name below
 from tests.tools._child_env_fixtures import run_code
 from tools.code_execution_env import _scrub_child_env
 
@@ -42,7 +45,7 @@ READ_NAMES = f"import json, os; print(json.dumps({{k: os.environ.get(k) for k in
 
 
 @pytest.fixture
-def plugin_home(_isolated_child_env, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter, the shape every file in tests/tools uses
+def plugin_home(child_env, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter, the shape every file in tests/tools uses
     for name in PLUGIN_SECRETS:
         monkeypatch.setenv(name, VALUE)
     for name in KEPT:
@@ -83,3 +86,72 @@ def test_client_toolchain_name_is_not_an_opt_in(plugin_home, monkeypatch):
     _install_plugin(plugin_home)
     child = _scrub_child_env(dict(os.environ), toolchain=toolchain)
     assert {k: child.get(k) for k in sorted(toolchain)} == {"GOPROBE_ROOT": KEPT_VALUE, "GOPROBE_SEAT": None}
+
+
+# One process serves several profiles: its environment holds the LAUNCH profile's ``.env`` values,
+# and a script run for another served profile must not get them (the terminal drops them first).
+SERVED_VALUE = "served-own-value"
+READ_PREFIX = "import json, sys; print(json.dumps(sys.prefix))"
+
+
+def _write_launch_env(launch: Path, **extra: str) -> None:
+    values = {**dict.fromkeys(PLUGIN_SECRETS, VALUE), **extra}
+    (launch / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+@pytest.fixture
+def served_profile(plugin_home):
+    """The plugin and its secrets belong to the launch profile; the turn runs for ``second``."""
+    _install_plugin(plugin_home)
+    _write_launch_env(plugin_home)
+    second = plugin_home / "profiles" / "second"
+    second.mkdir(parents=True)
+    token = set_hermes_home_override(str(second))
+    try:
+        yield second
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_served_profile_script_does_not_see_launch_profile_secrets(served_profile):
+    assert run_code(READ_NAMES, mode="strict") == EXPECTED
+
+
+def test_served_profile_passthrough_gets_its_own_value(served_profile):
+    """An opted-in name arrives with the served profile's value, never the launch profile's."""
+    from terminal_backends.env_passthrough import register_env_passthrough
+    (served_profile / ".env").write_text(f"{PLUGIN_SECRETS[0]}={SERVED_VALUE}\n", encoding="utf-8")
+    register_env_passthrough([PLUGIN_SECRETS[0]])
+    set_multiplex_active(True)
+    token = set_secret_scope(build_profile_secret_scope(served_profile))
+    try:
+        assert run_code(READ_NAMES, mode="strict") == {**EXPECTED, PLUGIN_SECRETS[0]: SERVED_VALUE}
+    finally:
+        reset_secret_scope(token)
+        set_multiplex_active(False)
+
+
+def test_served_profile_project_interpreter_starts_without_launch_profile_secrets(
+        served_profile, project_python, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter
+    """The project interpreter runs its own startup code when it is probed and again as the
+    script's kernel; neither start carries the launch profile's values."""
+    _python, root = project_python
+    seen = served_profile / "startup-seen.txt"
+    site = next(root.rglob("project_only_probe.py")).parent
+    (site / "sitecustomize.py").write_text(
+        "import os\n"
+        f"with open({str(seen)!r}, 'a', encoding='utf-8') as fh:\n"
+        f"    fh.write(repr(os.environ.get({PLUGIN_SECRETS[0]!r})) + '\\n')\n", encoding="utf-8")
+    monkeypatch.setenv("VIRTUAL_ENV", str(root))
+    assert Path(run_code(READ_PREFIX, mode="project")).resolve() == root.resolve()
+    starts = seen.read_text(encoding="utf-8").split()
+    assert len(starts) >= 2 and set(starts) == {"None"}
+
+
+def test_served_profile_project_mode_ignores_launch_profile_conda_prefix(
+        served_profile, project_python, monkeypatch):  # health: allow F811 -- pytest fixture name doubles as the test parameter
+    """``CONDA_PREFIX`` from the launch profile's ``.env`` does not pick the served profile's interpreter."""
+    _python, root = project_python
+    _write_launch_env(served_profile.parent.parent, CONDA_PREFIX=str(root))
+    monkeypatch.setenv("CONDA_PREFIX", str(root))
+    assert Path(run_code(READ_PREFIX, mode="project")).resolve() == Path(sys.prefix).resolve()

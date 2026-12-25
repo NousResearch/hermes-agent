@@ -13,11 +13,13 @@ import sys
 from typing import Dict
 
 from agent.runtime_cwd import process_cwd, scope_terminal_cwd
+from agent.session_client_env import tool_env, toolchain_environ
 from agent.turn_lineage import mark_turn_child_env
 from pm.user_facing import git_path_for_children
 from session_rules.local_create import is_secret_env_name
 from terminal_backends.local_env_policy import (
     _bootstrap_token_env_now, _is_always_strip, _plugin_terminal_env_strip_folded)
+from terminal_backends.local import strip_launch_profile_env
 from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
 from tools.terminal_tool import tool_session_cwd
@@ -134,14 +136,21 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     return delegated_child_subprocess_env(scrubbed)
 
 
+def _session_environ() -> dict[str, str]:
+    """What this turn's script, interpreter probe and interpreter choice start from. The process
+    environment is the LAUNCH profile's: for another served profile its ``.env`` values are dropped
+    first, as for the terminal (``routed_terminal_base``), or a name the scrub admits by prefix
+    (and ``CONDA_PREFIX``) would be the launch profile's. A no-op for the launch profile itself."""
+    return toolchain_environ(strip_launch_profile_env(os.environ.copy()))
+
+
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
                      child_python: str) -> dict[str, str]:
     """Build the scrubbed child environment both execution paths share."""
     from hermes_constants import apply_scratch_tmp_env, apply_subprocess_home_env, get_hermes_home_override
-    from agent.session_client_env import tool_env, toolchain_environ
     # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
     # names, delegated-child restrictions) runs over the merged environment.
-    child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    child_env = _scrub_child_env(_session_environ(), toolchain=frozenset(tool_env()))
     if "PATH" in child_env:
         child_env["PATH"] = git_path_for_children(child_env["PATH"])
     # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
@@ -237,8 +246,7 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
     project interpreter runs its own startup code (``sitecustomize``, ``.pth`` files) here, before
     the scrubbed kernel does, so it gets the kernel's own scrubbed environment and reports the
     interpreter as the kernel will run it."""
-    from agent.session_client_env import tool_env, toolchain_environ  # health: allow PLC0415 -- agent.session_client_env imports this module at its top, as in _build_child_env
-    probe_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    probe_env = _scrub_child_env(_session_environ(), toolchain=frozenset(tool_env()))
     try:
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
@@ -290,8 +298,7 @@ def _resolve_child_python(mode: str, child_cwd: str = "") -> str:
     VIRTUAL_ENV/CONDA_PREFIX python if it exists and passes the 3.8+ probe, else ``sys.executable``."""
     if mode != "project":
         return sys.executable
-    from agent.session_client_env import toolchain_environ
-    environ = toolchain_environ()  # a local session's: its client's venv/conda, not the daemon's
+    environ = _session_environ()  # a local session's: its client's venv/conda, not the daemon's
     subdir, exe_names = ("Scripts", ("python.exe", "python3.exe")) if _IS_WINDOWS else ("bin", ("python", "python3"))
     for var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
         root = environ.get(var, "").strip()

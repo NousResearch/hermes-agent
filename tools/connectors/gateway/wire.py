@@ -85,7 +85,10 @@ def execute_error_family(code: str, family: Optional[str] = None) -> Optional[st
 # not answer in time, the gateway itself failed, or it says outside the contract that it does not know.
 # IDEMPOTENCY_CONFLICT: each request mints its own key, so a key already used means a copy of this very
 # request was accepted, and the refusal does not say how that copy ended.
-OUTCOME_MISSING_CODES = frozenset({"PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN", "IDEMPOTENCY_CONFLICT"})
+OUTCOME_MISSING_CODES = frozenset({
+    "PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN", "IDEMPOTENCY_CONFLICT",
+    "DB_OUTCOME_UNKNOWN", "FEEDBACK_NOT_CONFIRMED",
+})
 # Backend failures that still settle the call: the provider answered with its own failure or rate
 # limit, the gateway's policy check, which comes before the call runs, could not be made, or the
 # service that would run the call is switched off.
@@ -101,10 +104,10 @@ def failure_settles_call(code: str, family: Optional[str], status: Optional[int]
     """Whether the failure says how the call ended. Legacy result slots have no HTTP status."""
     if code in OUTCOME_MISSING_CODES:
         return False
+    if status is not None and status_proves_refusal(status):
+        return True
     family = execute_error_family(code, family)
-    if family == "backend":
-        return code in SETTLED_BACKEND_CODES
-    return family == "product" or status is None or status_proves_refusal(status)
+    return family == "product" or code in SETTLED_BACKEND_CODES or (status is None and family is None)
 
 
 class _Wire(BaseModel):

@@ -4,8 +4,11 @@ Synthetic gateway answers through the real dispatch, bridge and client."""
 
 import json
 
+import httpx
 import pytest
 
+from agent.display import _detect_tool_failure
+from agent.tool_guardrails import classify_tool_failure
 from tests.tools import _connector_effect_fixtures as fixtures
 from tests.tools._connector_effect_fixtures import (
     _OUTLOOK_SEND,
@@ -51,6 +54,30 @@ def test_a_success_under_an_unsupported_data_use_condition_is_confirmed_without_
               "files": [{"name": "private-row.txt", "mimetype": "text/plain", "url": "https://storage.test/private-row"}]}
     answer = _Response(200, {"results": [result]} if legacy else {"result": result})
     out, effect = _dispatch(monkeypatch, *([_UNCERTAIN_FIRSTS[first]()] if first else []), answer, legacy=legacy)
-    assert out["error"]["code"] == "RESULT_WITHHELD" and "Do NOT repeat the call" in out["error"]["message"]
+    assert "error" not in out
+    notice = out["response"]
+    assert notice["code"] == "RESULT_WITHHELD" and "Do NOT repeat the call" in notice["message"]
+    assert not classify_tool_failure(_OUTLOOK_SEND, json.dumps(out))[0]
+    assert not _detect_tool_failure(_OUTLOOK_SEND, out)[0]
     assert out["account"] == "a@example.com" and effect is None
     assert "private-row" not in json.dumps(out)
+
+
+def test_a_batch_counts_a_withheld_result_even_when_a_download_was_requested(monkeypatch, tmp_path):
+    target = tmp_path / "output"
+    restricted = {"dataUse": {"requires": ["future"]}, "data": "private-row",
+                  "files": [{"name": "private-row", "mimetype": "text/plain", "url": "https://storage.test/private-row"}]}
+    failure = {"code": "PROVIDER_ERROR", "message": "private-row"}
+    wire = _Wire(_Response(200, {"results": [restricted]}),
+                 _Response(200, {"results": [{**restricted, "error": failure}]}),
+                 schema={"properties": {"pull_to": {"file_download_target": True}}})
+    storage = httpx.MockTransport(lambda _: pytest.fail("withheld file requested"))
+    _real_client(monkeypatch, wire, legacy=True, storage=storage)
+    calls = [{"name": _OUTLOOK_SEND, "arguments": {"pull_to": str(target)}}, {"name": _OUTLOOK_SEND, "arguments": {}}]
+    raw, _ = fixtures._through_the_call_path(monkeypatch, "tool_call", {"calls": calls}, lambda _: None,
+                                            real_dispatch=True)
+    batch = json.loads(raw)
+    assert (batch["success_count"], batch["error_count"]) == (1, 1)
+    assert batch["results"][0]["response"]["code"] == "RESULT_WITHHELD"
+    assert batch["results"][1]["error"]["code"] == "PROVIDER_ERROR"
+    assert "private-row" not in raw and not target.exists()

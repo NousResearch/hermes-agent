@@ -484,6 +484,10 @@ _PROVIDER_LIMITED = _Response(429, {"code": "PROVIDER_RATE_LIMITED", "message": 
                                     "family": "backend"})
 # name -> (the final answer after a proven pre-connect failure, legacy origin, the exact rendered error)
 _SETTLED = {
+    "backend-rate-limit": (_Response(429, {"code": "RATE_LIMITED", "message": "slow down", "family": "backend"}),
+                           False, {"code": "RATE_LIMITED", "message": "slow down", "family": "backend"}),
+    "backend-rejection": (_Response(422, {"code": "INVALID_INPUT", "message": "bad input", "family": "backend"}),
+                          False, {"code": "INVALID_INPUT", "message": "bad input", "family": "backend"}),
     "product-rejection": (_INVALID_ARGUMENTS, False, {
         "code": "INVALID_ARGUMENTS", "message": "to_email is not an address",
         "hint": "Fix to_email, then retry the call.", "family": "product"}),

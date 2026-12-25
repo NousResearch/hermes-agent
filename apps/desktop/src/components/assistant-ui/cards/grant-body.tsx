@@ -45,11 +45,18 @@ export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
   )
 }
 
-/** This app holds no login that may answer: the Portal's page is where the person does. */
 function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantData; disabled: boolean }) {
   const { t } = useI18n()
   const copy = t.connectors.grantCard
   const [page, setPage] = useState<null | PortalGrantPage>(null)
+  const open = async (): Promise<PortalGrantPage> => {
+    const { openExternal, portalGrants } = window.hermesDesktop ?? {}
+    if (portalGrants) {
+      return portalGrants.openPage(data.request_id, data.approve_url)
+    }
+    void openExternal?.(data.approve_url)
+    return 'opened'
+  }
 
   return (
     <>
@@ -64,26 +71,13 @@ function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantD
         </p>
       ) : null}
       <div className="flex gap-2">
-        <Button disabled={disabled} onClick={() => void openUnreadRequest(data).then(setPage)} size="sm">
+        <Button disabled={disabled} onClick={() => void open().then(setPage)} size="sm">
           {copy.review}
         </Button>
         <NotNow card={card} onPress={() => answerCard(card, 'not_now')} />
       </div>
     </>
   )
-}
-
-/** The Webapp has no login of its own: it is served by the agent, whose link is all it has. */
-async function openUnreadRequest({ approve_url, request_id }: GrantData): Promise<PortalGrantPage> {
-  const { openExternal, portalGrants } = window.hermesDesktop ?? {}
-
-  if (portalGrants) {
-    return portalGrants.openPage(request_id, approve_url)
-  }
-
-  void openExternal?.(approve_url)
-
-  return 'opened'
 }
 
 interface GrantChoiceProps {

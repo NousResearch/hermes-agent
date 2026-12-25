@@ -5,11 +5,9 @@ else it asks for is refused, and the account names live only behind the refused 
 
 import json
 import threading
-import time
 
 import pytest
 
-from tests.waiting import wait_until
 from tools.connectors import effects
 from tools.connectors.grants import request_access
 from tools.connectors.portal.client import PortalConnectorClient
@@ -173,6 +171,10 @@ def test_not_now_closes_the_link_on_the_portal():
     portal = Portal()
     assert _ask(portal, _answer("not_now"))[0]["status"] == "declined"
     assert portal.status == "denied"
+
+    legacy = Portal(withdraws=False)
+    assert _ask(legacy, _answer("not_now"))[0]["status"] == "declined"
+    assert legacy.calls.count(WITHDRAW) == 1  # never retries 404 on a Portal without /withdraw
 
 
 @pytest.mark.parametrize("ending", ["nobody answers", "the turn is stopped", "a message instead", "it reached nobody"])

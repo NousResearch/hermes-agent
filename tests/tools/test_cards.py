@@ -59,8 +59,9 @@ def test_the_first_valid_answer_settles_the_card(answer, state):
     assert person.updates[-1]["state"] == state
 
 
-def test_a_no_still_being_handed_over_when_the_time_runs_out_counts():
+def test_a_no_still_being_handed_over_when_the_time_runs_out_counts(monkeypatch):
     """The channel took it and is telling its other clients first."""
+    monkeypatch.setattr("tools.cards.run._WAIT_SLICE_SECONDS", 0.01)
     asked = []
 
     class Slow(Person):
@@ -68,11 +69,11 @@ def test_a_no_still_being_handed_over_when_the_time_runs_out_counts():
             asked.append(request)
 
             def withdraw(_reason):
-                threading.Timer(0.3, on_answer, [{"rev": request["rev"], "action": "no"}]).start()
+                threading.Timer(0.03, on_answer, [{"rev": request["rev"], "action": "no"}]).start()
                 return False
             return withdraw
 
-    assert (_run(Slow(), timeout=0.2).state, len(asked)) == ("declined", 1)
+    assert (_run(Slow(), timeout=0.02).state, len(asked)) == ("declined", 1)
 
 
 @pytest.mark.parametrize("bad", [

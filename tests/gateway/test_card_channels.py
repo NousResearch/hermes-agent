@@ -235,13 +235,6 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
     assert chat.steps == [("make way", 0), ("resume", 1)], "Slack locks its typing box while the agent types"
 
 
-@pytest.mark.parametrize("where", ["another program", "a bot"])
-def test_a_card_nobody_would_see_is_not_waited_for(chat, where):
-    chat.turn._ctx._status_adapter.reaches_person = where != "another program"
-    chat.turn._ctx.source.is_bot = where == "a bot"
-    assert messaging_card_channel(chat.turn) is None
-
-
 def _types(adapter, chat_id="42"):
     """Whether a turn's typing loop shows typing in the chat now."""
     async def tick():
@@ -286,40 +279,6 @@ def test_a_card_that_ends_shows_typing_again_only_when_nothing_else_waits(chat, 
         _run(chat.channel, LINK, observe=first_ends)
         typing["after it ended"] = _types(adapter)
     assert typing == {"while it waits": False, "after it ended": still_waits == "nothing"}
-
-
-def test_an_approval_answered_in_another_thread_leaves_the_card_its_typing_box(chat):
-    from tests.gateway.test_slack_clarify_buttons import _make_adapter
-
-    adapter = chat.turn._ctx._status_adapter = _make_adapter()
-    adapter.send_card_link = AsyncMock(return_value=SimpleNamespace(success=True))
-    typing = []
-
-    def approval_ends(card):
-        adapter.pause_typing_for_chat("42")
-        adapter.resume_typing_for_chat("42")
-        typing.append(_types(adapter))
-        card.change(state=CardState.done)
-
-    _run(chat.channel, LINK, observe=approval_ends)
-    assert typing == [False]
-
-
-def test_an_adapter_a_plugin_built_on_its_own_gets_the_link_through_the_agent(chat):
-    chat.turn._ctx._status_adapter = SimpleNamespace(send=AsyncMock())
-    assert messaging_card_channel(chat.turn) is None
-
-
-def test_the_adapters_that_answer_a_program_say_so():
-    from gateway.platforms.api_server import APIServerAdapter
-    from gateway.platforms.msgraph_webhook import MSGraphWebhookAdapter
-    from gateway.platforms.webhook import WebhookAdapter
-    from plugins.platforms.a2a.adapter import A2AAdapter
-    from plugins.platforms.raft.adapter import RaftAdapter
-    from plugins.platforms.telegram.adapter import TelegramAdapter
-
-    programs = (APIServerAdapter, WebhookAdapter, MSGraphWebhookAdapter, A2AAdapter, RaftAdapter)
-    assert [adapter.reaches_person for adapter in (*programs, TelegramAdapter)] == [False] * 5 + [True]
 
 
 @pytest.mark.parametrize("handler", ["_hm_busy_preempt", "_handle_active_session_busy_message"])

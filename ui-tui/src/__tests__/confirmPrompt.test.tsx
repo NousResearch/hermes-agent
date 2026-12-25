@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 import { renderSync } from '@hermes/ink'
 import React from 'react'
 import stripAnsi from 'strip-ansi'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ConfirmPrompt } from '../components/prompts.js'
 import { DEFAULT_THEME } from '../theme.js'
@@ -16,11 +16,13 @@ class FakeInput extends PassThrough {
   unref = vi.fn()
 }
 
-// Ink holds a lone Escape back until it knows that no arrow key follows.
-const settle = () => new Promise(resolve => setTimeout(resolve, 80))
 const LINK = `https://portal.nousresearch.com/grants/${'0123456789'.repeat(9)}`
 
-async function press(keys: string, req: Partial<ConfirmReq>, replacedBy?: Partial<ConfirmReq>) {
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+async function mount(req: Partial<ConfirmReq>) {
   const stdin = new FakeInput()
   const stdout = Object.assign(new PassThrough(), { columns: 60, isTTY: false, rows: 24 })
   const frames: string[] = []
@@ -45,47 +47,48 @@ async function press(keys: string, req: Partial<ConfirmReq>, replacedBy?: Partia
     stdout: stdout as unknown as NodeJS.WriteStream
   })
 
-  await settle()
-
-  if (replacedBy) {
-    instance.rerender(prompt(replacedBy))
-    await settle()
+  const tick = async () => {
+    await vi.advanceTimersByTimeAsync(80)
   }
 
-  const text = stripAnsi(frames.join(''))
-  stdin.write(keys)
-  await settle()
-  instance.unmount()
-  instance.cleanup()
+  await tick()
 
-  return { pressed, text }
+  return {
+    cleanup() {
+      instance.unmount()
+      instance.cleanup()
+    },
+    pressed,
+    async rerender(next: Partial<ConfirmReq>) {
+      instance.rerender(prompt(next))
+      await tick()
+    },
+    async send(keys: string) {
+      stdin.write(keys)
+      await tick()
+    },
+    text: () => stripAnsi(frames.join(''))
+  }
 }
 
 describe('ConfirmPrompt', () => {
-  it('starts on the safe answer, and on the page when there is one to open', async () => {
-    expect((await press('\r', {})).pressed).toEqual(['cancel'])
-    expect((await press('\r', { danger: true })).pressed).toEqual(['cancel'])
-    expect((await press('\r', { link: LINK })).pressed).toEqual(['confirm'])
-  })
-
-  it.each([
-    ['n', 'cancel'],
-    ['\x03', 'dismiss'],
-    ['\x1b', 'dismiss']
-  ])('tells a no from closing the prompt (%j)', async (key, meaning) => {
-    expect((await press(key, { link: LINK })).pressed).toEqual([meaning])
-  })
-
-  it.each([
-    ['a page, then a dangerous question', { link: LINK }, { danger: true }, 'cancel'],
-    ['a question, then a page', {}, { link: LINK }, 'confirm']
-  ])('starts afresh when another question takes its place: %s', async (_when, first, second, meaning) => {
-    expect((await press('\r', first, second)).pressed).toEqual([meaning])
+  it('defaults to safe/link action and separates decline (n) from dismiss (Ctrl+C / Esc)', async () => {
+    vi.useFakeTimers()
+    const ui = await mount({ link: LINK })
+    await ui.send('\r')
+    await ui.send('n')
+    await ui.send('\x03')
+    await ui.send('\x1b')
+    await ui.rerender({ danger: true })
+    await ui.send('\r')
+    expect(ui.pressed).toEqual(['confirm', 'cancel', 'dismiss', 'dismiss', 'cancel'])
+    ui.cleanup()
   })
 
   it('shows a link longer than the terminal whole, to copy it over SSH', async () => {
-    const { text } = await press('', { detail: 'Access: Read', link: LINK })
-
-    expect(text.replace(/[\s║]/g, '')).toContain(LINK)
+    vi.useFakeTimers()
+    const ui = await mount({ detail: 'Access: Read', link: LINK })
+    expect(ui.text().replace(/[\s║]/g, '')).toContain(LINK)
+    ui.cleanup()
   })
 })

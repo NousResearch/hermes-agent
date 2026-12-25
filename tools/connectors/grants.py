@@ -87,8 +87,6 @@ def _link_result(approve_url: str) -> str:
 
 
 class _AskedOnPortal:
-    """One request on the Portal. What the Portal says is how the card ends, whatever was pressed on it."""
-
     def __init__(self, client: PortalConnectorClient, request_id: str):
         self._client, self._request_id = client, request_id
         self.status = "pending"
@@ -105,21 +103,19 @@ class _AskedOnPortal:
             self._settle(card, status)
 
     def look_now(self, card: Card[GrantData], _answer: CardAnswer) -> None:
-        """The card said Allow. A signed-in Desktop approved on the Portal before it answered; anyone else has
-        changed nothing, and the card goes back to waiting."""
         self.look(card)
         if not card.settled:
             card.change(state=CardState.open)
 
     def withdraw(self, card: Card[GrantData]) -> None:
-        """The person said not now, so the link must stop working. An approval they gave before that stands."""
         for ask in (self._client.withdraw_grant, self._client.withdraw_grant, self._client.grant_status):
             try:
                 self._settle(card, ask(self._request_id).status)
                 return
             except ToolGatewayError as exc:
-                # A lost reply is asked for again. A Portal from before this route keeps the link until it expires.
                 logger.warning("access request %s was not withdrawn: %s (HTTP %s)", self._request_id, type(exc).__name__, exc.status)
+                if exc.status in (401, 403, 404):
+                    return
 
     def _settle(self, card: Card[GrantData], status: str) -> None:
         self.status = status
@@ -133,7 +129,6 @@ class _AskedOnPortal:
 
 
 def permissions_from(raw: Any) -> tuple[list[Permission], str | None]:
-    """The ``permissions`` argument, or what is wrong with it."""
     names = raw if isinstance(raw, list) else [raw] if raw else ["read"]
     if not set(map(str, names)) <= set(PERMISSIONS):
         return [], f"'permissions' takes any of {', '.join(PERMISSIONS)}."

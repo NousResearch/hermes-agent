@@ -484,6 +484,32 @@ async def test_unclean_restart_delivers_a_persisted_unledgered_reply_instead_of_
     _close_store_handles(store)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("age", "resumed"), [(timedelta(minutes=5), True), (timedelta(hours=2), False)])
+async def test_without_the_ledger_a_persisted_reply_is_never_resent_and_resumes_only_while_fresh(
+    tmp_path, age, resumed,
+):
+    """Ledger off: the marker cannot tell a reply that reached the platform from one killed before
+    the send, so the stored reply is never swept for resending. A fresh turn is marked for one
+    resume attempt; one older than ``crash_turn_max_age()`` is cleared with nothing resumed."""
+    from gateway.delivery_ledger import sweep_recoverable
+
+    (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text("gateway: {delivery_ledger: false}\n", encoding="utf-8")
+    runner, store = _db_runner(tmp_path)
+    source = _turn(store, "no-ledger", marked=True, reply="the stored answer")
+    key = store._generate_session_key(source)
+    with store._lock:
+        store._entries[key].active_turn_started_at = datetime.now().astimezone() - age
+
+    assert await runner._recover_unclean_sessions() == (int(resumed), 0)
+
+    entry = _entry_for(store, source)
+    expected = (True, "restart_interrupted") if resumed else (False, None)
+    assert (entry.resume_pending, entry.resume_reason, entry.active_turn_token) == (*expected, None)
+    assert sweep_recoverable(deliverable_platforms={"discord"}) == []
+    _close_store_handles(store)
+
+
 _WAKE = {"display_kind": "internal_notification"}
 
 

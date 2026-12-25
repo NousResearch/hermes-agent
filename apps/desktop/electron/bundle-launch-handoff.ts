@@ -17,6 +17,7 @@ import path from 'node:path'
 import type { App, Dialog, Shell } from 'electron'
 
 import {
+  type BootProgress,
   gatewayUnitDirs,
   payloadCopyKey,
   type PayloadCopyPlan,
@@ -55,6 +56,7 @@ import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
 import { hasClosePreviewFlag } from './preview-guest-escape'
 import {
+  APPIMAGE_IN_APP_UPDATE_ENV,
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   cleanupPendingAppImageRollback,
   markPendingAppImageRollbackRequested,
@@ -432,15 +434,49 @@ export function isDurablePayloadForPlan(
   return true
 }
 
-async function prepareDurableBundledPayload(opts: {
-  resourcesPath: string
-  installStamp: Readonly<InstallStamp> | null
-  plan: PayloadCopyPlan | null
-  log: (message: string) => void
-  resolveRunnable?: (log: (message: string) => void) => Promise<PayloadInfo | null>
-}): Promise<PayloadInfo | null> {
+type PayloadCopyNoticeDeps = Pick<SecondaryBundleHandoffDeps, 'app' | 'appName' | 'dialog' | 'installStamp' | 'log'>
+
+/**
+ * Unpacking can take a minute, and here no window exists yet to say so. The rollback supervisor stops
+ * watching at about that age too, so its clock waits; it still restores the old image if this launch dies.
+ */
+async function withPayloadCopyNotice<T>(
+  deps: PayloadCopyNoticeDeps,
+  copy: (progress: BootProgress) => Promise<T>
+): Promise<T> {
+  const notice = new AbortController()
+  const resumeRollbackTimeout = pausePendingAppImageRollbackTimeout(process.execPath, process.env, process.platform)
+
+  const show = async (): Promise<void> => {
+    try {
+      await deps.dialog.showMessageBox({
+        type: 'info',
+        title: deps.appName,
+        message: `Preparing ${deps.appName} ${bundleStampVersion(deps.installStamp, deps.app.getVersion())}…`,
+        detail: 'This can take a minute. The app opens when it is ready.',
+        buttons: ['Hide'],
+        noLink: true,
+        signal: notice.signal
+      })
+    } catch (error) {
+      deps.log(`[payload] could not show the unpacking notice: ${String(error)}`)
+    }
+  }
+
+  try {
+    // Not awaited: the box stays open until the copy is done or the user hides it.
+    return await copy(() => void show())
+  } finally {
+    notice.abort()
+    resumeRollbackTimeout()
+  }
+}
+
+async function prepareDurableBundledPayload(
+  opts: PayloadCopyNoticeDeps & { resourcesPath: string; plan: PayloadCopyPlan | null }
+): Promise<PayloadInfo | null> {
   if (process.platform === 'linux' && opts.plan) {
-    const payload = await (opts.resolveRunnable ?? runnableBundledPayload)(opts.log)
+    const payload = await withPayloadCopyNotice(opts, progress => runnableBundledPayload(opts.log, progress))
 
     if (!payload || !isDurablePayloadForPlan(payload.root, opts.plan, 'linux')) {
       opts.log('[install] durable payload copy unavailable (fell back to temporary AppImage mount)')
@@ -553,13 +589,16 @@ function createLinuxGuardOptions(
     stopInstalledApp: existing => stopInstalledLinuxApp(userDataDir, existing, deps.log),
     prepareNewPayload: async prepareOpts => {
       if (prepareOpts?.staged && process.platform === 'linux' && plan) {
-        const buildDir = await preparePayloadCopy({
-          plan,
-          binDir: path.join(homeDir, '.local', 'bin'),
-          serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
-          log: deps.log,
-          staged: true
-        })
+        const buildDir = await withPayloadCopyNotice(deps, progress =>
+          preparePayloadCopy({
+            plan,
+            binDir: path.join(homeDir, '.local', 'bin'),
+            serviceUnitDirs: gatewayUnitDirs(process.env, homeDir),
+            log: deps.log,
+            progress,
+            staged: true
+          })
+        )
 
         if (!buildDir) {
           return null
@@ -574,12 +613,7 @@ function createLinuxGuardOptions(
         return { payloadRoot: payload.root, buildDir }
       }
 
-      const payload = await prepareDurableBundledPayload({
-        resourcesPath: deps.resourcesPath,
-        installStamp: deps.installStamp,
-        plan,
-        log: deps.log
-      })
+      const payload = await prepareDurableBundledPayload({ ...deps, plan })
 
       return payload ? { payloadRoot: payload.root, buildDir: path.dirname(payload.root) } : null
     },
@@ -742,7 +776,7 @@ async function verifySupervisedCliReplacementCompat(
     runnable = deps.resolveRunnablePayload
       ? await deps.resolveRunnablePayload(deps.log)
       : linuxPlan
-        ? await runnableBundledPayload(deps.log)
+        ? await withPayloadCopyNotice(deps, progress => runnableBundledPayload(deps.log, progress))
         : inspectPayload
   } catch (error) {
     return await refuseSupervisedCliReplacement(
@@ -1051,12 +1085,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
         // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
-        const durablePayload = await prepareDurableBundledPayload({
-          resourcesPath: deps.resourcesPath,
-          installStamp: deps.installStamp,
-          plan: linuxPlan,
-          log: deps.log
-        })
+        const durablePayload = await prepareDurableBundledPayload({ ...deps, plan: linuxPlan })
 
         if (!durablePayload) {
           throw new Error(
@@ -1091,12 +1120,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           return
         }
 
-        const runnable = await prepareDurableBundledPayload({
-          resourcesPath: deps.resourcesPath,
-          installStamp: deps.installStamp,
-          plan: linuxPlan,
-          log: deps.log
-        })
+        const runnable = await prepareDurableBundledPayload({ ...deps, plan: linuxPlan })
 
         if (runnable && shouldProvisionBundledCliLinks(runnable.root, deps.log)) {
           provisionCliLinks(runnable.commands, path.join(homeDir, '.local', 'bin'), deps.log)
@@ -1143,6 +1167,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
 
     cleanupPendingAppImageRollback()
+    delete process.env[APPIMAGE_IN_APP_UPDATE_ENV]
   }
 
   void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)

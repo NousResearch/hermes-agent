@@ -342,18 +342,23 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
-    Malformed entries are skipped with a warning — never raises."""
+    Malformed entries are skipped with a warning — never raises. The shipped catalog's parses are kept for
+    the next process too (:mod:`hermes_cli.plugin_catalog_store`): every gateway start waits on this read."""
+    from hermes_cli import plugin_catalog_store
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
-    entries = []
-    for path in sorted(root.glob("*.yaml")):
-        if path.name == "removed.yaml":
-            continue
-        data = _read_yaml(path)
-        entry = entry_from_mapping(data, str(path)) if data is not None else None
-        if entry is not None:
-            entries.append(entry)
+    paths = [path for path in sorted(root.glob("*.yaml")) if path.name != "removed.yaml"]
+    if catalog_dir is None:
+        with _YAML_CACHE_LOCK:
+            plugin_catalog_store.adopt(root, _YAML_CACHE)
+    parsed = [(path, _read_yaml(path)) for path in paths]
+    entries = [entry for path, data in parsed
+               if data is not None and (entry := entry_from_mapping(data, str(path))) is not None]
+    if catalog_dir is None:
+        with _YAML_CACHE_LOCK:
+            held = [(path, _YAML_CACHE[path]) for path in paths if path in _YAML_CACHE]
+        plugin_catalog_store.save(root, held)
     return entries
 
 

@@ -1108,7 +1108,8 @@ def refresh_nous_oauth_from_state(
     state: dict[str, Any] = {
         "access_token": src.get("access_token", ""), "refresh_token": src.get("refresh_token", ""),
         "client_id": src.get("client_id") or DEFAULT_NOUS_CLIENT_ID,
-        "portal_base_url": (src.get("portal_base_url") or DEFAULT_NOUS_PORTAL_URL).rstrip("/"),
+        # src may be the cross-profile shared store: same gate as the resolvers before the POST below.
+        "portal_base_url": _nous_portal_base_url(src),
         "inference_base_url": (
             src.get("inference_base_url") or DEFAULT_NOUS_INFERENCE_URL).rstrip("/"),
         "token_type": src.get("token_type") or "Bearer",

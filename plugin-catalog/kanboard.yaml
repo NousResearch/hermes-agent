@@ -1,15 +1,19 @@
 name: kanboard
 title: Kanboard
 repo: https://github.com/StartNight/hermes-kanboard
-sha: bfc641481adb8f958b0c7311ab3c7e486d611c2a
+sha: f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46
 description: "Interactive Kanboard plugin for Hermes Desktop, Web Dashboard, and Agents: full-fill 16-color swimlane × column board, Kanboard-native global and per-project advanced search with default filters, project settings (columns, swimlanes, categories), task CRUD (subtasks, comments, tags, attachments up to 8 MB, internal/external links, duplicate/move), and 8 hermes_sdk Agent tools. Unofficial community plugin, not affiliated with Kanboard or Nous Research. Disclosure: sends HTTP Basic authenticated JSON-RPC requests exclusively to the user-configured KANBOARD_URL/jsonrpc.php using profile-scoped secrets; supports reading, creating, updating, and deleting tasks, subtasks, comments, attachments, and project structures; zero third-party Python dependencies, no telemetry, no shell execution, and no background daemons."
 maintainer: StartNight
 tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/StartNight/hermes-kanboard/blob/bfc641481adb8f958b0c7311ab3c7e486d611c2a/README.en.md
+docs_url: https://github.com/StartNight/hermes-kanboard/blob/f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46/README.en.md
 version: "0.1.0"
-image: https://raw.githubusercontent.com/kanboard/website/6c5818c87429dbe5c33ef086be7b74f17b0965ad/assets/img/board.png
+image: https://raw.githubusercontent.com/StartNight/hermes-kanboard/f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46/docs/screenshots/banner-2x1.png
+screenshots:
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46/docs/screenshots/01-overview-and-search.png
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46/docs/screenshots/02-swimlane-board.png
+  - https://raw.githubusercontent.com/StartNight/hermes-kanboard/f8f8ab04c1970e3d1712aba631b3ee1c3abfbb46/docs/screenshots/03-task-detail.png
 readme: true
 capabilities:
   provides_tools:

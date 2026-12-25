@@ -15,6 +15,12 @@ from tests.waiting import wait_until
 
 
 
+@pytest.fixture(autouse=True)
+def _no_background_change_watcher(monkeypatch):
+    # A fake socket must not leave a process-wide poller calling later tests' hooks.
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)
+
+
 def _run_disconnect(monkeypatch, seed):
     """Drive handle_ws to its disconnect `finally`, seeding sessions against the
     live WSTransport the moment it exists. Returns nothing; inspect _sessions."""

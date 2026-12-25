@@ -679,7 +679,7 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
             except OSError:
                 continue
         for encode in root.glob('*' + _KEPT_ENCODE_SUFFIX):
-            with suppress(OSError):
+            with suppress(OSError), _lease_lock:
                 if not encode.with_name(encode.name.removesuffix(_KEPT_ENCODE_SUFFIX)).exists():
                     encode.unlink()
     except OSError:
@@ -762,10 +762,10 @@ def _unlink_unheld(references, held, identities, touched):
                 if alias := short_media_path(path):
                     alias.unlink(missing_ok=True)
                 path.unlink()
+                released += 1
                 _drop_misplaced_encode(path.parent)
-            released += 1
-            path.parent.rmdir()
-            _encode_beside(path.parent).unlink(missing_ok=True)
+                path.parent.rmdir()
+                _encode_beside(path.parent).unlink(missing_ok=True)
         except (OSError, ValueError):
             continue
     return released

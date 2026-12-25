@@ -11,6 +11,7 @@ wrapper's own failed ``cd``, reads the last line of the final ``_SCAN_CHARS``); 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Callable, Optional
 
 _SCAN_CHARS = 4000
@@ -139,20 +140,27 @@ _FAILURE_SHAPES = re.compile(
     r"|(?m:^FAILED (?:\S+::|\S+\.py))"        # pytest per-test lines
     r"|compilation terminated\."              # gcc/clang
     r"|npm ERR!"                              # npm
-    r"|BUILD FAILED|Build FAILED"             # gradle/msbuild/echoed fallbacks
-    r"|FAILED: (?!0\b)"                       # ninja (exclude zero-count summaries)
+    r"|(?:BUILD|Build) FAILED(?!:[ \t]*0[ \t]*(?:[,;]|(?m:$)))"  # gradle/msbuild/echoed fallbacks
+    r"|FAILED:(?=[ \t])(?![ \t]*0\b)"         # ninja (exclude zero-count summaries)
     r"|(?m:^make(?:\[\d+\])?: \*\*\*)"        # make
     r")")
 
 
+# ``Error: null`` / ``panic: false`` are status fields, not failures.
+_REAL_VALUE = r"(?!(?i:\s*(?:0|none|null|false|undefined|''|\"\")\s*[,;]?\s*$))"
+# ``raise KeyError(0)`` and ``assert ok, None`` print just such a value, so it can't clear these.
+_EXCEPTION_NAME = (
+    r"(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?-i:(?:Key|Value|Assertion)Error:"
+    rf"|(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup):{_REAL_VALUE})"
+)
 _DIAGNOSTIC_LINE = re.compile(
-    r"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:(?!\s*(?:0|none|null|false|undefined|''|\"\")\s*$)"
-    r"|^\s*(?:[|+][ \t]*)?(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?-i:(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup)):"
-    r"|^\s*panic:",
+    rf"(?:^|:|\])\s*(?:fatal )?error(?:[ \t]+[A-Z]+\d+)?:{_REAL_VALUE}"
+    rf"|^\s*(?:[|+][ \t]*)?{_EXCEPTION_NAME}"
+    rf"|^\s*panic:{_REAL_VALUE}",
     re.IGNORECASE,
 )
 _PYTEST_E_EXCEPTION = re.compile(
-    r"E\s+(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?-i:(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup))(?::|$)"
+    rf"E\s+(?:{_EXCEPTION_NAME}|(?:(?:[A-Za-z_]\w*|<locals>)\.)*(?:[A-Z]\w*)?(?:Error|Exception|ExceptionGroup)$)"
 )
 _TB_GUTTER_RE = re.compile(r"^[ \t]*[|+][ \t]*")
 _TB_HEADERS = frozenset({
@@ -161,57 +169,86 @@ _TB_HEADERS = frozenset({
 })
 
 
-def _is_traceback_exception_name(name: str) -> bool:
+# Exceptions Python prints without a module: builtins, plus classes defined in ``__main__``.
+_DISTINCTIVE_NAME = re.compile(r"\w*(?:Error|Exception|ExceptionGroup)|\w+(?:Interrupt|Exit|Iteration|Warning)")
+_STATUS_FIELD = re.compile(rf"(?!(?:\S*\.)?(?:Key|Value|Assertion)Error:)[^:]*:(?!{_REAL_VALUE})")
+
+
+def _exception_rank(body: str) -> int:
+    """How sure we are that a line under a traceback names the exception: 0 is no, 3 is certain."""
+    name = body.partition(":")[0].rstrip()
     parts = name.split(".")
-    if not parts or not all(p.isidentifier() or p == "<locals>" for p in parts):
-        return False
+    if not all(p.isidentifier() or p == "<locals>" for p in parts):
+        return 0
     leaf = parts[-1]
     # Reject lowercase prose ("done") and all-caps log-level prefixes ("INFO", "WARNING").
-    return leaf != "<locals>" and leaf[0].isupper() and any(ch.islower() for ch in leaf)
+    if leaf == "<locals>" or not leaf[0].isupper() or not any(ch.islower() for ch in leaf):
+        return 0
+    is_status = _STATUS_FIELD.match(body) is not None  # ``Progress: 0``
+    if len(parts) > 1 or _DISTINCTIVE_NAME.fullmatch(leaf):
+        return 1 if is_status else 3
+    if is_status:
+        return 0
+    # Another thread's ``Done`` or ``Warning: retrying`` looks like a class from ``__main__``.
+    return 2 if re.search(r"[a-z0-9][A-Z]", leaf) else 1
 
 
-def first_failure_line(redacted_output: str) -> str | None:
-    """Find the first diagnostic, skipping Python's uninformative traceback header."""
+def failure_lines(redacted_output: str) -> Iterator[str]:
+    """Yield diagnostics in order, skipping Python's uninformative traceback header."""
     # Avoid splitting a multi-megabyte log into a list or matching against a minified blob.
     tb_remaining = 0
+    maybe, maybe_rank = "", 0  # best line so far that might name the current traceback's exception
     for match in re.finditer(r"[^\r\n]+", redacted_output):
         if match.end() - match.start() > 4096:
             continue
         line = match.group()
         body = _TB_GUTTER_RE.sub("", line, count=1) if line.lstrip().startswith(("|", "+")) else line
-        if body.strip() in _TB_HEADERS:
+        is_header = body.strip() in _TB_HEADERS
+        if tb_remaining and not is_header and not body[:1].isspace():
+            tb_remaining -= 1
+            rank = _exception_rank(body)
+            if rank == 3:
+                yield line.strip()
+                tb_remaining, maybe, maybe_rank = 0, "", 0
+                continue
+            if rank > maybe_rank:
+                maybe, maybe_rank = line.strip(), rank
+            if rank:
+                continue
+        diagnostic = not is_header and _is_diagnostic(line)
+        if maybe and (is_header or diagnostic or not tb_remaining):
+            yield maybe
+            tb_remaining, maybe, maybe_rank = 0, "", 0
+        if is_header:
             tb_remaining = 40
-            continue
-        if tb_remaining > 0:
-            if body and not body[0].isspace():
-                name = body.partition(":")[0]
-                if _is_traceback_exception_name(name):
-                    return line.strip()
-                tb_remaining -= 1
-            elif not body.strip():
-                tb_remaining -= 1
-        if line.startswith("E   ") and _PYTEST_E_EXCEPTION.match(line):
-            return line.strip()
-        if len(line) < 6:
-            continue
-        # Most build progress lines need neither regex. Traceback headers alone
-        # deliberately don't qualify: keep looking for the exception itself.
-        lower = line.lower()
-        if not (
-            "err" in lower
-            or "fail" in lower
-            or "exception" in lower
-            or "panic:" in lower
-            or "terminated." in lower
-            or "***" in line
-        ):
-            continue
-        if _DIAGNOSTIC_LINE.search(line) or (
-            "Traceback (most recent call last)" not in line
-            and _FAILURE_SHAPES.search(line)
-        ):
-            return line.strip()
-    return None
+        elif diagnostic:
+            yield line.strip()
+    if maybe:
+        yield maybe
+
+
+def _is_diagnostic(line: str) -> bool:
+    if line.startswith("E   ") and _PYTEST_E_EXCEPTION.match(line):
+        return True
+    # Most build progress lines need neither regex. Traceback headers alone
+    # deliberately don't qualify: keep looking for the exception itself.
+    lower = line.lower()
+    if len(line) < 6 or not (
+        "err" in lower
+        or "fail" in lower
+        or "exception" in lower
+        or "panic:" in lower
+        or "terminated." in lower
+        or "***" in line
+    ):
+        return False
+    return bool(_DIAGNOSTIC_LINE.search(line)) or (
+        "Traceback (most recent call last)" not in line and bool(_FAILURE_SHAPES.search(line))
+    )
+
+
+def first_failure_line(redacted_output: str) -> str | None:
+    return next(failure_lines(redacted_output), None)
 
 
 def _first_token(command: str) -> str:

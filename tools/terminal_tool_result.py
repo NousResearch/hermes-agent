@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from agent import redact
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.terminal_hints import first_failure_line
+from tools.terminal_hints import failure_lines
 from tools.user_device.routes import current_machine_shell
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -202,8 +202,9 @@ def _hidden_failure(redacted: str, preview: str) -> str | None:
     """Only promote a missing diagnostic. Scrub assignments and URLs before clipping."""
     if not redact._redact_enabled():
         return None
-    line = first_failure_line(redacted)
-    if not line or line in preview or _CREDENTIAL_ASSIGNMENT.search(line):
+    # ``Unexpected token: punc`` reads as an assignment, so try the next diagnostic instead of giving up.
+    line = next((x for x in failure_lines(redacted) if not _CREDENTIAL_ASSIGNMENT.search(x)), None)
+    if not line or line in preview:
         return None
     excerpt = redact.redact_sensitive_text(
         line, force=True, redact_url_credentials=True

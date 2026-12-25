@@ -871,9 +871,8 @@ def _build_recovery_footer(session_id: str, region_len: int) -> str:
     )
 
 
-# One flat 2-3K-token summary cannot carry a 400K+ region's specifics — the eval showed recall collapsing to
-# ~33% when the big tail (which accidentally archived restated facts) shrank. The detailed,
-# identifier-preserving session log is produced by the SAME single summary request as the narrative summary
+# One flat 2-3K-token summary cannot carry a 400K+ region's specifics — the eval showed recall collapsing to ~33% when
+# the big tail shrank. The detailed, identifier-preserving log comes from the SAME summary request as the narrative
 # (one auxiliary LLM call per compaction attempt, total — #96603: the earlier per-chunk digest loop made up
 # to 28 extra aux calls and pushed compactions to 7-11 minutes on slow aux routes). Coverage over oversized
 # regions comes from even record sampling (see ``_sample_summary_records``), and exact-needle defense comes

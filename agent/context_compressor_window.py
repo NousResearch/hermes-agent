@@ -5,6 +5,7 @@ summary into that window."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, Optional, cast
 
 from agent.context_compressor_tail import tail_cut_progress_floor
@@ -73,6 +74,8 @@ class CompactionWindowMixin:
     prepared_compaction: Optional[PreparedCompaction] = None
     # Set on delegated children (agent/subagents/spawn.py): their first user turn is the whole brief.
     pin_task_turn: bool = False
+    # Task ids this agent's turns ran under (turn_context binds them); running processes are owned by these.
+    _process_owner_ids: Collection[str] = ()
 
     def _restart_handoff_probe_bounds(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return the bounded transcript region that can indicate restart decay."""

@@ -9,6 +9,7 @@ import pytest
 
 import agent.context_compressor as cc
 from agent.prepared_compaction import PreparedCompaction
+from agent.turn_context import _bind_turn_identity
 from tests.waiting import wait_until
 from terminal_backends.process_registry import ProcessRegistry
 
@@ -58,11 +59,11 @@ def _finish(registry, session_id):
     wait_until(lambda: registry.poll(session_id)["status"] != "running", what="process exit")
 
 
-def _messages():
+def _messages(detail=""):
     rows = [{"role": "system", "content": "Synthetic test conversation."}]
     for i in range(10):
         rows += [{"role": "user", "content": f"Record ordinary progress {i}."},
-                 {"role": "assistant", "content": f"Progress {i} recorded."}]
+                 {"role": "assistant", "content": f"Progress {i} recorded.{detail}"}]
     return rows
 
 
@@ -103,7 +104,7 @@ def test_inline_compaction_replaces_model_snapshot_with_live_owned_processes(reg
 def test_prepared_compaction_refreshes_processes_at_adoption(registry, compressor, tmp_path):
     compressor.prepared_compaction = PreparedCompaction()
     compressor.last_prompt_tokens = compressor.threshold_tokens
-    rows = _messages()
+    rows = _messages(detail=" Notes on the work." * 60)  # a summary no smaller than its messages never splices
     old = _spawn(registry, SESSION, tmp_path)
     agent = SimpleNamespace(context_compressor=compressor, compression_enabled=True, api_mode="chat_completions")
     thread = compressor.prepared_compaction.maybe_prepare(agent, compressor, rows, origin="tool-batch")
@@ -123,3 +124,20 @@ def test_prepared_compaction_refreshes_processes_at_adoption(registry, compresso
         section = _section(text)
         assert later in section and ancestor in section
         assert old not in section and "stale-model-handle" not in text
+
+
+@pytest.mark.parametrize("task_id", ["cron:nightly:run-1", "subagent-0-1a2b3c4d"])
+def test_turn_owned_process_is_listed_with_its_command_masked_before_the_cut(registry, compressor, task_id):
+    """Cron runs and subagents own processes under a task id that is not the session id; a URL password the
+    80-character cut would split must not leave its first half in the summary."""
+    agent = SimpleNamespace(session_id=SESSION, context_compressor=compressor, _relay_pending_turn_id=None)
+    _bind_turn_identity(agent, task_id, None, None, None, None)
+    command = "curl --retry 100 --retry-delay 30 --output nightly.tar https://bot:hunter2longpassword@example.com/x"
+    assert command.index("hunter2") < 77 < command.index("@example")
+    proc = registry._new_session(command, task_id, task_id, "", "")
+    registry._running[proc.id] = proc
+
+    section = _section(_summary(compressor, force=True))
+
+    assert proc.id in section and "curl --retry 100" in section
+    assert "hunter2" not in section

@@ -127,6 +127,15 @@ puts a *viewer* on a browser the agent also drives over CDP gives you Take Over 
 over those commands. If you need the agent to stop there too, keep the browser on the profile's own
 display (core-launched, so fenced) instead of attaching it by override.
 
+Two more limits apply to a provider that serves a desktop core did not start:
+
+- **The lease belongs to a profile, not to a screen.** If one provider serves the same physical desktop to
+  several profiles, taking over from profile A does not pause profile B's agent on that desktop.
+- **An abandoned takeover is not timed out.** Closing the viewer hands control back, but a dropped
+  connection keeps the human's lease, in case they are mid-login. Core's idle stop
+  (`bot_desktop.idle_stop_minutes`) later clears such a lease only for screens core launched. On a
+  provider's screen the agent stays paused until someone hands control back.
+
 ## Fallbacks, and what "no provider" means
 
 With nothing registered — the default — every hook is a registry lookup that returns `None`, and core

@@ -13,6 +13,7 @@ from .method_ctx import bind_module
 _session_profile_runtime_scope: Any
 _session_db: Any
 _persistence_for: Any
+_launch_home: Any
 logger: Any
 
 
@@ -42,36 +43,58 @@ def _notif_live_session_matches(keys, exclude: dict | None = None) -> bool:
         False)
 
 
-def _notif_lineage_tip(persistence, evt_key: str) -> str:
-    if persistence is None:
-        return evt_key
-    return persistence.lineage.resolve_resume_target(evt_key) or evt_key
+def _notif_lineage_tip(persistence, evt_key: str) -> str | None:
+    """``evt_key``'s continuation tip; None when the store could not be read. ``resolve_resume_target`` returns the
+    key itself when a read fails, which reads as "no continuation" and lets a stale parent tab keep its key, so that
+    answer is confirmed with ``lineage.tip``, which raises."""
+    tip = persistence.lineage.resolve_resume_target(evt_key) or evt_key
+    return None if tip == evt_key and persistence.lineage.tip(evt_key) != evt_key else tip
 
 
-def _notif_resolve_event_key(evt_key: str, session: dict | None = None) -> str:
-    """Resolve a compression-rotated session key to its continuation tip (or itself). Looked up in
-    ``session``'s own store: a named-profile session's lineage lives in ``profiles/<x>/state.db``,
-    where the launch handle cannot see it."""
-    try:
-        with _session_db(session or {}) as db, _persistence_for(db) as persistence:
-            return _notif_lineage_tip(persistence, evt_key)
-    except Exception:
-        return evt_key
+def _notif_store_key(session: dict) -> str:
+    from hermes_constants import hermes_home_key  # bodies run on server.py's globals, which lack it
+    return hermes_home_key(session.get("profile_home") or _launch_home())
+
+
+def _notif_shares_store(session: dict) -> bool:
+    """Another live tab uses ``session``'s store, so it could be the continuation of ``session``'s own key (lineage
+    never leaves its store); True when the registry cannot be read."""
+    store = _notif_store_key(session)
+    return _notif_locked_sessions(
+        lambda ss: any(s is not session and not s.get("_finalized") and _notif_store_key(s) == store
+                       for s in ss.values()),
+        True)
+
+
+def _notif_rotated_elsewhere(session: dict, key: str) -> bool:
+    """Another live tab compressed away from ``key`` in this process (``_adopt_continuation_key``): it holds the
+    continuation, whatever the store says or cannot say."""
+    return _notif_locked_sessions(
+        lambda ss: any(s is not session and not s.get("_finalized") and key in s.get("_rotated_from", ())
+                       for s in ss.values()),
+        False)
+
+
+def _notif_unreadable_owns(session: dict, key: str, current_keys) -> bool:
+    """Ownership of ``key`` while ``session``'s store cannot be read: the in-process rotation record decides, then
+    the raw key (a continuation compressed in another process cannot be seen until the store reads)."""
+    return key in session.get("_rotated_from", ()) or (
+        key in current_keys and not _notif_rotated_elsewhere(session, key))
 
 
 class _NotifLineage:
     """Lineage lookups for ONE judging pass: one lazy store per profile and one lookup per (profile, key), however
-    many queued or parked events share them. ``failed`` turns True once a lookup this pass used could not read its
-    store, so the caller does not remember a verdict that rests on it. Without a ``stack`` each lookup closes its
-    store again (a routing pass, which goes on to start turns, holds none), and a failed lookup is not reused: the
-    routing pass has the events off the queue, and one unreadable store must not leave every one of them unowned
-    for the bounded park."""
+    many queued or parked events share them. A lookup returns None when its store could not be read (unknown, never
+    "no continuation"), and ``failed`` turns True, so the caller does not remember a verdict that rests on it.
+    Without a ``stack`` each lookup closes its store again (a routing pass, which goes on to start turns, holds
+    none), and a failed lookup is not reused: the routing pass has the events off the queue, and one unreadable
+    store must not leave every one of them unowned for the bounded park."""
 
     def __init__(self, stack: contextlib.ExitStack | None, session: dict) -> None:
         self._stack, self._session, self._stores, self._tips = stack, session, {}, {}
         self.failed = False
 
-    def __call__(self, key: str, session: dict | None = None) -> str:
+    def __call__(self, key: str, session: dict | None = None) -> str | None:
         session = self._session if session is None else session
         home = str(session.get("profile_home") or "")
         if (home, key) not in self._tips:
@@ -85,14 +108,14 @@ class _NotifLineage:
                             self._stores[home] = store
                     else:
                         store = self._stores[home]
-                    self._tips[home, key] = (key, True) if store is None else (_notif_lineage_tip(store, key), False)
+                    self._tips[home, key] = None if store is None else _notif_lineage_tip(store, key)
             except Exception:
                 logger.debug("Could not resolve notification lineage", exc_info=True)
-                self._tips[home, key] = (key, True)
-        tip, failed = self._tips[home, key]
-        if failed and self._stack is None:
+                self._tips[home, key] = None
+        tip = self._tips[home, key]
+        if tip is None and self._stack is None:
             del self._tips[home, key]
-        self.failed = self.failed or failed
+        self.failed = self.failed or tip is None
         return tip
 
 
@@ -115,7 +138,13 @@ def _notification_event_belongs_elsewhere(sid: str, session: dict, evt: dict, *,
     # Compression can rotate AIAgent.session_id while the detached child is still running: map the event's original
     # key to its continuation tip so it reaches the live session instead of becoming an orphan any poller may consume.
     # A live continuation wins over the compressed parent, else a stale parent tab could consume the event first.
-    resolved_key = resolve(evt_key) if resolve is not None else _notif_resolve_event_key(evt_key, session)
+    resolved_key = (resolve or _NotifLineage(None, session))(evt_key)
+    if resolved_key is None:  # unreadable store: the in-process rotation record, then the raw key
+        if _notif_unreadable_owns(session, evt_key, current_keys):
+            return False
+        if _notif_rotated_elsewhere(session, evt_key):
+            return True
+        resolved_key = evt_key
     if resolved_key != evt_key:
         if resolved_key in current_keys:
             return False
@@ -147,8 +176,10 @@ def _notif_other_profile_session_owns(sid: str, session: dict, evt: dict, *, res
 
 
 def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, resolve=None) -> bool:
-    """True iff *this* session PROVABLY owns ``evt`` (UI origin is this live session, or ``session_key`` raw/compression-
-    resolved matches) — the fail-closed gate for addressed notifications, without the orphan-adoption fallback."""
+    """True iff *this* session PROVABLY owns ``evt`` — the fail-closed gate for addressed notifications, without the
+    orphan-adoption fallback: its UI origin, or its ``session_key``'s continuation tip is one of this session's keys,
+    or the raw key is its own and no live tab holds a continuation of it (a stale parent tab never owns its raw key
+    while the live tip does). The sole live tab on its store keeps its own key without a read."""
     if session.get("_finalized"):
         return False
     # A completion replayed at process start has no in-process owner. A matching
@@ -163,11 +194,16 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, reso
     if str(evt.get("origin_ui_session_id") or "") == str(sid or ""):
         return True
     evt_key = str(evt.get("session_key") or "")
+    if not evt_key:
+        return False
     current_keys = _notif_current_keys(sid, session)
-    if not evt_key or evt_key in current_keys:
-        return bool(evt_key)
-    tip = resolve(evt_key) if resolve is not None else _notif_resolve_event_key(evt_key, session)
-    return tip in current_keys
+    if evt_key in current_keys and not _notif_shares_store(session):
+        return True
+    tip = (resolve or _NotifLineage(None, session))(evt_key)
+    if tip is None:
+        return _notif_unreadable_owns(session, evt_key, current_keys)
+    return tip in current_keys or evt_key in current_keys and (
+        tip == evt_key or not _notif_live_session_matches({tip}, exclude=session))
 
 
 def _notif_busy(session: dict) -> bool:

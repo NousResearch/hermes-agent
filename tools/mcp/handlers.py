@@ -40,6 +40,7 @@ from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detai
 from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
+from tools.mcp.lost_reply import LOST_REPLY_MSG, reply_lost
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -145,23 +146,32 @@ def _lookup_reconnectable_server(server_name: str, require_loop: bool = False):
     return srv if ok else None
 
 
+class _RetryFailed(Exception):
+    """A recovery's retry raised: ``_dispatch`` reports that failure (*exc*), not the first attempt's."""
+
+    def __init__(self, exc: Exception):
+        super().__init__(str(exc))
+        self.exc = exc
+
+
 def _retry_once(server_name: str, retry_call, op_description: str, what: str):
     """Re-run ``retry_call`` after a recovery step. Returns the result when the RPC completed
     (an application error is still the tool's real answer, and still a breaker strike per #10447);
-    None when the retry raised (caller falls through)."""
+    raises :class:`_RetryFailed` when the retry raised."""
     try:
         result = retry_call()
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after %s failed: %s", server_name, op_description, what, retry_exc)
-        return None
+        raise _RetryFailed(retry_exc) from retry_exc
     return _record_call_outcome(server_name, result)
 
 
 def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_call, op_description: str, *,
                                  swallowed_401: Callable[[], bool] = lambda: False):
     """OAuth recovery + one retry; None when *exc* is not an auth error. ``handle_401`` decides
-    viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. Any
-    failure returns the structured ``needs_reauth`` error so the model stops refreshing.
+    viability; if viable, signal a reconnect (fresh credentials), wait ready, retry once. A sign-in
+    failure returns the structured ``needs_reauth`` error so the model stops refreshing; a retry on
+    the fresh session that fails some other way reports that failure.
     *swallowed_401* answers whether the wire saw a 401 for this call that the SDK folded into *exc*."""
     if not _is_auth_error(exc) and not swallowed_401():
         return None
@@ -173,12 +183,15 @@ def _handle_auth_error_and_retry(server_name: str, exc: BaseException, retry_cal
         recovered = False
     if recovered:
         srv = _lookup_reconnectable_server(server_name)
-        if srv is not None and _loop._signal_reconnect_and_wait(
-                server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15):
+        reconnected = srv is not None and _loop._signal_reconnect_and_wait(
+            server_name, srv, op_description=f"{op_description} after OAuth recovery", timeout=15)
+        if reconnected:
             _models._reset_server_error(server_name)
-        result = _retry_once(server_name, retry_call, op_description, "auth recovery")
-        if result is not None:
-            return result
+        try:
+            return _retry_once(server_name, retry_call, op_description, "auth recovery")
+        except _RetryFailed as failed:
+            if reconnected and not _is_auth_error(failed.exc) and not swallowed_401():
+                raise
     msg = _AUTH_FAILURE_MSG_BY_SHAPE.get(_http_auth_shape(server_name), _NEEDS_REAUTH_MSG)
     return _strike(server_name, msg.format(s=server_name, detail=_auth_error_detail(exc)),
                    needs_reauth=True, server=server_name)
@@ -278,7 +291,8 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
     return _retry_once(server_name, retry_call, op_description, "session reconnect")
 
 
-def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str):
+def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry_call, op_description: str, *,
+                                         write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False):
     """Respawn a dead stdio child; retry once only when it was dead before dispatch.
 
     A mid-call exit is ambiguous: the server may have applied a side effect before its
@@ -328,6 +342,8 @@ def _handle_stdio_child_exited_and_retry(server_name: str, exc: Exception, retry
         return _strike(server_name, _STDIO_DIED_AGAIN_MSG.format(s=server_name))
     except Exception as retry_exc:
         logger.warning("MCP %s/%s retry after stdio respawn failed: %s", server_name, op_description, retry_exc)
+        if write_reply_lost(retry_exc):
+            raise _RetryFailed(retry_exc) from retry_exc
         return _strike(server_name, _sanitize_error(
             f"MCP call failed after respawning the stdio subprocess for '{server_name}': "
             f"{type(retry_exc).__name__}: {_exc_str(retry_exc)}"))
@@ -396,11 +412,13 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
               on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
-              rejections: Optional[dict] = None) -> str:
+              rejections: Optional[dict] = None,
+              write_reply_lost: Callable[[BaseException], bool] = lambda _exc: False) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
-    generic call-failed error. ``record_outcome`` applies breaker bookkeeping to the FIRST attempt only."""
+    generic call-failed error, or an ``outcome_uncertain`` one when ``write_reply_lost`` says the call was a
+    write that was sent and never answered. ``record_outcome`` applies breaker bookkeeping to the FIRST attempt only."""
     if callable(getattr(server, "mark_tool_call", None)):
         server.mark_tool_call()
 
@@ -413,13 +431,21 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     except InterruptedError:
         return tool_error("MCP call interrupted: user sent a new message")
     except Exception as exc:
-        for recover in recoverers:
-            recovered = recover(server_name, exc, call_once, op)
-            if recovered is not None:
-                return recovered
-        on_final_failure(exc)
+        final = exc
+        try:
+            for recover in recoverers:
+                recovered = recover(server_name, exc, call_once, op)
+                if recovered is not None:
+                    return recovered
+        except _RetryFailed as failed:
+            final = failed.exc
+        on_final_failure(final)
         rejection = next(reversed(rejections.values()), None) if rejections else None
-        return tool_error(_mcp_call_failed_message(exc, rejection))
+        message = _mcp_call_failed_message(final, rejection)
+        if write_reply_lost(final):
+            why = message.removeprefix("MCP call failed: ")
+            return tool_error(LOST_REPLY_MSG.format(s=server_name, why=why), outcome_uncertain=True, server=server_name)
+        return tool_error(message)
 
 
 @asynccontextmanager
@@ -763,9 +789,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         statuses: dict = {}
         rejections: dict = {}
         reached_server = False
+        sent = False  # this attempt only: a timeout while it still waited its turn sent nothing
 
         async def _call():
-            nonlocal reached_server
+            nonlocal reached_server, sent
+            sent = False
             statuses.clear()
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
@@ -774,7 +802,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
                 prev_reached = reached_server
-                reached_server = True
+                reached_server = sent = True
                 try:
                     result = await _call_tool_racing_stdio_death(
                         server, server_name, tool_name, args, _on_progress if report is not None else None)
@@ -793,6 +821,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             logger.error("MCP tool %s/%s call failed: %s%s", server_name, tool_name, exc,
                          _http_rejection_detail(exc, rejection))
 
+        def _write_reply_lost(exc: BaseException) -> bool:
+            return not read_only and sent and reply_lost(exc, next(reversed(statuses.values()), None))
+
         session_expired = partial(
             _handle_session_expired_and_retry,
             call_may_have_side_effects=not read_only,
@@ -803,8 +834,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         try:
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True, rejections=rejections)
+                (partial(_handle_stdio_child_exited_and_retry, write_reply_lost=_write_reply_lost), auth, session_expired),
+                _on_failure, record_outcome=True, rejections=rejections, write_reply_lost=_write_reply_lost)
         finally:
             if not reached_server:
                 for charge in booked:

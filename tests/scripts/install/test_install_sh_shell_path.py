@@ -51,11 +51,11 @@ fi
 """
 
 
-def _wire(home: Path, runs: int = 1, shell: str = "/bin/bash", **extra: str) -> str:
+def _wire(home: Path, runs: int = 1, login_shell: str = "/bin/bash", **extra: str) -> str:
     env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "ZDOTDIR", "XDG_CONFIG_HOME")}
-    env.update(HOME=str(home), HERMES_HOME=str(home / "hermes"), SHELL=shell,
+    env.update(HOME=str(home), HERMES_HOME=str(home / "hermes"), SHELL=login_shell,
                NO_COLOR="1", TERM="dumb", CI="true", **extra)
-    script = f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest\n" + "wire_shell_path\n" * runs + "print_path_reload_hint\n"
+    script = f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest\nset -e\n" + "wire_shell_path\n" * runs + "print_path_reload_hint\n"
     result = subprocess.run(["bash", "-c", script], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
@@ -114,9 +114,18 @@ def test_relocated_shell_config_gets_the_line_the_shell_reads(tmp_path, shell, v
     # zsh reads its rc files from $ZDOTDIR and fish its config from $XDG_CONFIG_HOME, never $HOME then.
     home = _home(tmp_path)
     moved = home / subdir
-    out = _wire(home, shell=shell, **{variable: str(moved)})
+    out = _wire(home, login_shell=shell, **{variable: str(moved)})
     for name in files:
         assert MARKER in (moved / name).read_text(encoding="utf-8")
     assert not (home / ".zshrc").exists() and not (home / ".config").exists()
     hint = out.rsplit("or run: ", 1)[1].splitlines()[0]
     assert shlex.split(hint) == ["source", str(moved / files[0])]
+
+
+def test_read_only_shell_config_does_not_end_the_install(tmp_path):
+    # Home Manager links $ZDOTDIR/.zshrc into a read-only store; a directory refuses the write for root too.
+    home = _home(tmp_path)
+    (home / "zsh" / ".zshrc").mkdir(parents=True)
+    out = _wire(home, login_shell="/bin/zsh", ZDOTDIR=str(home / "zsh"))
+    assert MARKER in (home / "zsh" / ".zprofile").read_text(encoding="utf-8")
+    assert "could not write" in out and "or run: " not in out

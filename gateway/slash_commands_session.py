@@ -251,14 +251,36 @@ class GatewaySessionCommandsMixin:
 
     # ------------------------------------------------------------------ /new, /reset
 
-    async def _cleanup_old_agent_for_reset(self, session_key: str) -> None:
+    def _reset_process_ids(self, session_key: str) -> frozenset[str]:
+        """Snapshot before the first await, while the ending chat still owns this route."""
+        from gateway.stop_processes import chat_process_ids
+        entry = self.session_store._entries.get(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        agent = self._running_agents.get(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        return chat_process_ids(
+            {session_key}, (getattr(entry, "session_id", None), getattr(agent, "session_id", None)),
+            include_persisted=False,
+        )
+
+    async def _cleanup_old_agent_for_reset(self, session_key: str, process_ids: frozenset[str] = frozenset()) -> None:
         """Close the old agent's tool resources (sandboxes, browsers, subprocesses) before eviction.
         Blocking work on the event loop (confirm-button click) → offloaded with a bounded timeout.
         wait_for cancels the await, not the worker thread: a wedged teardown keeps running (or
         leaks); the reset proceeds either way."""
         _old_agent = self._cached_agent_for(session_key)
-        if _old_agent is None:
+        if _old_agent is None and not process_ids:
             return
+
+        def cleanup():
+            # The cache may have evicted the agent, or compression rotated its task ID.
+            # Consume killed jobs' output so their notices don't wake the next conversation.
+            try:
+                if process_ids:
+                    from gateway.stop_processes import kill_chat_processes
+                    kill_chat_processes(process_ids, source="gateway.reset", consume_output=True)
+            finally:
+                if _old_agent is not None:
+                    self._cleanup_agent_resources(_old_agent)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+
         try:
             # The teardown fires the memory-provider lifecycle hooks (``flush_pending`` ->
             # ``on_session_end`` -> ``shutdown``), which read the caller profile from the
@@ -269,7 +291,7 @@ class GatewaySessionCommandsMixin:
             # shutdown path (run_shutdown) and cache eviction.
             await asyncio.wait_for(
                 self._run_housekeeping_in_executor(
-                    self._run_release_in_profile_scope, self._cleanup_agent_resources, (_old_agent,), session_key),
+                    self._run_release_in_profile_scope, cleanup, (), session_key),
                 timeout=_RESET_CLEANUP_TIMEOUT_S)
         except TimeoutError:
             logger.warning(
@@ -329,11 +351,15 @@ class GatewaySessionCommandsMixin:
             authority._publish_route(event.source, sid, session_key)
         return await discard_lost_turns(authority, sid)
 
-    async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
+    async def _handle_reset_command(
+        self, event: MessageEvent, *, process_ids: frozenset[str] | None = None,
+    ) -> str | EphemeralReply:
         """Handle /new or /reset command."""
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
+        if process_ids is None:
+            process_ids = self._reset_process_ids(session_key)
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
@@ -354,7 +380,7 @@ class GatewaySessionCommandsMixin:
         if old_entry is not None and stores is not None:  # an idle eviction may already have saved it: delete it
             _sid = old_entry.session_id                    # in the owning profile's store
             await asyncio.to_thread(lambda: forget_saved(stores._persistence_for_session_id(_sid), _sid))
-        await self._cleanup_old_agent_for_reset(session_key)
+        await self._cleanup_old_agent_for_reset(session_key, process_ids)
         self._evict_cached_agent(session_key)
         # Conversation boundary: ALL conversation-scoped per-session state + security state in one
         # funnel call (see _CONVERSATION_SCOPED_STATE in gateway/run.py).

@@ -11,6 +11,7 @@ import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { dropOwnDesktopName } from './linux-desktop-name'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
 import {
@@ -170,6 +171,7 @@ export function registerTerminalIpc({
 
   function terminalShellEnv() {
     const env = { ...process.env }
+    dropOwnDesktopName(env)
 
     // Electron is commonly launched through `pnpm run dev`; do not leak the
     // package manager's settings into a user's interactive shell (nvm/proto warn

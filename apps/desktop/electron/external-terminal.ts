@@ -27,10 +27,11 @@
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 
+import { withoutOwnDesktopName } from './linux-desktop-name'
 import { backendProfileArg } from './profile-id-guard'
 
 export async function launchExternalTerminal({ command, args }: { command: string; args: string[] }) {
-  const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+  const child = withoutOwnDesktopName(() => spawn(command, args, { detached: true, stdio: 'ignore' }))
   // Reject on spawn failure without waiting for the user's terminal to exit.
   await once(child, 'spawn')
   child.unref()

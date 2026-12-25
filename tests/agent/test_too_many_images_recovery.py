@@ -6,7 +6,10 @@ Port of MiniMax-AI/minimax-code#431; salvage of #104914.
 from types import SimpleNamespace
 
 from agent.error_classifier import FailoverReason, classify_api_error
+from agent.conversation_loop import _get_continuation_prompt
 from agent.image_count_limit import apply_learned_image_count_limit, image_count_limit_from_error, learn_image_count_limit
+from agent.turn_recovery import _recover_image_payload_rejection
+from agent.turn_retry_state import TurnRetryState
 
 
 class _ApiError(Exception):
@@ -84,6 +87,19 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
         assert len(sent_sets[-1]) <= 8
     assert sent_sets[2] - {"u11"} <= sent_sets[1], "an older image came back"
 
+    # Undo and compaction shorten history: an image that fits again is sent, whatever was retired before.
+    single = SimpleNamespace(provider="one", model="vlm", _image_count_limits={("one", "vlm"): 1})
+    a, b = ({"role": "user", "content": [_img(tag)]} for tag in "ab")
+    question = {"role": "user", "content": "what was in it?"}
+    for history, sent in (([a, b], ["b"]), ([a, question], ["a"]), ([a, b], ["b"]), ([b, question], ["b"])):
+        attempt = list(history)
+        apply_learned_image_count_limit(single, attempt)
+        assert _image_urls(attempt) == sent
+    # Hermes's own continuation prompt is not the user's newest message: the upload stays, not the screenshot.
+    attempt = _conversation(0) + [{"role": "user", "content": _get_continuation_prompt(False)}]
+    apply_learned_image_count_limit(single, attempt)
+    assert _image_urls(attempt) == ["upload"] and "another capture would be omitted" in str(attempt)
+
     # No stated ceiling: the guess never goes below the newest message, so the old image is retired
     # instead of the turn failing (route accepts 3, newest upload carries 3, one older image).
     unstated = SimpleNamespace(provider="gw2", model="vlm", _image_count_limits={})
@@ -91,6 +107,13 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
             {"role": "user", "content": [_img("n1"), _img("n2"), _img("n3")]}]
     assert learn_image_count_limit(unstated, _ApiError("too much media"), rows) == (1, 3)
     assert _image_urls(rows) == ["n1", "n2", "n3"]
+    # And it is lowered again within the same turn until the request fits (this route takes one).
+    turn, retry, attempt = SimpleNamespace(
+        provider="gw3", model="vlm", log_prefix="", _vprint=lambda *_a, **_k: None), TurnRetryState(), _conversation(14)
+    err = _ApiError("too much media")
+    while len(_image_urls(attempt)) > 1:
+        assert _recover_image_payload_rejection(turn, err, classify_api_error(err, provider="custom"), retry, attempt)
+    assert _image_urls(attempt) == ["upload"]
 
 
 # (body, ceiling the body states) from local engines and hosted gateways. None = no ceiling stated
@@ -100,6 +123,7 @@ _COUNT_REJECTIONS = (
     ("Too many images were provided, we currently limit the number of images per conversation to 60", 60),
     ("Exceeded limit on max data-uri per request: 250", 250),
     ("At most 2 image(s) may be provided in one prompt.", 2),
+    ("At most 0 image(s) may be provided in one prompt.", 0),
     ("Image count 5 exceeds limit 2 per request.", 2),
     ("this model only supports one image while more than one image requested", 1),
     ("Invalid data for image - reason too many images in request (max 32)", 32),

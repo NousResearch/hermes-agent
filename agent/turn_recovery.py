@@ -254,10 +254,11 @@ def _recover_image_payload_rejection(
             return True
         logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
     elif classified.reason == FailoverReason.too_many_images and not _retry.too_many_images_retry_attempted:
-        _retry.too_many_images_retry_attempted = True
-        from agent.image_count_limit import learn_image_count_limit
+        from agent.image_count_limit import image_count_limit_from_error, learn_image_count_limit
 
         removed, limit = learn_image_count_limit(agent, api_error, api_messages)
+        # An unstated ceiling is guessed lower on every rejection; each retry drops an image, so this ends.
+        _retry.too_many_images_retry_attempted = not removed or image_count_limit_from_error(api_error) is not None
         if removed:
             _vlines(agent, f"📐 Provider accepts at most {limit} images per request — omitted {removed} older image(s) and retrying...")
             return True

@@ -15,13 +15,15 @@ the rejection instead of configured per model.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from typing import Any, Optional
 
 # Imported by agent.error_classifier, so the module top stays stdlib-only; the stripping helpers
 # import their compressor/turn dependencies inside the functions that use them.
 
 # A stated ceiling outside this band is a misparse (a byte size, a request id), not an image count.
-_SANE_LIMIT = range(1, 1001)
+# Zero is real: vLLM answers "At most 0 image(s) ..." when images are switched off.
+_SANE_LIMIT = range(1001)
 
 # A COUNT word ("image", "images", "image(s)") NOT followed by a size/page/token/pixel noun: "too many
 # images" is a count, "number of image tokens" / "PDF pages" / "image exceeds 10 MB" are not.
@@ -74,84 +76,114 @@ def image_count_limit_from_error(error: Exception) -> Optional[int]:
     return None
 
 
-def _image_count(content: Any) -> int:
+def _row_images(msg: Any) -> tuple[int, ...]:
+    """Identity of each image a row carries, in order (a string's hash is cached, so re-reading is cheap)."""
     from agent.context_compressor import _is_image_part, _tool_result_parts  # health: allow PLC0415 -- classifier imports this module
 
-    parts = _tool_result_parts(content)
-    return sum(1 for p in parts if _is_image_part(p)) if isinstance(parts, list) else 0
+    parts = _tool_result_parts(msg.get("content")) if isinstance(msg, dict) else None
+    keys = []
+    for part in parts if isinstance(parts, list) else ():
+        if _is_image_part(part):
+            image = part.get("image_url") or part.get("source")
+            url = (image.get("url") or image.get("data")) if isinstance(image, dict) else image
+            keys.append(hash(url if isinstance(url, str) else repr(part)))
+    return tuple(keys)
 
 
-def _without_images(msg: dict[str, Any], limit: int) -> Optional[dict[str, Any]]:
-    """Copy of ``msg`` with its image parts replaced by a note; None when it carries none."""
-    from agent.context_compressor import _replace_image_parts, _rewritten, _strip_images_from_tool_msg  # health: allow PLC0415 -- classifier imports this module
+def _latest_user_index(api_messages: list[dict[str, Any]]) -> int:
+    """The newest row the user really sent, or -1. Hermes writes user-role rows of its own mid-turn
+    (continuation nudges, the iteration-limit request); they must not take the upload's reserved place."""
+    from agent.conversation_compression_scaffolding import is_user_role_scaffolding  # health: allow PLC0415 -- classifier imports this module
 
-    if msg.get("role") == "tool":
-        return _strip_images_from_tool_msg(msg)
-    stripped = _replace_image_parts(
-        msg.get("content"), f"[Earlier image omitted: this provider accepts at most {limit} images per request]"
+    return next(
+        (i for i in range(len(api_messages) - 1, -1, -1)
+         if isinstance(api_messages[i], dict) and api_messages[i].get("role") == "user"
+         and not is_user_role_scaffolding(api_messages[i])),
+        -1,
     )
+
+
+def _without_images(msg: dict[str, Any], note: str) -> Optional[dict[str, Any]]:
+    """Copy of ``msg`` with its image parts replaced by ``note``; None when it carries none."""
+    from agent.context_compressor import _replace_image_parts, _rewritten  # health: allow PLC0415 -- classifier imports this module
+
+    content = msg.get("content")
+    if isinstance(content, dict) and content.get("_multimodal"):
+        return _rewritten(msg, f"{note} {str(content.get('text_summary') or '')[:200]}".rstrip())
+    stripped = _replace_image_parts(content, note)
     return None if stripped is None else _rewritten(msg, stripped)
 
 
+@dataclass
+class _Boundary:
+    """What a route's last request retired: every image row it had, in order, and which of them went."""
+
+    rows: list[tuple[int, ...]] = field(default_factory=list)
+    retired: frozenset[int] = frozenset()  # positions in ``rows``
+
+
 def strip_images_to_count_limit(
-    api_messages: list[dict[str, Any]], limit: int, boundary: Optional[dict[str, int]] = None
+    api_messages: list[dict[str, Any]], limit: int, boundary: Optional[_Boundary] = None
 ) -> int:
     """Retire the oldest image-bearing rows of the per-call copy until at most ``limit`` images remain.
 
-    The newest user message is reserved wherever it sits (after a tool round it precedes the
+    The newest real user message is reserved wherever it sits (after a tool round it precedes the
     assistant/tool rows). Returns how many images were removed; 0 when the request already fits or
     when the reserved message alone exceeds the ceiling (no retirement can help — the caller surfaces
     the rejection). Rows are replaced, never mutated, so history sharing the row dicts is untouched.
 
-    ``boundary`` is the route's retirement record (``retired`` oldest carriers out of ``seen``). While
-    history only grows the boundary never moves back, so a text-only turn followed by an image turn
-    cannot bring an older image back and rewrite the cached prefix. A shorter carrier list (history
-    was compacted) starts a fresh boundary.
+    ``boundary`` keeps what this route already retired while history only grows, so a text-only turn
+    followed by an image turn cannot bring an older image back and rewrite the cached prefix. It holds
+    only while its images are still the first ones of this request: an undo, an edit, a compaction or
+    another session starts fresh, or an image that fits would be dropped.
     """
     from agent.image_eviction_policy import outbound_image_retire_count  # health: allow PLC0415 -- classifier imports this module
 
-    latest_user = next(
-        (i for i in range(len(api_messages) - 1, -1, -1)
-         if isinstance(api_messages[i], dict) and api_messages[i].get("role") == "user"),
-        -1,
-    )
-    reserved = _image_count(api_messages[latest_user].get("content")) if latest_user >= 0 else 0
+    latest_user = _latest_user_index(api_messages)
+    images = [(i, keys) for i, m in enumerate(api_messages) if (keys := _row_images(m))]
+    rows = [keys for _, keys in images]
+    reserved = sum(len(keys) for i, keys in images if i == latest_user)
     if reserved > limit:
         return 0
-    carriers = [
-        (i, n) for i in range(len(api_messages) - 1, -1, -1)
-        if i != latest_user and isinstance(api_messages[i], dict)
-        and (n := _image_count(api_messages[i].get("content")))
-    ]
-    retire = outbound_image_retire_count([n for _, n in carriers], reserved, limit=limit, floor=0)
+    carriers = [pos for pos, (i, _) in enumerate(images) if i != latest_user]  # oldest first
+    count = outbound_image_retire_count([len(rows[pos]) for pos in reversed(carriers)], reserved, limit=limit, floor=0)
+    retired = set(carriers[:count])
     if boundary is not None:
-        if len(carriers) >= boundary.get("seen", 0):
-            retire = max(retire, min(boundary.get("retired", 0), len(carriers)))
-        boundary.update(retired=retire, seen=len(carriers))
+        if not retired and rows == [keys for pos, keys in enumerate(boundary.rows) if pos not in boundary.retired]:
+            return 0  # a retry of the copy this boundary already trimmed: keep the full record
+        if boundary.rows == rows[: len(boundary.rows)]:
+            retired |= boundary.retired.intersection(carriers)
+        boundary.rows, boundary.retired = rows, frozenset(retired)
+    note = f"[Earlier image omitted: this provider accepts at most {limit} images per request]"
+    tool_note = f"[Screenshot omitted: this provider accepts at most {limit} images per request" + (
+        "; the user's message already uses them all, so another capture would be omitted too]" if reserved == limit else "]")
     removed = 0
-    for i, n in carriers[len(carriers) - retire:]:
-        new_msg = _without_images(api_messages[i], limit)
+    for pos in retired:
+        i, keys = images[pos]
+        new_msg = _without_images(api_messages[i], tool_note if api_messages[i].get("role") == "tool" else note)
         if new_msg is not None:
             api_messages[i] = new_msg
-            removed += n
+            removed += len(keys)
     return removed
 
 
 def _cap_route_images(agent: Any, key: Any, api_messages: list[dict[str, Any]], limit: int) -> int:
     """Apply ``limit`` to this request with the route's own retirement boundary. When the newest tool
     screenshot is among the dropped ones the model never saw it, so the next identical capture must be
-    delivered again instead of answered "screen unchanged" (same rule as ``strip_request_images``)."""
+    delivered again instead of answered "screen unchanged" (same rule as ``strip_request_images``).
+    Not while the user's own images fill the ceiling: that capture would only be dropped again."""
     from agent.vision_message_prep import _reset_computer_use_dedup  # health: allow PLC0415 -- classifier imports this module
 
     newest_shot = next(
         (i for i in range(len(api_messages) - 1, -1, -1)
-         if isinstance(api_messages[i], dict) and api_messages[i].get("role") == "tool"
-         and _image_count(api_messages[i].get("content"))),
+         if isinstance(api_messages[i], dict) and api_messages[i].get("role") == "tool" and _row_images(api_messages[i])),
         None,
     )
-    boundary = vars(agent).setdefault("_image_count_boundaries", {}).setdefault(key, {})
+    latest_user = _latest_user_index(api_messages)
+    has_room = latest_user < 0 or len(_row_images(api_messages[latest_user])) < limit
+    boundary = vars(agent).setdefault("_image_count_boundaries", {}).setdefault(key, _Boundary())
     removed = strip_images_to_count_limit(api_messages, limit, boundary)
-    if newest_shot is not None and not _image_count(api_messages[newest_shot].get("content")):
+    if has_room and newest_shot is not None and not _row_images(api_messages[newest_shot]):
         _reset_computer_use_dedup(agent)
     return removed
 
@@ -182,9 +214,9 @@ def learn_image_count_limit(agent: Any, api_error: Exception, api_messages: Any)
     key = _provider_model_key(agent)
     limit = image_count_limit_from_error(api_error)
     if limit is None:
-        latest = next((m for m in reversed(api_messages) if isinstance(m, dict) and m.get("role") == "user"), {})
-        sent = sum(_image_count(m.get("content")) for m in api_messages if isinstance(m, dict))
-        limit = max(1, sent // 2, _image_count(latest.get("content")))
+        latest_user = _latest_user_index(api_messages)
+        newest = len(_row_images(api_messages[latest_user])) if latest_user >= 0 else 0
+        limit = max(1, sum(len(_row_images(m)) for m in api_messages) // 2, newest)
     removed = _cap_route_images(agent, key, api_messages, limit)
     if removed:
         limits = vars(agent).setdefault("_image_count_limits", {})  # per agent, so per session

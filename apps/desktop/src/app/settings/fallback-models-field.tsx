@@ -175,13 +175,13 @@ export function FallbackModelsField({
           )
 
         // Bare `custom`, and a name the catalog does not list, are identified by the endpoint on
-        // the row: the provider that serves that endpoint is the one the row already calls.
+        // the row: the provider that serves that endpoint is the one the row already calls. Two
+        // providers on one endpoint differ by key or protocol, so the endpoint then names neither.
         const endpoint = endpointKey(item.entry.base_url)
+        const serving = endpoint ? providers.filter(provider => endpointKey(provider.api_url) === endpoint) : []
 
         const servesEndpoint =
-          (!current || lowered === 'custom') &&
-          !!endpoint &&
-          endpointKey(providers.find(provider => provider.slug === entry.provider)?.api_url) === endpoint
+          (!current || lowered === 'custom') && serving.length === 1 && serving[0].slug === entry.provider
 
         const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
 

@@ -270,6 +270,38 @@ describe('FallbackModelsField', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'box-b', model: 'b-fixture' }])
   })
 
+  it('resets a row saved under an unlisted name when two catalog providers serve its endpoint', async () => {
+    // The endpoint identifies the row's provider only when one catalog row serves it. With two,
+    // the key and protocol on the row may belong to either, so a pick resets them.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Tenant A', slug: 'tenant-a', api_url: 'https://box-fixture.invalid/v1', models: ['a-fixture'] },
+        { name: 'Tenant B', slug: 'tenant-b', api_url: 'https://box-fixture.invalid/v1/', models: ['b-fixture'] }
+      ]
+    })
+
+    const routing = { base_url: 'https://box-fixture.invalid/v1', key_env: 'TENANT_A_KEY', api_mode: 'chat' }
+
+    const onChange = renderField([
+      { provider: 'custom', model: 'a-fixture', ...routing },
+      { provider: 'custom:unlisted', model: 'a-fixture', ...routing }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const row of [1, 2]) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: 'Tenant B' }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: 'b-fixture' }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'tenant-b', model: 'b-fixture' },
+      { provider: 'tenant-b', model: 'b-fixture' }
+    ])
+  })
+
   it('keeps routing when a provider pick is undone before a model is chosen', async () => {
     // A pick of another provider is only a draft until a model completes it: going back to the
     // row's own provider, also after the row was moved, saves the row as it was.

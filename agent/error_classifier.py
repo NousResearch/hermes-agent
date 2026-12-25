@@ -189,6 +189,10 @@ _RATE_LIMIT_PATTERNS = (
     "servicequotaexceededexception", "throttling",
 )
 
+# DashScope's per-minute token throttle; compatible mode codes it ``insufficient_quota`` (#159948).
+# Match the full wording: "Free/week/month allocated quota exceeded" are spent allowances.
+_DASHSCOPE_TOKEN_THROTTLE = "allocated quota exceeded, please increase your quota limit"
+
 # Server busy, credential fine: back off on the same key, never rotate. Z.AI/
 # Zhipu reuse HTTP 429 for this, so the 429 path checks these first. Kept narrow
 # so a plain "you have been rate-limited" doesn't land here. (#14038, #15297)
@@ -1420,7 +1424,8 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
-    if c.code in _BILLING_ERROR_CODES:
+    token_throttle = _DASHSCOPE_TOKEN_THROTTLE in c.msg
+    if c.code in _BILLING_ERROR_CODES and not (token_throttle and c.code == "insufficient_quota"):
         return _V_BILLING
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
@@ -1442,7 +1447,7 @@ def _status_429(c: _Ctx) -> Verdict:
     quota_wall = c.code == "usage_limit_reached" or any(
         p in c.msg for p in ("usage_limit_reached",) + _USAGE_LIMIT_PATTERNS + _ACCOUNT_WALL_PATTERNS
     )
-    explicit_rate_limit = any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
+    explicit_rate_limit = token_throttle or any(p in c.msg for p in _RATE_LIMIT_PATTERNS)
     if quota_wall and not explicit_rate_limit and not transient:
         return _V_BILLING
     # Carry the reset window so the terminal copy can name it instead of "wait a minute" (#89401).
@@ -1717,7 +1722,7 @@ def names_quota_exhaustion(text: str) -> bool:
     (an hour for a spent allowance, a short backoff for a throttle, #18697). An overload or an
     explicit rate-limit phrase ("Rate limit exceeded" contains "limit exceeded") is a throttle."""
     msg = (text or "").lower()
-    if not msg or any(p in msg for p in _OVERLOADED_PATTERNS):
+    if not msg or _DASHSCOPE_TOKEN_THROTTLE in msg or any(p in msg for p in _OVERLOADED_PATTERNS):
         return False
     if "usage_limit_reached" in msg or any(p in msg for p in _ACCOUNT_WALL_PATTERNS):
         return True

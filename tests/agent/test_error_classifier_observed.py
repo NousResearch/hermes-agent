@@ -11,6 +11,8 @@ recovery chain retries it once with the lowered cap (see that test's docstring).
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import openai
 import pytest
@@ -31,6 +33,10 @@ AFFORD_402 = {"error": {"message": (
     "code": 402}}
 NOT_MULTIMODAL_400 = {"error": {"message": "glm-5.2-fp8 is not a multimodal model", "type": "BadRequestError",
                                 "param": None, "code": 400}}
+# DashScope OpenAI-compatible per-minute token throttle (#159948).
+_DASHSCOPE_THROTTLE = {"type": "insufficient_quota", "message": (
+    "Allocated quota exceeded, please increase your quota limit. For details, see: "
+    "https://www.alibabacloud.com/help/en/model-studio/error-code#token-limit")}
 
 # (id, provider, exception, expected reason, retryable, should_fallback)
 OBSERVED = [
@@ -67,6 +73,25 @@ OBSERVED = [
     ("llama-router-model-not-installed", "custom", _status(openai.BadRequestError, 400, {"error": {
         "code": 400, "message": "model 'Inkling-2-Mini-UD-IQ3_XXS' not found", "type": "invalid_request_error"}}),
      FailoverReason.model_not_found, False, True),
+    ("dashscope-compat-token-throttle", "custom", _status(openai.RateLimitError, 429, {
+        "error": {**_DASHSCOPE_THROTTLE, "param": None, "code": "insufficient_quota"}}),
+     FailoverReason.rate_limit, True, True),
+    ("dashscope-compat-token-throttle-no-code", "custom", _status(openai.RateLimitError, 429, {
+        "error": _DASHSCOPE_THROTTLE}),
+     FailoverReason.rate_limit, True, True),
+    # Spent allowances share the "allocated quota exceeded" wording.
+    *((f"dashscope-{w.split()[0].lower()}-quota-spent", "custom", _status(openai.RateLimitError, 429, {"error": {
+        "type": "insufficient_quota", "code": "insufficient_quota", "message": w}}), FailoverReason.billing, False, True)
+      for w in ("Free allocated quota exceeded.", "week allocated quota exceeded", "month allocated quota exceeded")),
+    ("openrouter-upstream-dashscope-throttle", "openrouter", _status(openai.RateLimitError, 429, {"error": {
+        "message": "Provider returned error", "code": 429, "metadata": {
+            "provider_name": "Alibaba", "raw": json.dumps({"error": _DASHSCOPE_THROTTLE})}}}),
+     FailoverReason.upstream_rate_limit, True, True),
+    # OpenAI's own insufficient_quota 429 must still classify as billing.
+    ("openai-429-out-of-credits", "openai", _status(openai.RateLimitError, 429, {"error": {
+        "message": "You exceeded your current quota, please check your plan and billing details.",
+        "type": "insufficient_quota", "param": None, "code": "insufficient_quota"}}),
+     FailoverReason.billing, False, True),
 ]
 
 

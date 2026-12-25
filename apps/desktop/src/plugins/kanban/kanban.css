@@ -33,6 +33,18 @@
   animation: kanban-arc-spin 2.2s linear infinite;
 }
 
+/* Off-screen cards in a long column skip style/layout work. The clip margin keeps
+   the .kanban-arc ring (outside the box by 1px) from being cut off. A skipped card
+   is sized from its placeholder: 100px of content plus its padding is the height of
+   a usual card (122px), and flex-shrink: 0 stops an overflowing column from shrinking
+   it to its padding, so scrolling to a card further down lands on it. */
+.kanban-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 100px;
+  overflow-clip-margin: 2px;
+  flex-shrink: 0;
+}
+
 /* Running but no heartbeat: amber crawl — still claimed, health unknown. */
 .kanban-arc--stale {
   --kanban-tone: #fbbf24;

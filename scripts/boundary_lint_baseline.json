@@ -351,6 +351,7 @@
     "plugins/platforms/line/adapter.py hermes_cli.setup_platforms.declines_reconfigure": 1,
     "plugins/platforms/matrix/adapter.py agent.i18n.t": 1,
     "plugins/platforms/matrix/adapter.py agent.skill_commands.get_skill_commands": 1,
+    "plugins/platforms/matrix/adapter.py gateway.rich_sent_store": 3,
     "plugins/platforms/matrix/adapter.py hermes_cli.commands.is_command_on_input": 1,
     "plugins/platforms/matrix/adapter.py hermes_cli.gateway": 1,
     "plugins/platforms/matrix/adapter.py hermes_cli.model_picker_usage.picker_row_suffix": 1,

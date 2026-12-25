@@ -310,6 +310,42 @@ def test_source_role_and_session_start_filters(backend, scope_a):
     assert ids(backend, scope_a, "sourced", after_ts=start + 300, role_filter=["tool", "user"]) == [found["telegram"], found["subagent"]]
 
 
+@pytest.mark.parametrize("query", ["delegated", "桂林"])  # the word route, and the any-word substring route of short CJK text
+def test_excluding_subagent_also_drops_delegate_children_of_any_source(backend, scope_a, query):
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+
+    store_a = backend.open(scope_a)
+    body = "delegated 桂林 row"
+    ordinary = set()
+    for session_id, config in (("s-none", None), ("s-empty", {})):
+        store_a.sessions.create(NewSession(session_id, "telegram", model_config=config))
+        ordinary.add(store_a.messages.append(session_id, NewMessage("user", body, T0)))
+    store_a.search.seed_session("s-child", source="telegram", started_at=T0, delegate_child=True)
+    child = store_a.search.seed_message("s-child", "user", body, timestamp=T0)
+    subagent = seed_rows(backend, scope_a, "s-subagent", [("user", body)], source="subagent")[0]
+    # CONTRACT: a search that does not exclude ``subagent`` reaches delegate children.
+    for exclude in (None, [], ["cron"]):
+        assert set(ids(backend, scope_a, query, exclude_sources=exclude)) == {*ordinary, child, subagent}
+    # CONTRACT: excluding ``subagent`` drops them whatever their source, with or without a source_filter.
+    assert set(ids(backend, scope_a, query, exclude_sources=["subagent"])) == ordinary
+    assert set(ids(backend, scope_a, query, source_filter=["telegram"], exclude_sources=["subagent"])) == ordinary
+
+
+@pytest.mark.parametrize("query", ["delegated", "桂林"])
+def test_excluding_subagent_keeps_a_delegate_row_the_chat_adopted(backend, scope_a, query):
+    from persistence.conversation.messages import NewMessage
+    from persistence.conversation.sessions import NewSession
+
+    store_a = backend.open(scope_a)
+    rows = {}
+    for session_id, adoption in (("s-adopted", {"_chat_adopted": True}), ("s-null", {"_chat_adopted": None}), ("s-child", {})):
+        store_a.sessions.create(NewSession(session_id, "telegram", model_config={"_delegate_from": "root", **adoption}))
+        rows[session_id] = store_a.messages.append(session_id, NewMessage("user", "delegated 桂林 row", T0))
+    # CONTRACT: a delegate row the user resumed as the chat's own stays; a null marker is no adoption.
+    assert ids(backend, scope_a, query, exclude_sources=["subagent"]) == [rows["s-adopted"]]
+
+
 def test_sort_limit_and_offset(backend, scope_a):
     store_a = backend.open(scope_a)
     rows = seed_rows(backend, scope_a, "order", [("user", f"pagetoken item {i}") for i in range(7)])

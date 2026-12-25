@@ -615,7 +615,7 @@ class PluginLoaderMixin:
             return name[: -len("-platform")]
         return Path(manifest.path).name if manifest.path else name
 
-    def _register_deferred_platform(self, manifest: PluginManifest) -> None:
+    def _register_deferred_platform(self, manifest: PluginManifest, *, auto_rearm: bool = False) -> None:
         """Register a lazy loader for a bundled platform: the adapter imports only when the
         ``platform_registry`` is first asked for it; a placeholder ``LoadedPlugin`` keeps it visible in
         ``hermes plugins list`` until then."""
@@ -624,7 +624,7 @@ class PluginLoaderMixin:
         loaded = LoadedPlugin(manifest=manifest, enabled=True, deferred=True)
         with self._registration_lock:
             self._plugins[lookup_key] = loaded
-        if not self._lease_deferred_platform(manifest, lookup_key):
+        if not self._lease_deferred_platform(manifest, lookup_key, auto_rearm=auto_rearm):
             # Fall back to eager loading so the platform is never silently lost. Runs outside the
             # replacement transaction: the eager load's register() executes on a deadline worker, whose
             # registrations need the coordinator lock this thread would otherwise still hold.
@@ -710,7 +710,7 @@ class PluginLoaderMixin:
                     "Re-arming timed-out platform plugin load: %s (attempt %d/%d)",
                     platform_name, attempt_num, len(_AUTO_REARM_BACKOFF_SECS),
                 )
-                self._register_deferred_platform(failed)
+                self._register_deferred_platform(failed, auto_rearm=True)
                 return True
         finally:
             self._discovery_lock.release()
@@ -738,7 +738,9 @@ class PluginLoaderMixin:
         return [p for p in list(self._plugins.values()) if p.load_failed or (p.enabled and not p.deferred)]
 
     @_serialized_replacement
-    def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
+    def _lease_deferred_platform(
+        self, manifest: PluginManifest, lookup_key: str, *, auto_rearm: bool = False,
+    ) -> bool:
         """Publish the deferred loader as a ledger-owned lease; False when the registry refused it."""
         platform_name = self._platform_name_from_manifest(manifest)
         try:
@@ -772,9 +774,14 @@ class PluginLoaderMixin:
                         _DEFERRED_LOAD_STATE.reset(token)
 
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
+            skip_resolve = (
+                (lambda: _rlock_owner(self._discovery_lock) == threading.get_ident())
+                if auto_rearm else None
+            )
             platform_registry.register_deferred(
                 platform_name, _loader, scope=scope,
                 rearm=lambda: self._rearm_timed_out_platform(platform_name),
+                skip_resolve=skip_resolve,
             )
             # Lets the gateway config pass recognise an env-only setup (sms: TWILIO_*) without
             # importing the adapter; see gateway.platform_activation.

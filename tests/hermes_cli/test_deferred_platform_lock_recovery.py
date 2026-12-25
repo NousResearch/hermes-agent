@@ -1421,3 +1421,188 @@ def test_discovery_lock_holder_skips_auto_rearm_instead_of_loading_under_lock(
         _cleanup_manager(manager, platform)
 
 
+def test_discovery_lock_holder_skips_already_rearmed_platform_for_off_lock_caller(
+    tmp_path, monkeypatch
+):
+    """If thread B auto-rearms a timed-out platform and thread A (holding _discovery_lock) calls
+    get() or configured_load() before B enters _resolve, A must skip the auto-rearmed loader in
+    0.0s (leaving it pending and reporting unresolved on configured_load) and B must load it once
+    with only 1 retry spent."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_rearm_then_holder"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "rearm_holder_plat"
+    probe_name, probe = _install_probe(
+        monkeypatch, platform, started=threading.Event(), gate=threading.Event()
+    )
+    manifest = _write_platform_plugin(
+        home, platform, _blocking_then_register_source(probe_name, platform)
+    )
+    manager = _make_manager(home)
+    rearmed = threading.Event()
+    holder_done = threading.Event()
+    b_result: dict[str, object] = {}
+
+    orig_rearm = getattr(manager, "_rearm_timed_out_platform", None)
+    tb = threading.Thread(
+        target=lambda: b_result.__setitem__("entry", platform_registry.get(platform)),
+        name="rearm-caller-B",
+        daemon=True,
+    )
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        probe.gate.set()
+        _wait_workers_exit(platform)
+        assert probe.loads == 1
+
+        rearm_successes = 0
+        if orig_rearm is not None:
+            def _paused_rearm(name: str) -> bool:
+                nonlocal rearm_successes
+                ok = orig_rearm(name)
+                if ok:
+                    rearm_successes += 1
+                    if threading.current_thread() is tb:
+                        rearmed.set()
+                        holder_done.wait(3.0)
+                return ok
+
+            monkeypatch.setattr(manager, "_rearm_timed_out_platform", _paused_rearm)
+            for key in list(platform_registry._rearmers):
+                if key == (manager.scope_key, platform):
+                    platform_registry._rearmers[key] = lambda: _paused_rearm(platform)
+
+        tb.start()
+        if orig_rearm is not None:
+            assert rearmed.wait(2.0), "thread B did not pause after auto-rearm"
+
+        with manager._discovery_lock:
+            t0 = time.monotonic()
+            assert platform_registry.get(platform) is None
+            entries, failed = platform_registry.configured_load(lambda n: n == platform)
+            elapsed = time.monotonic() - t0
+            assert elapsed < 0.2, f"holder blocked while skipping re-armed platform ({elapsed:.3f}s)"
+            assert all(e.name != platform for e in entries)
+            assert failed is True
+            assert probe.loads == 1
+            if orig_rearm is not None:
+                assert manager._platform_auto_rearm.get(f"{platform}-platform", (0, 0.0))[0] == 1
+
+        holder_done.set()
+        tb.join(3.0)
+        assert not tb.is_alive()
+        assert b_result.get("entry") is not None
+        assert probe.loads == 2
+        assert rearm_successes == 1
+        assert getattr(manager, "_platform_auto_rearm", {}).get(f"{platform}-platform") is None
+    finally:
+        probe.gate.set()
+        holder_done.set()
+        tb.join(2.0)
+        _cleanup_manager(manager, platform)
+
+
+def test_all_entries_recovers_two_timed_out_platforms_without_holder_loading_second(
+    tmp_path, monkeypatch
+):
+    """When two platforms timed out and exited, all_entries() re-arms and loads them one at a time
+    so a _discovery_lock holder calling get() on the second while the first is retrying returns
+    None immediately, and the single all_entries() call still recovers both platforms."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_two_failed_holder"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    plat_a = "twofail_a"
+    plat_b = "twofail_b"
+    probe_a_name, probe_a = _install_probe(
+        monkeypatch,
+        plat_a,
+        started=threading.Event(),
+        gate=threading.Event(),
+        second_started=threading.Event(),
+        second_gate=threading.Event(),
+    )
+    probe_b_name, probe_b = _install_probe(
+        monkeypatch, plat_b, started=threading.Event(), gate=threading.Event()
+    )
+    src_a = (
+        f"import {probe_a_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    probe.loads += 1\n"
+        "    if probe.loads == 1:\n"
+        "        probe.started.set()\n"
+        "        probe.gate.wait(5)\n"
+        "        return\n"
+        "    probe.second_started.set()\n"
+        "    probe.second_gate.wait(5)\n"
+        "    ctx.register_platform(\n"
+        f"        {plat_a!r}, 'A', lambda config: object(), lambda: True,\n"
+        "    )\n"
+    )
+    man_a = _write_platform_plugin(home, plat_a, src_a)
+    man_b = _write_platform_plugin(home, plat_b, _blocking_then_register_source(probe_b_name, plat_b))
+    manager = _make_manager(home)
+    b_entries: dict[str, list[str]] = {}
+    tb = threading.Thread(
+        target=lambda: b_entries.__setitem__("names", [e.name for e in platform_registry.all_entries()]),
+        daemon=True,
+    )
+    try:
+        manager._register_deferred_platform(man_a)
+        manager._register_deferred_platform(man_b)
+        assert platform_registry.get(plat_a) is None
+        assert platform_registry.get(plat_b) is None
+        probe_a.gate.set()
+        probe_b.gate.set()
+        _wait_workers_exit(plat_a)
+        _wait_workers_exit(plat_b)
+        assert probe_a.loads == 1 and probe_b.loads == 1
+
+        rearm_counts: dict[str, int] = {plat_a: 0, plat_b: 0}
+        orig_rearm = getattr(manager, "_rearm_timed_out_platform", None)
+        if orig_rearm is not None:
+            def _counted_rearm(name: str) -> bool:
+                ok = orig_rearm(name)
+                if ok and name in rearm_counts:
+                    rearm_counts[name] += 1
+                return ok
+
+            monkeypatch.setattr(manager, "_rearm_timed_out_platform", _counted_rearm)
+            for plat in (plat_a, plat_b):
+                key = (manager.scope_key, plat)
+                if key in platform_registry._rearmers:
+                    platform_registry._rearmers[key] = lambda p=plat: _counted_rearm(p)
+
+        tb.start()
+        if orig_rearm is not None:
+            assert probe_a.second_started.wait(2.0), "all_entries() did not start retrying first platform"
+
+        with manager._discovery_lock:
+            t0 = time.monotonic()
+            assert platform_registry.get(plat_b) is None
+            elapsed = time.monotonic() - t0
+            assert elapsed < 0.2, f"holder ran second platform load under lock ({elapsed:.3f}s)"
+            assert probe_b.loads == 1
+            if orig_rearm is not None:
+                assert rearm_counts[plat_a] == 1 and rearm_counts[plat_b] == 0
+
+        probe_a.second_gate.set()
+        tb.join(5.0)
+        assert not tb.is_alive()
+        names = set(b_entries.get("names", []))
+        assert plat_a in names and plat_b in names
+        assert probe_a.loads == 2 and probe_b.loads == 2
+        assert rearm_counts == {plat_a: 1, plat_b: 1}
+    finally:
+        probe_a.gate.set()
+        probe_a.second_gate.set()
+        probe_b.gate.set()
+        tb.join(2.0)
+        _cleanup_manager(manager, plat_a, plat_b)
+
+
+

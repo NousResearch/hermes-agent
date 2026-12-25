@@ -30,7 +30,8 @@ DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 _MAX_TOTAL = 200 * 1024 * 1024
 _MAX_FILES = 20
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_FOLDER = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
+# Search access is all a folder on the way needs, as when it is named in a path (O_PATH is Linux's spelling).
+_FOLDER = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)) | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
 # A terminal sandbox can rename and relink the entries of a folder it shares while files are saved there, so the
 # folder is opened once and its entries are named relative to that descriptor: no path is looked up twice.
 # Windows has no descriptor-relative calls; there an open folder is its path and entries keep their full paths.
@@ -75,20 +76,25 @@ class _DownloadBudget:
 
 
 def _open_folder(parts, start=None, *, create: bool = False):
-    """A folder reached one component at a time with no link followed; missing ones are made when *create*."""
+    """A folder reached one component at a time with no link followed. With *create* a missing one is made:
+    the last private, those above it at the default mode, as ``Path.mkdir(0o700, parents=True)`` makes them."""
     if not _PINNED:
-        path = os.path.join(start or "", *parts)
+        path = Path(start or "", *parts)
         if create:
-            os.makedirs(path, 0o700, exist_ok=True)
-        return path
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return str(path)
     parts = list(parts)
     fd = os.open(parts.pop(0), _FOLDER) if start is None else os.open(".", _FOLDER, dir_fd=start)
     try:
-        for part in parts:
-            if create:
-                with contextlib.suppress(FileExistsError):
-                    os.mkdir(part, 0o700, dir_fd=fd)
-            child = os.open(part, _FOLDER, dir_fd=fd)
+        for index, part in enumerate(parts):
+            try:
+                child = os.open(part, _FOLDER, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):  # a download running beside this one made it
+                    os.mkdir(part, 0o700 if index == len(parts) - 1 else 0o777, dir_fd=fd)
+                child = os.open(part, _FOLDER, dir_fd=fd)
             os.close(fd)
             fd = child
     except BaseException:
@@ -243,7 +249,7 @@ def _pull_into(client: ConnectorClient, items: list[wire.DeliveredFile], dest: D
     deadline = time.monotonic() + (3600 if directory else 180)
     limit = wire.TREE_MAX_BYTES if directory else _MAX_TOTAL
     single = wire.CONNECTOR_FILE_MAX_BYTES if dest else DOWNLOAD_MAX_BYTES
-    tmp, tmp_fd = _in(opened, f".partial-{secrets.token_hex(8)}")
+    tmp, tmp_fd = _in(opened, f".partial-{secrets.token_hex(4)}")
     os.mkdir(tmp, 0o700, dir_fd=tmp_fd)
     staging = None
     try:

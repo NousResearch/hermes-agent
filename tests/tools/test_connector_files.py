@@ -1,9 +1,11 @@
 """Connector file inputs and outputs: the model passes local paths, the agent stages them through the
 tool gateway and storage, and files a tool returns are saved under the profile's downloads folder."""
 
+import contextlib
 import hashlib
 import json
 import os
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -590,6 +592,33 @@ def test_no_folder_is_made_behind_a_link_placed_after_the_destination_was_checke
 
     assert "response" not in result and result["error"]["code"]
     assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_missing_destination_folders_are_made_as_before_and_existing_ones_are_only_opened(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    mask = os.umask(0o022)
+    try:
+        first = _pull_attachments(project / "reports" / "inbox", Storage(), ["a.txt"])
+    finally:
+        os.umask(mask)
+    mkdir = os.mkdir
+
+    def refuses_existing(path, *args, **kwargs):
+        # Some file systems report a read-only or protected parent before they report "exists".
+        with contextlib.suppress(FileNotFoundError):
+            os.stat(path, dir_fd=kwargs.get("dir_fd"), follow_symlinks=False)
+            raise PermissionError(13, "Permission denied", str(path))
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", refuses_existing)
+    second = _pull_attachments(project / "reports" / "inbox", Storage(), ["b.txt"])
+
+    assert [first["response"][0]["path"], second["response"][0]["path"]] == [
+        str(project / "reports" / "inbox" / name) for name in ("a.txt", "b.txt")]
+    modes = [stat.S_IMODE((project / folder).stat().st_mode) for folder in ("reports", "reports/inbox")]
+    assert modes == [0o755, 0o700]  # the folder above keeps the default mode, the destination is private
 
 
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],

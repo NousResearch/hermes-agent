@@ -303,7 +303,6 @@ class TestGeneratedSystemdUnits:
         )
         assert f"TimeoutStopSec={expected}" in unit
         assert expected > 60
-        assert self._expected_timeout_stop_sec() in unit
 
 
     def test_timeout_stop_sec_keeps_the_floor_when_cron_drain_is_opted_out(

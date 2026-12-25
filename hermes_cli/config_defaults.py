@@ -92,7 +92,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # final phase of in-band restart). 0 = interrupt immediately. Keep under systemd
         # TimeoutStopSec or risk SIGKILL mid-cleanup; for /restart prefer restart_after_turn_timeout
         # so turns finish BEFORE stop().
-        "restart_drain_timeout": 0,
+        "restart_drain_timeout": 45,
         # Floor under the stop()/drain wait (seconds) for cron jobs and api_server runs. Interrupted
         # chat turns resume on the next message, but an interrupted cron run is recorded as a
         # permanent failure and an interrupted /v1 run fails its waiting caller, so neither may

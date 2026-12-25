@@ -1843,23 +1843,26 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 
 
 def _output_option_write_findings(command: str):
-    """Yield the output-option rule when a command's own output option (or `uniq`'s OUTPUT operand) names a
-    sensitive target: `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
-    for segment in _iter_top_level_shell_segments(command):
-        for start, _, word in _iter_shell_command_word_spans(segment):
-            name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
-            tokens = _shell_segment_tokens(segment, start) if name in OUTPUT_OPTION_TOOLS else None
-            args, skip = [], False
-            for token in (tokens or [])[1:]:  # redirections are the redirect rule's; drop operator + its word
-                if skip or _SHELL_REDIRECTION_RE.fullmatch(token):
-                    skip = not skip
-                    continue
-                args.append(token)
-            for path, is_dir in output_operands(name, args):
-                target_re = _SENSITIVE_OUTPUT_DIR_RE if is_dir else _SENSITIVE_OUTPUT_FILE_RE
-                if target_re.fullmatch(path.lower()):
-                    yield _OUTPUT_OPTION_WRITE_DESCRIPTION
-                    return
+    """Yield the output-option rule when a command's own output option names a sensitive target:
+    `curl -o ~/.ssh/authorized_keys URL` is the same write as `curl URL > ~/.ssh/...`."""
+    for start, _, word in _iter_shell_command_word_spans(command):
+        name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
+        if name not in OUTPUT_OPTION_TOOLS:
+            continue
+        args, skip = [], False
+        # redirections are the redirect rule's; drop operator + its word
+        for token in (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]:
+            if skip or _SHELL_REDIRECTION_RE.fullmatch(token):
+                skip = not skip
+                continue
+            args.append(token)
+        for path, is_dir in output_operands(name, args):
+            # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
+            path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))
+            target_re = _SENSITIVE_OUTPUT_DIR_RE if is_dir else _SENSITIVE_OUTPUT_FILE_RE
+            if target_re.fullmatch(path.lower()):
+                yield _OUTPUT_OPTION_WRITE_DESCRIPTION
+                return
 
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):

@@ -222,8 +222,22 @@ _STDERR_RETAIN_BYTES = 64 * 1024
 _OMITTED_DIAGNOSTICS_RE = re.compile(r"^rg: \.\.\. (\d+) more diagnostic line\(s\) omitted$")
 
 
-def _omitted_diagnostics_line(count: int) -> str:
+def _omitted_diagnostics_line(count: int | str) -> str:
     return f"rg: ... {count} more diagnostic line(s) omitted"
+
+
+def _held_diagnostics_reader() -> str:
+    """Shell stage that prints its stdin (grep/find stderr) at EOF, keeping about
+    ``_STDERR_RETAIN_BYTES`` of it. Past the cap it still keeps the first permission line and the
+    first other line, and tallies the remaining permission lines. Ignoring TERM lets it report
+    after a timeout has ended the search; the subshell keeps that out of the session. A host
+    without awk keeps everything."""
+    return ("( trap '' TERM; command -v awk >/dev/null || { err=$(cat); printf '%s\\n' \"$err\"; exit; }; LC_ALL=C awk '"
+            "{ p = /^(grep|find): .+: Permission denied$/; k += length($0) + 1 } "
+            f"k <= {_STDERR_RETAIN_BYTES} || !seen[p] {{ seen[p] = 1; kept[++n] = $0; next }} "
+            "p { more++ } "
+            "END { for (i = 1; i <= n; i++) print kept[i]; "
+            f"if (more) printf \"{_omitted_diagnostics_line('%d')}\\n\", more }}' )")
 
 
 def _omitted_diagnostic_count(diagnostics: str) -> int:
@@ -1455,10 +1469,16 @@ class Searcher:
         fetch_limit = limit + offset + 1 + (200 if context > 0 else 0)
         row_mark = _FILE_ROW_MARK if output_mode == "files_only" else ""
         if line_cap:  # grep/find pipelines: shell only, with the column cap
-            parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
+            parts = cmd_parts + ["2>&3", "|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            # Diagnostics are written piecemeal while rows are still being printed ("find: 'grep'
+            # terminated by signal 13" once a page fills), so merged live they split rows and the
+            # page looks short and final. fd 3 stays open in every row stage, so the reader sees EOF,
+            # and prints, only after the last row.
+            result = self.shell.run(
+                "set -o pipefail; { { " + " ".join(parts) + _mark_rows(row_mark)
+                + "; } 3>&1 1>&4 | " + _held_diagnostics_reader() + "; } 4>&1", timeout=60)
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)

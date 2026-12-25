@@ -49,6 +49,17 @@ def _validate(url) -> bool:
     return asyncio.run(_validate_image_url_async(url))
 
 
+def test_visible_images_do_not_require_a_full_image_call():
+    from tools.vision_tools import VISION_ANALYZE_SCHEMA
+
+    schema: dict = VISION_ANALYZE_SCHEMA
+    description = schema["description"]
+    region = schema["parameters"]["properties"]["region"]["description"]
+    assert "answer directly" in description
+    assert "any time the user references an image" not in description
+    assert "already visible" in region
+
+
 class TestValidateImageUrl:
     """URL validation on the live (async) download path: urlparse-based netloc check + SSRF."""
 

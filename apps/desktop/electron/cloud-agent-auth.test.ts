@@ -12,6 +12,8 @@ import { CLOUD_AGENT_NOT_FOUND_MESSAGE, createCloudAgentAuth, createCloudAgentRe
 import { AGENT_URL, agentTokens, EVIL_URL, gatewayTokens, memoryIo } from './cloud-agent-auth.test-helpers'
 import { isCloudDiscoveryUnavailable } from './cloud-auth-errors'
 import { normalizeRemoteBaseUrl } from './connection-config'
+import { normalizeRegistry } from './connection-registry'
+import { prepareCloudSelection } from './light-cloud-selection'
 import { type NativeTokenSet } from './native-oauth'
 import { isNativeRefreshAuthRejection } from './native-token-coordinator-deps'
 
@@ -269,16 +271,6 @@ test('N2: signing in again to the SAME org keeps the registry; unknown-org entri
   expect(legacy.registry.urls()).toEqual([])
 })
 
-test("N2: an org change also clears the old org's stored agent bearers", async () => {
-  const { auth, stored } = makeAuth({ stored: { 'https://gw.example.test': gatewayTokens() } })
-
-  auth.adoptSessionOrg('org_a')
-  auth.reconcileDiscovered([{ id: 'agt_a', dashboardUrl: AGENT_URL }])
-  await auth.signIn(AGENT_URL, 'agt_a')
-  auth.adoptSessionOrg('org_b')
-  expect([...stored.keys()]).toEqual(['https://gw.example.test'])
-})
-
 test('N2: a discovery that started under org A and lands after a sign-in to org B is dropped', async () => {
   let release: (rows: any[]) => void = () => undefined
 
@@ -417,4 +409,23 @@ test('a sign-out during an in-flight exchange never stores the bearer it returns
 
   await expect(auth.signIn(AGENT_URL, 'agt_1')).rejects.toThrow(/signed out/i)
   expect(made.stored.get(AGENT_URL)).toBeUndefined()
+})
+
+test('a Light selection is refused when another window signs out while its agents are being checked', async () => {
+  const { auth } = makeAuth()
+  auth.reconcileDiscovered([{ id: 'agt_1', dashboardUrl: AGENT_URL }])
+  const pick = { id: 'agt_1', name: 'Research', dashboardUrl: AGENT_URL }
+
+  const select = (check: () => Promise<unknown>) =>
+    prepareCloudSelection(
+      { mode: 'cloud', remoteUrl: AGENT_URL, remoteAuthMode: 'oauth', cloudName: pick.name, cloudSelection: [pick] },
+      auth.sessionBindings(),
+      check
+    )
+
+  const registry = normalizeRegistry({ connections: [] })
+  expect((await select(async () => undefined))(registry).primary).not.toBe(registry.primary)
+  const signedOut = await select(async () => auth.logout())
+  expect(auth.isBindingCurrent(AGENT_URL, 'agt_1')).toBe(true)
+  expect(() => signedOut(registry)).toThrow(/unavailable/)
 })

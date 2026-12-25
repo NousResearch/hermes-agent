@@ -15,6 +15,8 @@ import { useStore } from '@nanostores/react'
 import {
   $developerToolShown,
   DEVELOPER_TOOL_PANEL_WIDTH,
+  hiddenByPanelToggle,
+  hideDeveloperToolPanel,
   inDeveloperToolPanel,
   portalPreviewHostPane,
   prepareDeveloperToolPanel
@@ -27,8 +29,10 @@ import {
   $narrowViewport,
   closeTabPane,
   revealTreePane,
+  setTreePaneHidden,
   treePanesWithPrefix
 } from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
@@ -39,6 +43,7 @@ import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   $browserPages,
   $dockedVisiblePreviewTabs,
+  $offscreenPreviewOpen,
   $poppedBrowserTabIds,
   $previewReveal,
   $previewTabs,
@@ -47,6 +52,7 @@ import {
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isPreviewSelectionHeld,
   isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
@@ -276,9 +282,12 @@ export function watchPreviewTiles(): void {
   // switching tabs changes only the active id.
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
+    const paneId = `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-    if (tabId && targetFor(tabId)) {
-      revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
+    // A tab the panel toggle hid in this chat stays hidden: an explicit open reveals through
+    // `$previewReveal` below.
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld() && !hiddenByPanelToggle(paneId)) {
+      revealTreePane(paneId)
     }
   }
 
@@ -289,6 +298,11 @@ export function watchPreviewTiles(): void {
   // THEN reveal the tab the re-home left active. Registered after the mirror,
   // so the pane set is already synced when this runs.
   $visiblePreviewTabs.listen(() => {
+    // A close picks the next selection itself, after the tree's close choice.
+    if (isPreviewSelectionHeld()) {
+      return
+    }
+
     rehome()
 
     if (!isSilentPreviewTabUpdate()) {
@@ -311,15 +325,19 @@ export function watchPreviewTiles(): void {
       // remember the chat that owned the open and hand its group back below.
       const chatPane = $focusedTreePaneId.get()
 
-      openOverviewPane()
-      revealTreePane(OVERVIEW_PANE_ID)
-      prepareDeveloperToolPanel(paneId)
+      // One open for opener tracking: fronting the Overview on the way must not
+      // make it the preview's opener (closing the preview returns to its opener).
+      holdTabOpeners(() => {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+        prepareDeveloperToolPanel(paneId)
 
-      if (chatPane && chatPane !== paneId) {
-        revealTreePane(chatPane)
-      }
+        if (chatPane && chatPane !== paneId) {
+          revealTreePane(chatPane)
+        }
 
-      revealTreePane(paneId)
+        revealTreePane(paneId)
+      }, () => $layoutTree.get())
 
       return
     }
@@ -415,6 +433,7 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   // Browser's pane leaves the docked tree for good.
   source: $dockedVisiblePreviewTabs,
   retain: retainHiddenPreview,
+  offscreenOpen: $offscreenPreviewOpen,
   retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
@@ -426,6 +445,18 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
+  // A Browser stacked into the tool panel folds with it on a deep sash drag (the left
+  // sidebar's mirror): hide the panel's tools first; alone in a zone of its own, the tile
+  // hides itself — its rail tab still reveals it, and the fold writes no size so it comes
+  // back at its width.
+  dragCollapseBelow: 'var(--developer-tool-panel-collapse-width, 0px)',
+  onDragCollapse: tabId => {
+    const paneId = previewPaneId(tabId)
+
+    if (!hideDeveloperToolPanel(paneId)) {
+      setTreePaneHidden(paneId, true)
+    }
+  },
   // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
   width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
   // Below wide the redesign shows a side tool as a sheet over the full-width

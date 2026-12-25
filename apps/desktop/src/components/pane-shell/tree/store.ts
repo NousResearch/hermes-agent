@@ -21,6 +21,8 @@ import { clearAllPaneSizeOverrides } from '@/store/panes'
 import { $portalShell, $shellChoice, rendersPortalShell } from '@/store/shell-variant'
 import { isBrowserWindow, isSecondaryWindow } from '@/store/windows'
 
+import { $workspaceMode, $workspaceOwnerKey, workspaceScopeKey } from '../workspace-scope'
+
 import { adoptMissingPanesFromSource, type AdoptPaneHint, resolveAdoptTarget } from './adopt-missing'
 import {
   allPaneIds,
@@ -49,10 +51,22 @@ import {
   type SplitNode,
   type TabStripMode
 } from './model'
+import {
+  $panesWithCloser,
+  paneCloser,
+  paneOpener,
+  registerPaneCloser,
+  registerPaneOpener,
+  runTabPaneClose
+} from './pane-handlers'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
+import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
+import { followTabOpeners } from './tab-opener'
+
+export { $panesWithCloser, registerPaneCloser, registerPaneOpener }
 
 // v2: v1 trees were saved against placeholder panes with index-order zone
 // assignment (chat could land in a corner cell). Retire them wholesale.
@@ -410,40 +424,6 @@ $hiddenStripTabs.subscribe((hidden, previous) => {
   }
 })
 
-const paneClosers: Record<string, () => void> = {}
-const paneOpeners: Record<string, () => void> = {}
-
-/** Pane ids whose Close an app store owns. True for the main workspace, whose
- *  pane can't leave the tree but whose TAB can still be emptied — the close
- *  GESTURE (⌘-click / middle-click) keys off this rather than `uncloseable`.
- *  An atom, not a lookup: a closer registered by a wiring EFFECT lands after
- *  the strip's first paint, and a plain read would leave that tab gestureless
- *  until something else happened to re-render it. */
-export const $panesWithCloser = atom<ReadonlySet<string>>(new Set())
-
-/** Route a pane's Close through the app store that owns its visibility.
- *  Passing no closer unregisters (a wiring effect's cleanup). */
-export function registerPaneCloser(paneId: string, close?: () => void) {
-  if (close) {
-    paneClosers[paneId] = close
-  } else {
-    delete paneClosers[paneId]
-  }
-
-  $panesWithCloser.set(new Set(Object.keys(paneClosers)))
-}
-
-/**
- * Route a pane's "show it" intent through the app store that owns its
- * visibility — the mirror of `registerPaneCloser`, so a preset can reveal a
- * toggle-gated pane (e.g. the terminal, whose visibility ⌃`/`$terminalTakeover`
- * owns) while the toggle stays truthful. Applying a preset opens every pane it
- * places, except the ones it places resting.
- */
-export function registerPaneOpener(paneId: string, open: () => void) {
-  paneOpeners[paneId] = open
-}
-
 // TOOL PANELS (terminal, logs, …): their toggle COLLAPSES the zone to a rail
 // (tab stays) instead of hiding it, and the tab's ✕ REMOVES it (vs a session
 // tile, whose ✕ closes the session). Membership tells the renderer which
@@ -506,7 +486,7 @@ export function noteHoveredTreeGroup(groupId: null | string) {
  *  into it; the rungs below are why the keys still work when you're pointing
  *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
  *  can never disagree about which zone is "the" zone. */
-function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
+export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
   if (!tree) {
@@ -579,15 +559,13 @@ export const isHideOnlyPane = (paneId: string): boolean =>
 
 /** A pane that belongs to a CHAT tab strip — the workspace or a session tile.
  *  Chat surfaces only: this gates where a session may DOCK (drops, ⌘T's "+"),
- *  not which zones the generic tab verbs serve — that's `isMainStripPane`. */
+ *  not which zones the generic tab verbs serve (`tab-zone-target.ts`). */
 export const isSessionStripPane = (paneId: string): boolean =>
   paneId === 'workspace' || paneId.startsWith('session-tile:')
 
-/** Any MAIN-placement tile's pane — a session, a page, a preview. The zones
- *  these stack into are real tab strips, so the generic tab verbs (⌘W, ⌃Tab)
- *  must serve them all; keying on the session prefix left ⌘W and ⌃Tab dead
- *  over a Browser/page zone while ⌘1…⌘9 worked. Standing side chrome (files /
- *  sessions / terminal) isn't 'main', so those zones still fall through. */
+/** Any MAIN-placement tile's pane — a session, a page, a preview. Gates which
+ *  zones may host a session drop; the keyboard tab verbs (⌘W, ⌘1…⌘9, ⌃Tab)
+ *  serve every visible zone instead (see `tab-zone-target.ts`). */
 export const isMainStripPane = (paneId: string): boolean =>
   (registry.getArea('panes').find(c => c.id === paneId)?.data as { placement?: string } | undefined)?.placement ===
   'main'
@@ -627,25 +605,6 @@ export function focusedSessionTabAnchor(): null | string {
   return active && isSessionStripPane(active) ? active : (group.panes.find(isSessionStripPane) ?? null)
 }
 
-/** ⌘W: close the FOCUSED tile zone's active tab, unless it's the uncloseable
- *  workspace itself. Any main-strip zone qualifies — a session stack, a lone
- *  Browser/page tile — while side chrome (files / terminal) in a zone of its
- *  own falls through to its own rung. Keying eligibility on the chat strip
- *  made ⌘W over a lone preview zone fall all the way through and empty the
- *  MAIN chat instead. Returns false when there's nothing to close, so ⌘W
- *  stays a no-op — it never closes the window. */
-export function closeFocusedSessionTab(): boolean {
-  const active = tabTargetGroup(group => group.panes.some(isMainStripPane))?.active
-
-  if (!active || isUncloseablePane(active)) {
-    return false
-  }
-
-  closeTreePane(active)
-
-  return true
-}
-
 /** ⌘W / zone-menu Close over a TOOL PANEL (terminal / logs): take the tab OUT
  *  of the strip like any other tab, and sync the owning store so its toggle
  *  (⌃` / the ⌘K row) stays truthful and can bring the pane back.
@@ -666,24 +625,7 @@ export function closeToolPane(paneId: string) {
   }
 
   dismissTreePane(paneId)
-  paneClosers[paneId]?.()
-}
-
-/** ⌘W over a TOOL PANEL zone (terminal / logs): close its active tab, the same
- *  as any other tab. These zones host no chat strip, so `focusedSessionGroup`
- *  skips them — without this rung ⌘W was a dead key over the terminal and the
- *  logs pane, the only tabs in the app you couldn't close from the keyboard. */
-export function closeFocusedToolTab(): boolean {
-  const group = tabTargetGroup(g => g.panes.some(isCollapsePane))
-  const active = group?.active
-
-  if (!active || !isCollapsePane(active)) {
-    return false
-  }
-
-  closeToolPane(active)
-
-  return true
+  paneCloser(paneId)?.()
 }
 
 /** Closeable siblings of `paneId` among the tabs its strip PAINTS (a toggled-off tool tab stays in
@@ -727,22 +669,14 @@ export function reloadTreePane(paneId: string): void {
 }
 
 /** Close a tab the way its kind expects: a tool panel leaves the strip (and
- *  syncs its toggle), everything else routes through its owning Close. */
+ *  syncs its toggle), everything else routes through its owning Close. ⌘⇧T's history wraps it. */
 export function closeTabPane(paneId: string) {
-  if (isCollapsePane(paneId)) {
-    closeToolPane(paneId)
-  } else {
-    closeTreePane(paneId)
-  }
+  runTabPaneClose(paneId, () => (isCollapsePane(paneId) ? closeToolPane(paneId) : closeTreePane(paneId)))
 }
 
-export function closeOtherTreeTabs(paneId: string): void {
-  closeableTreeSiblings(paneId).others.forEach(closeTabPane)
-}
+export const closeOtherTreeTabs = (paneId: string): void => closeableTreeSiblings(paneId).others.forEach(closeTabPane)
 
-export function closeTreeTabsToRight(paneId: string): void {
-  closeableTreeSiblings(paneId).right.forEach(closeTabPane)
-}
+export const closeTreeTabsToRight = (paneId: string): void => closeableTreeSiblings(paneId).right.forEach(closeTabPane)
 
 /** Close every closeable tab in `paneId`'s strip (the uncloseable workspace stays). */
 export function closeAllTreeTabs(paneId: string): void {
@@ -805,14 +739,26 @@ export const $newSessionTabAction = atom<(() => void) | null>(null)
  * pane sat earlier in the list (classic after-⌘W-shift offset).
  */
 export function shownPanesInGroup(group: { panes: readonly string[] }): string[] {
+  return resolveGroupNow(group).shown
+}
+
+/** The tab a zone paints: its active one, or, while that can't show (hidden or unregistered), the one
+ *  TreeGroup stands in for it: the workspace's remembered tab, else the first shown. */
+export function displayedPaneInGroup(group: { active?: string; panes: readonly string[] }): string {
+  return resolveGroupNow(group, workspaceScopeKey($workspaceMode.get(), $workspaceOwnerKey.get())).activeId
+}
+
+// The store's inputs to the renderer's resolver; `memoryKey` adds the workspace's remembered tab.
+function resolveGroupNow(group: { active?: string; panes: readonly string[] }, memoryKey?: string) {
   const registered = registry.getArea('panes')
 
   return resolveDisplayedGroupPanes(group, {
     hiddenPanes: $hiddenTreePanes.get(),
+    memoryKey,
     narrow: isNarrowViewport(),
     paneFor: id => registered.find(c => c.id === id),
     routeCollapsed: $routeCollapsedPanes.get()
-  }).shown
+  })
 }
 
 /** Is this zone showing a tab strip right now? The store's adapter over the
@@ -830,65 +776,6 @@ export function tabStripVisibleForGroup(group: GroupNode): boolean {
     paneFor: (id: string) => registered.find(c => c.id === id),
     shown
   })
-}
-
-/** Shared target for tab-number hints and shortcut dispatch. */
-export function treeTabSlotTarget(): GroupNode | null {
-  return tabTargetGroup(candidate => shownPanesInGroup(candidate).length >= 2)
-}
-
-/** ⌘1…⌘9: activate the Nth *visible* tab of the target zone — the first of
- *  hovered / focused / workspace that is a real tab strip (≥2 shown panes).
- *  Pointing at the sidebar (or nothing) therefore still switches main's tabs
- *  instead of dead-ending. Returns the activated pane id — the caller needs to
- *  know when the slot landed on the workspace tab (a full page covering it
- *  must also route back to the chat) — or null so it falls back to its
- *  default (profile switch) when no zone qualifies. */
-export function activateTreeTabSlot(slot: number): null | string {
-  const group = treeTabSlotTarget()
-  const panes = group ? shownPanesInGroup(group) : []
-
-  if (!group || slot < 1 || slot > panes.length) {
-    return null
-  }
-
-  activateTreePane(group.id, panes[slot - 1])
-
-  return panes[slot - 1]
-}
-
-/** ⌃Tab / ⌃⇧Tab: cycle the target zone's *visible* tabs (wrapping) — the first
- *  of hovered / focused / workspace that is a tile strip with ≥2 shown tabs
- *  (any main-placement tenant: sessions, pages, previews). Returns the
- *  activated pane id (see `activateTreeTabSlot` — landing on the workspace
- *  under a full page must route back to the chat), or null so the caller
- *  falls back to the recent-session switcher when no zone qualifies. */
-export function cycleTreeTabInFocusedZone(direction: 1 | -1): null | string {
-  const group = tabTargetGroup(candidate => {
-    const shown = shownPanesInGroup(candidate)
-
-    return shown.length >= 2 && shown.some(isMainStripPane)
-  })
-
-  if (!group) {
-    return null
-  }
-
-  const panes = shownPanesInGroup(group)
-
-  // Active may itself be hidden (Files collapsed mid-cycle) — treat it as
-  // missing so the step starts from a real chip rather than landing on a ghost.
-  const current = Math.max(0, panes.indexOf(group.active ?? ''))
-  const idx = panes.includes(group.active ?? '') ? current : 0
-  const nextId = panes[(idx + direction + panes.length) % panes.length]
-  activateTreePane(group.id, nextId)
-
-  // No strip repair here: cycling needs two shown tabs, which is exactly when
-  // auto shows a strip anyway. The old force-show existed because a stray
-  // double-tap could leave a multi-tab zone headerless; that gesture is gone,
-  // and a zone the user deliberately set to `never` must not be argued with by
-  // a keystroke that was only asked to change tabs.
-  return nextId
 }
 
 /** Remove a pane from the tree WITHOUT a dismissal record — for surfaces
@@ -934,7 +821,8 @@ export function rootRow(): SplitNode | null {
 
   return (
     (tree.children.find(child => child.type === 'split' && child.orientation === 'row' && hasMain(child)) as
-      SplitNode | undefined) ?? null
+      | SplitNode
+      | undefined) ?? null
   )
 }
 
@@ -981,7 +869,7 @@ export function dismissTreePane(paneId: string) {
 }
 
 export function closeTreePane(paneId: string) {
-  const closer = paneClosers[paneId]
+  const closer = paneCloser(paneId)
 
   if (closer) {
     closer()
@@ -1503,7 +1391,8 @@ export function adoptContributedPanes(): void {
 
   const dataOf = (paneId: string) =>
     panes.find(c => c.id === paneId)?.data as
-      { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string } | undefined
+      | { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string }
+      | undefined
 
   const placementOf = (paneId: string) => dataOf(paneId)?.placement
   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id
@@ -1607,12 +1496,11 @@ export function hydrateContributedPanes(): void {
 }
 
 function commit(next: LayoutNode | null) {
-  if (!next) {
-    return
+  if (next) {
+    next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
+    $layoutTree.set(next)
+    persist(next)
   }
-
-  $layoutTree.set(next)
-  persist(next)
 }
 
 // ---------------------------------------------------------------------------
@@ -1732,7 +1620,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
 
   for (const paneId of allPaneIds(tree)) {
     if (rests.has(paneId)) {
-      paneClosers[paneId]?.()
+      paneCloser(paneId)?.()
 
       // A store already reading closed makes that closer a same-value no-op,
       // and the fresh tree carries no minimized flag — so a tool pane's rail
@@ -1742,7 +1630,7 @@ export function applyTree(tree: LayoutNode, presetId: string, resting: readonly 
         setPaneCollapsed(paneId, true)
       }
     } else {
-      paneOpeners[paneId]?.()
+      paneOpener(paneId)?.()
     }
   }
 
@@ -1826,7 +1714,7 @@ export function activateTreePane(groupId: string, paneId: string) {
   if (tree) {
     commit(setActivePaneOp(tree, groupId, paneId))
     // The redesign reopens a hidden pane whose tab is picked; classic only activates it, as main.
-    ;($portalShell.get() ? paneOpeners[paneId] : undefined)?.()
+    ;($portalShell.get() ? paneOpener(paneId) : undefined)?.()
   }
 }
 
@@ -1933,8 +1821,19 @@ export function setPaneCollapsed(paneId: string, collapsed: boolean) {
  *  the bindPaneCollapse listener never runs. `revealTreePane` is idempotent and
  *  does the real work — un-dismiss, un-collapse the side, un-minimize, front. */
 export function restoreTreePane(paneId: string) {
-  paneOpeners[paneId]?.()
+  paneOpener(paneId)?.()
   revealTreePane(paneId)
+}
+
+/** `restoreTreePane` for a pane its binding may keep hidden after opening (Files in a chat with no
+ *  folder): it stays hidden instead of being forced on screen as an empty tree. */
+export function reopenTreePane(paneId: string) {
+  const open = paneOpener(paneId)
+  open?.()
+
+  if (!open || !$hiddenTreePanes.get().has(paneId)) {
+    revealTreePane(paneId)
+  }
 }
 
 /** Is a pane actually ON SCREEN? In the tree, not dismissed, not chrome/side
@@ -2089,7 +1988,7 @@ export function togglePaneVisible(paneId: string) {
  *  zone directly. Gated on isCollapsePane so a non-tool pane's closer (a tile's
  *  REMOVES it) is never mistaken for a collapse. */
 export function collapseTreePane(paneId: string) {
-  const close = paneClosers[paneId]
+  const close = paneCloser(paneId)
 
   if (isCollapsePane(paneId) && close) {
     close()
@@ -2165,30 +2064,10 @@ export function toggleTargetZoneTabStrip(): TabStripMode | null {
 export function setTreeSplitWeights(splitId: string, weights: number[]) {
   const tree = $layoutTree.get()
 
-  if (tree) {
-    // Weight drags are high-frequency: update live, persist on the trailing edge.
+  // Weight drags are high-frequency: update live, persist on the trailing edge.
+  if (tree && !keptAsViewSplit(tree, splitId, weights)) {
     $layoutTree.set(setSplitWeightsOp(tree, splitId, weights))
   }
-}
-
-function findSplitWeights(node: LayoutNode, splitId: string): number[] | null {
-  if (node.type !== 'split') {
-    return null
-  }
-
-  if (node.id === splitId) {
-    return node.weights
-  }
-
-  for (const child of node.children) {
-    const hit = findSplitWeights(child, splitId)
-
-    if (hit) {
-      return hit
-    }
-  }
-
-  return null
 }
 
 /**

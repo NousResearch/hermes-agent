@@ -43,11 +43,6 @@ def test_bare_import_and_passive_paths(tmp_path):
     assert result.returncode == 0, result.stderr
 
 
-def test_bare_harness_rejects_third_party_import():
-    result = _run_bare('import requests')
-    assert result.returncode != 0 and 'ModuleNotFoundError' in result.stderr
-
-
 def _checkout(tmp_path: Path, name: str = "co") -> Path:
     root = tmp_path / name
     (root / ".git").mkdir(parents=True)

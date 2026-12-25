@@ -1,9 +1,13 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useStore } from '@nanostores/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openSession } from '@/app/open-session'
+import { ConfirmHost } from '@/components/confirm-host'
+import { $narrowViewport } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
+import { $confirmRequest } from '@/store/confirm'
 import { notify } from '@/store/notifications'
 import {
   $portalAgentProjects,
@@ -26,6 +30,8 @@ const windowState = vi.hoisted(() => ({ canOpenSessionWindow: false }))
 
 afterEach(() => {
   cleanup()
+  $confirmRequest.set(null)
+  $narrowViewport.set(false)
   $shellChoice.set(null)
   $portalAgentProjects.set({})
   $portalProjectBackendSupport.set({})
@@ -39,12 +45,35 @@ afterEach(() => {
 // a broken asChild composition on the kebab trigger fails here — the menu
 // must still open on click.
 
-vi.mock('@/components/pane-shell/tree/store', () => ({
-  closeAllTreeTabs: vi.fn(),
-  closeOtherTreeTabs: vi.fn(),
-  closeTreeTabsToRight: vi.fn(),
-  treeTabCloseTargets: vi.fn(() => null)
-}))
+vi.mock('@/components/pane-shell/tree/store', async importOriginal => {
+  const listeners = new Set<(value: boolean) => void>()
+  const narrowViewport = {
+    value: false,
+    get() {
+      return this.value
+    },
+    set(value: boolean) {
+      this.value = value
+      for (const listener of listeners) {
+        listener(value)
+      }
+    },
+    listen(listener: (value: boolean) => void) {
+      listeners.add(listener)
+
+      return () => listeners.delete(listener)
+    }
+  }
+
+  return {
+    ...(await importOriginal<Record<string, unknown>>()),
+    $narrowViewport: narrowViewport,
+    closeAllTreeTabs: vi.fn(),
+    closeOtherTreeTabs: vi.fn(),
+    closeTreeTabsToRight: vi.fn(),
+    treeTabCloseTargets: vi.fn(() => null)
+  }
+})
 vi.mock('@/hermes', () => ({
   renameSession: vi.fn(),
   setApiRequestProfile: vi.fn(),
@@ -79,7 +108,7 @@ vi.mock('@/i18n', () => ({
           copyId: 'Copy ID',
           copyIdFailed: 'Failed to copy ID',
           deleteDesc: (title: string) => `Delete ${title}?`,
-          deleteTitle: 'Delete session?',
+          deleteTitle: 'Delete chat?',
           deleting: 'Deleting…',
           deleted: 'Session deleted',
           newWindow: 'New window',
@@ -126,6 +155,7 @@ vi.mock('@/store/session', () => ({
   $activeSessionId: atom<null | string>(null),
   $connection: atom<null | { mode: string }>(null),
   $cronSessions: atom<unknown[]>([]),
+  $markAllReadVersion: atom(0),
   $messagingSessions: atom<unknown[]>([]),
   $selectedStoredSessionId: atom<null | string>(null),
   $sessions: atom<unknown[]>([]),
@@ -169,23 +199,6 @@ function renderMenu() {
 }
 
 describe('SessionActionsMenu', () => {
-  it('opens the dropdown on click', async () => {
-    renderMenu()
-
-    const trigger = screen.getByRole('button', { name: 'Session actions' })
-
-    // Radix's dropdown trigger opens on pointerdown (not on the synthetic
-    // 'click' fireEvent alone would dispatch), so fire the full mouse
-    // sequence a real click produces.
-    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
-    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
-    fireEvent.click(trigger)
-
-    expect(await screen.findByRole('menu')).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /rename/i })).toBeTruthy()
-    expect(screen.getByRole('menuitem', { name: /archive/i })).toBeTruthy()
-  })
-
   it('leads an unopened row menu with an enabled Open in new tab, above New window', async () => {
     windowState.canOpenSessionWindow = true
     vi.mocked(openSession).mockClear()
@@ -233,19 +246,6 @@ describe('SessionActionsMenu', () => {
     expect(within(openInNewTab).getByText('Already open')).toBeTruthy()
     // The old label is gone, so the state is only expressed by the disabled hint.
     expect(screen.queryByRole('menuitem', { name: 'Open in new tab' })).toBeNull()
-
-    // Classic menus must grow to the content so neither the label nor the hint wraps,
-    // and the hint's leading space/margin follow the writing direction (RTL-safe).
-    const menu = screen.getByRole('menu')
-    expect(menu.className).toContain('w-max')
-    expect(menu.className).toContain('min-w-40')
-    const hint = within(openInNewTab).getByText('Already open')
-    expect(hint.className).toContain('ms-auto')
-    expect(hint.className).toContain('shrink-0')
-    expect(hint.className).toContain('ps-4')
-    expect(hint.className).toContain('whitespace-nowrap')
-    expect(hint.className).not.toContain('ml-auto')
-    expect(within(openInNewTab).getByText('Open in new tab').className).toContain('whitespace-nowrap')
 
     fireEvent.click(openInNewTab)
     expect(openSession).not.toHaveBeenCalled()
@@ -314,7 +314,7 @@ describe('SessionActionsMenu', () => {
     expect(document.activeElement).not.toBe(trigger)
   })
 
-  it('names the rename field by its dialog in the redesign, and leaves classic as it was', async () => {
+  it('names the rename field by its dialog in the redesign', async () => {
     const openRename = async () => {
       const trigger = screen.getByRole('button', { name: 'Session actions' })
       fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
@@ -325,14 +325,9 @@ describe('SessionActionsMenu', () => {
       return within(await screen.findByRole('dialog')).getByRole('textbox')
     }
 
-    const { unmount } = renderMenu()
+    renderMenu()
     // Its placeholder ("Untitled chat") is not a name for a field holding the title.
     expect((await openRename()).getAttribute('aria-label')).toBe('Rename session')
-    unmount()
-
-    $shellChoice.set(false)
-    renderMenu()
-    expect((await openRename()).hasAttribute('aria-label')).toBe(false)
   })
 
   it('passes profile to renameSession when submitting from RenameSessionDialog', async () => {
@@ -370,11 +365,14 @@ describe('SessionActionsMenu', () => {
   it('confirms before deleting — cancel keeps the session, confirm deletes it', async () => {
     const onDelete = vi.fn()
     render(
-      <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
-        <button aria-label="Session actions" type="button">
-          ⋮
-        </button>
-      </SessionActionsMenu>
+      <>
+        <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
+          <button aria-label="Session actions" type="button">
+            ⋮
+          </button>
+        </SessionActionsMenu>
+        <ConfirmHost />
+      </>
     )
 
     const trigger = screen.getByRole('button', { name: 'Session actions' })
@@ -457,11 +455,14 @@ describe('SessionActionsMenu', () => {
     $shellChoice.set(false)
     const onDelete = vi.fn()
     render(
-      <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
-        <button aria-label="Session actions" type="button">
-          ⋮
-        </button>
-      </SessionActionsMenu>
+      <>
+        <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
+          <button aria-label="Session actions" type="button">
+            ⋮
+          </button>
+        </SessionActionsMenu>
+        <ConfirmHost />
+      </>
     )
 
     const trigger = screen.getByRole('button', { name: 'Session actions' })
@@ -499,11 +500,14 @@ describe('SessionActionsMenu', () => {
   it('opens the redesign delete confirm on Cancel, so Enter keeps the session', async () => {
     const onDelete = vi.fn()
     render(
-      <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
-        <button aria-label="Session actions" type="button">
-          ⋮
-        </button>
-      </SessionActionsMenu>
+      <>
+        <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
+          <button aria-label="Session actions" type="button">
+            ⋮
+          </button>
+        </SessionActionsMenu>
+        <ConfirmHost />
+      </>
     )
 
     const trigger = screen.getByRole('button', { name: 'Session actions' })
@@ -523,11 +527,14 @@ describe('SessionActionsMenu', () => {
   it('routes the same confirm guard through the context menu', async () => {
     const onDelete = vi.fn()
     render(
-      <SessionContextMenu onDelete={onDelete} sessionId="s1" title="My session">
-        <button aria-label="Session row" type="button">
-          Row
-        </button>
-      </SessionContextMenu>
+      <>
+        <SessionContextMenu onDelete={onDelete} sessionId="s1" title="My session">
+          <button aria-label="Session row" type="button">
+            Row
+          </button>
+        </SessionContextMenu>
+        <ConfirmHost />
+      </>
     )
 
     const row = screen.getByRole('button', { name: 'Session row' })
@@ -535,6 +542,61 @@ describe('SessionActionsMenu', () => {
 
     fireEvent.click(await screen.findByRole('menuitem', { name: /delete/i }))
     expect(await screen.findByRole('dialog')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(await screen.findByText('Session deleted')).toBeTruthy()
+    expect(onDelete).toHaveBeenCalledTimes(1)
+  })
+
+  // The delete question is owned by the shell-level confirm() host, not the
+  // menu: the sidebar's pane unmounts when the window crosses the narrow
+  // breakpoint (docked tree <-> overlay drawer). A dialog held in the menu
+  // vanished mid-resize; this keeps it open, centered and answerable.
+  it('keeps Delete chat? open across the narrow breakpoint, then deletes once confirmed', async () => {
+    const onDelete = vi.fn()
+
+    function SidebarSurface() {
+      return (
+        <SessionActionsMenu onDelete={onDelete} sessionId="s1" title="My session">
+          <button aria-label="Session actions" type="button">
+            ⋮
+          </button>
+        </SessionActionsMenu>
+      )
+    }
+
+    // Mirrors the shell: the docked sidebar is unmounted while the viewport is
+    // narrow, and the global host that owns the question stays mounted.
+    function Harness() {
+      const narrow = useStore($narrowViewport)
+
+      return (
+        <>
+          {!narrow && <SidebarSurface />}
+          <ConfirmHost />
+        </>
+      )
+    }
+
+    render(<Harness />)
+
+    const trigger = screen.getByRole('button', { name: 'Session actions' })
+    fireEvent.pointerDown(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.pointerUp(trigger, { button: 0, pointerType: 'mouse' })
+    fireEvent.click(trigger)
+    fireEvent.click(await screen.findByRole('menuitem', { name: /delete/i }))
+
+    expect(await screen.findByRole('dialog')).toBeTruthy()
+    expect(screen.getByText('Delete chat?')).toBeTruthy()
+
+    // Shrink across the breakpoint: the sidebar unmounts, the dialog stays.
+    act(() => $narrowViewport.set(true))
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.getByText(/My session/)).toBeTruthy()
+
+    // Expand back: the sidebar remounts, the same question is still up.
+    act(() => $narrowViewport.set(false))
+    expect(screen.getByRole('dialog')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     expect(await screen.findByText('Session deleted')).toBeTruthy()

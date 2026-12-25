@@ -8,7 +8,9 @@ import logging
 import sys
 
 from agent.i18n import t
+from agent.context_compressor_refill import RAPID_REFILL_REASON
 from agent.credits_tracker import AgentNotice
+from agent.manual_compression_feedback import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
@@ -30,6 +32,8 @@ def deliver_kept_startup_notices(agent) -> None:
     warn_dependency_blocked_plugins(say=(lambda message: agent._emit_startup_warning(message)) if watched else None)
     if not watched:
         return
+    from agent.agent_init_compression_notice import offer_codex_native_compaction
+    offer_codex_native_compaction(agent)
     from hermes_cli.left_core_migration import claim_kept_notices
     for message in claim_kept_notices():
         agent._emit_startup_warning(message)
@@ -169,6 +173,13 @@ class StatusOutputMixin:
         """Warn (deduped on the block *kind* — ``cooldown`` / ``ineffective`` — not the countdown string;
         cleared by ``_clear_context_overflow_warn``) when context is over the threshold but compression is blocked."""
         _warn_kind = (reason or "unknown").split(":", 1)[0]
+        _refill = getattr(getattr(self, "context_compressor", None), "_refill_watch", None)
+        if _warn_kind == RAPID_REFILL_REASON and _refill is not None:
+            # Once per trip, not per blocked turn: overflow recovery re-arms the generic dedup.
+            if (msg := _refill.take_warning(threshold_tokens)) is not None:
+                self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)  # ty: ignore[missing-attribute]  # AIAgent mixin
+                self._emit_warning(msg)
+            return
         _warn_key = ("ctx_overflow_blocked", _warn_kind)
         if getattr(self, "_last_ctx_overflow_warn", None) == _warn_key:
             return
@@ -178,6 +189,9 @@ class StatusOutputMixin:
         # cooldown + anti-thrash (ineffective) are both "compression blocked".
         if _warn_kind in ("cooldown", "ineffective"):
             self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)
+        # The refusal's own warning already named the compression-model setting; "/compress to retry" is refused again.
+        if summary_blocked_by_data_policy(getattr(getattr(self, "context_compressor", None), "_last_summary_error", None)):
+            return
         self._emit_warning(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(
             tokens=preflight_tokens, threshold=threshold_tokens, reason=reason,
         ))

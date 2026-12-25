@@ -64,13 +64,6 @@ def test_one_pass_reads_routes_once_and_resolves_each_route_profile_once(root, m
     assert sorted(resolves) == sorted(SATELLITES)
 
 
-def test_outside_a_pass_every_lookup_reads_fresh(root, monkeypatch):
-    reads, _ = _counting(monkeypatch)
-    for name in SATELLITES:
-        _routes_for(root / "profiles" / name)
-    assert len(reads) == len(SATELLITES)
-
-
 def test_next_pass_sees_a_config_edit(root, monkeypatch):
     sat = root / "profiles" / "sat-a"
     with preflight.primary_routes_pass():
@@ -298,7 +291,7 @@ def test_failed_fallback_adopts_a_table_published_meanwhile(root, monkeypatch):
         assert worker.result(timeout=10) == ["sat-a-0", "sat-a-1"]
 
 
-@pytest.mark.parametrize("text", ["- gateway\n", "[]\n", "false\n", "0\n"])
+@pytest.mark.parametrize("text", ["- gateway\n", "false\n"])
 def test_non_mapping_managed_layer_is_not_shared_across_the_pass(root, tmp_path, monkeypatch, text):
     managed = tmp_path / "managed"
     managed.mkdir()

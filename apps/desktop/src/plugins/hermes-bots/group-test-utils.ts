@@ -105,6 +105,9 @@ export interface RpcCall {
 }
 
 export interface GatewayOptions {
+  /** Profiles `profiles.list` reports besides `default`: the room mirror
+   *  only lives on a gateway hosting one of the room's members. */
+  hostedProfiles?: string[]
   /** Per profile: report inflight/running on its first N `session.resume`s. */
   busyResumes?: Record<string, number>
   /** Per profile: carry `pending_approval` on its first `until` resumes. */
@@ -168,8 +171,12 @@ export interface ScriptedGateway {
   uiMetaRevisions: Record<string, number>
 }
 
+/** The member names the room suites seat; a real gateway lists each profile
+ *  it serves, and the mirror is scoped by that list (group-chat-scope.ts). */
+const SCRIPTED_GATEWAY_PROFILES = ['research', 'builder', 'reviewer', 'alpha', 'beta', 'gamma', 'impl', 'ops', 'helper', 'renamed', 'a', 'b']
+
 export function createGroupGateway(options: GatewayOptions = {}): ScriptedGateway {
-  const { turn = () => '(pass)' } = options
+  const { hostedProfiles = SCRIPTED_GATEWAY_PROFILES, turn = () => '(pass)' } = options
   const sessions = new Map<string, ScriptedSession>()
   const runtimeToStored = new Map<string, string>()
   const titleToStored = new Map<string, string>()
@@ -252,7 +259,10 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
 
     if (method === 'profiles.list') {
       return {
-        profiles: [{ name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } }]
+        profiles: [
+          { name: 'default', ui_meta: { ...uiMeta }, ui_meta_revisions: { ...uiMetaRevisions } },
+          ...hostedProfiles.map(name => ({ name }))
+        ]
       }
     }
 
@@ -403,6 +413,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     activeConnectionId: () => 'local',
     notify: vi.fn(),
     notifyError: vi.fn(),
+    prepareUserOpen: async () => undefined,
     request: async (method: string, params: Record<string, unknown> = {}) => record(method, params),
     requestProfile: async (
       _route: unknown,
@@ -450,6 +461,7 @@ export function createGroupGateway(options: GatewayOptions = {}): ScriptedGatewa
     state: {
       connectionId: { get: () => 'local', listen: () => () => undefined },
       gateway: { get: () => 'open', listen: () => () => undefined },
+      gatewayProfile: { get: () => 'default', listen: () => () => undefined },
       profile: { get: () => 'default', listen: () => () => undefined }
     }
   }
@@ -488,9 +500,21 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } =
     await import('@/components/ui/dropdown-menu')
   const icons = await import('@/lib/icons')
+  const combo = await import('@/lib/keybinds/combo')
+  const ime = await import('@/lib/ime')
+  const { useActiveComposerClaim } = await import('@/app/chat/composer/hooks/use-active-composer-claim')
+  const { useSurfaceDictation } = await import('@/app/chat/composer/hooks/use-surface-dictation')
+  const { PortalDictationStrip } = await import('@/app/chat/composer/portal/portal-dictation-strip')
 
   return {
     Textarea,
+    haptic: () => undefined,
+    isEditableTarget: combo.isEditableTarget,
+    isImeComposing: ime.isImeComposing,
+    OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
+    DictationStrip: PortalDictationStrip,
+    useActiveComposerClaim,
+    useSurfaceDictation,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,
@@ -548,7 +572,11 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     PixelIcon: () => null,
     publishOverviewContribution: undefined,
     unpublishOverviewContribution: undefined,
-    useChatItemsCopy: () => ({ pane: 'Items', tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' }, tabsLabel: 'Items' }),
+    useChatItemsCopy: () => ({
+      pane: 'Items',
+      tabs: { all: 'All', artifacts: 'Artifacts', files: 'Files', web: 'Web' },
+      tabsLabel: 'Items'
+    }),
     queryClient: { invalidateQueries: () => undefined },
     useQuery: () => ({ data: [], isLoading: false }),
     useValue: <T>(store: { get: () => T }) => store.get()

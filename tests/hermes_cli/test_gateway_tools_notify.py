@@ -77,12 +77,14 @@ def test_idle_cli_paints_header_and_streams_the_gateway_admitted_turn(monkeypatc
         assert str(queued) == MODEL_TEXT
 
         # Main's input path renders the header exactly as for a local completion.
+        after_turn = {}
         for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                             "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                            "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "_tui_after_turn": after_turn.update, "_app": SimpleNamespace(invalidate=lambda: None),
                             "chat": Mock()}.items():
             setattr(cli, attr, value)
         cli._tui_process_one_input(queued)
+        assert after_turn["user_message"] == "" and not after_turn["verify_at"]
         assert f"◈ {DISPLAY}" in capsys.readouterr().out
         message = cli.chat.call_args.args[0]
         assert message is queued
@@ -148,7 +150,7 @@ def test_idle_tick_without_an_admitted_turn_queues_nothing():
         conn.close()
 
 
-def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
+def test_stamp_claim_publishes_the_card_and_ordinary_human_prompt_without_card():
     from gateway.session_authority import SessionAuthority
     from gateway.session_contract import SessionRef
     from gateway.session_events import SessionEvents
@@ -164,9 +166,16 @@ def test_stamp_claim_publishes_the_card_and_an_ordinary_claim_stays_empty():
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 9, "admission_id": "adm-9", "payload": automation})
     SessionAuthority._stamp_claim(authority, ref, live, {"generation": 10, "admission_id": "adm-10",
                                                          "payload": {"text": "typed"}})
-    assert published == [("message.start", {"display_kind": "process_complete", "display_text": DISPLAY,
-                                            "text": MODEL_TEXT}), ("message.start", {})]
-
+    SessionAuthority._stamp_claim(authority, ref, live, {"generation": 11, "admission_id": "adm-11",
+                                                         "payload": {"text": "internal", "display_v1": {"kind": "hidden"}}})
+    assert [event for event, _ in published] == ["message.start", "message.start", "message.start"]
+    (_, card), (_, ordinary), (_, hidden) = published
+    # Each claim's message.start also carries its turn's wire identity (tui_gateway/stream_segments.py).
+    turn_ids = [card.pop("turn_id"), ordinary.pop("turn_id"), hidden.pop("turn_id")]
+    assert all(isinstance(t, str) and t for t in turn_ids) and len(set(turn_ids)) == 3
+    assert card == {"display_kind": "process_complete", "display_text": DISPLAY, "text": MODEL_TEXT}
+    assert ordinary == {"user_text": "typed"}
+    assert hidden == {}
 
 def test_claim_stamp_carries_the_automation_card_on_message_start():
     from gateway.session_automation import admission_display
@@ -221,12 +230,14 @@ def test_idle_cli_shows_a_gateway_review_subagents_completion(capsys):
         assert queued.display_kind == "async_delegation_complete"
         assert queued.display_text == "Subagent Task Completed: Review the work just discussed"
         assert str(queued) == text
+        after_turn = {}
         for attr, value in {"_pending_resume_sessions": [], "_typed_voice_stop": lambda t: False,
                             "handle_bang_shell": lambda t: False, "_turn_summary_begin": lambda: None,
-                            "_tui_after_turn": lambda: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "_tui_after_turn": after_turn.update, "_app": SimpleNamespace(invalidate=lambda: None),
                             "chat": Mock()}.items():
             setattr(cli, attr, value)
         cli._tui_process_one_input(queued)
+        assert after_turn["user_message"] == "" and not after_turn["verify_at"]
         assert f"◈ {queued.display_text}" in capsys.readouterr().out
         deltas = []
         agent = GatewayAgent(connection=conn, session_id=SID, stream_delta_callback=deltas.append)

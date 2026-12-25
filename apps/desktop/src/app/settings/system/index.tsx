@@ -16,6 +16,7 @@ import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { $activeConnectionId } from '@/store/connections'
+import { useMachineState } from '@/store/machine-status'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -99,7 +100,7 @@ function RecentActivity() {
   }, [connectionId, profile])
 
   return (
-    <section>
+    <section className="mt-3">
       <div className="mb-1.5 text-[length:var(--portal-type-caption-size)] font-medium uppercase tracking-[var(--portal-tracking-caption)] text-(--portal-text-brand)">
         {copy.recentActivity}
       </div>
@@ -110,7 +111,9 @@ function RecentActivity() {
           {lines.map(trimLogLine).join('\n')}
         </LogView>
       ) : (
-        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">{t.commandCenter.noLogs}</p>
+        <p className="text-[length:var(--portal-type-caption-size)] text-(--ui-text-tertiary)">
+          {t.commandCenter.noLogs}
+        </p>
       )}
     </section>
   )
@@ -146,6 +149,8 @@ function SystemStatusSection() {
   const [restarting, setRestarting] = useState(false)
 
   const machineName = agents.find(agent => agent.connectionId === owner)?.gateway ?? cc.thisDevice
+  // The connection row reads the machine status every surface shows; inference reads the socket.
+  const machineStatus = useMachineState(useStore($activeConnectionId))
   const gatewayOpen = gatewayState === 'open'
   const inferenceReady = gatewayOpen && inferenceStatus?.ready === true
   const platforms = Object.entries(statusSnapshot?.gateway_platforms ?? {}).sort(([left], [right]) =>
@@ -161,13 +166,8 @@ function SystemStatusSection() {
       <SettingsCard>
         <div className="space-y-3 global-settings-card-body py-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="min-w-0">
-              <div className="text-[length:var(--portal-type-micro-size)] uppercase tracking-[var(--portal-tracking-caption)] text-(--ui-text-tertiary)">
-                {cc.thisDevice}
-              </div>
-              <div className="mt-0.5 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
-                {machineName}
-              </div>
+            <div className="min-w-0 truncate text-[length:var(--conversation-text-font-size)] font-semibold text-foreground">
+              {machineName}
             </div>
             <Button disabled={restarting} onClick={restart} size="xs" type="button" variant="outline">
               {cc.restartGateway}
@@ -176,9 +176,15 @@ function SystemStatusSection() {
 
           <dl>
             <StatusRow
-              good={gatewayOpen}
+              good={machineStatus === 'open'}
               label={copy.connectionLabel}
-              value={gatewayOpen ? copy.connected : gatewayState === 'connecting' ? copy.connecting : copy.offline}
+              value={
+                machineStatus === 'open'
+                  ? copy.connected
+                  : machineStatus === 'connecting'
+                    ? copy.connecting
+                    : copy.offline
+              }
             />
             <StatusRow
               good={inferenceReady}
@@ -225,7 +231,14 @@ function SystemStatusSection() {
           )}
 
           <RecentActivity />
-          {statusItems && <div className="border-t border-(--portal-stroke-hairline) pt-3">{statusItems}</div>}
+          {statusItems && (
+            <div
+              className="system-status-rows border-t border-(--portal-stroke-hairline) pt-3"
+              data-slot="system-status-rows"
+            >
+              {statusItems}
+            </div>
+          )}
         </div>
       </SettingsCard>
     </SettingsGroup>

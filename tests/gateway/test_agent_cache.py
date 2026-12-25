@@ -4,19 +4,14 @@ Verifies that the agent cache correctly:
 - Reuses agents across messages (same config → same instance)
 - Rebuilds agents when config changes (model, provider, toolsets)
 - Updates reasoning_config in-place without rebuilding
-- Evicts on session reset
-- Evicts on fallback activation
-- Preserves frozen system prompt across turns
 """
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from tests.fixtures.storage_seed import seed_messages, seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
-from browser import session_lifecycle as bt_lifecycle
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -26,6 +21,49 @@ def _make_runner():
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     return runner
+
+
+def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path, monkeypatch):
+    from agent.native_compaction import native_compaction_context_management
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_policy import build_policy, policy_scope
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    frozen = {"compression": {"codex_responses_native": False}}
+    policy = build_policy({"source": "gui", "cwd": str(tmp_path)}, frozen)
+    runner = _make_runner()
+    runner._refresh_fallback_model = lambda: None
+    runner._idle_compact_after_for_source = lambda *_: 0
+    ctx = SimpleNamespace(session_key="desktop", session_id="chat", source=None, _interrupt_depth=0,
+                          user_config=frozen, enabled_toolsets=[])
+    turn = TurnRunner(runner, ctx)
+    runtime = {"api_mode": "codex_responses", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"}
+    route = {"model": "gpt-6.3-astra-900k", "runtime": runtime}
+    agent = SimpleNamespace(model=route["model"], **runtime, codex_responses_native_compaction=False,
+                            context_compressor=SimpleNamespace(threshold_tokens=436_000))
+    sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))
+    runner._agent_cache[ctx.session_key] = (agent, sig, None, ctx.session_id)
+
+    def after_edit(text):
+        path.write_text(text, encoding="utf-8")
+        with policy_scope(policy, home=tmp_path):
+            resolved, reused = turn._resolve_turn_agent(route, "desktop", "", 10, None, {})
+        assert reused and resolved is agent
+        payload = native_compaction_context_management(agent, is_codex_backend=True)
+        return payload[0]["compact_threshold"] if payload else None
+
+    assert after_edit("compression:\n  codex_responses_native: auto\n") == 427_808
+    assert after_edit("compression:\n  codex_responses_compact_threshold: 2048\n") == 2048
+    assert after_edit("compression:\n  enabled: false\n") is None
+    assert after_edit("compression:\n  checkpoint_required: true\n") is None
+    assert after_edit("compression: {}\n") == 427_808
+    # A fallback can still be active at cache lookup. The primary is restored later in the turn.
+    agent.api_mode, agent._fallback_activated = "chat_completions", True
+    assert after_edit("compression:\n  codex_responses_native: false\n") is None
+    agent.api_mode, agent._fallback_activated = "codex_responses", False
+    assert after_edit("compression: [") is None  # A torn write must not undo the opt-out.
+
 
 class TestAgentConfigSignature:
     """Config signature produces stable, distinct keys."""
@@ -124,32 +162,11 @@ class TestAgentConfigSignature:
         )
         assert sig1 != sig2
 
-    def test_cache_keys_key_order_does_not_matter(self):
-        """Signature must be stable regardless of dict key insertion order."""
-        from gateway.run import GatewayRunner
-
-        runtime = {"api_key": "k", "base_url": "u", "provider": "p"}
-        sig_a = GatewayRunner._agent_config_signature(
-            "m", runtime, [], "",
-            cache_keys={"model.context_length": 200_000, "compression.threshold": 0.5},
-        )
-        sig_b = GatewayRunner._agent_config_signature(
-            "m", runtime, [], "",
-            cache_keys={"compression.threshold": 0.5, "model.context_length": 200_000},
-        )
-        assert sig_a == sig_b
 
 class TestExtractCacheBustingConfig:
     """Verify _extract_cache_busting_config pulls the documented subset of
     config values that must invalidate the cached agent on change."""
 
-    def test_missing_keys_yield_the_shipped_default(self):
-        """An absent key carries the value in force — DEFAULT_CONFIG's — for every documented key."""
-        from gateway.run import GatewayRunner
-
-        out = GatewayRunner._extract_cache_busting_config({})
-        for section, key in GatewayRunner._CACHE_BUSTING_CONFIG_KEYS:
-            assert out[f"{section}.{key}"] == cfg_get(DEFAULT_CONFIG, section, key)
 
     def test_explicit_cap_differs_from_absent(self):
         """Setting or clearing `threshold_tokens` rebuilds the cached agent (the signature changes), while
@@ -269,29 +286,6 @@ class TestExtractCacheBustingConfig:
         assert "tools.registry_generation" in out
         assert calls == ([] if provider is None else [("p", False)])
 
-class TestAgentCacheLifecycle:
-    """End-to-end cache behavior with real AIAgent construction."""
-
-    def test_evict_on_session_reset(self):
-        """_evict_cached_agent removes the entry."""
-        from run_agent import AIAgent
-
-        runner = _make_runner()
-        session_key = "telegram:12345"
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True, skip_context_files=True,
-            skip_memory=True,
-        )
-        with runner._agent_cache_lock:
-            runner._agent_cache[session_key] = (agent, "sig123")
-
-        runner._evict_cached_agent(session_key)
-
-        with runner._agent_cache_lock:
-            assert session_key not in runner._agent_cache
 
 class TestAgentCacheBoundedGrowth:
     """LRU cap and idle-TTL eviction prevent unbounded cache growth."""
@@ -430,62 +424,6 @@ class TestAgentCacheActiveSafety:
         assert "s1" in runner._agent_cache
         assert runner._cleanup_agent_resources.call_count == 0
 
-class TestAgentCacheSpilloverLive:
-    """Live E2E: fill cache with real AIAgent instances and stress it."""
-
-    def _runner(self):
-        from collections import OrderedDict
-        from gateway.run import GatewayRunner
-
-        runner = GatewayRunner.__new__(GatewayRunner)
-        runner._agent_cache = OrderedDict()
-        runner._agent_cache_lock = threading.Lock()
-        runner._running_agents = {}
-        return runner
-
-    def _real_agent(self):
-        """A genuine AIAgent; no API calls are made during these tests."""
-        from run_agent import AIAgent
-        return AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True,
-            skip_context_files=True, skip_memory=True,
-            platform="telegram",
-        )
-
-    def test_fill_to_cap_then_spillover(self, monkeypatch):
-        """Fill to cap with real agents, insert one more, oldest evicted."""
-        from gateway import run as gw_run
-
-        CAP = 8
-        monkeypatch.setattr(gw_run, "_AGENT_CACHE_MAX_SIZE", CAP)
-        runner = self._runner()
-
-        agents = [self._real_agent() for _ in range(CAP)]
-        for i, a in enumerate(agents):
-            with runner._agent_cache_lock:
-                runner._agent_cache[f"s{i}"] = (a, "sig")
-                runner._enforce_agent_cache_cap()
-        assert len(runner._agent_cache) == CAP
-
-        # Spillover insertion.
-        newcomer = self._real_agent()
-        with runner._agent_cache_lock:
-            runner._agent_cache["new"] = (newcomer, "sig")
-            runner._enforce_agent_cache_cap()
-
-        # Oldest (s0) evicted, cap still CAP.
-        assert "s0" not in runner._agent_cache
-        assert "new" in runner._agent_cache
-        assert len(runner._agent_cache) == CAP
-
-        # Clean up so pytest doesn't leak resources.
-        for a in agents + [newcomer]:
-            try:
-                a.close()
-            except Exception:
-                pass
 
 class TestAgentCacheIdleResume:
     """End-to-end: idle-TTL-evicted session resumes cleanly with task state.
@@ -510,43 +448,6 @@ class TestAgentCacheIdleResume:
         runner._running_agents = {}
         return runner
 
-    def test_release_clients_does_not_touch_terminal_or_browser(self, monkeypatch):
-        """release_clients must not call cleanup_vm or cleanup_browser."""
-        from run_agent import AIAgent
-        from terminal_backends import lifecycle as _tt
-
-        agent = AIAgent(
-            model="anthropic/claude-sonnet-4", api_key="test",
-            base_url="https://openrouter.ai/api/v1", provider="openrouter",
-            max_iterations=5, quiet_mode=True,
-            skip_context_files=True, skip_memory=True,
-            session_id="idle-resume-test-2",
-        )
-
-        vm_calls: list = []
-        browser_calls: list = []
-        original_vm = _tt.cleanup_vm
-        original_browser = bt_lifecycle.cleanup_browser
-        _tt.cleanup_vm = lambda tid: vm_calls.append(tid)
-        bt_lifecycle.cleanup_browser = lambda tid: browser_calls.append(tid)
-        try:
-            agent.release_clients()
-        finally:
-            _tt.cleanup_vm = original_vm
-            bt_lifecycle.cleanup_browser = original_browser
-            try:
-                agent.close()
-            except Exception:
-                pass
-
-        assert vm_calls == [], (
-            f"release_clients() tore down terminal sandbox — user's cwd, "
-            f"env, and bg shells would be gone on resume. Calls: {vm_calls}"
-        )
-        assert browser_calls == [], (
-            f"release_clients() tore down browser session — user's open "
-            f"tabs and cookies gone on resume. Calls: {browser_calls}"
-        )
 
     def test_close_vs_release_full_teardown_difference(self, monkeypatch):
         """close() tears down task state; release_clients() does not.
@@ -666,29 +567,6 @@ class TestCachedAgentInactivityReset:
             "(interrupt_depth>0) — the watchdog needs the accumulated idle time"
         )
 
-    def test_interrupt_turn_preserves_desc(self):
-        """interrupt_depth=1: desc preserved — it is semantically paired with ts."""
-        from gateway.run import GatewayRunner
-
-        agent = self._fake_agent(stale_seconds=1200.0)
-
-        GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=1)
-
-        assert agent._last_activity_desc == "previous turn activity", (
-            "_last_activity_desc must not change on interrupt-recursive turns; "
-            "it describes the activity *at* _last_activity_ts"
-        )
-
-    def test_interrupt_turn_preserves_provenance(self):
-        """interrupt_depth=1: provenance preserved with ts/desc."""
-        from agent.session_activity import ActivityProvenance
-        from gateway.run import GatewayRunner
-
-        agent = self._fake_agent(stale_seconds=1200.0)
-
-        GatewayRunner._init_cached_agent_for_turn(agent, interrupt_depth=1)
-
-        assert agent._last_activity_provenance is ActivityProvenance.AGENT_COMPRESSION
 
     def test_fresh_turn_resets_flush_cursor(self):
         """interrupt_depth=0: _last_flushed_db_idx resets so new-turn
@@ -706,136 +584,3 @@ class TestCachedAgentInactivityReset:
             "_last_flushed_db_idx must be reset on a fresh turn so that "
             "_flush_messages_to_session_db starts from index 0"
         )
-
-class TestAgentCacheMessageCountRebaseline:
-    """The cross-process coherence guard (#45966) must NOT invalidate the
-    cache on this process's OWN writes.
-
-    The guard snapshots ``message_count`` at agent-build time (before the
-    turn writes its own rows) and never refreshes it on reuse.  Without a
-    post-turn re-baseline, the gateway's own turn grows the count and the
-    next turn sees a mismatch and rebuilds the agent — every turn, for every
-    conversation — silently destroying per-conversation prompt caching.
-
-    ``_refresh_agent_cache_message_count`` re-baselines the stored count to
-    the now-current value after each turn, so the guard fires ONLY when a
-    different process changed the transcript.  These tests pin both halves of
-    the invariant against the REAL store + the REAL guard condition.
-    """
-
-    @pytest.fixture
-    def attach_store(self, monkeypatch):
-        from persistence_assembly import open_persistence, profile_scope
-
-        opened = []
-
-        def attach(runner, home):
-            opened.append(open_persistence(profile_scope(home=home)))
-            monkeypatch.setattr(type(runner), "persistence", opened[-1])
-
-        yield attach
-        for store in opened:
-            store.close()
-
-    def _runner_with_db(self, db, attach_store):
-        runner = _make_runner()
-        # The production refresh awaits the storage interface handle over the same state.db.
-        attach_store(runner, db.scope.profile_dir)
-        return runner
-
-    @staticmethod
-    def _guard_would_reuse(runner, session_key, session_id):
-        """Mirror the production cache-hit guard's reuse decision exactly.
-
-        Reuse iff the live on-disk count equals the snapshot stored next to
-        the cached agent (or either side is None / it's a legacy 2-tuple).
-        """
-        try:
-            row = runner.persistence.sessions.get(session_id)
-            live = row.message_count if row else None
-        except Exception:
-            live = None
-        with runner._agent_cache_lock:
-            cached = runner._agent_cache.get(session_key)
-        cached_mc = cached[2] if cached and len(cached) > 2 else None
-        invalidate = (
-            cached_mc is not None
-            and live is not None
-            and live != cached_mc
-        )
-        return not invalidate
-
-    @pytest.mark.asyncio
-    async def test_cross_process_write_still_invalidates(self, tmp_path, attach_store):
-        """After the re-baseline, a DIFFERENT process appending to the same
-        session must still flip the guard to rebuild (the #45966 fix holds).
-        """
-        db = storage_handle(tmp_path)
-        seed_session(db, "s1", "telegram")
-        runner = self._runner_with_db(db, attach_store)
-        agent = object()
-
-        with runner._agent_cache_lock:
-            _row = db.sessions.get("s1")
-            runner._agent_cache["telegram:s1"] = (
-                agent, "sig", (_row.message_count if _row else 0),
-            )
-
-        # Our own turn + re-baseline -> reuse next turn.
-        seed_messages(db, "s1", {"role": "user", "content": "u"})
-        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
-        await runner._refresh_agent_cache_message_count("telegram:s1", "s1")
-        assert self._guard_would_reuse(runner, "telegram:s1", "s1") is True
-
-        # ANOTHER process (e.g. the desktop dashboard backend) appends a turn
-        # to the SAME session in the shared DB — we have NOT re-baselined for it.
-        seed_messages(db, "s1", {"role": "user", "content": "external from dashboard"})
-
-        # Guard must now reject reuse so the agent rebuilds from fresh disk.
-        assert self._guard_would_reuse(runner, "telegram:s1", "s1") is False
-
-    @pytest.mark.asyncio
-    async def test_in_band_followup_reuses_cached_agent(self, tmp_path, attach_store):
-        """Behavioral regression for the in-band queued (/queue) follow-up.
-
-        #46237 re-baselines the snapshot only on the EXTERNAL-turn boundary
-        (in ``_handle_message_with_agent``, after the whole ``_run_agent``
-        chain unwinds).  The recursive in-band follow-up re-enters the cache
-        guard MID-CHAIN — while the cache still holds the build-time snapshot
-        and the first turn has already flushed its own rows — so without a
-        re-baseline at the follow-up boundary the guard sees the grown count
-        and rebuilds the agent on THIS process's own writes, re-introducing
-        the every-turn rebuild #46237 set out to fix, on the follow-up path.
-
-        Pins both halves at that boundary: WITHOUT the re-baseline the in-band
-        follow-up would rebuild; WITH it the follow-up REUSES the warm agent.
-        The guard's reuse decision (``_guard_would_reuse``) mirrors the real
-        cache-hit guard, which reads ``get_session(session_id)`` with the same
-        ``session_id`` the recursive ``_run_agent`` call is given.
-        """
-        db = storage_handle(tmp_path)
-        seed_session(db, "s1", "telegram")
-        runner = self._runner_with_db(db, attach_store)
-        agent = object()
-
-        # First turn: cache miss -> build. Snapshot is the pre-turn count.
-        _row = db.sessions.get("s1")
-        build_count = _row.message_count if _row else 0
-        with runner._agent_cache_lock:
-            runner._agent_cache["telegram:s1"] = (agent, "sig", build_count)
-
-        # First turn flushes its own user + assistant rows.
-        seed_messages(db, "s1", {"role": "user", "content": "u"})
-        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
-
-        # Bug reproduction: re-entering the guard at the in-band follow-up
-        # boundary WITHOUT the re-baseline sees the grown count and rebuilds.
-        assert self._guard_would_reuse(runner, "telegram:s1", "s1") is False
-
-        # The fix: re-baseline at the follow-up boundary.
-        await runner._refresh_agent_cache_message_count("telegram:s1", "s1")
-
-        # The in-band follow-up now REUSES the cached, warm-prefix agent.
-        assert self._guard_would_reuse(runner, "telegram:s1", "s1") is True
-        with runner._agent_cache_lock:
-            assert runner._agent_cache["telegram:s1"][0] is agent

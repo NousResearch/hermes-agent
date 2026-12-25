@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { getConnectionServedProfiles, getProfiles } from '@/api/profiles'
 import type { DesktopConnectionsRegistry } from '@/global'
+import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { invalidateProfileScopedQueries } from '@/lib/query-client'
 import { persistStringRecord, storedStringRecord } from '@/lib/storage'
@@ -47,7 +48,7 @@ import {
 } from '@/store/session'
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
+import { isPeerInstanceWindow, isRestartedWindow, windowProfileOverride } from '@/store/windows'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
@@ -155,8 +156,19 @@ $activeConnectionProfile.subscribe(({ connectionId, descriptorProfile, profile, 
   $lastProfileByConnection.set({ ...$lastProfileByConnection.get(), [connectionId]: profile })
 })
 
+/** The fresh-draft request count at window start, the new-chat twin of
+ *  LAUNCH_USER_SESSION_OPEN: `$freshSessionRequest` is `atom(0)` and only user
+ *  input bumps it, so a window starts at 0. A launch restore compares against
+ *  this, not the value it reads once boot reaches the registry: a New chat
+ *  started (and sent) in that gap would otherwise become the baseline, and the
+ *  restore would replace that live chat with a blank draft on the launch
+ *  source. A constant, not a load-time read, so modules that mock
+ *  `@/store/profile` without that atom still import this one. */
+let launchFreshSessionRequest = 0
+
 /** @internal Reset module-owned preferences and switch coordination for tests. */
 export function _resetConnectionsForTests(): void {
+  launchFreshSessionRequest = $freshSessionRequest.get()
   $lastProfileByConnection.set({})
   pendingTarget = null
   restoreAttempted = false
@@ -501,10 +513,16 @@ function userActedDuringBoot(freshSessionRequest: number, userOpenSince: number)
  * side-effect free, so editing Settings in another window never changes the
  * active workspace.
  */
+function hasExplicitStartupTarget(): boolean {
+  return Boolean(
+    isPeerInstanceWindow() || isRestartedWindow() || windowProfileOverride() || browserDraftOwnerFromHash()
+  )
+}
+
 export async function initializeConnectionsRegistry(): Promise<DesktopConnectionsRegistry | null> {
-  const freshSessionRequest = $freshSessionRequest.get()
-  // Counted from window start, not from here: a chat can be opened before boot
-  // reaches the registry.
+  // Both counted from window start, not from here: a chat can be opened or
+  // started before boot reaches the registry.
+  const freshSessionRequest = launchFreshSessionRequest
   const userOpenSince = LAUNCH_USER_SESSION_OPEN
   void window.hermesDesktop?.profile?.importConnections?.($lastProfileByConnection.get())?.catch(() => undefined)
 
@@ -518,7 +536,7 @@ export async function initializeConnectionsRegistry(): Promise<DesktopConnection
 
   // Main may already have opened the explicit default. A failed preference
   // read is not evidence of an absent preference; keep that live route.
-  if (!registry || !defaultLoaded || restoreAttempted || isPeerInstanceWindow() || windowProfileOverride()) {
+  if (!registry || !defaultLoaded || restoreAttempted || hasExplicitStartupTarget()) {
     return registry
   }
 

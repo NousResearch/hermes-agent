@@ -12,7 +12,9 @@ import stat
 import tempfile
 import threading
 import time
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
+from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -417,7 +419,8 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
-                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False) -> None:
+                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
+                  before_replace=None) -> None:
     """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
 
     *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
@@ -449,6 +452,8 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
             write(f)
             f.flush()
             os.fsync(f.fileno())
+        if before_replace is not None:
+            before_replace()
         replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
         _restore_file_metadata(replaced, original_owner, mode)
         if fsync_dir:
@@ -467,25 +472,27 @@ def _mode_for_write(path: Path, create_mode: int | None, preserve: bool = True) 
 
 def atomic_write_text(path: str | Path, content: str, *, encoding: str = "utf-8", tmp_prefix: str = ".tmp_",
                       preserve_mode: bool = False, create_mode: int | None = None, mode: int | None = None,
-                      fsync_dir: bool = False) -> None:
+                      fsync_dir: bool = False, before_replace=None) -> None:
     """Write *content* to *path* via temp file + fsync + atomic rename.
 
     The target is never left partially written on crash/interrupt. Shared by every destructive
     file rewrite (memory store, skill manager, agent importer, ...). *mode* forces the final
     permission bits (secret files: ``0o600``) regardless of what exists; *create_mode* applies only
     when the target is new and *preserve_mode* carries an existing file's bits and owner across.
+    *before_replace()* runs once the new file is ready; raising from it leaves the target alone.
     """
     path = Path(path)
     _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, encoding=encoding,
                   mode=mode if mode is not None else _mode_for_write(path, create_mode, preserve=preserve_mode),
-                  preserve_owner=preserve_mode, fsync_dir=fsync_dir)
+                  preserve_owner=preserve_mode, fsync_dir=fsync_dir, before_replace=before_replace)
 
 
 def atomic_write_bytes(path: str | Path, content: bytes, *, tmp_prefix: str = ".tmp_",
-                       mode: int | None = None, fsync_dir: bool = False) -> None:
-    """Bytes variant of :func:`atomic_write_text` (encrypted blobs, key material)."""
+                       mode: int | None = None, fsync_dir: bool = False, preserve_owner: bool = False) -> None:
+    """Bytes variant of :func:`atomic_write_text` (encrypted blobs, key material). An existing
+    target's mode is kept unless *mode* is given; *preserve_owner* also carries its owner across."""
     path = Path(path)
-    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, binary=True, preserve_owner=False,
+    _atomic_write(path, lambda f: f.write(content), prefix=tmp_prefix, binary=True, preserve_owner=preserve_owner,
                   mode=mode if mode is not None else preserve_file_mode(path), fsync_dir=fsync_dir)
 
 
@@ -694,13 +701,8 @@ def _reads_back_as(text: str, config: Any) -> bool:
     return _same_yaml_data(yaml.roundtrip_yaml().load(text) or {}, config)
 
 
-def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
-    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
-
-    The round-trip emitter's comment handling has written files that no longer parse (#148524)
-    and files that parse as different values (two list items fused into one string). Either way
-    the file is the user's only copy of their settings, so it is never replaced by text that does
-    not reload as exactly the data being saved."""
+def _serialize_roundtrip_yaml(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> str:
+    """Serialize *config* via *yaml_rt* and verify it reloads with identical values."""
     out = StringIO()
     yaml_rt.dump(config, out)
     text = out.getvalue() + (extra_content or "")
@@ -714,7 +716,105 @@ def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = 
         from hermes_cli.config_read_errors import _refuse_overwrite
         raise _refuse_overwrite(path, "would have been rewritten incorrectly", ValueError(problem),
                                 "Make this change by editing the file directly.")
+    return text
+
+
+def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
+    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
+
+    The round-trip emitter's comment handling has written files that no longer parse (#148524)
+    and files that parse as different values (two list items fused into one string). Either way
+    the file is the user's only copy of their settings, so it is never replaced by text that does
+    not reload as exactly the data being saved."""
+    text = _serialize_roundtrip_yaml(path, yaml_rt, config, extra_content=extra_content)
     _atomic_write(path, lambda f: f.write(text), prefix=f".{path.stem}_", mode=preserve_file_mode(path))
+
+
+def _apply_roundtrip_key_op(config, key_path: str, *, delete: bool, value: Any = None) -> bool:
+    """Apply one dotted-key set or unset to *config* (a ruamel ``CommentedMap``) in place.
+
+    Returns whether *config* was mutated (``False`` when unsetting a missing key/parent).
+    When ``delete=False`` and ``value is None``, stores an explicit YAML ``null``.
+    """
+    from ruamel.yaml.comments import CommentedMap
+    # Honor escaped dots and prefer existing literal dotted keys (model IDs like ``glm-5.3``) over
+    # blind splitting — same navigation as ``hermes config set``'s ``_set_nested``; otherwise
+    # /model + TUI persistence wrote ``glm-5: {'3': ...}`` phantom siblings.
+    # See #91607.
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config import _greedy_literal_match, _split_key_path
+
+    current = config
+    parent = parent_key = None
+    moved = ""
+    keys = _split_key_path(key_path)
+    i = 0
+    while True:
+        remaining = keys[i:]
+        seg, consumed = _greedy_literal_match(dict(current), remaining) or (remaining[0], 1)
+        if i + consumed == len(keys):
+            if delete:
+                if seg not in current:
+                    return False
+                rest = _rt_remove(current, seg)
+                if not current and parent is not None:
+                    # Removing the last child empties the parent in place, which dumps as
+                    # ``key:  # note`` / ``{}`` at column 0 (#148524); a fresh node keeps it valid.
+                    _rt_assign(parent, parent_key, CommentedMap())
+                    _give_following(parent, parent_key, rest)
+            else:
+                if seg in current and _same_yaml_data(current[seg], value):
+                    return False
+                _rt_assign(current, seg, value)
+                _give_following(current, seg, moved)
+            return True
+        next_value = current.get(seg)
+        if not isinstance(next_value, CommentedMap) or not next_value:
+            if delete:
+                return False  # nothing to remove under a missing/scalar/empty parent
+            if seg in current:
+                moved += _take_following(current, seg)
+            elif current:
+                moved += _take_following(current, next(reversed(current)))
+            next_value = CommentedMap()
+            current[seg] = next_value
+        parent, parent_key = current, seg
+        current = next_value
+        i += consumed
+
+
+def atomic_roundtrip_yaml_patch(
+    path: str | Path,
+    *,
+    set_keys: Mapping[str, Any] | None = None,
+    unset_keys: Iterable[str] = (),
+) -> None:
+    """Apply a batch of dotted-key sets and unsets in ONE comment-preserving atomic YAML write.
+
+    Unlike :func:`atomic_roundtrip_yaml_update`, ``None`` in *set_keys* writes an explicit YAML
+    ``null``; keys in *unset_keys* are deleted. No-op batches (empty, all target values already
+    equal, or delete-only against a missing file) skip rewriting the file so inode/mtime stay
+    untouched and file watchers are not woken needlessly.
+    """
+    sets = dict(set_keys) if set_keys else {}
+    unsets = tuple(unset_keys)
+    if not sets and not unsets:
+        return
+    path = Path(path)
+    if not sets and not path.exists():
+        return
+    from hermes_constants import mkdir_under_hermes_home
+
+    mkdir_under_hermes_home(path.parent)
+    yaml_rt, config = _roundtrip_load(path)
+    changed = False
+    for key_path, value in sets.items():
+        changed = _apply_roundtrip_key_op(config, key_path, delete=False, value=value) or changed
+    for key_path in unsets:
+        changed = _apply_roundtrip_key_op(config, key_path, delete=True) or changed
+    if not changed and path.exists():
+        return
+    _roundtrip_dump(path, yaml_rt, config)
 
 
 def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) -> None:
@@ -725,53 +825,10 @@ def atomic_roundtrip_yaml_update(path: str | Path, key_path: str, value: Any) ->
     ``value=None`` removes the key (a ``key: null`` leftover reads as absent everywhere but
     litters the file and diverges from whole-document writers that drop the key).
     """
-    from ruamel.yaml.comments import CommentedMap
-    # Honor escaped dots and prefer existing literal dotted keys (model IDs like ``glm-5.3``) over
-    # blind splitting — same navigation as ``hermes config set``'s ``_set_nested``; otherwise
-    # /model + TUI persistence wrote ``glm-5: {'3': ...}`` phantom siblings.
-    # See #91607.
-    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
-    from hermes_cli.config import _greedy_literal_match, _split_key_path
-
-    path = Path(path)
-    from hermes_constants import mkdir_under_hermes_home
-
-    mkdir_under_hermes_home(path.parent)
-    yaml_rt, config = _roundtrip_load(path)
-    current = config
-    parent = parent_key = None
-    moved = ""
-    keys = _split_key_path(key_path)
-    i = 0
-    while True:
-        remaining = keys[i:]
-        seg, consumed = _greedy_literal_match(dict(current), remaining) or (remaining[0], 1)
-        if i + consumed == len(keys):
-            if value is None:
-                rest = _rt_remove(current, seg) if seg in current else ""
-                if not current and parent is not None:
-                    # Removing the last child empties the parent in place, which dumps as
-                    # ``key:  # note`` / ``{}`` at column 0 (#148524); a fresh node keeps it valid.
-                    _rt_assign(parent, parent_key, CommentedMap())
-                    _give_following(parent, parent_key, rest)
-            else:
-                _rt_assign(current, seg, value)
-                _give_following(current, seg, moved)
-            break
-        next_value = current.get(seg)
-        if not isinstance(next_value, CommentedMap) or not next_value:
-            if value is None:
-                return  # nothing to remove under a missing/scalar/empty parent
-            if seg in current:
-                moved += _take_following(current, seg)
-            elif current:
-                moved += _take_following(current, next(reversed(current)))
-            next_value = CommentedMap()
-            current[seg] = next_value
-        parent, parent_key = current, seg
-        current = next_value
-        i += consumed
-    _roundtrip_dump(path, yaml_rt, config)
+    if value is None:
+        atomic_roundtrip_yaml_patch(path, unset_keys=(key_path,))
+    else:
+        atomic_roundtrip_yaml_patch(path, set_keys={key_path: value})
 
 
 # ruamel's round-trip dumper resolves plain scalars under YAML 1.2, where only true/false/null are
@@ -816,6 +873,8 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
     # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
     from hermes_cli.config import require_readable_config_before_write
+    # health: allow HX018 -- the config writer's round-trip YAML path; it leaves utils when the YAML helpers get an owner
+    from hermes_cli.config_read_errors import _refuse_empty_read_overwrite
 
     path = Path(path)
     from hermes_constants import mkdir_under_hermes_home
@@ -824,6 +883,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
     require_readable_config_before_write(path)
     creating = not path.exists() or not path.read_text(encoding="utf-8").strip()
     yaml_rt, existing = _roundtrip_load(path)
+    _refuse_empty_read_overwrite(path, new_state, existing, new_state)
 
     def _unchanged(current: Any, value: Any) -> bool:
         # ``True == 1`` in Python; a bool↔int flip is a real change for YAML readers.
@@ -840,8 +900,20 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
         del dst[len(src):]
         _give_following(dst, len(src) - 1, rest)
 
+    # A full-state edit may give two references to one YAML anchor different
+    # values. Keep the original with its comments for the later reference.
+    anchors = {}
+
     def _merge_item(dst, key, value) -> None:
         current = dst[key]
+        if isinstance(current, (CommentedMap, CommentedSeq)) and current.yaml_anchor():
+            if id(current) not in anchors:
+                anchors[id(current)] = (value, deepcopy(current))
+            else:
+                first, original = anchors[id(current)]
+                if first is not value and not _same_yaml_data(first, value):
+                    current = dst[key] = deepcopy(original)
+                    current.yaml_set_anchor(None)
         # Merge in place only while the collection stays non-empty. ruamel keeps the comment ahead
         # of the first entry (``key:  # note``) on the node itself and dumps an emptied node as that
         # comment, a line break, then ``[]``/``{}`` at column 0 (#148524); an empty ``{}`` filled
@@ -865,6 +937,32 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
 
     _merge(existing, new_state)
     _roundtrip_dump(path, yaml_rt, existing, extra_content=extra_content_on_create if creating else None)
+
+
+def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) -> bool:
+    """Create *path* (following a symlink to its target) with *new_state* only if absent; return whether created."""
+    from hermes_constants import mkdir_under_hermes_home
+    from utils.atomic_rename import publish_file_exclusive
+
+    path = Path(path)
+    is_link = os.path.islink(path)
+    dest = Path(_publish_path(str(path)))
+    if not is_link:
+        mkdir_under_hermes_home(dest.parent)
+    yaml_rt = yaml.roundtrip_yaml()
+    doc = _rt_value(new_state)
+    text = _serialize_roundtrip_yaml(dest, yaml_rt, doc)
+    fd, tmp_path = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.stem}_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        restore_file_mode(Path(tmp_path), default_new_file_mode())
+        return publish_file_exclusive(tmp_path, str(dest))
+    finally:
+        with suppress(OSError):
+            os.unlink(tmp_path)
 
 
 def safe_json_loads(text: str, default: Any = None) -> Any:

@@ -61,6 +61,11 @@ export interface MintGatewayWsTicketDeps {
   ensureNativeAccessToken: OauthRestRequestDeps<unknown>['ensureNativeAccessToken']
   fetchJson: (url: string, token: string | null, options: any) => Promise<any>
   fetchJsonViaOauthSession: (url: string, options: any) => Promise<any>
+  onCookieTicket?: () => void
+  /** Whether *baseUrl* is a Hermes Cloud machine (main: a Cloud host, a portal binding, a saved or
+   *  gateway-synced Cloud row). Only those take a user open's single cold-start mint; `wake` alone
+   *  marks any user open, so other gateways keep their transient retries. */
+  isCloudAgentUrl?: (baseUrl: string) => boolean
 }
 
 // Roster polling reads saved gateways in the background. Its auth failures
@@ -70,6 +75,11 @@ const interactiveLoginAllowed = new AsyncLocalStorage<boolean>()
 // The user's own open of a Hermes Cloud machine (a dial carrying `wake`): every ticket mint inside it
 // waits out the machine's cold start, the descriptor's verifying mint as much as the socket's.
 const userWake = new AsyncLocalStorage<boolean>()
+
+/** Whether the running request is the user's own open of a Cloud machine (`asUserWake`). */
+export function isUserWake(): boolean {
+  return userWake.getStore() === true
+}
 
 /** Run *fn* as the user's own open when *wake* (see `mintGatewayWsTicketWithRetries`). */
 export function asUserWake<T>(wake: boolean, fn: () => Promise<T>): Promise<T> {
@@ -178,7 +188,11 @@ export async function mintGatewayWsTicket(
   }
 
   const mintWithBearer = (bearer: string) => ticketFrom(deps.fetchJson(url, null, { ...options, bearer }))
-  const requestWithCookie = () => ticketFrom(deps.fetchJsonViaOauthSession(url, options))
+  const requestWithCookie = async () => {
+    const ticket = await ticketFrom(deps.fetchJsonViaOauthSession(url, options))
+    deps.onCookieTicket?.()
+    return ticket
+  }
 
   return requestWithOauthFallback(baseUrl, {
     ensureNativeAccessToken: deps.ensureNativeAccessToken,
@@ -234,7 +248,7 @@ export function mintGatewayWsTicketWithRetries(
 ): Promise<string> {
   // The user's own open of a scale-to-zero Cloud machine: one mint that waits out the cold start
   // inside the budget both shells share, not three short attempts that give up mid-boot.
-  if (wake || userWake.getStore() === true) {
+  if ((wake || isUserWake()) && deps.isCloudAgentUrl?.(baseUrl) === true) {
     return mintGatewayWsTicket(baseUrl, deps, headers, CLOUD_WAKE_TIMEOUT_MS)
   }
 

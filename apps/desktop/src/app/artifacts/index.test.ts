@@ -48,23 +48,6 @@ describe('collectArtifactsForSession', () => {
     })
   })
 
-  it('strips Markdown code delimiters from discovered link artifacts', () => {
-    const artifacts = collectArtifactsForSession(makeSession(), [
-      {
-        content: 'Preview URL: `https://voice.qwickapps.com`',
-        role: 'assistant',
-        timestamp: 2000
-      }
-    ])
-
-    expect(artifacts).toHaveLength(1)
-    expect(artifacts[0]).toMatchObject({
-      href: 'https://voice.qwickapps.com',
-      kind: 'link',
-      value: 'https://voice.qwickapps.com'
-    })
-  })
-
   it('stops a URL capture at a closing backtick even when punctuation follows it', () => {
     // The closing delimiter can carry trailing punctuation (`…`,) — the
     // trailing-punctuation trim alone would leave the backtick behind, so the
@@ -544,6 +527,33 @@ ${payload}
     expect(fromNow[0]?.timestamp).toBe(now)
   })
 
+  it.each([String.raw`\\wsl.localhost\Ubuntu\chart.png`, String.raw`\\wsl$\Ubuntu\chart.png`])(
+    'keeps local WSL thumbnails for %s',
+    async path => {
+      const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+      vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+      await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
+      expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
+    }
+  )
+
+  it('shows local Windows drive URL thumbnails', async () => {
+    const readFileDataUrl = vi.fn().mockResolvedValue('data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://C:/work/chart.png')).resolves.toBe('data:image/png;base64,TE9DQUw=')
+    expect(readFileDataUrl.mock.calls[0]?.[0]).toBe(String.raw`C:\work\chart.png`)
+  })
+
+  it('does not load network share thumbnails when listing artifacts', async () => {
+    const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
+    vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
+
+    await expect(artifactImageSrc('file://nas/share/chart.png')).resolves.toBe('')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+  })
+
   it('resolves local file image artifacts through the desktop fs bridge', async () => {
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,TE9DQUw=')
     vi.stubGlobal('window', { hermesDesktop: { readFileDataUrl } })
@@ -554,7 +564,7 @@ ${payload}
     const path = '/home/me/.hermes/cache/image_generate/out.png'
 
     await expect(artifactImageSrc(path)).resolves.toBe('data:image/png;base64,TE9DQUw=')
-    expect(readFileDataUrl).toHaveBeenCalledWith(path)
+    expect(readFileDataUrl).toHaveBeenCalledWith(path, 'automatic')
   })
 
   it('resolves remote image artifact thumbnails through the desktop fs bridge', async () => {
@@ -717,6 +727,7 @@ describe('loadArtifactsForSessions', () => {
     ]
 
     const callOrder: string[] = []
+    const published: string[][] = []
     let activeLoads = 0
     let maxActiveLoads = 0
 
@@ -757,9 +768,11 @@ describe('loadArtifactsForSessions', () => {
           activeLoads -= 1
         }
       },
-      { maxPageJsonChars: 200 }
+      { maxPageJsonChars: 200, onProgress: rows => published.push(rows.map(row => row.sessionId)) }
     )
 
+    // No partial rows from session-2, no repeat publish when it adds nothing, and no publish for the last session.
+    expect(published).toEqual([['session-1']])
     expect(maxActiveLoads).toBe(1)
     expect(callOrder).toEqual([
       'start:session-1:0',

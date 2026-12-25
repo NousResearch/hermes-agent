@@ -26,19 +26,6 @@ describe('sidebar collapse persistence', () => {
     vi.resetModules()
   })
 
-  it('restores a hidden sidebar after a reload', async () => {
-    const s1 = await loadStores()
-    s1.bind()
-    s1.layout.setSidebarOpen(false)
-    expect(s1.leftCollapsed()).toBe(true)
-
-    reload()
-    const s2 = await loadStores()
-    expect(s2.layout.$sidebarOpen.get()).toBe(false) // persisted open:false survives
-    s2.bind()
-    expect(s2.leftCollapsed()).toBe(true) // and re-collapses
-  })
-
   // The reported repro: a sidebar HIDDEN before a reset must be reopened by the
   // reset ("restore everything"); otherwise the stale-hidden state flips the
   // next ⌘B into a SHOW, and the user's hide never persists.

@@ -1,24 +1,24 @@
 name: hermes-atlas-evolution
 title: Atlas Evolution
 repo: https://github.com/sesantanajr/hermes-atlas-evolution
-sha: 77e5a88bf46da4dce5922acf1f35340290c6b7e6
+sha: e10e1cbbbf0526b910500aea0f952bd427253302
 subdir: ''
-image: https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/banner.jpg
+image: https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/banner.jpg
 screenshots:
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/panel-overview-en.png
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/panel-proposals-en.png
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/panel-health-en.png
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/panel-environment-en.png
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/terminal-menu-en.png
-  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/e2dc5a6162b3f87d15b4f042421b4898fc0dd29f/screenshots/terminal-environment-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/panel-overview-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/panel-fleet-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/panel-lessons-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/panel-proposals-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/panel-environment-en.png
+  - https://raw.githubusercontent.com/sesantanajr/hermes-atlas-evolution/1c5ce608e232f99f1d268dfd50010e8b609aad2d/screenshots/terminal-menu-en.png
 readme: true
-description: "Self-improvement and care for a whole Hermes home: turns tool failures that keep coming back into short lessons the agent reads, measures them and retires the useless ones; scores daily progress (Evolution index); runs Hermes' own doctor checks per profile offline; points out conflicting, duplicate or never-loaded plugins, unused skills and memory repeats; and vetoes agent commands that would take Hermes down. Terminal menu (`hermes evolution`) and a dashboard tab. Disclosure — No network access of its own and no telemetry; the reflector (on by default, at most 6 calls a day) sends redacted tool-error excerpts to the model you configured, through Hermes. It reads, read-only, every profile of the Hermes home (config.yaml, state.db, logs/agent.log, MEMORY.md/USER.md, skills, cron jobs, plugins and their install records), /proc, the hermes* systemd units and apt/dpkg state. It injects a lessons section into the system prompt and your own chat turns and registers a pre_tool_call guard. By default (Assist mode) it changes only one thing on its own: an entry repeated word for word between MEMORY.md and USER.md (a backup copy is kept). In Auto mode, which you turn on, it also acts unattended in every profile that has not opted out (`fleet_managed: false`): it runs Hermes' own commands (`curator lock`, `plugins install` of itself by catalog name, `pm gc` weekly), moves failed plugin installs into its own trash for 30 days, and can rewrite and start a broken gateway systemd user service; every change except `pm gc` can be undone. Child processes never inherit YOLO or auto-approve variables. The owner-run `evolution system upgrade` runs apt as root and keeps a root-only snapshot of /etc."
+description: "Zero-conflict self-improvement, fleet observability and reversible care for a whole Hermes home (`hermes evolution fleet`): turns recurring tool failures into short measured lessons and retires useless ones; scores daily progress (Evolution index 0-100); checks post-update drift (overlays, `overlay_pins`, stashes, plugin git provenance) and gateway memory vs. cache budget; runs Hermes' own doctor checks per profile offline; flags conflicting, duplicate or never-loaded plugins, unused skills and memory repeats; and vetoes agent commands that would take Hermes down. 15-screen terminal menu (`hermes evolution`) and Evolution dashboard tab (including Fleet view). Disclosure — No network access of its own, no telemetry, and no self-updating code; the reflector (on by default, at most 6 calls a day) sends redacted tool-error excerpts of at most 300 characters to your configured model through Hermes. It reads, read-only, every profile of the Hermes home (config.yaml, state.db, logs/agent.log, update_receipts/, MEMORY.md/USER.md, skills, cron jobs, plugins and up to 4 MB of plugin Python source, overlay_pins scripts), Hermes' checkout through read-only git, /proc, the hermes* systemd units, loginctl and apt/dpkg state; it never opens .env or auth.json. It injects a lessons section into the system prompt and your own chat turns, and registers a pre_tool_call guard. By default (Assist mode) it changes only one thing on its own: an entry repeated word for word between MEMORY.md and USER.md (a backup copy is kept). In Auto mode, which you turn on (per profile, or for every profile with `hermes evolution fleet auto on`, which edits each profile's plugin settings), it also acts unattended in every profile that has not opted out (`fleet_managed: false`): it runs Hermes' own commands (`curator lock`, `plugins install` of itself by catalog name, `pm gc` weekly), moves failed plugin installs into its own trash for 30 days, can rewrite and start a broken gateway systemd user service (a `.bak` is kept), and copies lesson templates that worked in one profile into the other Auto profiles (at most 5 per pass); every change except `pm gc` can be undone. Commands you run yourself can also schedule no-agent cron reports and run apt upgrades as root with a root-only snapshot of /etc under /var/lib/hermes-atlas-evolution/system/. Child processes never inherit YOLO or auto-approve variables."
 maintainer: sesantanajr
 tier: community
 category: tools
 requires_hermes: '>=0.23.1'
-docs_url: https://github.com/sesantanajr/hermes-atlas-evolution/tree/77e5a88bf46da4dce5922acf1f35340290c6b7e6/docs/en-US
-version: '0.13.0'
+docs_url: https://github.com/sesantanajr/hermes-atlas-evolution/tree/e10e1cbbbf0526b910500aea0f952bd427253302/docs/en-US
+version: '0.14.2'
 capabilities:
   provides_tools:
     - hermes_atlas_evolution_lessons

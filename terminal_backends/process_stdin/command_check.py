@@ -10,15 +10,21 @@ about to use), so nobody is asked about a process that has exited or has no stdi
 
 It judges finished lines, not single calls. Text that ends no line is written and kept, per sink,
 as the start of the next judgment. A line is judged when it ends: at a newline or carriage return,
-at an end-of-input character, or when stdin is closed. Only a line end drops the kept text: after
-an end-of-input character a shell goes on reading the same line. A line that follows kept text is judged
+at an end-of-input character, or when stdin is closed. A line that follows kept text is judged
 twice, with that text and on its own: a key in between may have cleared what was typed, and keys
 are not modelled. A refused call writes nothing and keeps what was kept (the process still holds
 it), so a later call cannot finish the same line unjudged.
 
+Kept text is dropped only where the reader's line is over: at a newline, or at the carriage return
+that is Enter on a PTY, unless a backslash continues the line. A carriage return on a pipe, an
+end-of-input character and an end-of-input sent to a PTY are judged but drop nothing: a shell goes
+on reading the same line after each.
+
 At most ``MAX_KEPT_CHARS`` of an unfinished line are kept. Text that would pass that is judged as
 if the line ended there and its last half stays as the start of the next judgment, so a longer
-line is judged in overlapping parts.
+line is judged in overlapping parts. Text longer than one judgment may be (``_WINDOW_CHARS``) is
+judged in overlapping windows, all of them before anything is written, so that input is never
+refused for its length alone.
 
 Not modelled: what a terminal or a line editor makes of control characters and editing keys, state
 a program keeps from one line to the next, and input a program acts on before a line ends.
@@ -32,9 +38,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-# Half of the longest separator-free text the command check reads (4,096 characters): kept text
-# plus an ordinary call still fits one judgment.
-MAX_KEPT_CHARS = 2048
+# The longest text the command check reads when it holds no command separator: a longer judgment
+# would be refused for its length. Kept text is at most half of it, so kept text plus an ordinary
+# call still fits one judgment.
+_WINDOW_CHARS = 4096
+MAX_KEPT_CHARS = _WINDOW_CHARS // 2
 _EOF = "\x04"  # Ctrl-D: a terminal in canonical mode hands the typed text to the reader, as close does
 
 
@@ -51,53 +59,76 @@ _lines: weakref.WeakKeyDictionary[object, _Line] = weakref.WeakKeyDictionary()
 _lines_guard = threading.Lock()
 
 
-def checked(write: Callable[[Any], None], data: str | None = None) -> Callable[[Any], dict | None]:
+def checked(write: Callable[[Any], None], data: str | None = None, *,
+            cr_is_enter: bool = True) -> Callable[[Any], dict | None]:
     """``op(sink)`` for ``ProcessRegistry._stdin_op``: judge the lines *data* finishes on *sink*, then
     run ``write(sink)``. Returns the refusal as the process-tool result, with nothing written, when
-    the check refuses. ``data=None`` is the end of input (close): it finishes the kept line."""
+    the check refuses. ``data=None`` is the end of input (close): it finishes the kept line.
+    ``cr_is_enter``: a carriage return ends the reader's line (a PTY); on a pipe it is a character."""
     def op(sink: Any) -> dict | None:
         with _lines_guard:
             line = _lines.setdefault(sink, _Line())
         with line.lock:
-            judged, kept = _plan(line.kept, data)
+            judged, kept = _plan(line.kept, data, cr_is_enter)
             for text in judged:
-                if (refusal := _refusal(text)) is not None:
+                if (refusal := _refusal(text, cr_is_enter)) is not None:
                     if line.kept:
                         refusal["note"] = (f"{len(line.kept)} characters sent earlier without a line end are still "
                                            "typed into the process and are checked again with whatever ends that line; kill the process to drop them.")
                     return refusal
             write(sink)
-            line.kept = kept
+            line.kept = "" if getattr(sink, "closed", False) else kept  # a closed pipe holds no line
         return None
     return op
 
 
-def _plan(kept: str, data: str | None) -> tuple[list[str], str]:
+def _plan(kept: str, data: str | None, cr_is_enter: bool) -> tuple[list[str], str]:
     """``(texts to judge, text kept afterwards)`` for *data* arriving after *kept*."""
     if data is None:
-        return [kept], ""
-    end = max(data.rfind("\n"), data.rfind("\r")) + 1  # just past the last line end
-    upto = max(end, data.rfind(_EOF) + 1)  # just past the last point a reader is handed the text
-    rest = data[end:] if end else kept + data
+        return [kept], kept  # a PTY stays open after its end-of-input, and a shell there keeps the line
+    typed, start = kept + data, len(kept)
+    upto = max(typed.rfind(c, start) for c in "\n\r" + _EOF) + 1  # just past the last point a reader is handed the text
+    rest = typed[_line_start(typed, start, "\n\r" if cr_is_enter else "\n"):]
     if len(rest) > MAX_KEPT_CHARS:
-        upto, rest = len(data), rest[-(MAX_KEPT_CHARS // 2):]
+        upto, rest = len(typed), rest[-(MAX_KEPT_CHARS // 2):]
     if not upto:
         return [], rest
-    return ([kept + data[:upto], data[:upto]] if kept else [data[:upto]]), rest
+    return ([typed[:upto], typed[start:upto]] if kept else [typed[:upto]]), rest
 
 
-def _refusal(text: str) -> dict | None:
+def _line_start(typed: str, start: int, ends: str) -> int:
+    """Where the reader's unfinished line starts in *typed*: just past the last of *ends* at or after
+    *start* that no backslash continues (an odd run of backslashes before it), else 0."""
+    for at in range(len(typed) - 1, start - 1, -1):
+        if typed[at] not in ends:
+            continue
+        before = at - 1 if typed[at] == "\n" and typed[at - 1:at] == "\r" else at
+        backslashes = 0
+        while backslashes < before and typed[before - backslashes - 1] == "\\":
+            backslashes += 1
+        if backslashes % 2 == 0:
+            return at + 1
+    return 0
+
+
+def _refusal(text: str, cr_is_enter: bool) -> dict | None:
     """The process-tool result when the command check refuses *text*, else None."""
-    # Enter on a PTY is a carriage return; the check reads lines as a terminal command has them.
-    command = text.replace("\r\n", "\n").replace("\r", "\n").replace(_EOF, "").strip("\n")
+    if cr_is_enter:  # the check reads lines as a terminal command has them
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    command = text.replace(_EOF, "").strip("\r\n")
     if not command:
         return None
     # health: allow PLC0415 -- measured: approval.gate adds 0.1-0.2 s to an import of the process registry, which most processes load without ever checking a command
     from approval.gate import check_dangerous_command
 
-    # A stdin sink is a host PTY or pipe: only ``spawn_local`` / ``adopt_local`` sessions have one.
-    approval = check_dangerous_command(command, "local")
-    if approval.get("approved"):
+    # Overlapping windows: whatever fits half a window is whole in one of them.
+    step = _WINDOW_CHARS // 2
+    for at in range(0, max(len(command) - step, 1), step):
+        # A stdin sink is a host PTY or pipe: only ``spawn_local`` / ``adopt_local`` sessions have one.
+        approval = check_dangerous_command(command[at:at + _WINDOW_CHARS], "local")
+        if not approval.get("approved"):
+            break
+    else:
         return None
     result = {"status": approval.get("status") or "blocked",
               "error": approval.get("message") or "Process stdin rejected by approval policy"}

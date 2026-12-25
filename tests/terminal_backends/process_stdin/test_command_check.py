@@ -13,6 +13,7 @@ reads; nothing typed here is ever run.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shlex
 import subprocess
@@ -117,13 +118,13 @@ def person(monkeypatch, approvals):
     terminal_tool.set_approval_callback(None)
 
 
-@pytest.fixture(params=["pty", "pipe"])
-def sink(request, registry, tmp_path):
+@contextlib.contextmanager
+def _open_sink(kind: str, registry, tmp_path):
     script, seen = tmp_path / "sink.py", tmp_path / "seen.bin"
     script.write_text(_SINK, encoding="utf-8")
     seen.write_bytes(b"")
     argv = [sys.executable, str(script), str(seen)]
-    if request.param == "pty":
+    if kind == "pty":
         session = registry.spawn_local(shlex.join(argv), cwd=str(tmp_path), task_id=TASK, use_pty=True)
         assert session._pty is not None, session.pty_fallback
     else:
@@ -134,9 +135,27 @@ def sink(request, registry, tmp_path):
     try:
         wait_until(lambda: "READY" in session.output_buffer, what="the sink child to be reading")
         # submit ends a line with the Enter of its sink: CR on a PTY, LF on a pipe.
-        yield _Sink(registry, session, seen, "\r" if request.param == "pty" else "\n")
+        yield _Sink(registry, session, seen, "\r" if kind == "pty" else "\n")
     finally:
         registry.kill_process(session.id)
+
+
+@pytest.fixture(params=["pty", "pipe"])
+def sink(request, registry, tmp_path):
+    with _open_sink(request.param, registry, tmp_path) as opened:
+        yield opened
+
+
+@pytest.fixture
+def pty_sink(registry, tmp_path):
+    with _open_sink("pty", registry, tmp_path) as opened:
+        yield opened
+
+
+@pytest.fixture
+def pipe_sink(registry, tmp_path):
+    with _open_sink("pipe", registry, tmp_path) as opened:
+        yield opened
 
 
 def test_ordinary_text_arrives_and_nobody_is_asked(sink, person):
@@ -291,8 +310,110 @@ def test_closing_stdin_after_ordinary_or_approved_text_works_as_before(sink, per
     closed = sink.call("close")
 
     assert closed["status"] == "ok" and someone.asked == [FLAGGED]
-    assert sink.call("close")["status"] in ("ok", "error", "already_exited")  # nothing is left to judge
+
+
+def test_a_closed_pipe_keeps_nothing_to_ask_about_again(pipe_sink, person):
+    someone = person("once")
+    assert pipe_sink.call("write", FLAGGED)["status"] == "ok"
+    assert pipe_sink.call("close")["status"] == "ok"
+
+    pipe_sink.call("close")
+
     assert someone.asked == [FLAGGED]
+
+
+def test_text_typed_before_an_end_of_input_sent_to_a_pty_stays_part_of_the_line(pty_sink, person):
+    """close on a PTY sends the end-of-input character and leaves the PTY open: a shell that is in
+    the middle of a line keeps the line."""
+    someone = person("deny")
+    assert pty_sink.call("write", FLAGGED[:10])["status"] == "ok"
+    assert pty_sink.call("close")["status"] == "ok"
+
+    refused = pty_sink.call("submit", FLAGGED[10:])
+    assert pty_sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [FLAGGED]
+    pty_sink.wait_seen(f"{FLAGGED[:10]}\x04after".encode())
+
+
+def test_a_carriage_return_on_a_pipe_does_not_end_the_line(pipe_sink, approvals):
+    """Nothing turns it into a newline there: a shell reads on, so the line is judged as one."""
+    approvals(mode="off", deny=["touch *"])
+    sent = [pipe_sink.call("write", part)["status"] for part in ("touch ", "\r")]
+
+    refused = pipe_sink.call("write", " marker\n")
+    assert pipe_sink.call("write", "after")["status"] == "ok"
+
+    assert sent == ["ok", "ok"]
+    assert refused["status"] == "blocked" and "deny rule" in refused["error"]
+    pipe_sink.wait_seen(b"touch \rafter")
+
+
+def test_a_carriage_return_on_a_pipe_is_read_as_a_character_of_the_line(pipe_sink, approvals):
+    """Read as a line end it would cut this line in two, and neither half is refused under ``mode: off``."""
+    approvals(mode="off")
+
+    refused = pipe_sink.call("write", "dd if=/dev/zero \rof=/dev/sda\n")
+    assert pipe_sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked" and "hardline" in refused["error"]
+    pipe_sink.wait_seen(b"after")
+
+
+def test_a_line_a_backslash_continues_is_judged_with_the_line_after_it(sink, person):
+    someone = person("deny")
+    first, second = FLAGGED[:9] + "\\", FLAGGED[9:]
+    assert sink.call("submit", first)["status"] == "ok"
+
+    refused = sink.call("submit", second)
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [f"{first}\n{second}"]
+    sink.wait_seen(f"{first}{sink.enter}after".encode())
+
+
+def test_a_line_ending_in_an_escaped_backslash_is_over(sink, person):
+    someone = person("deny")
+    assert sink.call("submit", "echo one\\\\")["status"] == "ok"
+
+    refused = sink.call("submit", FLAGGED)
+
+    assert refused["status"] == "blocked" and "note" not in refused
+    assert someone.asked == [FLAGGED]
+
+
+_LONG = {
+    "one line with no separator": "x" * 20_000 + "\n",
+    "many short lines": "row 123456\n" * 13_000,
+    "unfinished text": "y" * 5_000,
+}
+
+
+@pytest.mark.parametrize("text", _LONG.values(), ids=_LONG.keys())
+def test_long_ordinary_text_arrives_whole_and_nobody_is_asked(sink, person, text):
+    someone = person("deny")
+
+    assert sink.call("write", text) == {"status": "ok", "bytes_written": len(text)}
+
+    wait_until(lambda: len(sink.seen()) == len(text), what=f"the child to have read {len(text)} bytes, read {len(sink.seen())}")
+    assert sink.seen() == text.encode() and someone.asked == []
+
+
+def test_flagged_text_anywhere_in_long_text_is_found(sink, person):
+    """Long text is judged in overlapping parts; here the flagged command starts three characters
+    before the end of the first one."""
+    someone = person("deny")
+    text = f"{'w ' * 2045} ; {FLAGGED} ; {'w ' * 600}"
+    assert text.index(FLAGGED) == 2 * MAX_KEPT_CHARS - 3
+
+    refused = sink.call("submit", text)
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert len(someone.asked) == 1 and FLAGGED in someone.asked[0]
+    sink.wait_seen(b"after")
 
 
 def test_an_end_of_input_character_finishes_the_line_typed_so_far(sink, person):

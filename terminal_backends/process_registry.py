@@ -1824,7 +1824,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         def via_pipe(stdin):
             stdin.write(data)
             stdin.flush()
-        return self._stdin_op(session_id, checked(via_pty, data), checked(via_pipe, data), {"status": "ok", "bytes_written": len(data)})
+        return self._stdin_op(session_id, checked(via_pty, data), checked(via_pipe, data, cr_is_enter=False), {"status": "ok", "bytes_written": len(data)})
 
     def submit_stdin(self, session_id: str, data: str = "") -> dict:
         """Send data + Enter. On a PTY Enter is the CR a keyboard sends: raw-mode TUIs (prompt_toolkit,
@@ -1856,7 +1856,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         """Close a running process's stdin / send EOF without killing the process; a line left unfinished is checked first."""
         session = self.get(session_id)
         msg = "EOF sent" if session is not None and session._pty else "stdin closed"
-        return self._stdin_op(session_id, checked(send_pty_eof), checked(lambda stdin: stdin.close()), {"status": "ok", "message": msg})
+        return self._stdin_op(session_id, checked(send_pty_eof), checked(lambda stdin: stdin.close(), cr_is_enter=False), {"status": "ok", "message": msg})
 
     def count_running(self) -> int:
         """O(1) running count for status-bar polling; dict ``len()`` is atomic, no lock."""

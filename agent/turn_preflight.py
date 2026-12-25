@@ -504,7 +504,7 @@ def _proactive_tool_result_prune(
     # _DB_PERSISTED_MARKER, and on a stale in-place flag the helper could seed unpersisted rows.
     if not pruned_n or pruned_msgs is messages:
         return messages
-    from agent.compaction_events import publish_prune
+    from agent.compaction.compaction_events import publish_prune
 
     publish_prune(agent, messages, pruned_msgs, pruned_n)
     if effective_task_id is not None:

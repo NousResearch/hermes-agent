@@ -142,7 +142,7 @@ def _held_rows(agent: Any, lease: Any, messages: list, durable: Any) -> tuple[An
     if saved_sid is None or not isinstance(durable, list):
         return durable, 0
     if lease.watermark is not None:
-        from agent.conversation_compression_watermark import held_watermark as _held_watermark
+        from agent.compaction.conversation_compression_watermark import held_watermark as _held_watermark
         cap = lease.watermark = _held_watermark(agent, lease.watermark, messages, None)
         durable = [m for m in durable if not isinstance(m.get("_row_id"), int) or m["_row_id"] <= cap]
     return durable, sum(saved_sid == lease.sid and m.get("_row_id") == saved_row for m in durable)
@@ -162,7 +162,7 @@ def _name_held_rows(messages: list, rows: dict[int, dict[str, Any]], saved_row: 
     A dict names its row by id or ``message_uid``, and the rows folded into it the same way. One it cannot name
     is matched by its loaded fields, as the commit does. Not ``certain`` when a dict stands for a row nothing
     identifies, or when more rows look alike than the list holds: one of them may be another writer's."""
-    from agent.conversation_compression_archive import ABSORBED_ROW_IDS
+    from agent.compaction.conversation_compression_archive import ABSORBED_ROW_IDS
     from session_rules.turns import (
         ABSORBED_MESSAGE_UIDS, MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, uid_list,
     )

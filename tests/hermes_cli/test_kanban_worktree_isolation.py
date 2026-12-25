@@ -131,3 +131,16 @@ def test_resolve_worktree_falls_back_when_path_occupied(kanban_home, tmp_path):
 
 
 
+
+
+def test_anchored_worktree_leaves_the_board_repo_clean(kanban_home, tmp_path):
+    """A task worktree under ``<repo>/.worktrees/`` must not show in the repo's ``git status``
+    (an untracked embedded repo that ``git add -A`` stages as a gitlink) nor edit ``.gitignore``."""
+    repo = _make_repo(tmp_path)
+    kbw._anchored_worktree(repo, "t_one", "wt/t_one")
+    kbw._anchored_worktree(repo, "t_two", "wt/t_two")
+
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"],
+                            check=True, capture_output=True, text=True).stdout
+    assert status == ""
+    assert not (repo / ".gitignore").exists()

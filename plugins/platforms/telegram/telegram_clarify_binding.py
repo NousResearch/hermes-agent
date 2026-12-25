@@ -34,9 +34,11 @@ class ClarifyPrompt:
     thread_id: Optional[str] = None
 
     @classmethod
-    def from_sent(cls, session_key: str, msg: Any) -> ClarifyPrompt:
-        return cls(session_key, _ident(getattr(msg, "chat_id", None)), _ident(getattr(msg, "message_id", None)),
-                   _ident(getattr(msg, "message_thread_id", None)))
+    def from_sent(cls, session_key: str, msg: Any, chat_id: Any = None) -> ClarifyPrompt:
+        """``chat_id`` is the id the prompt was sent to: a group that became a supergroup answers with
+        its new id, while its taps are read under the old one (telegram_chat_migration)."""
+        return cls(session_key, _ident(chat_id if chat_id is not None else getattr(msg, "chat_id", None)),
+                   _ident(getattr(msg, "message_id", None)), _ident(getattr(msg, "message_thread_id", None)))
 
 
 async def tap_matches_prompt(query: Any, clarify_id: str, prompt: ClarifyPrompt, denial: str) -> bool:

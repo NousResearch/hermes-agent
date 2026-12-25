@@ -21,6 +21,7 @@ from telegram.ext import Application, ApplicationHandlerStop, ConversationHandle
 
 from gateway.platforms._shared import coerce_port
 from gateway.platforms.helpers import bounded_put
+from plugins.platforms.telegram.telegram_chat_migration import apply_chat_migration
 from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
@@ -370,6 +371,7 @@ class TelegramApplication(Application):
         pending = self.adapter._inflight_update_ids
         if key in seen or key in pending:
             return
+        apply_chat_migration(self.adapter, update)
         claim = _Claim(key, asyncio.current_task(), update)
         # Atomic on PTB's event loop: no await between lookup and claim. Dispatch and its
         # PTB tasks share ownership; completed-history pressure cannot evict active work.

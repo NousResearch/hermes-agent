@@ -73,7 +73,8 @@ class World:
         m.setattr(gate, "_YOLO_MODE_FROZEN", False)
         m.setattr("gateway.systemd_scope._is_supervised_gateway_process", lambda: False)
         m.setattr(tt, "_bounded_pre_exec_block", lambda *a, **k: None)
-        sock_dir = min(sock_dir, os.path.relpath(sock_dir), key=len)  # socket paths are limited to ~107 bytes
+        if not code_kernel._IS_WINDOWS:  # Unix socket paths are limited to ~107 bytes
+            sock_dir = min(sock_dir, os.path.relpath(sock_dir), key=len)
         m.setattr("hermes_constants.socket_safe_tmpdir", lambda: sock_dir)
         self.on_nested_approved = lambda: None
 
@@ -97,8 +98,13 @@ class World:
             endpoint = code_kernel._bind_rpc_socket(kernel)
 
             def script():  # what hermes_tools.terminal() sends from the kernel process
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.connect(endpoint)
+                if endpoint.startswith("tcp://"):
+                    host, port = endpoint.removeprefix("tcp://").rsplit(":", 1)
+                    client = socket.create_connection((host, int(port)), timeout=10)
+                else:
+                    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    client.connect(endpoint)
+                with client as s:
                     s.sendall((json.dumps({"tool": "terminal", "args": {"command": self.command},
                                            "token": "synthetic"}) + "\n").encode())
                     s.recv(65536)

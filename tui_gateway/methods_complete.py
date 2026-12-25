@@ -195,6 +195,19 @@ def _backend_dir_entries(search_dir: str, session_key: str | None) -> list[tuple
     return sorted((name, is_dir) for name, is_dir in entries if name and "/" not in name)
 
 
+def _safe_relpath(pth, path: str, start: str) -> str | None:
+    """``pth.relpath`` or ``None`` when path/start live on different mounts.
+
+    Windows raises ``ValueError`` for device-namespace entries (``\\\\.\\C:``)
+    and cross-drive pairs; a candidate with no relative display path must be
+    skipped, not crash the whole ``complete.path`` reply.
+    """
+    try:
+        return pth.relpath(path, start)
+    except ValueError:
+        return None
+
+
 def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is_context: bool,
                        session_key: str | None = None, local: bool | None = None) -> list[dict]:
     """Prefix-match entries of the directory ``path_part`` points at (max 30)."""
@@ -226,12 +239,18 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
         if prefix_tag and (prefix_tag == "folder") != is_dir:  # explicit `@folder:`/`@file:` skip the other kind
             continue
         full = pth.join(search_dir, entry)
-        rel = pth.relpath(full, root).replace(os.sep, "/")
+        rel = _safe_relpath(pth, full, root)
+        if rel is None:
+            continue  # Windows device and cross-drive paths have no relative display path.
+        rel = rel.replace(os.sep, "/")
         suffix = "/" if is_dir else ""
         if is_context:
             text = f"@{prefix_tag or ('folder' if is_dir else 'file')}:{rel}{suffix}"
         elif word.startswith("~"):
-            text = "~/" + pth.relpath(full, os.path.expanduser("~") if local else "~") + suffix
+            home_rel = _safe_relpath(pth, full, os.path.expanduser("~") if local else "~")
+            if home_rel is None:
+                continue
+            text = "~/" + home_rel + suffix
         else:
             text = ("./" if word.startswith("./") else "") + rel + suffix
         items.append(_item(text, "dir" if is_dir else "", entry + suffix))

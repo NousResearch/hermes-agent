@@ -101,4 +101,35 @@ describe('active work bridge', () => {
     expect(peer.webContents.setBackgroundThrottling).toHaveBeenLastCalledWith(true)
     expect($autoSpeakReplies.get()).toBe(true)
   })
+
+  it('wakes a hidden window when an idle call starts and throttles it when the call ends', () => {
+    const setBackgroundThrottling = vi.fn()
+
+    const owner = {
+      isDestroyed: () => false,
+      isVisible: () => false,
+      isMinimized: () => true,
+      webContents: { isDestroyed: () => false, setBackgroundThrottling }
+    }
+
+    const throttle = createStreamThrottle()
+    throttle.register(owner)
+    setActiveWork.mockImplementation((work: HermesActiveWork) => {
+      throttle.setVoiceActive(owner, work.voiceActive === true)
+      throttle.update(work.count > 0)
+    })
+
+    // Both edges are state changes, never timer-driven: a hidden renderer's timers may be parked.
+    const release = retainVoiceStreamPaint()
+
+    try {
+      expect(setActiveWork).toHaveBeenLastCalledWith({ count: 0, titles: [], voiceActive: true })
+      expect(setBackgroundThrottling).toHaveBeenLastCalledWith(false)
+    } finally {
+      release()
+    }
+
+    expect(setActiveWork).toHaveBeenLastCalledWith({ count: 0, titles: [] })
+    expect(setBackgroundThrottling).toHaveBeenLastCalledWith(true)
+  })
 })

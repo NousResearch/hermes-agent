@@ -1331,3 +1331,117 @@ def test_an_unreadable_secondary_user_blocks_only_a_new_system_unit_for_it(fleet
         assert "--run-as-user <account>" in out and "falling back to a detached gateway" in out
     else:
         assert result, fleet.ops
+def _seed_standalone_history(root: Path, profile: str, key: str, sid: str) -> None:
+    from hermes_state import SessionDB
+    db = SessionDB(root / "profiles" / profile / "state.db")
+    try:
+        db.create_session(sid, "discord", session_key=key, chat_id=key.rsplit(":", 1)[-1],
+                          chat_type="thread", profile_name="default", system_prompt="sys")
+        db.append_message(sid, "user", "hello")
+    finally:
+        db.close()
+
+
+def _stored_key(root: Path, profile: str, sid: str):
+    from hermes_state import SessionDB
+    db = SessionDB(root / "profiles" / profile / "state.db", read_only=True)
+    try:
+        row = db.get_session(sid)
+        return row["session_key"], row["profile_name"]
+    finally:
+        db.close()
+
+
+def test_apply_rekeys_a_folded_standalone_gateways_history(fleet, capsys):
+    """#132848: a standalone gateway keys its sessions ``agent:main:...`` in its own store. Folding it
+    into the multiplexer must re-key them to ``agent:<profile>:...`` or every thread opens empty."""
+    _seed_standalone_history(fleet.root, "coder", "agent:main:discord:thread:1:1", "coder-old")
+    _seed_standalone_history(fleet.root, "ops", "agent:main:discord:thread:2:2", "ops-old")
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is True
+
+    assert _stored_key(fleet.root, "coder", "coder-old") == ("agent:coder:discord:thread:1:1", "coder")
+    assert _stored_key(fleet.root, "ops", "ops-old") == ("agent:ops:discord:thread:2:2", "ops")
+    assert "kept 1 standalone session(s) reachable under agent:coder:" in capsys.readouterr().out
+
+
+def test_apply_leaves_unrelated_stores_and_keys_alone(fleet):
+    """Only folded stores are touched, and only legacy ``agent:main:`` rows: an already-namespaced row
+    stays, and the default profile's own store is never re-keyed."""
+    from hermes_state import SessionDB
+    _seed_standalone_history(fleet.root, "coder", "agent:coder:discord:thread:3:3", "coder-new")
+    root_db = SessionDB(fleet.root / "state.db")
+    try:
+        root_db.create_session("root-1", "discord", session_key="agent:main:discord:dm:9", chat_id="9",
+                               chat_type="dm", profile_name="default", system_prompt="sys")
+    finally:
+        root_db.close()
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is True
+
+    assert _stored_key(fleet.root, "coder", "coder-new")[0] == "agent:coder:discord:thread:3:3"
+    from hermes_state import SessionDB as _DB
+    db = _DB(fleet.root / "state.db", read_only=True)
+    try:
+        assert db.get_session("root-1")["session_key"] == "agent:main:discord:dm:9"
+    finally:
+        db.close()
+
+
+def test_a_rekey_failure_is_reported_but_does_not_fail_the_migration(fleet, monkeypatch, capsys):
+    _seed_standalone_history(fleet.root, "coder", "agent:main:discord:thread:1:1", "coder-old")
+    monkeypatch.setattr("hermes_cli.sessions_repair_profiles.default_snapshot",
+                        lambda store: (_ for _ in ()).throw(RuntimeError("disk full")))
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is True
+
+    out = capsys.readouterr().out
+    assert "could not re-key its standalone history" in out and "repair-profiles --legacy-main rekey" in out
+
+
+def _seed_local_receipt(root: Path, profile: str, sid: str, route: str) -> None:
+    """The two extra copies a LOCAL session carries: its frozen-policy receipt in ``state_meta`` and
+    the routing row that points at it, both still on the standalone gateway's ``agent:main:`` route."""
+    import sqlite3
+    conn = sqlite3.connect(root / "profiles" / profile / "state.db")
+    try:
+        receipt = {"route": route,
+                   "entry": {"session_id": sid, "session_key": route, "origin": {"profile": "default"}}}
+        conn.execute("INSERT OR REPLACE INTO state_meta(key, value) VALUES (?, ?)",
+                     (f"gateway.local_policy.v1:{sid}", json.dumps(receipt)))
+        conn.execute("INSERT OR REPLACE INTO gateway_routing(scope, session_key, entry_json, updated_at) "
+                     "VALUES ('', ?, '{}', 0.0)", (route,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _receipt_and_routes(root: Path, profile: str, sid: str):
+    import sqlite3
+    conn = sqlite3.connect(root / "profiles" / profile / "state.db")
+    try:
+        receipt = json.loads(conn.execute("SELECT value FROM state_meta WHERE key = ?",
+                                          (f"gateway.local_policy.v1:{sid}",)).fetchone()[0])
+        routes = [r[0] for r in conn.execute("SELECT session_key FROM gateway_routing ORDER BY session_key")]
+    finally:
+        conn.close()
+    return receipt, routes
+
+
+def test_apply_rekeys_a_local_sessions_receipt_and_route(fleet):
+    """#132855 review: a LOCAL session carries a creation receipt and a routing row on the same route.
+    Re-keying only the session row would leave it half re-keyed and the restore would refuse it with
+    ``route mismatch``, so all three must move together."""
+    sid = "coder-local"
+    legacy = "agent:main:local:dm:" + sid
+    _seed_standalone_history(fleet.root, "coder", legacy, sid)
+    _seed_local_receipt(fleet.root, "coder", sid, legacy)
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is True
+
+    rekeyed = "agent:coder:local:dm:" + sid
+    assert _stored_key(fleet.root, "coder", sid)[0] == rekeyed
+    receipt, routes = _receipt_and_routes(fleet.root, "coder", sid)
+    assert receipt["route"] == rekeyed
+    assert receipt["entry"]["session_key"] == rekeyed
+    assert routes == [rekeyed], routes

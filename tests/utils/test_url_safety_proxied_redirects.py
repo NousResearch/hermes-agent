@@ -1,4 +1,4 @@
-"""SSRF-safe httpx clients re-check a redirect before following it, proxied or not.
+"""SSRF-safe httpx clients check a redirect before sending it, proxied or not.
 
 The connect-time guard dials a vetted IP for direct connections; a hop that leaves through a
 proxy mount never reaches it. These rows drive the real clients through a stand-in forward proxy
@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.server
 import threading
 
+import httpx
 import pytest
 
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_async_client, create_ssrf_safe_client
@@ -21,13 +22,15 @@ _PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy
 
 
 class _StandInProxy(http.server.BaseHTTPRequestHandler):
-    """Answers absolute-form GETs itself: ``START`` redirects to the server's ``location``."""
+    """Answers absolute-form GETs itself: a URL in ``server.redirects`` gets that status and
+    ``Location``, anything else a 200."""
 
     def do_GET(self):
         self.server.seen.append(self.path)
-        if self.path == START:
-            self.send_response(302)
-            self.send_header("Location", self.server.location)
+        if self.path in self.server.redirects:
+            status, location = self.server.redirects[self.path]
+            self.send_response(status)
+            self.send_header("Location", location)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -44,7 +47,7 @@ class _StandInProxy(http.server.BaseHTTPRequestHandler):
 @pytest.fixture
 def proxy(monkeypatch, public_dns):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StandInProxy)
-    server.seen, server.location = [], INTERNAL
+    server.seen, server.redirects = [], {START: (302, INTERNAL)}
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     for name in _PROXY_VARS:
@@ -80,8 +83,32 @@ def test_image_reference_download_refuses_a_proxied_redirect_to_an_internal_addr
     assert proxy.seen == [START]
 
 
+def test_a_redirect_followed_for_one_request_only_is_checked_too(proxy):
+    with create_ssrf_safe_client(timeout=5) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(START, follow_redirects=True)
+    assert proxy.seen == [START]
+
+
+def test_a_later_hop_of_a_redirect_chain_is_checked(proxy):
+    proxy.redirects = {START: (302, PUBLIC), PUBLIC: (307, INTERNAL)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.get(START)
+    assert proxy.seen == [START, PUBLIC]
+
+
+def test_sending_the_request_httpx_built_for_the_redirect_is_refused(proxy):
+    """``response.next_request`` is how a caller follows a redirect by hand."""
+    with create_ssrf_safe_client(timeout=5) as client:
+        response = client.get(START)
+        with pytest.raises(SSRFConnectionBlocked, match="Blocked redirect"):
+            client.send(response.next_request)
+    assert proxy.seen == [START]
+
+
 def test_a_proxied_redirect_to_a_public_address_is_still_followed(proxy):
-    proxy.location = PUBLIC
+    proxy.redirects = {START: (302, PUBLIC)}
     with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
         response = client.get(START)
     assert (response.status_code, response.content) == (200, b"final-body")
@@ -90,25 +117,57 @@ def test_a_proxied_redirect_to_a_public_address_is_still_followed(proxy):
 
 @pytest.mark.asyncio
 async def test_async_proxied_redirect_to_a_public_address_is_still_followed(proxy):
-    proxy.location = PUBLIC
+    proxy.redirects = {START: (302, PUBLIC)}
     async with create_ssrf_safe_async_client(timeout=5, follow_redirects=True) as client:
         response = await client.get(START)
     assert (response.status_code, response.content) == (200, b"final-body")
     assert proxy.seen == [START, PUBLIC]
 
 
-def test_a_client_that_does_not_follow_redirects_still_returns_the_3xx(proxy):
+@pytest.mark.parametrize("client_follows, request_follows", [(False, None), (True, False)],
+                         ids=["client-does-not-follow", "request-opts-out"])
+def test_a_redirect_that_is_not_followed_is_returned_to_the_caller(proxy, client_follows, request_follows):
     """Callers that walk redirects themselves read ``Location`` from this response."""
-    with create_ssrf_safe_client(timeout=5, follow_redirects=False) as client:
-        response = client.get(START)
+    options = {} if request_follows is None else {"follow_redirects": request_follows}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=client_follows) as client:
+        response = client.get(START, **options)
     assert (response.status_code, response.headers["location"]) == (302, INTERNAL)
     assert proxy.seen == [START]
 
 
-def test_the_callers_own_response_hooks_run_before_the_refusal(proxy):
+def test_a_3xx_httpx_does_not_follow_is_returned_to_the_caller(proxy):
+    proxy.redirects = {START: (304, INTERNAL)}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True) as client:
+        response = client.get(START)
+    assert response.status_code == 304
+    assert proxy.seen == [START]
+
+
+def test_sending_the_redirected_request_again_is_not_a_redirect_hop(proxy):
+    """Only the hop after a redirect is checked: the first request of a chain is the caller's to
+    vet, also when the same request object is sent a second time."""
+    proxy.redirects = {INTERNAL: (302, PUBLIC)}
+    with create_ssrf_safe_client(timeout=5) as client:
+        request = client.build_request("GET", INTERNAL)
+        assert [client.send(request).status_code, client.send(request).status_code] == [302, 302]
+    assert proxy.seen == [INTERNAL, INTERNAL]
+
+
+def test_the_callers_own_hooks_are_kept_and_run_first(proxy):
     calls = []
-    with create_ssrf_safe_client(timeout=5, follow_redirects=True,
-                                 event_hooks={"response": [lambda r: calls.append(r.status_code)]}) as client:
+    hooks = {"request": [lambda request: calls.append(str(request.url))],
+             "response": [lambda response: calls.append(response.status_code)]}
+    with create_ssrf_safe_client(timeout=5, follow_redirects=True, event_hooks=hooks) as client:
         with pytest.raises(SSRFConnectionBlocked):
             client.get(START)
-    assert calls == [302]
+    assert calls == [START, 302, INTERNAL]
+    assert {name: len(listed) for name, listed in hooks.items()} == {"request": 1, "response": 1}
+
+
+def test_a_client_given_no_hooks_can_still_be_given_some_later(proxy):
+    proxy.redirects = {}
+    seen = []
+    with create_ssrf_safe_client(timeout=5, event_hooks=None) as client:
+        client.event_hooks["response"].append(lambda response: seen.append(response.status_code))
+        assert isinstance(client.get(START), httpx.Response)
+    assert seen == [200]

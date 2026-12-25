@@ -10,6 +10,7 @@ from agent.agent_init import _load_tools
 from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from gateway import run as gateway_run
 from gateway.run_bootstrap import _start_gateway_run_runner
+from gateway.run_mcp_startup import queue_mcp_discovery, start_mcp_discovery
 from gateway.session_execution import wait_for_mcp_servers
 from hermes_cli import mcp_startup
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -155,3 +156,30 @@ async def test_a_hot_added_profile_owes_its_discovery_before_it_can_run_a_turn(p
     runner = SimpleNamespace(session_authorities=SimpleNamespace(for_home=lambda _home: None))
     assert "store" in await gateway_run.GatewayRunner._serve_profile_runtime(runner, name, home)
     assert owed == [True] and hermes_home_key(home) not in mcp_startup._boot_discoveries
+
+
+@pytest.mark.asyncio
+async def test_hot_add_keeps_early_agent_waiting_on_the_same_shutdown_signal(profile_homes, monkeypatch):
+    name, home = profile_homes[0]
+    release, waiting = threading.Event(), threading.Event()
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", lambda: release.wait(30))
+    monkeypatch.setattr("tools.mcp.manager.get_mcp_status", list)
+    runner = _Runner([(name, home)])
+
+    def build_agent():
+        with gateway_run._profile_runtime_scope(home):
+            _load_tools(SimpleNamespace(quiet_mode=True, _emit_status=lambda _: waiting.set()), ["todo"], None)
+
+    # Serving queues the profile before adapters start. A first request can start discovery itself.
+    queue_mcp_discovery([(name, home)])
+    builder = asyncio.create_task(asyncio.to_thread(build_agent))
+    try:
+        assert await asyncio.to_thread(waiting.wait, 10)
+        start_mcp_discovery(runner, [(name, home)])  # _after_profiles_added schedules the same home
+        mcp_startup.interrupt_boot_mcp_discovery()
+        release.set()
+        with pytest.raises(InterruptedError):
+            await asyncio.wait_for(builder, timeout=10)
+    finally:
+        release.set()
+        await asyncio.gather(builder, *getattr(runner, "_background_tasks", ()), return_exceptions=True)

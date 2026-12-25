@@ -347,7 +347,11 @@ def join_mcp_discovery(timeout: float | None = None) -> bool:
 def queue_boot_mcp_discovery(runs: dict[str, Callable[[], None]]) -> None:
     """Owe each profile home key its first discovery; ``start_boot_mcp_discovery`` runs it."""
     with _mcp_discovery_lock:
-        _boot_discoveries.update({key: _BootDiscovery(run) for key, run in runs.items()})
+        # Hot-add queues before publication and again after adapter startup. Early waiters
+        # keep this object as their shutdown signal until the discovery finishes.
+        for key, run in runs.items():
+            if key not in _boot_discoveries:
+                _boot_discoveries[key] = _BootDiscovery(run)
 
 
 def drop_boot_mcp_discovery(home_keys: Iterable[str]) -> None:

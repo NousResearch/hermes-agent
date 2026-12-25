@@ -38,12 +38,12 @@ test('a stale-owner restart client that times out but obeys SIGTERM is logged an
   })
 
   vi.doMock('node:child_process', () => ({ spawn: () => child }))
-  const { createStaleGatewayRestarter, ensureLocalGateway, runGatewayEnsure } = await import('./local-gateway')
+  const { createStaleGatewayRestarter, ensureLocalGateway, gatewayRestartDiagnostic, runGatewayEnsure } = await import('./local-gateway')
   const logs: string[] = []
 
   const restartOwner = async (owner: string) => {
     const result = await runGatewayEnsure({ command: 'owned-client', args: [], env: {}, shell: false }, '.', owner, {}, { timeoutMs: 10, label: 'hermes gateway restart' })
-    const reason = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/).filter(Boolean).pop()
+    const reason = gatewayRestartDiagnostic(result)
     logs.push(`gateway restart exited ${result.code}${reason ? `: ${reason}` : ''}`)
 
     return result

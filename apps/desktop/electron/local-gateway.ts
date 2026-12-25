@@ -112,19 +112,38 @@ function ownerRestartFailed(outcome: GatewayOwnerRestartResult | void): outcome 
   return Boolean(outcome && outcome.code !== 0)
 }
 
+const OWNER_RESTART_FLAGS = ['--yes', '--detach'] as const
+
+/** Flags argparse named on an exit-2 `unrecognized arguments:` line. */
+function unrecognizedRestartFlags(stderr: string): Set<string> {
+  const match = stderr.match(/unrecognized arguments:(.*)$/m)
+
+  return new Set((match?.[1] ?? '').trim().split(/\s+/).filter(Boolean))
+}
+
 /** `hermes --profile P gateway restart --yes --detach`: Desktop has no TTY, so without `--yes` the
  *  live-session guard refuses and exits 1 whenever any session, cron job or worker is live. Without
  *  a service, the CLI would otherwise run the replacement as this bounded client, a child its
- *  timeout kills. A runtime older than `--detach` names the flag argparse rejects (exit 2); it gets
- *  its old restart, which still works wherever a service owns the gateway, instead of no restart. */
+ *  timeout kills. A runtime older than `--yes` (20 Oct 2026) or `--detach` (21 Oct 2026) names the
+ *  flags argparse rejects (exit 2); those flags are dropped and the restart is retried, so an older
+ *  runtime still restarts instead of failing boot. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
   ownerProfile: string
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = ['--profile', ownerProfile, 'gateway', 'restart', '--yes']
-  const result = await run([...args, '--detach'])
+  const base = ['--profile', ownerProfile, 'gateway', 'restart']
+  let flags = [...OWNER_RESTART_FLAGS]
 
-  return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
+  for (;;) {
+    const result = await run([...base, ...flags])
+
+    if (result.code !== 2) {return result}
+    const unknown = unrecognizedRestartFlags(result.stderr)
+    const next = flags.filter(flag => !unknown.has(flag))
+
+    if (next.length === flags.length) {return result}
+    flags = next
+  }
 }
 
 /** The Models page's "Restart Hermes" for the descriptor `connection` resolved to: restarts the owner
@@ -275,10 +294,15 @@ async function refuseFailedStaleRestart(
   payload: Record<string, any>
 ): Promise<void> {
   if (isRestartWait(payload)) {return}
-  const outcome = await done
+  // A ready replacement (or any answer that is no longer the stale owner) must not wait for the
+  // restart client: that wait can last GATEWAY_RESTART_CLIENT_TIMEOUT_MS, and on an older runtime
+  // without `--detach` the timeout kill would take down the live replacement it just started.
   const stillStale = result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
-  if (!stillStale || !ownerRestartFailed(outcome)) {return}
+  if (!stillStale) {return}
+  const outcome = await done
+
+  if (!ownerRestartFailed(outcome)) {return}
   const detail = gatewayRestartDiagnostic(outcome)
 
   throw new Error(`Gateway restart failed (exit ${outcome.code})${detail ? `: ${detail}` : ''}. Owner still runs ${stillStale.gateway} but this Hermes is ${stillStale.client}. Use hermes gateway restart --yes for recovery.`)

@@ -40,6 +40,41 @@ test('a Desktop owner restart passes --yes so a live-session refusal cannot bloc
   expect(calls).toEqual([['--profile', 'default', 'gateway', 'restart', '--yes', '--detach']])
 })
 
+test('an older runtime that rejects --detach still restarts with --yes', async () => {
+  const calls: string[][] = []
+  const result = await runGatewayOwnerRestart(async args => {
+    calls.push(args)
+
+    return args.includes('--detach')
+      ? { code: 2, stdout: '', stderr: 'hermes: error: unrecognized arguments: --detach' }
+      : { code: 0, stdout: '✓ restarted', stderr: '' }
+  }, 'work')
+
+  expect(result.code).toBe(0)
+  expect(calls).toEqual([
+    ['--profile', 'work', 'gateway', 'restart', '--yes', '--detach'],
+    ['--profile', 'work', 'gateway', 'restart', '--yes']
+  ])
+})
+
+test('an older runtime that rejects --yes and --detach still restarts without those flags', async () => {
+  const calls: string[][] = []
+  const result = await runGatewayOwnerRestart(async args => {
+    calls.push(args)
+    const unknown = ['--yes', '--detach'].filter(flag => args.includes(flag))
+
+    return unknown.length
+      ? { code: 2, stdout: '', stderr: `hermes: error: unrecognized arguments: ${unknown.join(' ')}` }
+      : { code: 0, stdout: '✓ restarted', stderr: '' }
+  }, 'default')
+
+  expect(result.code).toBe(0)
+  expect(calls).toEqual([
+    ['--profile', 'default', 'gateway', 'restart', '--yes', '--detach'],
+    ['--profile', 'default', 'gateway', 'restart']
+  ])
+})
+
 test('a refused stale-owner restart does not attach to the still-stale gateway or report it ready', async () => {
   const restartStale = createStaleGatewayRestarter(async () => refused, () => undefined)
 
@@ -76,6 +111,58 @@ test('a failed restart client still attaches when the re-ensure finds the replac
   const connection = await ensureLocalGateway(async () => ready(answers.shift()!), undefined, restartStale)
 
   expect(connection.gatewayEndpoint.instance_id).toBe('new')
+})
+
+test('a ready replacement is attached while the restart client is still running', async () => {
+  let finishRestart = () => {}
+  const restartStale = createStaleGatewayRestarter(() => new Promise(resolve => { finishRestart = resolve }), () => undefined)
+  const answers = [endpoint, { ...endpoint, instance_id: 'new', code_sha: 'new' }]
+  const attached = ensureLocalGateway(async () => ready(answers.shift()!), undefined, restartStale)
+  const outcome = await Promise.race([attached, new Promise(resolve => setTimeout(() => resolve('blocked on the restart'), 500))])
+  finishRestart()
+
+  expect(outcome).toMatchObject({ gatewayEndpoint: { instance_id: 'new' } })
+})
+
+test('a restart wait is attached while the restart client is still running (#139041)', async () => {
+  let finishRestart = () => {}
+  const restartStale = createStaleGatewayRestarter(() => new Promise(resolve => { finishRestart = resolve }), () => undefined)
+  const answers = [
+    ready(endpoint),
+    { code: 6, stdout: JSON.stringify({ state: 'draining', reason_code: 'restart_wait', endpoint, client_code_sha: 'new' }) }
+  ]
+  const attached = ensureLocalGateway(async () => answers.shift()!, undefined, restartStale)
+  const outcome = await Promise.race([attached, new Promise(resolve => setTimeout(() => resolve('blocked on the restart'), 500))])
+  finishRestart()
+
+  expect(outcome).toMatchObject({ gatewayEndpoint: { instance_id: 'old' } })
+})
+
+test('a rejected restart promise refuses the stale owner and a later ensure retries', async () => {
+  let attempts = 0
+  let owner = endpoint
+  const restartStale = createStaleGatewayRestarter(async () => {
+    attempts += 1
+
+    if (attempts === 1) { throw new Error('restart client crashed') }
+    owner = { ...endpoint, instance_id: 'new', code_sha: 'new' }
+
+    return { code: 0, stdout: '✓ restarted', stderr: '' }
+  }, () => undefined)
+  const ensure = () => ensureLocalGateway(async () => ready(owner), undefined, restartStale)
+
+  await expect(ensure()).rejects.toThrow(/restart failed \(exit 1\).*restart client crashed/)
+  expect((await ensure()).gatewayEndpoint.instance_id).toBe('new')
+  expect(attempts).toBe(2)
+})
+
+test('a restart timeout that leaves the stale owner in place is a boot failure', async () => {
+  const restartStale = createStaleGatewayRestarter(async () => ({
+    code: 7, stdout: '', stderr: 'hermes gateway restart timed out'
+  }), () => undefined)
+
+  await expect(ensureLocalGateway(async () => ready(endpoint), undefined, restartStale))
+    .rejects.toThrow(/restart failed \(exit 7\).*timed out.*still runs old/s)
 })
 
 test('a restart that cannot move a pinned owner still attaches as-is on the next dial', async () => {

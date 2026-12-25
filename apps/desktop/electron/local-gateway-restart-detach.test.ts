@@ -6,15 +6,18 @@ import { expect, test } from 'vitest'
 
 import { runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 
-// A real bounded client against a fake `hermes`: `new` knows `--detach`; `old` predates it and
-// rejects it the way argparse does. Each run appends its argv, so the test reads what was executed.
-async function fakeHermes(kind: 'new' | 'old') {
+// A real bounded client against a fake `hermes`: `new` knows `--yes` and `--detach`; `detach`
+// accepts `--yes` but predates `--detach`; `legacy` predates both and rejects them the way
+// argparse does. Each run appends its argv, so the test reads what was executed.
+async function fakeHermes(kind: 'new' | 'detach' | 'legacy') {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gw-detach-'))
   const calls = path.join(dir, 'calls')
 
-  const reject = kind === 'old'
+  const reject = kind === 'detach'
     ? 'case " $* " in *" --detach "*) echo "hermes: error: unrecognized arguments: --detach" >&2; exit 2;; esac\n'
-    : ''
+    : kind === 'legacy'
+      ? 'unknown=""\ncase " $* " in *" --yes "*) unknown="$unknown --yes";; esac\ncase " $* " in *" --detach "*) unknown="$unknown --detach";; esac\nif [ -n "$unknown" ]; then echo "hermes: error: unrecognized arguments:$unknown" >&2; exit 2; fi\n'
+      : ''
 
   const bin = path.join(dir, 'hermes')
   await fs.writeFile(bin, `#!/bin/sh\necho "$*" >> "${calls}"\n${reject}echo "✓ restarted"\n`, { mode: 0o755 })
@@ -34,9 +37,22 @@ test.skipIf(process.platform === 'win32')('a stale-owner restart asks for a deta
 // apps/desktop/AGENTS.md "Compatibility": a runtime older than `--detach` still restarts (its old
 // behaviour, which works under a service) instead of failing on the flag and leaving the stale owner.
 test.skipIf(process.platform === 'win32')('a runtime that predates --detach still restarts the owner', async () => {
-  const hermes = await fakeHermes('old')
+  const hermes = await fakeHermes('detach')
   const result = await runGatewayOwnerRestart(hermes.run, 'default')
 
   expect(result.code).toBe(0)
   expect(await hermes.calls()).toEqual(['--profile default gateway restart --yes --detach', '--profile default gateway restart --yes'])
+})
+
+// `--yes` landed one day before `--detach`. A runtime older than both rejects the pair; retrying
+// with `--yes` still present fails again and used to become a boot failure.
+test.skipIf(process.platform === 'win32')('a runtime that predates --yes and --detach still restarts the owner', async () => {
+  const hermes = await fakeHermes('legacy')
+  const result = await runGatewayOwnerRestart(hermes.run, 'default')
+
+  expect(result.code).toBe(0)
+  expect(await hermes.calls()).toEqual([
+    '--profile default gateway restart --yes --detach',
+    '--profile default gateway restart'
+  ])
 })

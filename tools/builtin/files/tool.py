@@ -1346,7 +1346,8 @@ def _note_search_complete(file_ops, result, result_dict: dict, *, pattern: str, 
         shown = f"{result.total_count} result rows in "  # context rows count as rows
     note = f"Complete: {shown}{len(visible)} files in the requested search scope under {path}"
     try:
-        everywhere = file_ops.hidden_match_counts(pattern, path, file_glob)
+        # The hint probes already failed to read this tree in time: this pass over it would spend 30s more.
+        everywhere = None if result.probes_cut_off else file_ops.hidden_match_counts(pattern, path, file_glob)
     except (OSError, RuntimeError):  # optional check: the primary result still stands
         everywhere = None
     if everywhere is None:

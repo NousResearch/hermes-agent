@@ -215,4 +215,49 @@ def _is_handoff_event(kind: str, payload: Optional[str]) -> bool:
     return bool(to) and "from" in data and data["from"] != to
 
 
+def _append_lane_skip_event(conn: sqlite3.Connection, task_id: str, kind: str, payload: dict) -> None:
+    """Record ``kind``/``payload`` on the card unless the last event is already the same.
+
+    One row per state change, not one per tick: a repeat is only written when something
+    else happened on the card since (reassign, comment) — so a card left in ``ready``
+    gains evidence once instead of an event storm (#122422, #101015, #172347).
+    """
+    with _kb.write_txn(conn):
+        last = conn.execute(
+            "SELECT kind, payload FROM task_events WHERE task_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1", (task_id,)).fetchone()
+        if (last is None or last["kind"] != kind
+                or last["payload"] != _kb._json_or_null(payload)):
+            _kb._append_event(conn, task_id, kind, payload)
+
+
+def _note_per_profile_capped(
+    conn: sqlite3.Connection,
+    ready_rows: list[sqlite3.Row],
+    per_profile_cap: Optional[int],
+    per_profile_running: dict[str, int],
+    *,
+    dry_run: bool,
+) -> None:
+    """Record the per-profile verdict for ready cards the lane loop never reached.
+
+    ``_tick_spawn_budget`` returns ``may_spawn=False`` as soon as the HOST-level
+    ``max_in_progress`` is spent, and the lane loop then never runs — so a card
+    held back by ``max_in_progress_per_profile`` would still sit in ``ready``
+    with no board evidence (#172347). This is that same verdict, written from
+    the budget gate.
+    """
+    if dry_run or per_profile_cap is None:
+        return
+    for row in ready_rows:
+        assignee = row["assignee"]
+        if not assignee:
+            continue
+        current = per_profile_running.get(assignee, 0)
+        if current >= per_profile_cap:
+            _append_lane_skip_event(conn, row["id"], "skipped_per_profile_capped",
+                                    {"assignee": assignee, "running": current,
+                                     "cap": per_profile_cap})
+
+
 from hermes_cli import kanban_db as _kb

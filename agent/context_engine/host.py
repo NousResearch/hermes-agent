@@ -85,6 +85,7 @@ def build_stock_compressor(
         proactive_prune_tokens=cs.proactive_prune_tokens,
         proactive_prune_min_result_chars=cs.proactive_prune_min_chars,
         proactive_prune_min_reclaim_tokens=cs.proactive_prune_min_reclaim,
+        proactive_prune_policy=getattr(cs, "proactive_prune_policy", "fixed"),
         min_tail_user_messages=cs.min_tail_users,
         tail_mode=cs.tail_mode, custom_providers=custom_providers,
     )

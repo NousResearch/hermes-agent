@@ -6,6 +6,24 @@ from typing import Any
 from hermes_cli.config_issues import ConfigIssue, _issue
 
 
+def _validate_compression(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
+    compression_cfg = config.get("compression")
+    if not (isinstance(compression_cfg, dict) and "proactive_prune_policy" in compression_cfg):
+        return
+    policy = compression_cfg.get("proactive_prune_policy")
+    if policy is None:
+        return
+    normalized = policy.strip().lower() if isinstance(policy, str) else None
+    if normalized not in {"fixed", "lazysweep"}:
+        _issue(
+            issues,
+            "error",
+            f"compression.proactive_prune_policy must be 'fixed' or 'lazysweep', got {policy!r}",
+            "Set compression.proactive_prune_policy to 'fixed' (default static threshold/reclaim gate) "
+            "or 'lazysweep' (eviction-aware rent-or-buy scheduler)",
+        )
+
+
 def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
     voice_cfg = config.get("voice")
     if isinstance(voice_cfg, dict) and "auto_tts_mode" in voice_cfg:

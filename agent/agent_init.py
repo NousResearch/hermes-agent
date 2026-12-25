@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from agent.context_compressor import ContextCompressor
+from agent.context_compressor_lazysweep import parse_proactive_prune_policy
 from agent.context_engine.host import bind_engine_host, build_stock_compressor, current_context_length
 from agent.agent_init_fallback import (
     bind_init_fallback_runtime, _fallback_entries, _init_fallback_chain, raise_init_provider_unresolved,
@@ -1350,11 +1351,10 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         max_attempts=min(max_attempts, 10),
         # Opt-in proactive tool-result prune trigger (0 = disabled; negatives = disabled).
         proactive_prune_tokens=max(0, _parse_config_int(cfg.get("proactive_prune_tokens", 0), 0)),
-        proactive_prune_min_chars=_parse_config_int(
-            cfg.get("proactive_prune_min_result_chars", 8000), 8000
-        ),
-        proactive_prune_min_reclaim=max(
-            0, _parse_config_int(cfg.get("proactive_prune_min_reclaim_tokens", 4096), 4096)
+        proactive_prune_min_chars=_parse_config_int(cfg.get("proactive_prune_min_result_chars", 8000), 8000),
+        proactive_prune_min_reclaim=max(0, _parse_config_int(cfg.get("proactive_prune_min_reclaim_tokens", 4096), 4096)),
+        proactive_prune_policy=parse_proactive_prune_policy(
+            cfg.get("proactive_prune_policy"), logger_fn=_ra().logger.warning,
         ),
         protect_first=protect_first,
         abort_on_summary_failure=_cfg_flag(cfg, "abort_on_summary_failure", False),

@@ -13,8 +13,16 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
+from agent.context_compressor_lazysweep import (
+    LazySweepDecision,
+    LazySweepState,
+    PROACTIVE_PRUNE_POLICY_FIXED,
+    PROACTIVE_PRUNE_POLICY_LAZYSWEEP,
+    cost_model_for_route,
+    extract_prunable_segments,
+)
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
@@ -289,14 +297,120 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""
 
+    if TYPE_CHECKING:
+        proactive_prune_tokens: int
+        proactive_prune_min_result_chars: int
+        proactive_prune_min_reclaim_tokens: int
+        proactive_prune_policy: str
+        _proactive_prune_rearm_tokens: int
+        _proactive_prune_cold_credit: int
+
+        def _warn_reclamation_no_op(
+            self, reason: str, current_tokens: int | None, before: int | None = None,
+        ) -> None: ...
+
     # The host skips this prune for a session with no store row (batch runs): their originals live nowhere else.
     prune_needs_session_store = True
+
+    def _lazysweep(self) -> LazySweepState:
+        state = getattr(self, "_lazysweep_state", None)
+        if state is None:
+            cost_model = cost_model_for_route(
+                model=getattr(self, "model", "") or "",
+                provider=getattr(self, "provider", None),
+                base_url=getattr(self, "base_url", None),
+            )
+            state = LazySweepState(cost_model=cost_model)
+            self._lazysweep_state = state
+        return state
+
+    def _reset_lazysweep_state(self) -> None:
+        state = getattr(self, "_lazysweep_state", None)
+        if state is not None:
+            state.reset()
+            state.cost_model = cost_model_for_route(
+                model=getattr(self, "model", "") or "",
+                provider=getattr(self, "provider", None),
+                base_url=getattr(self, "base_url", None),
+            )
+
+    def _is_lazysweep_policy(self) -> bool:
+        return getattr(self, "proactive_prune_policy", PROACTIVE_PRUNE_POLICY_FIXED) == PROACTIVE_PRUNE_POLICY_LAZYSWEEP
+
+    def observe_proactive_prune_usage(self, usage: dict[str, Any]) -> float:
+        """Feed response cache-hit telemetry into the ``LazySweep_q`` eviction estimator."""
+        if not self._is_lazysweep_policy() or not isinstance(usage, dict):
+            return 0.0
+        prompt_tokens = usage.get("prompt_tokens", 0)
+        cached_tokens = usage.get("cache_read_tokens")
+        if cached_tokens is None:
+            cached_tokens = usage.get("cached_tokens")
+        output_tokens = usage.get("output_tokens")
+        if output_tokens is None:
+            output_tokens = usage.get("completion_tokens")
+        return self._lazysweep().observe_cache_hit(
+            prompt_tokens=prompt_tokens,
+            cached_tokens=cached_tokens,
+            output_tokens=output_tokens,
+        )
+
+    def _apply_lazysweep_gate(
+        self,
+        messages: list[dict[str, Any]],
+        pruned_msgs: list[dict[str, Any]],
+        before: int,
+        current_tokens: int | None,
+    ) -> tuple[list[dict[str, Any]], int, LazySweepDecision | None]:
+        """Run the ``LazySweep_q`` deepest-suffix break-even scan and rent accrual."""
+        estimator = _cc()._estimate_msg_budget_tokens
+        segment_live_tokens, dead_segments = extract_prunable_segments(messages, pruned_msgs, estimator)
+        if not dead_segments:
+            self._warn_reclamation_no_op("prune:nothing_eligible", current_tokens)
+            return messages, 0, None
+        state = self._lazysweep()
+        uncached_delta = max(0, before - state.last_prompt_tokens) if state.last_prompt_tokens > 0 else 0
+        decision = state.select_cut_index(segment_live_tokens, dead_segments, uncached_tokens=uncached_delta)
+        if not decision.should_sweep or decision.cut_index is None:
+            state.accumulate_rent(
+                dead_segments, uncached_tokens=uncached_delta, total_live_tokens=sum(segment_live_tokens),
+            )
+            self._warn_reclamation_no_op("prune:lazysweep_rent_below_buy", current_tokens, before=before)
+            return messages, 0, None
+        cut = decision.cut_index
+        sliced = [*messages[:cut], *pruned_msgs[cut:]]
+        return sliced, _changed_rows(messages[cut:], pruned_msgs[cut:]), decision
+
+    def _finalize_lazysweep_commit(
+        self,
+        messages: list[dict[str, Any]],
+        pruned_msgs: list[dict[str, Any]],
+        decision: LazySweepDecision | None,
+    ) -> None:
+        """Update ``LazySweep_q`` rent and post-sweep cache expectations after a committed warm or cold prune."""
+        if decision is not None and decision.cut_index is not None:
+            unswept_tokens = sum(reclaimable for _, reclaimable in decision.unswept_segments)
+            self._lazysweep().record_sweep(
+                decision.cut_index,
+                decision.swept_keys,
+                expected_cached_prefix_tokens=decision.prefix_before_cut + unswept_tokens,
+                unswept_segments=decision.unswept_segments,
+                rent_rate=decision.rent_rate,
+            )
+            return
+        state = getattr(self, "_lazysweep_state", None)
+        if state is None:
+            return
+        _, swept = extract_prunable_segments(messages, pruned_msgs, _cc()._estimate_msg_budget_tokens)
+        if swept:
+            state.record_sweep(swept[0].index, (seg.key for seg in swept))
 
     def would_proactively_prune(self, current_tokens: int | None = None) -> bool:
         """Configured on AND above its trigger: the two state-free preconditions
         ``prune_tool_results_only`` checks first, published so the host can tell a withheld prune
         from a no-op. Not a prediction that a prune would commit (tail, runway and reclaim gate
         need the scan)."""
+        if self._is_lazysweep_policy():
+            return current_tokens is None or current_tokens >= self.proactive_prune_tokens
         return self.proactive_prune_tokens > 0 and (
             current_tokens is None or current_tokens >= self.proactive_prune_tokens
         )
@@ -305,8 +419,10 @@ class ProactivePruneMixin:
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
-        on by default), else gated on ``proactive_prune_tokens`` (off by default).
+        """Deterministic, no-LLM tool-result prune: runs on an already-expired provider cache
+        (``cold_cache``, on by default), or on a warm cache under ``proactive_prune_policy`` — either
+        ``fixed`` (default, gated on ``proactive_prune_tokens > 0``) or opt-in ``lazysweep``
+        (``LazySweep_q``, where ``proactive_prune_tokens`` acts as an optional minimum context floor).
 
         ``turn_start`` indexes the user row of the turn in progress: nothing from it on is shortened, and an
         index that names no user row skips the round. The protected tail never starts inside one assistant
@@ -315,10 +431,12 @@ class ProactivePruneMixin:
         result whose write fails is left whole, so no committed prune loses an original (unflushed rows
         included: the store never needs to have seen the body).
 
-        Protects the tail by message COUNT only. A warm commit breaks the prompt cache, so it requires
-        ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm one) and a
-        full regrowth runway; otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the
-        provider cache has already expired) has nothing to break: no token trigger, the gate is
+        Protects the tail by message COUNT only. A warm commit breaks the prompt cache: under ``fixed`` it
+        requires ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm
+        one) and a full regrowth runway; under ``lazysweep`` it defers until accumulated dead-token rent
+        covers the deepest-suffix Corollary-1 eviction-adjusted buy cost without mutating the fixed runway.
+        Otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the provider cache has
+        already expired) has nothing to break: no token trigger, the gate is
         ``_COLD_CACHE_MIN_RECLAIM_TOKENS`` (lower only when the warm prune is on with a lower gate) and the
         runway is neither checked nor moved. The rearm gate is
         measured on message bodies only, so it is bypassed (never the reclaim gate) when a provider-billed ``current_tokens`` reading already
@@ -343,8 +461,9 @@ class ProactivePruneMixin:
             return messages, 0
         _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens
         before = sum(_estimate_msg_budget_tokens(m) for m in messages)
+        lazysweep_warm = not cold_cache and self._is_lazysweep_policy()
         # Under-threshold runway skip is ordinary hysteresis (silent); above it the lockout is the bug.
-        if (not cold_cache and before < self._proactive_prune_rearm_tokens
+        if (not cold_cache and not lazysweep_warm and before < self._proactive_prune_rearm_tokens
                 and not self._billed_basis_over_threshold(current_tokens)):
             return messages, 0
         # Capability gate first: a store that cannot archive (no writer handle nor archive_and_compact, or no bound row) loses the originals.
@@ -372,14 +491,23 @@ class ProactivePruneMixin:
             # No-op contract: return the INPUT object so callers can gate on `result is not input`.
             self._warn_reclamation_no_op("prune:nothing_eligible", current_tokens)
             return messages, 0
-        # Prompt-cache hysteresis: commit only when the reclaim is meaningful.
-        gate = self.proactive_prune_min_reclaim_tokens
-        # The warm gate lowers the cold one only when the warm prune is on (it is off by default).
-        cold_gate = min(gate, _COLD_CACHE_MIN_RECLAIM_TOKENS) if self.proactive_prune_tokens > 0 else _COLD_CACHE_MIN_RECLAIM_TOKENS
-        min_reclaim = cold_gate if cold_cache else max(cold_gate, gate - self._proactive_prune_cold_credit)
-        if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
-            self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
-            return messages, 0
+        # Prompt-cache hysteresis: commit only when the reclaim is meaningful (or LazySweep_q breaks even).
+        lazysweep_decision: LazySweepDecision | None = None
+        if lazysweep_warm:
+            pruned_msgs, pruned_count, lazysweep_decision = self._apply_lazysweep_gate(
+                messages, pruned_msgs, before, current_tokens,
+            )
+            if not pruned_count or lazysweep_decision is None:
+                return messages, 0
+            min_reclaim = 1
+        else:
+            gate = self.proactive_prune_min_reclaim_tokens
+            # The warm gate lowers the cold one only when the warm prune is on (it is off by default).
+            cold_gate = min(gate, _COLD_CACHE_MIN_RECLAIM_TOKENS) if self.proactive_prune_tokens > 0 else _COLD_CACHE_MIN_RECLAIM_TOKENS
+            min_reclaim = cold_gate if cold_cache else max(cold_gate, gate - self._proactive_prune_cold_credit)
+            if before - sum(_estimate_msg_budget_tokens(m) for m in pruned_msgs) < min_reclaim:
+                self._warn_reclamation_no_op("prune:reclaim_below_minimum", current_tokens, before=before)
+                return messages, 0
         # No information loss: every shortened result's original goes to disk first and its stub names the
         # file; a result whose write fails stays whole, so the gate is re-checked on what is left.
         from tools.results import archive_pruned_originals, discard_archives
@@ -395,6 +523,8 @@ class ProactivePruneMixin:
             return messages, 0
         if cold_cache:  # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
             next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
+        elif lazysweep_warm:  # LazySweep_q owns hysteresis via rent-or-buy; leave fixed runway unchanged.
+            next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, 0
         else:  # Require a full trigger-sized regrowth before the next cache-breaking rewrite.
             next_rearm_tokens, cold_credit = after + max(reclaimed, self.proactive_prune_tokens, gate), 0
         if session_db and session_id:
@@ -451,6 +581,7 @@ class ProactivePruneMixin:
                     replacement for original, replacement in zip(messages, pruned_msgs)
                     if original.get(_DB_PERSISTED_MARKER)])
         self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit = next_rearm_tokens, cold_credit
+        self._finalize_lazysweep_commit(messages, pruned_msgs, lazysweep_decision)
         # Reclamation just ran: let a future lockout warn again.
         self._last_reclaim_block_warn = None
         return pruned_msgs, pruned_count

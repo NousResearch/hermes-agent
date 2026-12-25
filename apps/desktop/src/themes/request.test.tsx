@@ -2,7 +2,13 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { registry } from '@/contrib/registry'
-import { $selectedStoredSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
+import type { HermesConnection } from '@/global'
+import {
+  $connection,
+  $selectedStoredSessionId,
+  forgetSessionOwnerHintsForSession,
+  setSessionOwnerHint
+} from '@/store/session'
 
 import { __resetBackendSkinSync } from './backend-sync'
 import { modePref, skinPref, ThemeProvider, useTheme } from './context'
@@ -94,6 +100,31 @@ describe('requestTheme', () => {
       act(() => $selectedStoredSessionId.set(null))
       forgetSessionOwnerHintsForSession(home)
       forgetSessionOwnerHintsForSession(work)
+    }
+  })
+
+  it('keeps a late Marketplace pick with the initiating chat without repainting the current one', () => {
+    const work = 'saved-work-chat'
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    skinPref.assign('work', 'mono')
+    skinPref.assign('default', 'noir')
+
+    try {
+      $selectedStoredSessionId.set(work)
+      renderProbe()
+      const onInstalled = ctx.setTheme
+      act(() => $selectedStoredSessionId.set(null))
+      act(() => onInstalled('midnight'))
+
+      expect(ctx.themeName).toBe('noir')
+      expect(skinPref.resolve('default')).toBe('noir')
+      act(() => $selectedStoredSessionId.set(work))
+      expect(ctx.themeName).toBe('midnight')
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(work)
+      $connection.set(null)
     }
   })
 

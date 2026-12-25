@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import os
 import subprocess
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -50,11 +52,22 @@ def _pinned_driver(tmp_path) -> tuple[str, str]:
     return str(executable), str(app)
 
 
+def _fake_clock(monkeypatch) -> list[float]:
+    """Give the modules under test their own clock, which only their sleeps advance. Patching `time.sleep` itself
+    reaches every thread in the process: the computer_use idle sweeper an earlier test left running sleeps 60 s at
+    a time, and one such sleep spends the whole 15 s start budget."""
+    now = [0.0]
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
+    monkeypatch.setattr(cua_backend_daemon, "time", clock)
+    monkeypatch.setattr(permissions, "time", clock)
+    return now
+
+
 @pytest.fixture
 def mac(monkeypatch):
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", lambda app, timeout: None)
     monkeypatch.setattr(cua_backend_daemon._driver, "_mcp_args_with_overlay_flag", lambda args, driver_cmd="": list(args))
-    monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: None)
+    _fake_clock(monkeypatch)
 
     def install(fake: _FakeDriver) -> _FakeDriver:
         monkeypatch.setattr(cua_backend.subprocess, "run", fake)
@@ -136,8 +149,7 @@ def test_every_probe_launch_and_poll_share_one_15s_budget(mac, monkeypatch, tmp_
     """Each probe hangs for the timeout it is given (codesign for *codesign_seconds*): the whole start stays
     within 15 s, and `open` is never started once too little budget is left for it."""
     driver, _ = _pinned_driver(tmp_path)
-    now = [0.0]
-    monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: now[0])
+    now = _fake_clock(monkeypatch)
     hanging = _FakeDriver(running=False, comes_up=False)
 
     def run(argv, *args, timeout, **kwargs):
@@ -148,7 +160,6 @@ def test_every_probe_launch_and_poll_share_one_15s_budget(mac, monkeypatch, tmp_
         now[0] += min(codesign_seconds, timeout)
 
     mac(run)
-    monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
     monkeypatch.setattr(cua_backend_daemon, "_validate_cua_driver_app_signature", codesign)
 
     assert cua_backend_daemon.ensure_standard_daemon_from_pinned_app(driver) is False
@@ -234,9 +245,7 @@ def _bundled_nous_mac(monkeypatch, tmp_path, *, applications_copy=False):
     if applications_copy:
         fallback.mkdir(parents=True)
     monkeypatch.setattr(cua_backend_daemon, "_DRIVER_FALLBACK_APP", str(fallback), raising=False)
-    now = [0.0]  # the readiness poll's clock: each sleep advances it
-    monkeypatch.setattr(cua_backend_daemon.time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(cua_backend_daemon.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    _fake_clock(monkeypatch)
     return fallback
 
 

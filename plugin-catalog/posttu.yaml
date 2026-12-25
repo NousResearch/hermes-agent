@@ -1,7 +1,7 @@
 name: posttu
 title: Posttu
 repo: https://github.com/posttu/plugins
-sha: "bdb4f4e5b6237a63510365a82b772de680b1a07e"
+sha: "40cc628cc063ecc1f155fd770817edd3f00880c9"
 subdir: plugins/posttu
 description: >-
   Draft social posts, plan campaigns, manage your calendar and inbox, track mentions and automate replies with Posttu. Includes 12 skills and a hosted MCP connector.

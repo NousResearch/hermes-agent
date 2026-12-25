@@ -501,9 +501,9 @@ def _event_kind(event: dict) -> int:
 
 
 def _p_tags(event: dict) -> set[str]:
-    """Lowercased pubkeys carried by NIP-01/NIP-10 ``p`` tags on *event*."""
+    """Lowercased 64-hex pubkeys carried by NIP-01/NIP-10 ``p`` tags on *event*."""
     tags = event.get("tags")
-    return {pk for t in tags if isinstance(t, (list, tuple)) and len(t) > 1 and t[0] == "p" and (pk := str(t[1] or "").strip().lower())} if isinstance(tags, list) else set()
+    return {pk for t in tags if isinstance(t, (list, tuple)) and len(t) > 1 and t[0] == "p" and _HEX64_RE.fullmatch(pk := str(t[1] or "").strip().lower())} if isinstance(tags, list) else set()
 
 
 def _p_tagged(event: dict, pubkey: str) -> bool:
@@ -1590,7 +1590,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             await self._threads.mark_async(root)
 
     def _unmentioned_reply_allowed(self, event: dict, author_pubkey: str, reply_to_is_own: bool, thread_id: Optional[str]) -> bool:
-        return not (_p_tags(event) - {self._self_pubkey, author_pubkey}) and (reply_to_is_own or bool(thread_id and not self.thread_require_mention and thread_id in self._threads))
+        return reply_to_is_own or bool(thread_id and not self.thread_require_mention and thread_id in self._threads and not (_p_tags(event) - {self._self_pubkey, author_pubkey}))
 
     def _strip_mention(self, content: str) -> str:
         """Strip a LEADING @mention of this agent so ``is_command()`` sees "/whoami"; mid-sentence mentions stay."""

@@ -320,26 +320,26 @@ class TestBuzzThreadParticipation:
         assert OTHER_ROOT_EVT not in adapter._threads
 
     @pytest.mark.asyncio
-    async def test_direct_reply_to_own_message_respects_other_p_tag_and_approve_under_thread_require_mention(self):
-        """Clicking reply on our message to ping @OtherAgent stays quiet; /approve reply-to-own still dispatches under thread_require_mention."""
+    async def test_direct_reply_to_own_message_preserves_main_behavior_and_malformed_p_tag_ignored(self):
+        """Direct reply-to-own keeps main's behavior even with a 3rd-party p-tag; malformed p-tags don't suppress thread follow-ups."""
         adapter = _make_adapter(extra={"thread_require_mention": True})
         state = adapter._channel_state[CHANNEL]
         sent = await adapter.send(CHANNEL, "⚠️ Dangerous command requires approval", reply_to=ROOT_EVT)
         assert sent.success and sent.message_id == "evt-agent-reply"
 
-        # Replying directly to our prompt while p-tagging another agent -> suppressed.
-        handoff = _buzz_event(
-            "reply-to-us-for-other",
-            content="@OtherAgent should I approve this?",
+        # Direct reply to our own message that also p-tags a colleague still dispatches (backward-compatible with main).
+        cc_colleague = _buzz_event(
+            "reply-to-us-with-cc",
+            content="Looks good, go ahead — cc @Alice",
             root=ROOT_EVT,
             reply_to="evt-agent-reply",
             p_tags=[OTHER_AGENT_PUBKEY],
             created_at=140,
         )
-        await adapter._handle_event(CHANNEL, state, handoff)
-        assert adapter._dispatched == []
+        await adapter._handle_event(CHANNEL, state, cc_colleague)
+        assert [d["message_id"] for d in adapter._dispatched] == ["reply-to-us-with-cc"]
 
-        # Replying directly to our prompt with /approve (no other p-tag) -> dispatches even with thread_require_mention=True.
+        # Direct reply to our prompt with /approve dispatches even with thread_require_mention=True.
         approve = _buzz_event(
             "approve-reply",
             content="/approve session",
@@ -348,7 +348,21 @@ class TestBuzzThreadParticipation:
             created_at=141,
         )
         await adapter._handle_event(CHANNEL, state, approve)
-        assert [d["message_id"] for d in adapter._dispatched] == ["approve-reply"]
+        assert [d["message_id"] for d in adapter._dispatched] == ["reply-to-us-with-cc", "approve-reply"]
+
+        # Malformed non-64-hex p-tag on a participated-thread follow-up is ignored rather than suppressing dispatch.
+        thread_adapter = _make_adapter()
+        thread_state = thread_adapter._channel_state[CHANNEL]
+        assert (await thread_adapter.send(CHANNEL, "Joined thread", reply_to=ROOT_EVT)).success
+        malformed_p = _buzz_event(
+            "malformed-p-followup",
+            content="still here?",
+            reply_to=ROOT_EVT,
+            p_tags=["not-a-64-hex-pubkey"],
+            created_at=142,
+        )
+        await thread_adapter._handle_event(CHANNEL, thread_state, malformed_p)
+        assert [d["message_id"] for d in thread_adapter._dispatched] == ["malformed-p-followup"]
 
     @pytest.mark.asyncio
     async def test_multiplex_secondary_profile_isolates_flag_and_threads_file(self, monkeypatch, tmp_path):

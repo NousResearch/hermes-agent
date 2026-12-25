@@ -1176,13 +1176,6 @@ def _(rid, params: dict, session) -> dict:
     if params.get("all") is not None and not isinstance(params["all"], bool):  # the owner's rule: null is omitted
         return _err(rid, 4001, "invalid_params",
                     data={"reason": "invalid_params", "field": "all", "detail": "must be a boolean"})
-    # Full-history rollback mutates session history → rejected mid-turn (prompt.submit
-    # would drop the agent's output or clobber it). File-scoped only touches disk.
-    with session["history_lock"]:
-        if not file_path and session.get("running"):
-            return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
-        admitted_version = session.get("history_version")
-
     def go(mgr, cwd):
         if reason := _container_checkpoint_refusal(session, mgr, cwd):
             return {"success": False, "error": reason}
@@ -1194,11 +1187,11 @@ def _(rid, params: dict, session) -> dict:
         if result.get("success") and not file_path:
             removed = 0
             with session["history_lock"]:
-                # Runs on the RPC pool, so a prompt can start (or finish) a turn while git restores: never
-                # cut that turn. Same fence as the owner's revision-checked rewind (session_tui_ops).
-                if session.get("running") or session.get("history_version") != admitted_version:
+                # The hold keeps turns out; a history write that bypasses admission still must not be cut.
+                # Same fence as the owner's revision-checked rewind (session_tui_ops).
+                if session.get("history_version") != admitted_version:
                     raise RuntimeError("checkpoint restored, but session history was not rewound: "
-                                       "a turn started meanwhile")
+                                       "the history changed meanwhile")
                 history, user_indices = _user_turn_indices(session)
                 # Not a turn /undo kept: only one that made or followed this checkpoint.
                 if _tools_mod("agent.checkpoints.undo_hint").rollback_rewinds_newest_turn(history, user_indices, taken):
@@ -1212,7 +1205,19 @@ def _(rid, params: dict, session) -> dict:
         return result
     # A whole-tree restore may rewind the transcript, so it claims the chat BEFORE touching the workspace: a chat
     # another surface took answers 4090 with neither files nor history changed (its turns may have just edited them).
-    with contextlib.nullcontext() if file_path else _transcript_claim(session):
+    with contextlib.ExitStack() as stack:
+        if not file_path:
+            stack.enter_context(_transcript_claim(session))
+        # On the RPC pool prompts keep arriving: hold the turn reservation through the rewind (they queue), or a turn
+        # writes after the undo snapshot and checkout loses it. A file-scoped restore may still run beside a turn.
+        try:
+            stack.enter_context(_turnless_session_hold(  # ty: ignore[unresolved-reference]  # server globals
+                str(params.get("session_id") or ""), session, "rollback restore", require_owner=False))
+        except SessionHoldBusy as exc:  # ty: ignore[unresolved-reference]  # server globals
+            if not file_path:  # whole-tree rewinds history: refused mid-turn
+                return _err(rid, 4009, str(exc))  # ty: ignore[unresolved-reference]  # server globals
+        with session["history_lock"]:
+            admitted_version = session.get("history_version")
         return _ok(rid, _with_checkpoints(session, go))
 
 

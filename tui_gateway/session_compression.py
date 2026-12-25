@@ -228,35 +228,52 @@ class CompressionLockHeld(Exception):
         super().__init__(f"Compression lock held: {holder or 'unknown'}")
 
 
-class CompressionBusy(Exception):
+class SessionHoldBusy(Exception):
+    """Raised by _turnless_session_hold when a turn (or another hold) already has the session."""
+
+
+class CompressionBusy(SessionHoldBusy):
     """Raised by _manual_compress_turn when a turn already holds the session; callers map it to their busy reply."""
 
 
 @contextlib.contextmanager
-def _manual_compress_turn(sid: str, session: dict):
-    """Hold the session busy (``running``) for a whole manual compaction: snapshot, LLM summary, commit
-    and session-key re-anchor. A prompt.submit arriving meanwhile takes the busy path (demoted to queue
-    by ``_session_compression_in_flight``) instead of snapshotting a history version the compaction is
-    about to bump, which dropped the turn's reply (#133504). The queued prompt drains on release."""
+def _turnless_session_hold(sid: str, session: dict, command: str, *, compress: bool = False,
+                           require_owner: bool = True, busy: type[SessionHoldBusy] = SessionHoldBusy):
+    """Hold the session's one turn reservation (``running``) for work that is not a turn but must not
+    overlap one: a manual compaction, a rollback restore. ``_turnless_hold`` names the work so Stop leaves
+    the reservation to its owner and a prompt arriving meanwhile queues (``_session_compression_in_flight``)
+    rather than steering an idle agent; the queue drains on release. Release runs on every exit."""
     with session["history_lock"]:
         if session.get("running"):
-            raise CompressionBusy(busy_message("compress", bool(session.get("_manual_compress_active"))))
+            raise busy(busy_message(command, bool(session.get("_manual_compress_active"))))
         if session.get("_closing") or session.get("_finalized"):
             # A queued job (cache-expiry) holding the dict of a chat closed meanwhile (``_pop_session_by_id``
-            # sets ``_closing`` as it unregisters it): never summarize or rewrite it.
-            raise CompressionBusy("session closed")
-        _require_transcript_owner(session)  # the commit archives and rewrites the chat's transcript
-        session["running"] = session["_manual_compress_active"] = True
+            # sets ``_closing`` as it unregisters it): never touch it.
+            raise busy("session closed")
+        if require_owner:
+            _require_transcript_owner(session)
+        session["running"], session["_turnless_hold"] = True, command
+        if compress:
+            session["_manual_compress_active"] = True
         session.pop("_notif_turn_claim", None)
     try:
         yield
     finally:
         with session["history_lock"]:
             session.pop("_manual_compress_active", None)
+            session.pop("_turnless_hold", None)
             session["running"] = False
-        # The compaction emitted session.info with running=true; close that edge or Desktop latches busy.
+        # Clients may have seen running=true meanwhile; close that edge or Desktop latches busy.
         _emit_session_info_for_session(sid, session)
-        _drain_queued_prompt("__compress__", sid, session)
+        _drain_queued_prompt(f"__{command}__", sid, session)
+
+
+def _manual_compress_turn(sid: str, session: dict):
+    """Hold the session busy for a whole manual compaction: snapshot, LLM summary, commit and session-key
+    re-anchor. A prompt.submit arriving meanwhile queues instead of snapshotting a history version the
+    compaction is about to bump, which dropped the turn's reply (#133504). The commit archives and rewrites
+    the chat's transcript, so the hold requires transcript ownership."""
+    return _turnless_session_hold(sid, session, "compress", compress=True, busy=CompressionBusy)
 
 
 def _compress_session_history(

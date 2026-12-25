@@ -47,16 +47,13 @@ from agent.file_safety import HOME_CREDENTIAL_FILES
 
 logger = logging.getLogger(__name__)
 
-# Browser and CDP results can be a page-controlled JSON tree. The walkers stop
-# at this depth and replace the remainder, so a nested payload cannot raise
-# RecursionError on the way to the model.
+# Browser and CDP results can be a page-controlled JSON tree. The walkers stop at this depth and replace the remainder,
+# so a nested payload cannot raise RecursionError on the way to the model.
 REDACT_WALK_MAX_DEPTH = 320
 REDACT_WALK_DEPTH_MARKER = "[redacted: nesting limit]"
 
-# Sensitive query-string param names (case-insensitive): opaque tokens / OAuth
-# codes / pre-signed signatures with no vendor prefix.
-# Ported from nearai/ironclaw#2529 — catches tokens whose values don't match any known vendor prefix regex
-# (e.g. opaque tokens, short OAuth codes).
+# Sensitive query-string param names (case-insensitive): opaque tokens / OAuth codes / pre-signed signatures with no
+# vendor prefix. Ported from nearai/ironclaw#2529 — catches tokens not matching any known vendor prefix regex.
 _SENSITIVE_QUERY_PARAMS = frozenset({
     "access_token", "refresh_token", "id_token", "token", "api_key", "apikey",
     "client_secret", "password", "auth", "jwt", "session", "secret", "key",
@@ -65,22 +62,14 @@ _SENSITIVE_QUERY_PARAMS = frozenset({
     "usertoken",  # Penpot MCP: the key can only travel as ``?userToken=`` (#133713)
 })
 
-# Snapshot at import time so runtime env mutations (e.g. an LLM-generated
-# `export HERMES_REDACT_SECRETS=false`) cannot disable redaction mid-session.
-# ON by default; `security.redact_secrets: false` bridges to this env var.
-# ON by default — secure default per issue #17691. Users who need raw credential values in tool output (e.g.
-# working on the redactor itself) can opt out via `security.redact_secrets: false` in config.yaml (bridged
-# to this env var in hermes_cli/main.py, gateway/run.py, and cli.py) or `HERMES_REDACT_SECRETS=false` in
-# ~/.hermes/.env. An opt-out warning is logged at gateway and CLI startup so operators see the downgrade —
-# see `_log_redaction_status()` in gateway/run.py and cli.py.
+# Snapshot at import time so runtime env mutations (e.g. an LLM-generated `export HERMES_REDACT_SECRETS=false`) cannot
+# disable redaction mid-session. ON by default (secure default, #17691); opt out via `security.redact_secrets: false` in
+# config.yaml (bridged in main.py/gateway/run.py/cli.py) or `HERMES_REDACT_SECRETS=false`; opt-out warning logged at startup.
 _REDACT_ENABLED = os.getenv("HERMES_REDACT_SECRETS", "true").lower() in {"1", "true", "yes", "on"}
 
-# Routed multiplex profiles: the import-time snapshot above is the LAUNCH profile's policy. A profile
-# served under a HERMES_HOME override follows its own ``security.redact_secrets`` (its ``.env`` value
-# first, like the standalone bridge in hermes_cli/main.py). The formatter never reads config or files
-# for it (it runs under the logging handler's lock, per record): the values are recorded when that
-# profile's .env / config is loaded (``note_env_policy`` / ``note_config_policy``) or when log routing
-# is set up for it (``resolve_profile_policy``). Until then the profile redacts (the secure default).
+# Routed multiplex profiles: the import-time snapshot above is the LAUNCH profile's policy. A profile served under a
+# HERMES_HOME override follows its own ``security.redact_secrets`` (its ``.env`` first). The formatter never reads config
+# or files for it (under the logging handler's lock): values are recorded at that profile's .env/config load or routing setup.
 _ENV_POLICY_BY_HOME: dict = {}     # home key -> raw HERMES_REDACT_SECRETS from its .env, or None
 _CONFIG_POLICY_BY_HOME: dict = {}  # home key -> raw security.redact_secrets from its config, or None
 
@@ -129,24 +118,16 @@ def _redact_enabled() -> bool:
         return True
     return str(raw).strip().lower() in {"1", "true", "yes", "on"}
 
-# Known API key prefixes -- match the prefix + contiguous token chars.
-# Every pattern MUST start with a literal prefix: _PREFIX_SUBSTRINGS (the cheap
-# pre-screen gate) is derived from these literals and must stay false-negative-free.
-# Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
-# ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
-# a single dot, so the body ends on its last non-dot char (sentence punctuation
-# is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
-# mask is left alone by a second redaction pass instead of collapsing to
-# ``***``. Kept free of nested unbounded repeats so the pattern passes the
-# same structural gate plugins must. Named because the URL guard
-# (agent/redaction/url.py) exempts word slugs from this one pattern only.
+# Known API key prefixes -- match the prefix + contiguous token chars. Every pattern MUST start with a literal prefix:
+# _PREFIX_SUBSTRINGS (the cheap pre-screen gate) derives from these literals and must stay false-negative-free. Some
+# provider ``sk-`` keys carry dot-delimited body segments (Alibaba ``sk-sp-…``); each unit is one body char optionally
+# preceded by a single dot, so the body ends on its last non-dot char (sentence punctuation never consumed, never spans
+# ``..``) and stays free of nested unbounded repeats. Named because the URL guard (agent/redaction/url.py) exempts slugs.
 _GENERIC_SK_PATTERN = r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}"
 _PREFIX_PATTERNS = [
     _GENERIC_SK_PATTERN,
-    # Context7 API keys: a fixed vendor prefix (``ctx7sk-``) plus an opaque body.
-    # The generic ``sk-`` family cannot catch it: the matcher's lookbehind
-    # rejects a prefix preceded by a word char, and here the ``sk-`` sits inside
-    # ``ctx7sk-`` - so a bare Context7 key passed through unmasked (#142576).
+    # Context7 API keys: a fixed vendor prefix (``ctx7sk-``) plus an opaque body. The generic ``sk-`` family cannot catch
+    # it (matcher lookbehind rejects a word-char-preceded prefix; ``sk-`` sits inside ``ctx7sk-``), so bare keys passed through (#142576).
     r"ctx7sk-[A-Za-z0-9_-]{10,}",
     r"ghp_[A-Za-z0-9]{10,}",            # GitHub PAT (classic)
     r"github_pat_[A-Za-z0-9_]{10,}",    # GitHub PAT (fine-grained)
@@ -1484,6 +1465,27 @@ def _redact_phone(m):
     phone = m.group(1)
     keep = 2 if len(phone) <= 8 else 4
     return phone[:keep] + "****" + phone[-keep:]
+
+
+def redact_sensitive_text_with_status(
+    text: str | None, *, force: bool = False, code_file: bool = False,
+    file_read: bool = False, secret_file: bool = False,
+    redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
+) -> tuple[str | None, bool]:
+    """Like :func:`redact_sensitive_text`, but returns ``(redacted, mutated)`` — ``mutated`` True iff the
+    text changed. Logs one INFO line with only the two lengths (no secret, so the redacting formatter cannot recurse)."""
+    if text is None:
+        return None, False
+    original = text if isinstance(text, str) else str(text)
+    redacted = redact_sensitive_text(
+        original, force=force, code_file=code_file, file_read=file_read,
+        secret_file=secret_file, redact_url_credentials=redact_url_credentials,
+        keep_phone_numbers=keep_phone_numbers,
+    )
+    mutated = redacted != original
+    if mutated:
+        logger.info("redaction mutated payload (%d -> %d chars)", len(original), len(redacted))
+    return redacted, mutated
 
 
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,

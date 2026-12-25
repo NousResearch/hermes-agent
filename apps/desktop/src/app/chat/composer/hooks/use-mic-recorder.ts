@@ -156,7 +156,7 @@ export async function openSharedMic(
 
   try {
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true }
+      audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
     })
   } catch (error) {
     checkCurrent()
@@ -468,7 +468,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
 
     try {
       stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true }
+        audio: { autoGainControl: true, echoCancellation: true, noiseSuppression: true }
       })
     } catch (error) {
       checkCurrent()

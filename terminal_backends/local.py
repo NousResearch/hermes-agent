@@ -1752,7 +1752,9 @@ class LocalEnvironment(HostEnvShell):
             if command_file is not None and proc.poll() is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(command_file)
-            if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None:
+            # A command handed to the background still holds the reader's pipe: joining it would spend
+            # ``execute``'s whole deadline grace, and the backstop would kill what was just handed over.
+            if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None and proc.poll() is not None:
                 reader.join(timeout=2)
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None

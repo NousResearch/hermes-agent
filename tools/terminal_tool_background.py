@@ -334,9 +334,9 @@ def foreground_yield_kwargs(command: str, **ctx) -> dict:
     handler = yield_to_background_handler(command=command, **ctx)
     if handler is None:
         return {}
-    from terminal_backends.hosted_scope import hosted_scope
-    from tools.process_registry_wait_policy import _can_deliver_completion
-    from tools.terminal_tool import _tenv_bool
+    from terminal_backends.hosted_scope import hosted_scope  # health: allow PLC0415 -- lazy like _apply_async_support's
+    from tools.process_registry_wait_policy import _can_deliver_completion  # health: allow PLC0415 -- lazy like _apply_async_support's
+    from tools.terminal_tool import _tenv_bool  # health: allow PLC0415 -- terminal_tool imports this module
     if _tenv_bool("TERMINAL_BACKGROUND_ON_TIMEOUT", "false") and hosted_scope() is None and _can_deliver_completion():
         return {"yield_handler": handler, "background_on_timeout": True}
     return {"yield_handler": handler}

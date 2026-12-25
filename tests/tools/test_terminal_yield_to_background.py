@@ -115,3 +115,24 @@ def test_background_on_timeout_moves_a_late_command_instead_of_killing_it(tmp_pa
         assert process_registry.poll(r["session_id"])["status"] == "running"
     finally:
         assert process_registry.kill_process(r["session_id"])["status"] == "killed"
+
+
+def test_timeout_handoff_takes_a_redirect_that_raced_the_deadline():
+    """A user message landing as the deadline passes is spent on this handover: the thread's next
+    command must not be moved to the background by it, and the note is the one about the message."""
+    from terminal_backends.local import LocalEnvironment
+
+    env = LocalEnvironment()
+    tid = threading.current_thread().ident
+    proc = env._run_bash("sleep 30")
+    try:
+        interrupt_mod.request_yield(tid)
+        result = env._wait_for_process(
+            proc, timeout=-1, watch_interrupt_tid=tid, background_on_timeout=True,
+            yield_handler=lambda _proc, output, _held_back: {"yielded_session_id": "p", "output": output})
+        assert result["yielded_session_id"] == "p" and "timed_out" not in result
+        assert not interrupt_mod.consume_yield(tid)
+    finally:
+        interrupt_mod.consume_yield(tid)
+        env._kill_process(proc)
+        env.cleanup()

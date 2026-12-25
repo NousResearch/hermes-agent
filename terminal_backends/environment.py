@@ -572,8 +572,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
                             "hermes_interrupted": True}
                 expired = time.monotonic() > deadline
-                if yield_handler is not None and (
-                        (expired and background_on_timeout) or consume_yield(watch_interrupt_tid)):
+                # Taken even when the deadline alone would hand over: left pending, it would move the
+                # thread's NEXT command to the background with no user message behind it.
+                asked = yield_handler is not None and consume_yield(watch_interrupt_tid)
+                if yield_handler is not None and (asked or (expired and background_on_timeout)):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
@@ -583,7 +585,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                         handed = None
                     if handed is not None:
                         output.close_spill()
-                        return {**handed, "timed_out": True} if expired else handed
+                        return handed if asked else {**handed, "timed_out": True}
                     drain_stop.clear()
                     drain_thread = _start_drain_thread(proc, output, drain_stop)
                 if expired:
@@ -778,6 +780,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         proc_holder: list = []
         output_holder: list = []
 
+        yield_kwargs: dict[str, Any] = {} if yield_handler is None else {
+            "yield_handler": yield_handler, "background_on_timeout": background_on_timeout}
+
         def _spawn_and_wait() -> dict:
             if parent_activity_cb is not None:
                 set_activity_callback(parent_activity_cb)
@@ -803,9 +808,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 output_holder.append(output)
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
-                    watch_interrupt_tid=parent_tid, output=output,
-                    **({"yield_handler": yield_handler, "background_on_timeout": background_on_timeout}
-                       if yield_handler is not None else {}))
+                    watch_interrupt_tid=parent_tid, output=output, **yield_kwargs)
             finally:
                 _unregister_foreground_spawn(spawned)
 

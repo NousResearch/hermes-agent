@@ -4,6 +4,7 @@ import {
   type AgentPluginScanFinding,
   type AgentPluginUpdateOptions,
   type AgentPluginUpdateOutcome,
+  COMMIT_SHA_RE,
   type GatewayRequest,
   updateAgentPlugin
 } from '@/store/agent-plugins'
@@ -18,7 +19,7 @@ export const updateTargetLabel = (agent: Pick<AgentPluginRow, 'catalog_sha' | 'c
 
 /** A full commit shortens to 8 characters; a feed version stays as it is. */
 const shortTarget = (target?: string) =>
-  target && /^[0-9a-f]{40}$/i.test(target) ? target.slice(0, 8) : (target ?? '')
+  target && COMMIT_SHA_RE.test(target) ? target.slice(0, 8) : (target ?? '')
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low']
 

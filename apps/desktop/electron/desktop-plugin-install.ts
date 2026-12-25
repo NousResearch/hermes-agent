@@ -576,7 +576,7 @@ export async function probePluginRepo(
     const pin = ref?.trim().toLowerCase()
 
     if (pin !== undefined && !COMMIT_SHA.test(pin)) {
-      throw new Error('A pinned revision must be a full 40-character commit SHA.')
+      throw new Error('A pinned revision must be a full commit SHA (40-character SHA-1 or 64-character SHA-256).')
     }
 
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)

@@ -3521,23 +3521,6 @@ class GatewayRunner(
                 cached_sources.move_to_end(session_key)
         return source
 
-    @dataclasses.dataclass
-    class _HygieneSettings:
-        """Resolved session-hygiene configuration for one inbound turn."""
-        model: str
-        threshold_pct: float
-        compression_enabled: bool
-        hard_msg_limit: int
-        timeout_seconds: float
-        total_ceiling_seconds: float
-        max_turn_hold_seconds: float
-        failure_cooldown_seconds: float
-        config_context_length: Optional[int]
-        provider: Optional[str]
-        base_url: Optional[str]
-        api_key: Optional[str]
-        data: Any
-
     def _thread_metadata_for_source(
         self, source, reply_to_message_id: Optional[str] = None) -> Optional[dict[str, Any]]:
         """Build the metadata dict platforms need for thread-aware replies."""

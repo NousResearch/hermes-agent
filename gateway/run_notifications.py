@@ -1299,7 +1299,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         claim = self._CompletionClaim()
         accepted = identity_claimed = refused = False
         try:
-            claim = await self._preflight_completion_delivery(evt, claim)
+            claim = await self._settled_completion_preflight(evt, claim)
             if not claim.proceed:
                 return claim.early_result
             if getattr(self, 'session_authority', None) is not None:

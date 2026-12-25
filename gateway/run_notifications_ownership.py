@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any, Optional, Sequence, cast
 
+from gateway.run_notifications_settle import GatewayCompletionSettleMixin
 from gateway.session import SessionEntry
 from gateway.session_lifecycle import chat_owned, is_delegate_child_row
 from persistence import STORE_FAILURES
@@ -66,7 +67,7 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
     return {}
 
 
-class GatewayNotificationOwnershipMixin:
+class GatewayNotificationOwnershipMixin(GatewayCompletionSettleMixin):
     """Ownership proof and route resolution for pinned async and process completions."""
 
     async def _resolve_compression_lineage_target(

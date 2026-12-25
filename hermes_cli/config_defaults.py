@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_completion import COMPLETION_NOTICE_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -838,10 +839,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Memory updated") | "verbose" (content preview). Per-platform via
         # display.platforms.<platform>.memory_notifications.
         "memory_notifications": "on",
-        # Gateway notices when a terminal(background=true) process finishes: "concise" (one line;
-        # failures append an output tail) | "all" (running updates + final raw output) | "result"
-        # (final raw only) | "error" (raw only on non-zero exit) | "off".
-        "background_process_notifications": "concise",
+        **COMPLETION_NOTICE_DEFAULTS,
         "streaming": False,
         "timestamps": False,      # message timestamps (CLI labels, TUI rows, desktop transcript)
         "timestamp_format": "%H:%M",  # strftime format, e.g. "%b-%d %H:%M"

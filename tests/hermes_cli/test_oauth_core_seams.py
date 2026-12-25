@@ -312,8 +312,8 @@ def test_model_flow_sign_in_lets_ctrl_c_propagate(monkeypatch, raised):
 
 
 @pytest.mark.parametrize("refresh_succeeds", [True, False])
-def test_model_flow_refreshes_existing_oauth_grant_before_sign_in(request, refresh_succeeds):
-    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+def test_model_flow_refreshes_existing_oauth_grant_before_sign_in(monkeypatch, request, refresh_succeeds):
+    from agent.credential_pool import AUTH_TYPE_OAUTH, CredentialPool, PooledCredential, load_pool
     from hermes_cli.model_setup_flows import _plugin_flow_oauth
 
     slug = "test-model-refresh-plugin"
@@ -341,8 +341,19 @@ def test_model_flow_refreshes_existing_oauth_grant_before_sign_in(request, refre
     status = hermes_cli.auth.get_auth_status(slug)
     assert (status["logged_in"], status["needs_refresh"]) == (False, True)
 
+    select_calls = 0
+    original_select = CredentialPool.select
+
+    def count_select(self, **kwargs):
+        nonlocal select_calls
+        select_calls += 1
+        return original_select(self, **kwargs)
+
+    monkeypatch.setattr(CredentialPool, "select", count_select)
     result = _plugin_flow_oauth(slug, profile)
 
+    # Reuse the pool selection after refresh; a second select could rotate credentials.
+    assert select_calls == 1
     if refresh_succeeds:
         assert calls == ["refresh"]
         assert result == (base_url, "at-rotated")

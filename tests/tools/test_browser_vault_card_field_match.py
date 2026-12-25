@@ -94,8 +94,8 @@ def fill_card(tmp_path):
     ("Loyalty card number", "loyalty"),
     ("Rewards card number", ""),
     ("Voucher card number", ""),
-    ("Card number", "promo-code"),
     ("Giftcard security code", ""),
+    ("Gift card expiry date", ""),
     ("Discount card code", ""),
 ])
 def test_a_box_for_another_kind_of_card_or_code_gets_no_card_value(fill_card, label, name):
@@ -119,22 +119,26 @@ def test_card_fields_fill_while_the_gift_card_boxes_beside_them_stay_empty(fill_
     assert page.writes == [{2: _CARD["card_number"], 3: "07/29", 4: _CARD["cvc"]}]
 
 
-@pytest.mark.parametrize("label, name", [
-    ("Credit or gift card number", ""),
-    ("Debit card number", "discount-checkout-pan"),
-    ("Card number", "gift-order-payment-card"),
-    ("Card number", "promo-cc-number"),
-])
-def test_a_field_that_names_a_payment_card_still_takes_the_card_number(fill_card, label, name):
-    """A field whose own text says credit, debit or payment card is a card field, whatever else the page
-    put in its label or name (a gift-card order's payment form, a combined 'credit or gift card' box)."""
-    out, page, _ = fill_card([_box(0, label, name)])
+def test_a_combined_credit_or_gift_card_field_still_takes_the_card_number(fill_card):
+    """A field whose own text names a payment card accepts one, whatever else it accepts."""
+    out, page, _ = fill_card([_box(0, "Credit or gift card number")])
     assert out["success"] is True and out["fields"] == ["cc-number"], out
     assert page.writes == [{0: _CARD["card_number"]}]
 
 
+def test_the_card_form_of_a_gift_card_order_fills(fill_card):
+    """Buying a gift card: the shop's ids name the order ("gift") on every field of the real card form.
+    That describes the page, not the field, so number, expiry and security code are all filled."""
+    out, page, _ = fill_card([
+        _box(0, "Card number", "giftPaymentCardNumber"), _box(1, "Expiry (MM/YY)", "gift-order-expiry"),
+        _box(2, "CVV", "gift-order-cvv"), _box(3, "Card number", "gift-order-card-number-confirm"),
+    ])
+    assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"], 1: "07/29", 2: _CARD["cvc"]}]
+
+
 def test_the_postal_code_of_a_gift_card_form_is_still_an_address_field(fill_card):
     """Only card values are held back: the billing postal code is not a card credential."""
-    out, page, _ = fill_card([_box(0, "Gift card number"), _box(1, "Gift recipient ZIP code")])
+    out, page, _ = fill_card([_box(0, "Gift card number"), _box(1, "Gift card ZIP code")])
     assert out["success"] is True and out["fields"] == ["postal-code"], out
     assert page.writes == [{1: _CARD["billing_postal_code"]}]

@@ -289,6 +289,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         onDismiss={onDismissStatus}
         onOpen={() => openSubagent(item)}
         onStop={onStopStatus}
+        sessionId={sessionId}
       />
     )
     // The only row the folded plan keeps is the one running. Only todo items carry a

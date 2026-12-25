@@ -8168,6 +8168,8 @@
     "statusStack.goalPaused",
     "statusStack.goalWaiting",
     "statusStack.hideStack",
+    "statusStack.openPort",
+    "statusStack.port",
     "statusStack.previousTodos",
     "statusStack.rosterDelayed",
     "statusStack.running",

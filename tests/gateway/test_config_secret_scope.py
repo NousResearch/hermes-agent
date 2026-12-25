@@ -705,3 +705,43 @@ def test_a_pre_151775_route_with_its_own_base_url_compares_that_url_not_custom_b
     stored = dict((tuple(p), d) for p, d in json.loads(legacy.config_secret_ref[len(PREFIX):])['bound'])[path]
     assert stored != _binding(json.loads(policy.config_json), path)
     assert 'sk-or-v1-frozen' in json.dumps(legacy.config(owner()))
+
+
+def test_a_corrupt_stored_reference_reads_as_moved():
+    """A stored reference that cannot be decoded cannot say what it froze; comparing secrets against it
+    counts as moved instead of raising JSONDecodeError out of a policy refresh (#174804)."""
+    from gateway.session_policy_credentials import PREFIX, secrets_moved
+    assert secrets_moved(None, {}, {'mcp_servers'}) is False
+    assert secrets_moved('mem-ref', {'k': 'v'}, {'k'}) is False
+    assert secrets_moved(PREFIX + json.dumps({'entries': []}), {}, {'mcp_servers'}) is False
+    for ref in (PREFIX + '{bad', PREFIX + '[]', PREFIX + '{}', PREFIX + 'null',
+                PREFIX + '{"entries": null}', PREFIX + '{"entries": [["x"]]}',
+                PREFIX + '{"entries": [[[], "f"]]}'):
+        assert secrets_moved(ref, {}, {'mcp_servers'}) is True, ref
+
+
+@pytest.mark.asyncio
+async def test_a_corrupt_stored_reference_refuses_the_refresh_instead_of_a_decode_error(tmp_path, monkeypatch):
+    """A session whose stored config_secret_ref is corrupt gets the controlled launch_credentials_unavailable
+    refusal from its refresh instead of JSONDecodeError escaping out of reload.mcp (#174804)."""
+    home = _home(monkeypatch)
+    store, first = await _owner_authority(home, 'first')
+    owner = _connect(first)
+    sid = (await _call(owner, 'session.create', request_id='s', source='cli', cwd=str(tmp_path)))['session_id']
+    await owner.close()
+    from gateway.session_policy_credentials import PREFIX
+    _store_reference(store, sid, PREFIX + '{bad')
+    store.close_all_db_handles()
+    store, cold = await _owner_authority(home, 'cold')
+    viewer = _connect(cold)
+    try:
+        from gateway.session_contract import SessionRef
+        from gateway.session_policy_refresh import commit_refresh
+        from persistence.core.errors import AuthorityRefusal
+        with pytest.raises(AuthorityRefusal) as refused:
+            await commit_refresh(cold, SessionRef(cold.profile_id, sid), mcp_only=True)
+        assert refused.value.reason == 'launch_credentials_unavailable'
+        assert refused.value.field == 'config_secret_ref'
+    finally:
+        await viewer.close()
+        store.close_all_db_handles()

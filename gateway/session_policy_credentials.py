@@ -352,11 +352,18 @@ def _check_scope(authority, source, policy, home, skip):
 
 def secrets_moved(ref, secrets, sections):
     """Whether *secrets* (the private values of *sections*, as the profile has them now) differ from the ones
-    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False."""
+    the durable reference *ref* froze there, by fingerprint. Unknown for an in-memory reference: False; an
+    unreadable stored reference freezes nothing to compare, so it counts as moved."""
     if ref is not None and not ref.startswith(PREFIX):
         return False
-    entries = json.loads(ref[len(PREFIX):])['entries'] if ref else []
-    frozen = {tuple(path): fingerprint for path, fingerprint in entries if path[0] in sections}
+    try:
+        entries = json.loads(ref[len(PREFIX):])['entries'] if ref else []
+        frozen = {tuple(path): fingerprint for path, fingerprint in entries if path[0] in sections}
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, RecursionError):
+        # A corrupt stored reference cannot say what was frozen. Counting it as moved lets the refresh
+        # reach the controlled launch_credentials_unavailable refusal recover_config_secrets raises for
+        # that reference, instead of leaking JSONDecodeError out of the caller (#174804).
+        return True
     return frozen != {path: _fingerprint(value) for path, value in secrets.items()}
 
 

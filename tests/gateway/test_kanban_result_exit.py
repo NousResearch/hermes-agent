@@ -117,3 +117,106 @@ def test_managed_result_redacts_secrets_straddling_the_tail_cut(tmp_path, monkey
     output = session_kanban.worker_result(path, context)["last_output"]
     assert len(output) <= 500
     assert leaked not in output
+
+
+# --- startup-fatal legibility (unknown_skill incident: two cards died with only
+# ``[kanban-worker-exit] rc=1`` and an empty log on the board) -------------------
+
+_GHOST_SKILL = "ghost-pipeline-skill"
+_GHOST_PROFILE = "ghost-worker"
+
+
+def test_unknown_skill_boot_books_named_reason_on_the_card(tmp_path, monkeypatch):
+    """GATE: a simulated unknown_skill boot leaves a NAMED reason on the card's event log —
+    the offending skill and the assignee profile — not just rc=1 with an empty output."""
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    context = dict(context, skills=[_GHOST_SKILL], profile=_GHOST_PROFILE)
+    # Every forced skill fails to resolve for this profile, as on the live cards.
+    monkeypatch.setattr("agent.skill_commands.build_preloaded_skills_prompt",
+                        lambda skills, **_kw: ("", [], list(skills)))
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+
+    with pytest.raises(ValueError) as raised:
+        session_kanban.run_worker_turns(SimpleNamespace(session_id="s"), frame, [])
+
+    result = session_kanban.worker_result(path, context)
+    assert result["exit_code"] == 1
+    assert _GHOST_SKILL in result["error"]
+    assert _GHOST_PROFILE in result["error"]
+    assert result["last_output"] == ""  # a startup fatal has no reply: the error is the reason
+    # The raise itself already names the offenders (grep-able token kept as the prefix).
+    assert str(raised.value).startswith("kanban_skills_unavailable")
+    assert _GHOST_SKILL in str(raised.value) and _GHOST_PROFILE in str(raised.value)
+
+
+def test_any_startup_fatal_books_named_reason(tmp_path, monkeypatch):
+    """The hook is general, not skill-specific: any turn-time fatal names itself on the card."""
+    path, context = _bound_claim(tmp_path, monkeypatch)
+
+    def boom(*_args):
+        raise RuntimeError("agent construction hit a wall")
+
+    monkeypatch.setattr(session_kanban, "_run_task_turns", boom)
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+
+    with pytest.raises(RuntimeError):
+        session_kanban.run_worker_turns(SimpleNamespace(), frame, [])
+
+    assert session_kanban.worker_result(path, context)["error"] == "RuntimeError: agent construction hit a wall"
+
+
+def test_start_failure_books_the_reason_beside_the_credential_exit(tmp_path, monkeypatch):
+    """record_start_failure already booked 75/78/1; it must now also name WHY, on the same event."""
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+
+    session_kanban.record_start_failure(frame, RuntimeError("no provider credentials"))
+
+    result = session_kanban.worker_result(path, context)
+    assert result["exit_code"] == 1
+    assert result["error"] == "RuntimeError: no provider credentials"
+
+
+def test_startup_reason_redacts_secrets(tmp_path, monkeypatch):
+    """The booked reason is card-facing: a secret in an exception message is masked first."""
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+
+    def boom(*_args):
+        raise RuntimeError(f"provider rejected {secret}")
+
+    monkeypatch.setattr(session_kanban, "_run_task_turns", boom)
+    frame = {"policy": {"kanban_json": json.dumps(context)}}
+
+    with pytest.raises(RuntimeError):
+        session_kanban.run_worker_turns(SimpleNamespace(), frame, [])
+
+    error = session_kanban.worker_result(path, context)["error"]
+    assert secret not in error
+    assert "provider rejected" in error
+
+
+def test_submitter_reason_reaches_the_dead_worker_crash_record(tmp_path, monkeypatch, capsys):
+    """Board-side half of the gate, chained end to end: the reason the submitter prints
+    (exact pinned line) lands in the worker log, and the dead-worker sweep folds it into
+    the crashed record — so the retry-then-give-up cycle reads a reason, not
+    'exited with code 1' with empty output."""
+    from hermes_cli import kanban_worker_client as kwc
+    from hermes_cli import kanban_db_dispatch as kbd
+
+    path, context = _bound_claim(tmp_path, monkeypatch)
+    reason = f"ValueError: kanban_skills_unavailable: Unknown skill(s): {_GHOST_SKILL}"
+    monkeypatch.setattr(session_kanban, "worker_result", lambda *_args: {"exit_code": 1, "error": reason})
+
+    assert kwc._exit_code({"status": "terminal"}, {}, str(path)) == 1
+    err = capsys.readouterr().err
+    assert err.splitlines()[-1] == f"kanban worker startup failed: {reason}"
+
+    log = kb.worker_log_path(context["task_id"])
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(err + "\n[kanban-worker-exit] rc=1\n", encoding="utf-8")
+
+    dead = kbd._classify_dead_worker(999999, "host:owner", 1, task_id=context["task_id"])
+
+    assert _GHOST_SKILL in dead.error_text
+    assert dead.event_payload["worker_output"]

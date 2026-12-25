@@ -14,7 +14,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from typing import TYPE_CHECKING
 import contextlib
 
@@ -343,6 +343,41 @@ def _scratch_workspace(conn: sqlite3.Connection, task_id: str) -> Optional[Path]
     if not row or row["workspace_kind"] != "scratch" or not row["workspace_path"]:
         return None
     return Path(row["workspace_path"]).expanduser()
+
+
+def _anchor_relative_artifacts(
+    conn: sqlite3.Connection, task_id: str, metadata: Optional[dict],
+) -> Optional[dict]:
+    """``metadata`` with relative ``artifacts`` made absolute under the task's own workspace, whatever
+    directory the completing process runs in. An entry that leaves the workspace (``..``, a symlink)
+    stays as declared, so staging and the notifier refuse it; URLs are not paths."""
+    declared = metadata.get("artifacts") if isinstance(metadata, dict) else None
+    row = conn.execute("SELECT workspace_path FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    if not isinstance(declared, (list, tuple)) or not row or not row["workspace_path"]:
+        return metadata
+    workspace = Path(row["workspace_path"]).expanduser()
+    root = workspace.resolve()
+    anchored: list[Any] = []
+    for item in declared:
+        if isinstance(item, str) and item.strip() and "://" not in item:
+            path = Path(item.strip()).expanduser()
+            if not path.is_absolute() and (workspace / path).resolve().is_relative_to(root):
+                item = str(workspace / path)
+        if item not in anchored:
+            anchored.append(item)
+    return {**metadata, "artifacts": anchored}
+
+
+def _artifact_event_fields(metadata: Any) -> dict[str, list[str]]:
+    """Handoff event fields for the declared files; ``missing_artifacts`` names those that cannot be
+    delivered because no such file was found, so the notifier and ``kanban show`` can say so."""
+    declared = _kb._cleaned_artifact_paths(metadata)
+    missing = [
+        item for item in declared
+        if "://" not in item and not (Path(item).expanduser().is_absolute() and Path(item).expanduser().is_file())
+    ]
+    fields = {"artifacts": declared, "missing_artifacts": missing}
+    return {key: paths for key, paths in fields.items() if paths}
 
 
 def _is_managed_scratch_path(p: Path) -> bool:

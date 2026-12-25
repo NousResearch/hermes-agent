@@ -294,6 +294,7 @@ gateway:
     ping:
       completed: "✔ {head} terminée — {title}{handoff}"
       review_requested: "👀 {head} prête pour revue — {title}{handoff}"
+      missing_files: "⚠️ Non joint, aucun fichier de ce nom dans l'espace de travail de la tâche : {files}"
       changes_default_reason: "le retour du relecteur exige des modifications"
       reviewer_suffix: " — relecteur @{reviewer}"
       implementer_suffix: " → implémenteur @{implementer}"

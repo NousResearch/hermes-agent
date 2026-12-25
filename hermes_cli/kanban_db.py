@@ -2802,10 +2802,7 @@ def _completed_event_payload(
     }
     if verified_cards:
         payload["verified_cards"] = verified_cards
-    if isinstance(metadata, dict):
-        cleaned = _cleaned_artifact_paths(metadata)
-        if cleaned:
-            payload["artifacts"] = cleaned
+    payload.update(_artifact_event_fields(metadata))
     return payload
 
 
@@ -2835,6 +2832,7 @@ def _merge_completion_prose_artifacts(
     """Legacy workers named deliverables only by absolute path in prose; add
     those that exist under the scratch workspace to ``metadata["artifacts"]``
     before cleanup can erase them."""
+    metadata = _anchor_relative_artifacts(conn, task_id, metadata)
     workspace = _scratch_workspace(conn, task_id)
     if workspace is None:
         return metadata
@@ -3323,9 +3321,7 @@ def request_review(
                 "implementer": implementer,
                 "reviewer": reviewer,
             }
-            staged = _cleaned_artifact_paths(metadata)
-            if staged:
-                payload["artifacts"] = staged
+            payload.update(_artifact_event_fields(metadata))
             _append_event(conn, task_id, "review_requested", payload, run_id=run_id)
     except Exception:
         if staged_copies:
@@ -4120,6 +4116,8 @@ from hermes_cli.kanban_db_connect import (
     write_txn,
 )
 from hermes_cli.kanban_db_workspace import (
+    _anchor_relative_artifacts,
+    _artifact_event_fields,
     _cleanup_workspace,
     _is_managed_scratch_path,
     _managed_scratch_path_info,

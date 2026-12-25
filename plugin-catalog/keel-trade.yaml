@@ -1,0 +1,37 @@
+name: keel-trade
+title: "Keel: Hyperliquid backtesting"
+repo: https://github.com/keel-trade/keel-trade
+sha: 560259e76d7825053cb03b19c8631ea7377400f1
+subdir: plugins/keel-trade-hermes
+description: >-
+  Backtesting and paper trading for the strategy you describe, on Hyperliquid perps: crypto, plus stock,
+  index, forex, gold and oil perps. Describe a quant or algo strategy and it is built from Keel's indicators
+  and signals, backtested on real Hyperliquid history with fees, funding and slippage, checked against costs,
+  delay and chance, and paper traded at live prices; plus a market screener ranking perps on any measure.
+  Portable Agent Plugins v1 package (plugin.json + mcp.json): Keel's hosted MCP server (Streamable HTTP,
+  OAuth sign-in in the browser) plus nine Agent Skills; no API key, no env vars. Disclosure: hosted-only
+  connector with no local code, hooks, background processes or telemetry; every tool call goes to
+  mcp.usekeel.io over HTTPS signed in as the user and counts against that Keel account's plan (a free plan
+  exists). Tool results enter the session context and so reach the user's model provider. Write-capable tools
+  write only to the user's own Keel workspace: saving a strategy or note, running a backtest, screen or study,
+  starting or changing a simulated paper run (no orders, no exchange account), and creating a share link the
+  user asks for. Read-only tools also read the user's strategies running in Keel: positions, fills, account
+  value, P&L, funding and fees, including a Hyperliquid account the user linked in Keel; they cannot place
+  orders or start or stop a strategy. None places a trade or moves funds; strategies with real capital are
+  started in the Keel web app. The package marks the server untrusted, so Hermes asks before every write-capable call. The tool list
+  comes from Keel's server at run time, so the pinned commit doesn't cover it.
+maintainer: Keel
+tier: community
+category: tools
+requires_hermes: ">=1.0.7"
+docs_url: https://usekeel.io/docs/agents/setup
+version: "0.13.0"
+image: https://repository-images.githubusercontent.com/1252829016/b03e10b6-da19-427f-b5ad-159017fd03b5
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login keel"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

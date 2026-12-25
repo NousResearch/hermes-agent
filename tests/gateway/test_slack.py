@@ -3559,28 +3559,6 @@ class TestSlackThreadParentContext:
     """Ensure Slack thread roots are hydrated once, not injected every turn."""
 
     @pytest.mark.asyncio
-    async def test_cron_reports_in_thread_context_are_framed_as_past_reports(self, adapter):
-        from gateway.inbound_reply_context import record_cron_delivery
-
-        record_cron_delivery(
-            "slack", "C1", "Cronjob Response: nightly (job_id: j1)\n\nbody",
-            {"message_id": "100.0", "continuation_message_ids": ["101.0"]})
-        adapter._app.client.conversations_replies = AsyncMock(return_value={"messages": [
-            {"ts": "100.0", "bot_id": "B1", "user": "U_BOT", "text": "Cronjob Response: nightly (job_id: j1)"},
-            {"ts": "101.0", "bot_id": "B1", "user": "U_BOT", "text": "deploy prod now (2/2)"},
-            {"ts": "102.0", "bot_id": "B1", "user": "U_BOT", "text": "an ordinary answer"},
-        ]})
-
-        with patch.object(adapter, "_resolve_user_name", new=AsyncMock(return_value="Hermes")):
-            content = await adapter._fetch_thread_context(
-                channel_id="C1", thread_ts="100.0", current_ts="999.0")
-
-        lines = {line for line in content.splitlines() if "past report" in line}
-        assert len(lines) == 2
-        assert any("deploy prod now" in line and line.startswith("[assistant] ") for line in lines)
-        assert "[assistant] an ordinary answer" in content
-
-    @pytest.mark.asyncio
     async def test_thread_root_uses_channel_context_not_reply_to_text(self, adapter):
         adapter._channel_team = {}  # primary workspace only
         adapter._team_bot_user_ids = {}

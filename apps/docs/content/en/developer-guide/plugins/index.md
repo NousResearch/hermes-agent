@@ -411,6 +411,7 @@ Some internal modules moved to the package that owns their work. Pinned catalog 
 
 | Old module | Module now |
 |---|---|
+| `agent.compaction_display` | `agent.compaction.compaction_display` |
 | `tools.ansi_strip` | `utils.text` |
 | `tools.approval_detection` | `approval.detection.patterns` |
 | `tools.approval_floors` | `approval.floors` |

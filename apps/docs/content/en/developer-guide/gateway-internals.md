@@ -504,8 +504,10 @@ query is unavailable (no `busctl`, or systemd before 240), a managed launcher
 at this installation's own path is checked from the displayed command, and a
 Python bootstrap remains unverified.
 Managed launchers must use this installation's `.hermes/bin/hermes` or
-`libexec/hermes`. The package manager may publish through one direct
-directory link at `.hermes` or `bin`. The launcher must be a regular file.
+`libexec/hermes`. The path to the checkout may contain links, for example
+when `/home` links to `/var/home`. The package manager may publish through
+one direct directory link at `.hermes` or `bin`. The launcher must be a
+regular file.
 
 - `profile_mismatch`: the installed service selects a different home or agent.
   Inspect the selected service's `HERMES_HOME` and command-line agent selector;

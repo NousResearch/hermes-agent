@@ -338,7 +338,13 @@ def _managed_systemd_launcher(executable: str) -> bool:
         return path.parent.match(".hermes/bin") or path.parent.name == "libexec"
 
     try:
-        if executable in {str(path) for path in paths}:
+        # The system installer keeps the account's spelling of its home, and ``/home`` can link to
+        # ``/var/home``. Only the path to this checkout may differ. Check the launcher at its real place.
+        for path in paths:
+            layout = path.relative_to(root)
+            if program.match(str(layout)) and program.parents[len(layout.parts) - 1].resolve() == root:
+                program = path
+        if program in paths:
             if not stat.S_ISREG(program.lstat().st_mode):
                 _unverified("the published systemd launcher is not a regular file")
             # PM can publish through a direct directory link at .hermes or bin.
@@ -348,7 +354,7 @@ def _managed_systemd_launcher(executable: str) -> bool:
                 for directory in (root / ".hermes", program.parent):
                     if directory.is_symlink():
                         output = directory.parent / directory.readlink()
-                        expected = Path(os.path.normpath(output)) / program.relative_to(directory)
+                        expected = output.parent.resolve() / output.name / program.relative_to(directory)
                         break
             if (program.resolve(strict=True) != expected
                     or expected != program and managed_directory(expected)):

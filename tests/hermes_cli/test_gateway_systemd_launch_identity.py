@@ -173,6 +173,54 @@ def test_reject_redirected_launcher_directory(tmp_path, monkeypatch, directory):
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("case,accepted", [
+    ("own", True), ("libexec", True), ("publication", True),
+    ("other_checkout", False), ("linked_file", False), ("other_publication", False),
+])
+def test_launcher_path_can_reach_the_checkout_through_a_link(tmp_path, monkeypatch, case, accepted):
+    """The system installer keeps the account's spelling of its home, and ``/home`` can link to ``/var/home``."""
+    from hermes_cli import _launchers, gateway
+    from hermes_cli.gateway_runtime_service_identity import Unverified, verify_systemd
+
+    real, spelled = tmp_path / "var/home", tmp_path / "home"
+    foreign = real / "other/.hermes/bin/hermes"
+    foreign.parent.mkdir(parents=True)
+    foreign.touch()
+    spelled.symlink_to(real, target_is_directory=True)
+    monkeypatch.setattr(gateway, "PROJECT_ROOT", real / "checkout")
+    monkeypatch.setattr(_launchers, "resolve_store_python", lambda root: tmp_path / "python3")
+    argv = _launchers.installation_command(
+        spelled / ("other" if case == "other_checkout" else "checkout"), ["gateway", "run"])
+    if case == "libexec":  # the Docker image's directory
+        argv[0] = str(spelled / "checkout/libexec/hermes")
+    launcher = real / argv[0].removeprefix(f"{spelled}/")
+    if case in ("publication", "other_publication"):
+        # Links to the published directory can have a link above them too.
+        published = spelled / "published"
+        if case == "publication":
+            published.mkdir()
+            (published / "hermes").touch()
+        else:
+            (tmp_path / "alias").symlink_to(foreign.parents[1], target_is_directory=True)
+            published = tmp_path / "alias/bin"
+        launcher.parent.parent.mkdir(parents=True)
+        launcher.parent.symlink_to(published, target_is_directory=True)
+    elif case != "other_checkout":
+        launcher.parent.mkdir(parents=True)
+        launcher.symlink_to(foreign) if case == "linked_file" else launcher.touch()
+
+    def verify():
+        home = tmp_path / ".hermes"
+        verify_systemd(_properties(home, argv), "", home, system=False, read_exec_argv=lambda: argv)
+
+    if accepted:
+        verify()
+    else:
+        with pytest.raises(Unverified):
+            verify()
+
+
+@pytest.mark.platforms("linux")
 @pytest.mark.parametrize("case", ["case", "exe", "file_link", "dir_link", "other_publication"])
 def test_managed_names_cannot_fall_back_to_legacy_matching(tmp_path, monkeypatch, case):
     from hermes_cli import gateway

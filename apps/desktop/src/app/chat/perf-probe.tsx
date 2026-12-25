@@ -94,6 +94,12 @@ declare global {
       sessionBusy: (sessionId: string) => boolean
       /** Call `listener` whenever `activeSession()` or any `sessionBusy()` may have changed; returns the unsubscribe. */
       onSessionChange: (listener: () => void) => () => void
+      /**
+       * The messages of the turn the chat in front started with send `submissionId` (its user message, live
+       * `user-<id>` or stored with that submission id), up to the next user message: each assistant message's
+       * id and its parts' kinds, no text. Null when the chat in front holds no such send.
+       */
+      turnParts: (submissionId: string) => null | { id: string; parts: { kind: 'other' | 'text' | 'tool'; empty: boolean }[] }[]
       /** Re-dial the gateway the way the Reconnect action does. */
       reconnect: (opts?: { forceRevalidate?: boolean }) => Promise<void>
       /** The text each terminal in `ids` holds (null where none is mounted); `activeAfter` is selected again. */
@@ -251,6 +257,32 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
     workingSessions: () => [...$workingSessionIds.get()],
     activeSession: () => $activeSessionId.get(),
     sessionBusy: sessionId => isTargetSessionBusy($sessionStates.get(), sessionId, false),
+    turnParts: submissionId => {
+      const messages = $messages.get()
+
+      const start = messages.findIndex(
+        m =>
+          m.role === 'user' &&
+          (m.id === `user-${submissionId}` || m.submissionId === submissionId || Boolean(m.submissionIds?.includes(submissionId)))
+      )
+
+      if (start < 0) {
+        return null
+      }
+
+      const end = messages.findIndex((m, i) => i > start && m.role === 'user')
+
+      return messages
+        .slice(start + 1, end < 0 ? undefined : end)
+        .filter(m => m.role === 'assistant')
+        .map(m => ({
+          id: m.id,
+          parts: m.parts.map(part => ({
+            kind: part.type === 'text' ? ('text' as const) : part.type === 'tool-call' ? ('tool' as const) : ('other' as const),
+            empty: part.type !== 'text' || !part.text.trim()
+          }))
+        }))
+    },
     onSessionChange: listener => {
       const offStates = $sessionStates.listen(() => listener())
       const offActive = $activeSessionId.listen(() => listener())

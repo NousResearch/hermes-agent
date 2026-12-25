@@ -125,7 +125,13 @@ the turn's generated `[turn:<id>]` tag, its pair is the one whose user message h
 while that chat is in front, and "working" is that session's own busy state. Another chat in front (even
 one with the same prompt and answer) or a newer pair is never read in its place; switching away shows
 nothing of the turn until it is back in front. `final` is the answer in the assistant's reply text, never
-a tool row, status line or reasoning that happens to hold the same text (that is `evidence`). A tag that
+a tool row, status line or reasoning that happens to hold the same text (that is `evidence`). Which reply
+text is the final answer is decided once the turn has settled: the turn's last text part, after its last
+tool call, identified by the turn's message parts in the app's store (not by its text). Each frame records
+what it painted (which reply parts of which message held the answer); once the turn settles each frame is
+mapped to segments with the latest part structure seen for its message (the store can lag the paint), and
+`final` is the first frame that painted the final segment, so a note written before a tool call (folded into "Worked for" once the turn settles) is never
+credited, even when it says the same thing as the final text. A tag that
 reached `prompt.submit` more than once or in more than one chat, or two pairs holding it, rejects the turn.
 
 Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's

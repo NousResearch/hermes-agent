@@ -12,7 +12,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $reviewOpen, closeReview } from '@/store/review'
-import { $activeSessionId, $currentCwd, $sessionsLoading, setBusy } from '@/store/session'
+import { $activeSessionId, $currentCwd, $messages, $sessionsLoading, setBusy } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 // Typed by the sibling .d.mts declarations (the convention for .mjs modules a TypeScript file imports).
@@ -28,8 +28,8 @@ type Drive = Record<string, unknown>
 declare global {
   interface Window {
     __BUSY__?: unknown
-    __FIRST_PROGRESS__?: { frames: Record<string, unknown>[]; stop: () => void }
-    __PERF_OWNERS__?: { tags: Record<string, { submits: number; sessions: string[] }> }
+    __FIRST_PROGRESS__?: { attributed: () => Record<string, unknown>[]; finalSegment: () => null | string; frames: Record<string, unknown>[]; stop: () => void }
+    __PERF_OWNERS__?: { tags: Record<string, { submissions?: string[]; submits: number; sessions: string[] }> }
   }
 }
 
@@ -62,6 +62,7 @@ afterEach(() => {
   delete window.__PERF_OWNERS__
   $activeSessionId.set(null)
   $sessionStates.set({})
+  $messages.set([])
   $sessionsLoading.set(false)
   setBusy(false)
   closeReview()
@@ -142,19 +143,30 @@ describe('perf scenario page code against the bundled probe, with no module load
       }
     })
 
-    // One chat's thread as the app renders it: per turn, the user's message then the assistant's parts.
-    const pairHtml = (tag: string, parts: string) =>
+    // One chat's thread as the app renders it: per turn, the user's message then the assistant's messages
+    // (data-message-id) and their parts; the store holds the same messages as `$messages`.
+    const asst = (id: string, parts: string) => `<div data-slot="aui_assistant-message-root" data-role="assistant" data-message-id="${id}">${parts}</div>`
+    const pairHtml = (tag: string, ...messages: string[]) =>
       `<div data-slot="aui_turn-pair"><div data-slot="aui_user-message-root" data-role="user">${tag} time a tool-first turn [replay:tool-first]</div>` +
-      `<div data-slot="aui_assistant-message-root" data-role="assistant">${parts}</div></div>`
+      `${messages.join('')}</div>`
     const TOOL = '<div data-slot="tool-block">terminal sleep 2</div>'
-    const REPLY = `<div data-reply-content="">${ANSWER}</div>`
+    const reply = (text: string) => `<div data-reply-content="">${text}</div>`
+    const REPLY = reply(ANSWER)
     const show = (...pairs: string[]) => { globalThis.document.body.innerHTML = `<div data-slot="aui_thread-content">${pairs.join('')}</div>` }
     const busy = (states: Record<string, boolean>) =>
       $sessionStates.set(Object.fromEntries(Object.entries(states).map(([id, b]) => [id, { ...createClientSessionState(`stored-${id}`), busy: b }])) as never)
-    const submitted = (submits = 1, sessions = ['s1']) => { window.__PERF_OWNERS__ = { tags: { [TAG]: { submits, sessions } } } }
-    const KEYS = ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'final', 'working'] as const
-    const frames = () => window.__FIRST_PROGRESS__!.frames.map(f => Object.fromEntries(KEYS.map(k => [k, f[k]])))
+    const submitted = (submits = 1, sessions = ['s1']) => { window.__PERF_OWNERS__ = { tags: { [TAG]: { submits, sessions, submissions: ['sub1'] } } } }
+    const text = (t: string) => ({ type: 'text', text: t })
+    const call = { type: 'tool-call', toolCallId: 'c1', toolName: 'terminal', args: {}, argsText: '{}' }
+    // the store: the measured send's user message, then assistant messages with these parts
+    const stored = (...assistants: [string, object[]][]) =>
+      $messages.set([{ id: 'user-sub1', role: 'user', parts: [text(`${TAG} time a tool-first turn`)] },
+        ...assistants.map(([id, parts]) => ({ id, role: 'assistant', parts }))] as never)
+    const KEYS = ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'answer', 'working'] as const
+    // the frames as the scenario reads them: attributed once more is known (a note is never final)
+    const frames = () => window.__FIRST_PROGRESS__!.attributed().map(f => Object.fromEntries(KEYS.map(k => [k, f[k]])))
     const last = () => frames().at(-1)
+    const finalSegment = () => window.__FIRST_PROGRESS__!.finalSegment()
     const settle = async () => { await frame(); await frame() }
     const start = (answer = ANSWER, evidence = ['sleep 2', 'REPLAY-ANSWER']) => page.eval(recorder(TAG, { evidence, answer }))
 
@@ -162,37 +174,71 @@ describe('perf scenario page code against the bundled probe, with no module load
       await start()
       expect(last()).toMatchObject({ bound: false, shown: false, working: true })
       // a new chat: the echo paints before the session exists; it acknowledges, nothing else counts yet
-      show(pairHtml(TAG, TOOL + REPLY))
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
       await settle()
-      expect(last()).toEqual({ bound: false, ambiguous: false, front: true, shown: true, evidence: false, final: false, working: true })
+      expect(last()).toEqual({ bound: false, ambiguous: false, front: true, shown: true, evidence: false, answer: [], working: true })
       $activeSessionId.set('s1')
       submitted()
       busy({ s1: true })
-      show(pairHtml(TAG, ''))
+      stored(['a1', []])
+      show(pairHtml(TAG, asst('a1', '')))
       await settle()
-      expect(last()).toEqual({ bound: true, ambiguous: false, front: true, shown: true, evidence: false, final: false, working: true })
-      show(pairHtml(TAG, TOOL))
+      expect(last()).toEqual({ bound: true, ambiguous: false, front: true, shown: true, evidence: false, answer: [], working: true })
+      stored(['a1', [call]])
+      show(pairHtml(TAG, asst('a1', TOOL)))
       await settle()
-      expect(last()).toMatchObject({ evidence: true, final: false })
-      show(pairHtml(TAG, TOOL + REPLY))
+      expect(last()).toMatchObject({ evidence: true, answer: [] })
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
       await settle()
-      expect(last()).toMatchObject({ final: true, working: true })
+      // shown, but which segment is final is not decided while the turn works
+      expect([last()?.answer, last()?.working, finalSegment()]).toEqual([['1.0'], true, null])
       busy({ s1: false })
       await settle()
-      expect(last()).toMatchObject({ final: true, working: false })
+      expect([last()?.answer, last()?.working, finalSegment()]).toEqual([['1.0'], false, '1.0'])
+    })
+
+    it('a note before a tool call holding the answer is never the final segment, whatever its text (p26)', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      await start()
+      // live: the note's bubble (note, its tool call), then the final text's bubble with the same text
+      stored(['a1', [text(ANSWER), call]])
+      show(pairHtml(TAG, asst('a1', REPLY + TOOL)))
+      await settle()
+      expect(last()?.answer).toEqual(['0.0'])
+      stored(['a1', [text(ANSWER), call]], ['a2', [text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', REPLY + TOOL), asst('a2', REPLY)))
+      await settle()
+      expect(last()?.answer).toEqual(['0.0', '1.0'])
+      // settled: the stored merged message (a new id) replaces both; the note folds away
+      busy({ s1: false })
+      stored(['row-9', [text(ANSWER), call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('row-9', TOOL + REPLY)))
+      await settle()
+      expect([last()?.answer, finalSegment()]).toEqual([['1.0'], '1.0'])
+      // note-only: the final text does not hold the answer, so the settled final segment is never shown with it
+      stored(['row-9', [text(ANSWER), call, text('All done here.')]])
+      show(pairHtml(TAG, asst('row-9', TOOL + reply('All done here.'))))
+      await settle()
+      expect([last()?.answer, finalSegment()]).toEqual([[], '1.0'])
     })
 
     it('a tool row holding the configured answer text is evidence, never the answer; a real reply with it is', async () => {
       $activeSessionId.set('s1')
       submitted()
       busy({ s1: false })
+      stored(['a1', [call, text(ANSWER)]])
       await start('sleep 2')
-      show(pairHtml(TAG, TOOL + REPLY))
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
       await settle()
-      expect(last()).toMatchObject({ evidence: true, final: false, working: false })
-      show(pairHtml(TAG, TOOL + '<div data-reply-content="">Ran sleep 2; done.</div>'))
+      expect(last()).toMatchObject({ evidence: true, answer: [], working: false })
+      stored(['a1', [call, text('Ran sleep 2; done.')]])
+      show(pairHtml(TAG, asst('a1', TOOL + reply('Ran sleep 2; done.'))))
       await settle()
-      expect(last()).toMatchObject({ final: true })
+      expect([last()?.answer, finalSegment()]).toEqual([['1.0'], '1.0'])
     })
 
     it('another chat in front with the same completed turn, idle, is never this turn; switching back reads it again', async () => {
@@ -200,55 +246,94 @@ describe('perf scenario page code against the bundled probe, with no module load
       busy({ s1: true, f1: false })
       setBusy(false) // the foreground chat is idle
       $activeSessionId.set('f1')
-      show(pairHtml('[turn:fpold-1]', TOOL + REPLY))
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml('[turn:fpold-1]', asst('a1', TOOL + REPLY)))
       await start()
       await settle()
-      expect(last()).toEqual({ bound: true, ambiguous: false, front: false, shown: false, evidence: false, final: false, working: true })
+      expect(last()).toEqual({ bound: true, ambiguous: false, front: false, shown: false, evidence: false, answer: [], working: true })
       busy({ s1: false, f1: false }) // the measured chat finished while away: still nothing seen of it
       await settle()
-      expect(last()).toMatchObject({ front: false, final: false, working: false })
-      show(pairHtml(TAG, TOOL + REPLY))
+      expect([last()?.front, last()?.answer, finalSegment()]).toEqual([false, [], null])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
       $activeSessionId.set('s1')
       await settle()
-      expect(last()).toMatchObject({ front: true, final: true, working: false })
+      expect([last()?.front, last()?.answer, finalSegment()]).toEqual([true, ['1.0'], '1.0'])
+    })
+
+    it('credits the final text\'s first paint even when the store holds it only a sample later', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: true })
+      await start()
+      stored(['a1', [text(ANSWER), call]])
+      show(pairHtml(TAG, asst('a1', REPLY + TOOL)))
+      await settle()
+      // the final bubble paints its text before the store has its text part
+      stored(['a1', [text(ANSWER), call]], ['a2', []])
+      show(pairHtml(TAG, asst('a1', REPLY + TOOL), asst('a2', REPLY)))
+      await settle()
+      const painted = window.__FIRST_PROGRESS__!.frames.at(-1)!.at
+      stored(['a1', [text(ANSWER), call]], ['a2', [text(ANSWER)]])
+      busy({ s1: false })
+      await settle()
+      const final = window.__FIRST_PROGRESS__!.attributed().find(f => f.final)
+      expect([final?.at, finalSegment()]).toEqual([painted, '1.0'])
+    })
+
+    it('a successor turn in the store is not part of the measured turn: its final text is not the final segment', async () => {
+      $activeSessionId.set('s1')
+      submitted()
+      busy({ s1: false })
+      await start()
+      $messages.set([{ id: 'user-sub1', role: 'user', parts: [text(`${TAG} time a tool-first turn`)] },
+        { id: 'a1', role: 'assistant', parts: [call, text(ANSWER)] },
+        { id: 'user-sub2', role: 'user', parts: [text('[turn:fpr6-2] next')] },
+        { id: 'a2', role: 'assistant', parts: [call, call, text('later')] }] as never)
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)), pairHtml('[turn:fpr6-2]', asst('a2', TOOL + reply('later'))))
+      await settle()
+      expect([last()?.answer, finalSegment()]).toEqual([['1.0'], '1.0'])
     })
 
     it('a newer pair in the measured chat (a successor) is not read in place of the measured one', async () => {
       $activeSessionId.set('s1')
       submitted()
       busy({ s1: true })
+      stored(['a1', [call]])
       await start()
-      show(pairHtml(TAG, TOOL), pairHtml('[turn:fpr6-2]', TOOL + REPLY))
+      show(pairHtml(TAG, asst('a1', TOOL)), pairHtml('[turn:fpr6-2]', asst('a2', TOOL + REPLY)))
       await settle()
-      expect(last()).toMatchObject({ front: true, evidence: true, final: false, working: true })
+      expect(last()).toMatchObject({ front: true, evidence: true, answer: [], working: true })
     })
 
     it('an ambiguous identity (submitted twice, into two chats, or two pairs) is flagged and never read', async () => {
       $activeSessionId.set('s1')
       busy({ s1: false })
-      show(pairHtml(TAG, TOOL + REPLY))
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)))
       submitted(2)
       await start()
-      expect(last()).toMatchObject({ bound: true, ambiguous: true, front: false, final: false })
+      expect([last()?.ambiguous, last()?.front, last()?.answer, finalSegment()]).toEqual([true, false, [], null])
       submitted(1, ['s1', 's2'])
       busy({ s1: true })
       await settle()
-      expect(last()).toMatchObject({ ambiguous: true, final: false })
+      expect([last()?.ambiguous, last()?.answer]).toEqual([true, []])
       submitted()
-      show(pairHtml(TAG, TOOL + REPLY), pairHtml(TAG, TOOL + REPLY))
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY)), pairHtml(TAG, asst('a1', TOOL + REPLY)))
       await settle()
-      expect(last()).toMatchObject({ ambiguous: true, final: false })
+      expect([last()?.ambiguous, last()?.answer, finalSegment()]).toEqual([true, [], null])
     })
 
     it('stops on stop(): a sample already queued, a later paint or a session change adds nothing', async () => {
       $activeSessionId.set('s1')
       submitted()
       busy({ s1: true })
-      show(pairHtml(TAG, TOOL))
+      stored(['a1', [call]])
+      show(pairHtml(TAG, asst('a1', TOOL)))
       await start()
       await settle()
       const before = frames().length
-      show(pairHtml(TAG, TOOL + REPLY)) // queues a sample for the next frame
+      stored(['a1', [call, text(ANSWER)]])
+      show(pairHtml(TAG, asst('a1', TOOL + REPLY))) // queues a sample for the next frame
       await Promise.resolve()
       window.__FIRST_PROGRESS__!.stop()
       await settle()

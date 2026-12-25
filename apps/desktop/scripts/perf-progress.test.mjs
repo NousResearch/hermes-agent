@@ -10,7 +10,7 @@ import { SELECTORS } from './perf/lib/cdp.mjs'
 import { waitForComposerReady } from './perf/lib/composer-ready.mjs'
 import { progressTimeline } from './perf/lib/progress.mjs'
 import busyWorkspace, { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
-import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, measuredTurn, turnGap } from './perf/scenarios/first-progress.mjs'
+import firstProgress, { answerSegments, attributeFinal, classifyPair, firstProgressRunId, generationDoneAt, holdGate, measuredTurn, turnGap, turnSegments } from './perf/scenarios/first-progress.mjs'
 import { turnId } from './perf/lib/turn-log.mjs'
 import { handBack, ownedRun, ownerWire, readOwner, stopFrame } from './perf/lib/owned-turn.mjs'
 import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
@@ -313,7 +313,7 @@ describe('stalled fixture hold trigger', () => {
     expect(run(gate, own).indexOf(true)).toBe(3)
   })
 
-  // Shapes recorded on the real wire (finish/p11/out-c10-wire/wire11.json): the app sends
+  // Shapes recorded on the real wire of a Desktop run: the app sends
   // prompt.history.add with the same text just before prompt.submit.
   const historyAdd = JSON.stringify({ jsonrpc: '2.0', id: 62, method: 'prompt.history.add', params: { profile: 'default', text: `${TAG} time a tool-first turn` } })
   const realSubmit = JSON.stringify({ jsonrpc: '2.0', id: 66, method: 'prompt.submit',
@@ -415,43 +415,116 @@ describe('first-progress attribution: the user echo is acknowledgement only', ()
     return node
   }
   const echo = el('user', `[turn:fpmz0a1b2c3d4-1] Reply exactly: ${ANSWER} [replay:tool-first]`)
-  const pairAt = parts => el('pair', '', [echo, el('assistant', '', parts)])
+  const asst = (id, parts) => Object.assign(el('assistant', '', parts), { getAttribute: a => (a === 'data-message-id' ? id : null) })
+  const pairAt = parts => el('pair', '', [echo, asst('m1', parts)])
   const tool = el('tool', 'terminal  sleep 2')
   const reply = el('reply', ANSWER)
   const opts = { evidence: ['sleep 2'], answer: ANSWER, userSelector: USER, assistantSelector: ASSISTANT, replySelector: REPLY }
+  const has = c => c.replies.some(r => r.answers.some(Boolean))
 
   it('classifies echo, tool and answer in paint order from the work only', () => {
     const steps = [pairAt([]), pairAt([tool]), pairAt([tool, reply])].map(p => classifyPair(p, opts))
     expect(steps).toEqual([
-      { shown: true, evidence: false, final: false },
-      { shown: true, evidence: true, final: false },
-      { shown: true, evidence: true, final: true }
+      { shown: true, evidence: false, replies: [{ message: 'm1', answers: [] }] },
+      { shown: true, evidence: true, replies: [{ message: 'm1', answers: [] }] },
+      { shown: true, evidence: true, replies: [{ message: 'm1', answers: [true] }] }
     ])
 
+    // one reply text part after the tool: that segment ("1.0") is the final one
+    const segments = turnSegments([{ id: 'm1', parts: [{ kind: 'tool', empty: true }, { kind: 'text', empty: false }] }])
     const submitAt = 1_000
-    const frames = steps.map((c, i) => ({ at: submitAt + [200, 900, 3700][i], ...c, working: i < 2 }))
+    const frames = attributeFinal(steps.map((c, i) => ({ at: submitAt + [200, 900, 3700][i], shown: c.shown, evidence: c.evidence,
+      replies: c.replies, working: i < 2 })), segments.last, segments.byMessage)
     const t = progressTimeline(frames, { submitAt, generationDoneAt: submitAt + 3650 })
     expect(t).toMatchObject({ ack_ms: 200, evidence_ms: 900, final_ms: 3700, paint_lag_raw_ms: 50 })
   })
 
   it('never takes the generated turn tag in the echo as evidence', () => {
-    expect(classifyPair(pairAt([]), { ...opts, evidence: ['turn:fp'] })).toEqual({ shown: true, evidence: false, final: false })
+    expect(classifyPair(pairAt([]), { ...opts, evidence: ['turn:fp'] })).toMatchObject({ shown: true, evidence: false })
   })
 
   it('a tool row, status line or reasoning holding the answer text is evidence, never the delivered answer (Astra r5)', () => {
     const answer = 'sleep 2'
     const status = el('status', 'Worked for 3s · sleep 2')
     const thought = el('reasoning', 'I will run sleep 2')
-    expect(classifyPair(pairAt([tool, status, thought]), { ...opts, evidence: [answer], answer })).toEqual({ shown: true, evidence: true, final: false })
+    const c1 = classifyPair(pairAt([tool, status, thought]), { ...opts, evidence: [answer], answer })
+    expect([c1.evidence, has(c1)]).toEqual([true, false])
     // the provider's own different answer painted: still not this answer
-    expect(classifyPair(pairAt([tool, reply]), { ...opts, evidence: [answer], answer })).toEqual({ shown: true, evidence: true, final: false })
+    const c2 = classifyPair(pairAt([tool, reply]), { ...opts, evidence: [answer], answer })
+    expect([c2.evidence, has(c2)]).toEqual([true, false])
     // a reply that really says it is the answer, even with the same text as the tool row
-    expect(classifyPair(pairAt([tool, el('reply', 'Ran sleep 2 and it finished.')]), { ...opts, evidence: [answer], answer }).final).toBe(true)
+    expect(has(classifyPair(pairAt([tool, el('reply', 'Ran sleep 2 and it finished.')]), { ...opts, evidence: [answer], answer }))).toBe(true)
   })
 
   it('reply text outside an assistant message (the user\'s own quotable text) is not the answer', () => {
-    const pair = el('pair', '', [el('user', '', [el('reply', ANSWER)]), el('assistant', '', [tool])])
-    expect(classifyPair(pair, opts)).toEqual({ shown: true, evidence: true, final: false })
+    const pair = el('pair', '', [el('user', '', [el('reply', ANSWER)]), asst('m1', [tool])])
+    const c = classifyPair(pair, opts)
+    expect([c.evidence, has(c)]).toEqual([true, false])
+  })
+})
+
+describe('first-progress final segment: decided once the turn settles, by message/part structure (p27)', () => {
+  const T = kind => ({ kind, empty: kind !== 'text' })
+  const text = { kind: 'text', empty: false }
+  // the live view: the note's bubble (note, its tool call), then the final text's bubble; the stored view
+  // replaces both with one merged message (new id) holding the same parts
+  const live = [{ id: 'live-1', parts: [text, T('tool')] }, { id: 'live-2', parts: [text] }]
+  const stored = [{ id: 'row-2', parts: [T('other'), text, T('tool'), text] }]
+
+  it('keys each reply text part by the tool calls before it and its place after them, never by its text', () => {
+    expect(turnSegments(live)).toEqual({ byMessage: { 'live-1': ['0.0'], 'live-2': ['1.0'] }, last: '1.0' })
+    expect(turnSegments(stored)).toEqual({ byMessage: { 'row-2': ['0.0', '1.0'] }, last: '1.0' })
+    // repeated tools, two texts after the last one, a reasoning part, an empty continuation: the last text is final
+    const many = [{ id: 'm', parts: [text, T('tool'), T('tool'), { kind: 'text', empty: true }, T('other'), text, text] }]
+    expect(turnSegments(many)).toEqual({ byMessage: { m: ['0.0', '2.0', '2.1'] }, last: '2.1' })
+    // no tool at all: one text, final
+    expect(turnSegments([{ id: 'm', parts: [text] }]).last).toBe('0.0')
+    expect(turnSegments(null)).toEqual({ byMessage: {}, last: null })
+  })
+
+  it('maps painted reply parts to their segment: from the start while working, from the end once folded', () => {
+    const seg = turnSegments(stored)
+    // working, store ahead of the paint by the final text: the one painted part is the note
+    expect(answerSegments([{ message: 'row-2', answers: [true] }], seg, true)).toEqual(['0.0'])
+    // settled and the note folded away: the one painted part is the final text
+    expect(answerSegments([{ message: 'row-2', answers: [true] }], seg, false)).toEqual(['1.0'])
+    // the same text before and after the tool: two segments, both holding it
+    expect(answerSegments([{ message: 'live-1', answers: [true] }, { message: 'live-2', answers: [true] }], turnSegments(live), true)).toEqual(['0.0', '1.0'])
+    // a message the store does not hold, or more painted parts than stored ones, maps to nothing
+    expect(answerSegments([{ message: 'other', answers: [true] }, { message: 'live-2', answers: [true, true] }], turnSegments(live), true)).toEqual([])
+  })
+
+  it('credits the first paint of the answer in the final segment, never a note\'s paint or the idle time', () => {
+    // accumulated as the recorder does: the live view's structure, then the stored view's
+    const byMessage = { ...turnSegments(live).byMessage, ...turnSegments(stored).byMessage }
+    const r = (message, answers) => ({ message, answers })
+    const frames = [
+      { at: 100, replies: [r('live-1', [true])], working: true },                        // the note holds the answer
+      { at: 200, replies: [r('live-1', [true]), r('live-2', [])], working: true },       // tool row; final bubble empty
+      { at: 300, replies: [r('live-1', [true]), r('live-2', [true])], working: true },   // the final text: first final paint
+      { at: 400, replies: [r('live-1', [true]), r('live-2', [true])], working: false },  // idle
+      { at: 500, replies: [r('row-2', [true])], working: false }                         // stored view, note folded
+    ]
+    const attributed = attributeFinal(frames, '1.0', byMessage)
+    expect(attributed.map(f => f.answer)).toEqual([['0.0'], ['0.0'], ['0.0', '1.0'], ['0.0', '1.0'], ['1.0']])
+    const t = progressTimeline(attributed, { submitAt: 0 })
+    expect([t.final_ms, t.settled_ms]).toEqual([300, 400])
+    // note-only: the final text never holds the answer, nothing is final
+    const noteOnly = frames.map(f => ({ ...f, replies: f.replies.map(x => (x.message === 'live-1' ? x : r(x.message, x.answers.map(() => false)))) }))
+    expect(attributeFinal(noteOnly, '1.0', byMessage).some(f => f.final)).toBe(false)
+    // no settled final segment (still working, ambiguous, not in front): nothing is final
+    expect(attributeFinal(frames, null, byMessage).some(f => f.final)).toBe(false)
+  })
+
+  it('judges each frame by the latest part structure, not the store of its moment (the store can lag the paint)', () => {
+    // when the final text first painted the store still held its message without the text part; it caught up
+    // by the next sample: the first paint is credited, not the sample after it
+    const latest = turnSegments([{ id: 'live-1', parts: [text, T('tool')] }, { id: 'live-2', parts: [text] }]).byMessage
+    const frames = [
+      { at: 300, replies: [{ message: 'live-1', answers: [true] }, { message: 'live-2', answers: [true] }], working: true },
+      { at: 450, replies: [{ message: 'live-1', answers: [true] }, { message: 'live-2', answers: [true] }], working: false }
+    ]
+    expect(progressTimeline(attributeFinal(frames, '1.0', latest), { submitAt: 0 }).final_ms).toBe(300)
   })
 })
 
@@ -476,12 +549,12 @@ describe('first-progress measured turn: bound by its own prompt.submit and chat,
   it('reads only its own pair while its own chat is in front, whatever is newest', () => {
     const own = pair(`${TAG} time a tool-first turn`)
     const newer = pair('[turn:fpid-2] a later turn')
-    expect(measuredTurn(TAG, rec(1, ['s1']), drive('s1'), root([own, newer]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', pair: own })
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('s1'), root([own, newer]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', submission: null, pair: own })
   })
 
   it('another chat in front, even one with the same prompt and answer, is not this turn', () => {
     const foreign = pair('[turn:fpold-1] time a tool-first turn')
-    expect(measuredTurn(TAG, rec(1, ['s1']), drive('f1'), root([foreign]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', pair: null })
+    expect(measuredTurn(TAG, rec(1, ['s1']), drive('f1'), root([foreign]), sel)).toEqual({ bound: true, ambiguous: false, session: 's1', submission: null, pair: null })
     // a stale DOM still holding the pair while the front chat is another session is not read either
     expect(measuredTurn(TAG, rec(1, ['s1']), drive('f1'), root([pair(TAG)]), sel).pair).toBeNull()
   })
@@ -643,7 +716,7 @@ describe('first-progress turn exits', () => {
           { at: at + 300, shown: true, evidence: true, final: false, working: true },
           { at: at + 500, shown: true, evidence: true, final: true, working: false }] : [{ at: at + 100, shown: true, evidence: false, final: false, working: true }]
       }
-      if (expr.includes('const f = window.__FIRST_PROGRESS__.frames')) return { n: 3, done: settles && !ambiguous, ambiguous }
+      if (expr.includes('const f = window.__FIRST_PROGRESS__.attributed()')) return { n: 3, done: settles && !ambiguous, ambiguous }
       return true
     }
     p.send = async (method, params) => {

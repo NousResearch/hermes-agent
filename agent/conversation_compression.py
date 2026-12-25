@@ -34,10 +34,10 @@ from agent.context_engine import CompactionProgressText, automatic_compaction_st
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
+from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.conversation_compression_codex import (
     _compress_context_via_codex_app_server, _maybe_route_delegated_compaction,
 )
-from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
 from agent.conversation_compression_deadline import (
@@ -1320,7 +1320,7 @@ def run_compress_context_with_progress_timeout(
 
 
 from agent.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
-from agent.conversation_compression_feasibility import lazy_compression_feasibility_check
+from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
 def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: bool = True) -> None:
@@ -2282,7 +2282,7 @@ def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) 
         steer_text = _extract_steer_text_from_message(message)
         if steer_text:
             return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
-    from agent.conversation_compression_reply_anchor import _continuation_marker_outcome
+    from agent.compaction.conversation_compression_reply_anchor import _continuation_marker_outcome
     return _continuation_marker_outcome(original_messages, compressed)
 
 
@@ -3063,7 +3063,7 @@ def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: An
     transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
     """
     # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
-    from agent.compression_automation import carry_compression_automation
+    from agent.compaction.compression_automation import carry_compression_automation
     carry_compression_automation(agent, old_session_id)
     with _swallow('Could not carry rejected thinking on compression: %s'):
         from agent.anthropic_thinking_replay import carry_rejected_thinking_to_session
@@ -4000,7 +4000,7 @@ def compress_context(
         # next render drops it from the surface (#118900). It runs FIRST: the
         # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
         # reply has to be back in its chronological slot before they look.
-        from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
+        from agent.compaction.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
 
         # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
         # separately: the head's last assistant is an OLD reply the user explicitly asked to

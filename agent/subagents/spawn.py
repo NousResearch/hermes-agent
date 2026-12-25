@@ -599,6 +599,7 @@ def _build_children(
             if _task_schema is not None:
                 with _quiet("Could not attach output schema to child %d", i):
                     child._delegate_output_schema = _task_schema
+                    child._delegate_resume["output_schema"] = _task_schema
             # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
             _t_images = task_images[i] if task_images and i < len(task_images) else None
             if _t_images:

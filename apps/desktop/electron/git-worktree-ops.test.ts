@@ -497,6 +497,27 @@ test('addWorktree: a base ref cannot be a git option', async () => {
   }
 })
 
+// On its own git accepts `--lock` here and adds the tree locked, so the refusal
+// has to come before git runs.
+test('addWorktree: a base that git would read as its own option adds no worktree', async () => {
+  const { cloneDir, remoteDir } = seedRemoteAndClone('lock-base', [])
+
+  try {
+    await assert.rejects(
+      addWorktree(cloneDir, { base: '--lock', ignoreDiskSpace: true, name: 'lock' }, 'git'),
+      /invalid worktree base ref/
+    )
+
+    const trees = execFileSync('git', ['-C', cloneDir, 'worktree', 'list', '--porcelain']).toString()
+
+    assert.equal(trees.match(/^worktree /gm)?.length, 1)
+    assert.doesNotMatch(trees, /^locked/m)
+  } finally {
+    fs.rmSync(remoteDir, { recursive: true, force: true })
+    fs.rmSync(cloneDir, { recursive: true, force: true })
+  }
+})
+
 // A pair of repos: a bare "remote" with `main` and the extra branches in
 // `branches`, plus a clone of it. Returns both paths. The caller must remove
 // them.

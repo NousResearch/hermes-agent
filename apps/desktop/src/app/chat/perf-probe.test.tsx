@@ -62,7 +62,7 @@ afterEach(() => {
   $sessionsLoading.set(false)
   setBusy(false)
   closeReview()
-  document.body.innerHTML = ''
+  globalThis.document.body.innerHTML = ''
 })
 
 const withDrive = (drive: Drive | undefined) => {
@@ -105,8 +105,8 @@ describe('perf scenario page code against the bundled probe, with no module load
   })
 
   it('readiness reports whether the session list has settled, and unknown without the probe', async () => {
-    document.body.innerHTML = `<div data-slot="composer-rich-input" contenteditable="true"></div>`
-    expect(document.querySelector(SELECTORS.composer)).not.toBeNull()
+    globalThis.document.body.innerHTML = `<div data-slot="composer-rich-input" contenteditable="true"></div>`
+    expect(globalThis.document.querySelector(SELECTORS.composer)).not.toBeNull()
     $sessionsLoading.set(true)
     expect((await page.eval(readinessProbe(SELECTORS.composer))).sessionsSettled).toBe(false)
     $sessionsLoading.set(false)
@@ -167,8 +167,8 @@ describe('perf scenario page code against the bundled probe, with no module load
     setInterfaceMode('advanced') // Review is a pane of the advanced layout (the perf rig seeds it)
     // stands in for the Review pane: rendered while the app's $reviewOpen is set (jsdom has no innerText)
     const pane = $reviewOpen.subscribe(open => {
-      document.body.innerHTML = open ? `<div data-slot="review-pane">pending-change.ts</div>` : ''
-      const el = document.querySelector('[data-slot="review-pane"]')
+      globalThis.document.body.innerHTML = open ? `<div data-slot="review-pane">pending-change.ts</div>` : ''
+      const el = globalThis.document.querySelector('[data-slot="review-pane"]')
       el && Object.defineProperty(el, 'innerText', { get: () => el.textContent })
     })
 

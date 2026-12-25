@@ -103,3 +103,13 @@ def test_a_goal_the_user_changed_is_not_resumed(parked, change):
     assert len(list_resumable_goals()) == 1
     getattr(goals.GoalManager(session_id=SID), change)()
     assert list_resumable_goals() == []
+
+
+@pytest.mark.asyncio
+async def test_stop_pauses_a_waiting_goal_so_it_cannot_wake_the_chat_again(parked):
+    runner = parked[0]
+    source, _ = runner._orphaned_loop_source(SID, None)
+    await runner._pause_parked_goal(source, type("Entry", (), {"session_id": SID}))
+    _state = goals.GoalManager(session_id=SID).state
+    assert (_state.status, _state.waiting_until) == ("paused", 0.0)
+    assert list_resumable_goals() == []

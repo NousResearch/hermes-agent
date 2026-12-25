@@ -608,6 +608,8 @@ class GatewaySlashCommandsMixin(
             {session_key, run_key}, (getattr(session_entry, "session_id", None),
                                      getattr(self._running_agents.get(run_key), "session_id", None)))
         await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
+        # Before the kill below: ending the process a goal waits on would read as "wait over" and wake it.
+        await self._pause_parked_goal(source, session_entry)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         async def _stop(key: str, invalidation_reason: str) -> None:
             await self._interrupt_and_clear_session(

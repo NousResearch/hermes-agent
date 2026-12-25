@@ -214,6 +214,15 @@ Pausing with `/goal pause` (or Ctrl+C) also holds until `/goal resume`. In Deskt
 
 If the judge errors (network blip, malformed response, unavailable aux client), Hermes treats the verdict as `continue` — a broken judge never wedges progress. The **turn budget** is the real backstop.
 
+### When a turn fails
+
+If the model provider fails and Hermes's own retries run out, the goal is not judged. What happens next depends on the cause:
+
+- **Temporary** (timeout, overload, server error, rate limit): the goal waits and tries again after about 1, 2, 5, 15 and 30 minutes. If the provider says when a rate or plan limit resets and that is within a day, it waits until then instead. You see when the next try is. Send a message to try sooner. A turn that succeeds starts the list over.
+- **Anything else** (rejected key, no credit, unknown model), or a temporary failure that outlasts every retry: the goal pauses with the reason. Fix the cause, then `/goal resume`.
+
+The wait is saved with the goal, so the gateway picks it up after a restart. A goal in the classic CLI, or in a TUI running without the gateway, resumes only while that session is open.
+
 ### Turn budget
 
 Default is 250 continuation turns (`goals.max_turns` in `config.yaml`). When the budget is hit, Hermes auto-pauses and tells you exactly how to proceed:

@@ -432,6 +432,25 @@ class GatewayGoalsMixin:
         if notice and not mgr.superseded and source is not None:
             await self._defer_goal_status_notice_after_delivery(source, notice, run_generation=run_generation)
 
+    async def _pause_parked_goal(self, source: Any, session_entry: Any) -> None:
+        """/stop in a chat whose goal is waiting: the goal must not wake the chat again by itself."""
+        sid = str(getattr(session_entry, "session_id", None) or "")
+
+        def pause() -> bool:
+            from hermes_cli.goals import GoalManager
+            mgr = GoalManager(session_id=sid)
+            if not mgr.is_active() or mgr.state is None or not mgr.state.parked():
+                return False
+            with mgr.unless_replaced():
+                mgr.pause(reason="user-stopped (/stop)")
+            return not mgr.superseded
+        try:
+            if sid and await cast("GatewayRunner", self)._run_in_executor_with_context(pause):
+                from agent.i18n import t
+                await self._send_goal_status_notice(source, t("cli.goal.paused_interrupted"))
+        except Exception:  # health: allow BLE001 -- a goal bookkeeping error never blocks the user's stop
+            logger.warning("/stop: could not pause the waiting goal of %s", sid, exc_info=True)
+
     async def _resume_parked_goal(self, sid: str, state: Any, prompt: str, profile: Optional[str]) -> None:
         """Wake an idle chat whose goal's wait is over. The wait stays saved until the turn starts
         (``_goal_continuation_is_current`` clears it), so a wake that is refused is offered again."""

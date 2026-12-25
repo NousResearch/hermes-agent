@@ -645,9 +645,10 @@ def save_in_place(target: Path, data: bytes) -> None:
             if mode is not None:
                 os.fchmod(output.fileno(), mode)
 
+        output = open(staged, "xb", opener=lambda name, flags: os.open(
+            name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder))
         try:
-            with open(staged, "xb", opener=lambda name, flags: os.open(
-                    name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder)) as output:
+            with output:
                 output.write(data)
                 output.flush()
                 keep_owner_and_mode(output)
@@ -662,7 +663,8 @@ def save_in_place(target: Path, data: bytes) -> None:
                         name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as output:
                     output.write(data)
                     output.flush()
-                    keep_owner_and_mode(output)
+                    with suppress(OSError):  # the file may be writable without being ours to chmod
+                        keep_owner_and_mode(output)
                     with suppress(OSError):
                         os.fsync(output.fileno())
                 os.unlink(staged, dir_fd=folder)

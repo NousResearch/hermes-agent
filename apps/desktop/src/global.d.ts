@@ -384,6 +384,10 @@ declare global {
       readFileDataUrl: (filePath: string, mode?: 'automatic') => Promise<string | HermesReadFileErrorResult>
       /** Remote non-image attach: higher dedicated cap than preview/Settings default. */
       readFileDataUrlForAttach?: (filePath: string) => Promise<string | HermesReadFileErrorResult>
+      /** Upload an image or clip on this machine to the gateway's chat staging route. Main reads and
+       *  streams the file, so its bytes never cross IPC. Absent, or refused as "No handler registered",
+       *  on an older shell. */
+      uploadLocalFile?: <T>(request: HermesLocalFileUploadRequest) => Promise<T>
       /** Settings → Chat: max size for local files loaded as data URLs (attach/preview). */
       dataUrlReadMax?: {
         get: () => Promise<{ defaultMaxMb: number; maxBytes: number; maxMb: number }>
@@ -1896,6 +1900,12 @@ export interface HermesApiRequest {
   // Keep that intent separate from passive hydration so the pool can reserve a
   // slot for the user's visible request.
   priority?: 'foreground'
+}
+
+export interface HermesLocalFileUploadRequest extends Pick<HermesApiRequest, 'connectionId' | 'passive' | 'profile'> {
+  filePath: string
+  filename: string
+  path: '/api/chat/image-upload' | '/api/chat/media-upload'
 }
 
 export interface HermesPreviewTarget {

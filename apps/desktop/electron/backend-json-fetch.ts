@@ -1,5 +1,6 @@
 import type { BackendFetchOptions } from './api-transport'
 import { joinBackendApiUrl } from './backend-api-url'
+import { localFileJson, LocalFileUpload, sendLocalFile } from './local-file-upload'
 import { requestWithOauthFallback } from './oauth-rest-request'
 import {
   fetchAllProfilesAggregatePerProfile,
@@ -76,6 +77,11 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
     opts: BackendFetchOptions = {}
   ): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
+    const file = opts.upload instanceof LocalFileUpload ? opts.upload : null
+
+    // A local file's encoding depends on the gateway it reaches; any other upload goes out as given.
+    const withUpload = (send: (upload: unknown) => Promise<unknown>) =>
+      file ? sendLocalFile(file, send) : send(opts.upload)
 
     if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {
       await checkPausedRoute(path, probe => fetchJsonForBackend(descriptor, probe, { timeoutMs: opts.timeoutMs }))
@@ -119,13 +125,19 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       return requestWithOauthFallback(descriptor.baseUrl, {
         ensureNativeAccessToken: deps.ensureNativeAccessToken,
         requestWithBearer: (bearer: string) =>
-          deps.fetchJson(url, null, {
-            ...options,
-            bearer,
-            remoteBackend: descriptor.mode === 'remote',
-            upload: opts.upload
-          }),
+          withUpload(upload =>
+            deps.fetchJson(url, null, {
+              ...options,
+              bearer,
+              remoteBackend: descriptor.mode === 'remote',
+              upload
+            })
+          ),
         requestWithCookie: async () => {
+          if (file) {
+            return deps.fetchJsonViaOauthSession(url, { ...options, body: await localFileJson(file) })
+          }
+
           if (opts.upload) {
             throw new Error('File uploads are not supported against OAuth-gated remote backends yet.')
           }
@@ -135,17 +147,19 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       })
     }
 
-    return deps.fetchJson(url, descriptor.token, {
-      body: opts.body,
-      freshSocket: opts.freshSocket,
-      gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
-      headers: descriptor.headers,
-      method: opts.method,
-      // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
-      remoteBackend: descriptor.mode === 'remote',
-      timeoutMs: opts.timeoutMs,
-      upload: opts.upload
-    })
+    return withUpload(upload =>
+      deps.fetchJson(url, descriptor.token, {
+        body: opts.body,
+        freshSocket: opts.freshSocket,
+        gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
+        headers: descriptor.headers,
+        method: opts.method,
+        // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
+        remoteBackend: descriptor.mode === 'remote',
+        timeoutMs: opts.timeoutMs,
+        upload
+      })
+    )
   }
 
   return fetchJsonForBackend

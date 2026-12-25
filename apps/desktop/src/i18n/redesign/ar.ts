@@ -121,6 +121,7 @@ export const arRedesign: RedesignOverlay = {
       'session.newTab': 'علامة تبويب محادثة جديدة',
       'session.newWindow': 'نافذة جديدة',
       'session.next': 'المحادثة التالية',
+      'session.last': 'آخر محادثة كنت فيها',
       'session.prev': 'المحادثة السابقة',
       'session.slot.1': 'الانتقال إلى المحادثة الأخيرة 1',
       'session.slot.2': 'الانتقال إلى المحادثة الأخيرة 2',

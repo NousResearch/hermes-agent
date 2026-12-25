@@ -1,9 +1,11 @@
 import { atom } from 'nanostores'
 
+import { $workspaceIsPage } from '@/app/routes'
 import type { SessionInfo } from '@/types/hermes'
 
 import { completeFlow } from './desktop-metrics'
-import { $selectedStoredSessionId, $sessions } from './session'
+import { $selectedStoredSessionId, $sessions, sessionMatchesStoredId } from './session'
+import { $focusedStoredSessionId } from './session-focus'
 
 // Mac-style session switcher (^Tab). Quick tap jumps on keydown; the HUD opens
 // only when Tab is held past REVEAL_MS or tapped again while Ctrl is down.
@@ -141,6 +143,63 @@ export function commitOnCtrlUp(): string | null {
   closeSwitcher()
 
   return target
+}
+
+// "Go to last session": the chats this window showed, most recent first. The
+// ^Tab switcher walks the sidebar's activity order, so when two chats are both
+// busy it rarely lands on the one you just left; this order is yours alone.
+// Pressing it again flips back, Alt-Tab style. Renderer-only presentation
+// state: each window keeps its own trail and nothing persists.
+const VISIT_TRAIL_LIMIT = 20
+let visitTrail: string[] = []
+
+// Compression gives a chat a new id: follow it, or the chat would look like one that left the list.
+const currentIdOf = (id: string, sessions: readonly SessionInfo[] = $sessions.get()): string =>
+  sessions.find(session => sessionMatchesStoredId(session, id))?.id ?? id
+
+export function noteSessionVisit(storedId: null | string): void {
+  const sessionId = storedId && currentIdOf(storedId)
+
+  if (sessionId && visitTrail[0] !== sessionId) {
+    visitTrail = [sessionId, ...visitTrail.filter(id => id !== sessionId)].slice(0, VISIT_TRAIL_LIMIT)
+  }
+}
+
+// Navigation can focus another chat on its way (New Session fronts the main chat before blanking it, a
+// click in a split focuses that split first). Only a chat that kept focus was visited, and not one
+// sitting behind a full page such as Settings.
+export const VISIT_SETTLE_MS = 400
+let settleTimer: ReturnType<typeof setTimeout> | undefined
+
+$focusedStoredSessionId.subscribe(sessionId => {
+  clearTimeout(settleTimer)
+  settleTimer = setTimeout(() => {
+    if (!$workspaceIsPage.get() || sessionId !== $selectedStoredSessionId.get()) {
+      noteSessionVisit(sessionId)
+    }
+  }, VISIT_SETTLE_MS)
+})
+
+// A chat that leaves the list (archived, deleted, another gateway) leaves the
+// trail too. One the list never held (opened from search past its page) stays.
+let listedIds = new Set<string>()
+
+$sessions.subscribe(sessions => {
+  const next = new Set(sessions.map(session => session.id))
+
+  visitTrail = [...new Set(visitTrail.map(id => currentIdOf(id, sessions)))].filter(
+    id => next.has(id) || !listedIds.has(id)
+  )
+  listedIds = next
+})
+
+/** The chat focused before the current one. From a blank draft this is the
+ *  chat you just left. */
+export const lastVisitedSessionId = (): string | null => {
+  const focused = $focusedStoredSessionId.get()
+  const current = focused && currentIdOf(focused)
+
+  return visitTrail.find(id => id !== current) ?? null
 }
 
 export const switcherJustClosed = (): boolean => Date.now() - closedAt < 400

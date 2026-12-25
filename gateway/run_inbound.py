@@ -908,7 +908,10 @@ class GatewayInboundMixin(
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.
+            # So does a plugin command typed with the other separator, unless a quick command owns the spelling.
             _def = _resolve_cmd(cmd) if cmd else None
+            if cmd and _def is None and self._hm_quick_command(cmd)[1] is None:
+                return None, self._hm_registered_plugin_name(cmd)
             return _def, (_def.name if _def else cmd)
 
         command = event.get_command()
@@ -946,6 +949,12 @@ class GatewayInboundMixin(
         if new_command is not None:
             command = new_command
             _cmd_def, canonical = _canon(command)
+            # The rewritten command is the one that runs: it meets the gate its typed form would.
+            # Plugin and quick targets meet theirs at their own dispatch.
+            if _cmd_def is not None:
+                _denied = await self._slash_access_reply(source, canonical, event.get_command_args() or "")  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if _denied is not None:
+                    return True, _denied, command, canonical
         if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical

@@ -360,6 +360,16 @@ class GatewayInboundHooksMixin:
         handled, result, _command = await self._hm_dispatch_plugin_command(event, source, registered)
         return handled, result
 
+    @staticmethod
+    def _hm_registered_plugin_name(command: str) -> str:
+        """The registered name of the plugin command typed as *command*, else *command* unchanged."""
+        try:
+            from hermes_cli.plugins import registered_plugin_command
+            return registered_plugin_command(command) or command
+        except Exception as e:  # health: allow BLE001 -- failed plugin discovery leaves every other command working, as at dispatch below
+            logger.debug("Plugin command lookup failed: %s", e, exc_info=True)
+            return command
+
     async def _hm_dispatch_plugin_command(
         self, event: MessageEvent, source: SessionSource, command: str
     ) -> tuple[bool, Optional[str], Optional[str]]:

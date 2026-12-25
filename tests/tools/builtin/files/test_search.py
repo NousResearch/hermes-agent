@@ -294,6 +294,24 @@ def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch
     assert [m["content"] for m in ctx["matches"]] == ["before", "hit", "after"]
 
 
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+@pytest.mark.parametrize("name", ["app.log", "app-12-24.log"])
+def test_context_rows_quoting_dates_and_times_keep_their_own_path_and_line(tmp_path, engine, name):
+    if shutil.which(engine) is None:
+        pytest.skip(f"{engine} not installed")
+    root = tmp_path / "logs"
+    root.mkdir()
+    text = ["2026-12-24 10:32:11 start", "10:32:12 hit", "at db-1:5432: retry 7-8-9", "", "10:32:13 hit", "x-5-y:6:z"]
+    (root / name).write_text("\n".join(text) + "\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
+
+    rows = ops.search("hit", path=str(root), target="content", context=1).matches
+    assert [(m.path, m.line_number, m.content) for m in rows] == [
+        (str(root / name), n, line) for n, line in enumerate(text, 1)]
+    assert [m.is_context for m in rows] == [True, False, True, True, False, True]
+
+
 def _rg_files_env(version: str = "ripgrep 14.1.1\n", rg_path: str = "/usr/bin/rg", files_reply=None):
     """A remote backend with rg at *rg_path*; *files_reply(command)* answers ``--files`` / find listings."""
     def resp(cmd, _kw):

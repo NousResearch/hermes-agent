@@ -14,7 +14,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from utils import atomic_write_text
-from approval.threat_patterns import first_threat_message as _first_threat_message
+from approval.threat_patterns import first_threat_message as _first_threat_message, scan_for_threats
+from tools.context import host_feature_enabled
 
 logger = logging.getLogger("tools.memory_tool")
 
@@ -52,6 +53,30 @@ def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
     return _first_threat_message(content, scope="strict")
+
+
+def prompt_safe_entry(entry: str, target: str, *, warn: bool = False) -> str:
+    """*entry* as the model may see it: a threat hit becomes a ``[BLOCKED: …]`` placeholder. Strict scope, same as
+    writes; empty / already-blocked entries pass through."""
+    findings = scan_for_threats(entry, scope="strict") if entry and not entry.startswith("[BLOCKED:") else None
+    if not findings:
+        return entry
+    filename = "USER.md" if target == "user" else "MEMORY.md"
+    if warn:
+        logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
+    return (f"[BLOCKED: {filename} entry contained threat pattern(s): {', '.join(findings)}. "
+            f"Removed from system prompt; use memory(action=remove, target='{target}') "
+            f"to delete the original.]")
+
+
+def entries_in_prompt(prompt: str, target: str) -> Optional[list[str]]:
+    """Inverse of ``MemoryStore._render_block``: the entries *prompt* shows for *target*, [] without a block. The
+    header's own character count bounds the block; None when it does not fit the text that follows."""
+    head = rf"═{{46}}\n{re.escape(MEMORY_BLOCK_HEADERS[target])} \[\d+% — ([\d,]+)/[\d,]+ chars\]\n═{{46}}\n"
+    if not (blocks := list(re.finditer(head, prompt))):
+        return []
+    size, start = int(blocks[-1][1].replace(",", "")), blocks[-1].end()
+    return prompt[start:start + size].split(ENTRY_DELIMITER) if start + size <= len(prompt) else None
 
 
 # Why the last refusal/failure in this context happened, for the shared metric only (a closed name from
@@ -317,20 +342,8 @@ class MemoryStore:
         Threat hits are replaced by a ``[BLOCKED: …]`` placeholder in the SNAPSHOT only;
         live lists keep the raw text so the user can see and remove poisoned entries
         (dropping them silently would hide the attack)."""
-        from approval.threat_patterns import scan_for_threats
-        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return  # hosted: this profile's MEMORY.md/USER.md are never the agent's
-
-        def _sanitize(entry, filename):
-            # Strict scope, same as writes; empty / already-blocked entries pass through.
-            findings = scan_for_threats(entry, scope="strict") if entry and not entry.startswith("[BLOCKED:") else None
-            if not findings:
-                return entry
-            logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
-            return (f"[BLOCKED: {filename} entry contained threat pattern(s): {', '.join(findings)}. "
-                    f"Removed from system prompt; use memory(action=remove, target='{_store_target(filename)}') "
-                    f"to delete the original.]")
 
         for target in ("memory", "user"):
             path = self._path_for(target)
@@ -347,7 +360,18 @@ class MemoryStore:
                 logger.warning("%s exceeds its char limit on load: %d/%d chars. Entries stay loaded; "
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
-            self._system_prompt_snapshot[target] = self._render_block(target, [_sanitize(e, path.name) for e in entries])
+            self._system_prompt_snapshot[target] = self._render_block(
+                target, [prompt_safe_entry(e, target, warn=True) for e in entries])
+
+    def saved_entries(self, target: str, known: list[str]) -> Optional[list[str]]:
+        """The entries a prompt built now would show; None when *target* is off, hosted or unreadable. *known* entries
+        already reached the model, so only the others are scanned."""
+        if not self.target_enabled(target) or not host_feature_enabled("builtin_memory"):
+            return None
+        raw, read_ok = self._read_raw_checked(self._path_for(target))
+        if not read_ok:
+            return None
+        return list(dict.fromkeys(e if e in known else prompt_safe_entry(e, target) for e in self._parse_entries(raw)))
 
     @staticmethod
     @contextmanager
@@ -466,7 +490,6 @@ class MemoryStore:
         success payload of a read-only closure (``resolve_entry``, ``resolve_batch_entries``).
         *dropped* is filled by the closure with entries a remove named in FULL: once every oversized
         entry is among them, the same write may add text."""
-        from tools.context import host_feature_enabled
         if not host_feature_enabled("builtin_memory"):
             return {"success": False, "error": "Memory is not available to a hosted agent."}
         path = self._path_for(target)

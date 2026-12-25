@@ -272,7 +272,7 @@ class PromptCacheWarmer:
         self._last_decision = decision
         if decision.action != "warm":
             return self._stop(decision.stop_reason)
-        from agent.prompt_cache_clock import context_witness, response_upstream
+        from agent.prompt_cache_clock import context_witness, response_upstream, stable_prefix_tokens
 
         # The loop mutates message dicts in place between requests (cache-marker redecoration,
         # tool-result eviction); the replay must send exactly what wrote the entry.
@@ -283,7 +283,7 @@ class PromptCacheWarmer:
             witness=context_witness(agent), billing=self._billing_snapshot(),
             idle_ok=human_paced(agent), budget=budget,
             upstream=response_upstream(response),
-            stable_prefix_tokens=_stable_prefix_tokens(api_kwargs, agent.api_mode),
+            stable_prefix_tokens=stable_prefix_tokens(api_kwargs),
         )
         return self._arm(run)
 
@@ -295,7 +295,7 @@ class PromptCacheWarmer:
         clock holds an earlier reply's evidence on it). Spending is bounded like a tool wait: together
         the keep-alives cost no more than the one rewrite they prevent. The reply replaces the run
         (:meth:`start`), the turn's end cancels it. Returns the reason nothing was armed."""
-        from agent.prompt_cache_clock import context_witness
+        from agent.prompt_cache_clock import context_witness, stable_prefix_tokens
 
         self._clear_run()
         agent = self.agent
@@ -326,7 +326,7 @@ class PromptCacheWarmer:
             is_current=self._currency(), api_mode=agent.api_mode, witness=context_witness(agent),
             billing=self._billing_snapshot(), budget=budget, awaiting_reply=True,
             attempt=getattr(agent, "_prompt_cache_attempt", None),
-            stable_prefix_tokens=_stable_prefix_tokens(api_kwargs, agent.api_mode),
+            stable_prefix_tokens=stable_prefix_tokens(api_kwargs),
         )
         return self._arm(run)
 
@@ -1081,23 +1081,6 @@ class PromptCacheWarmer:
 
     def _prefix(self) -> str:
         return getattr(self.agent, "log_prefix", "") or ""
-
-
-def _stable_prefix_tokens(api_kwargs: dict[str, Any], api_mode: str) -> int:
-    """Rough token size of the part of the prompt every request of the session shares: the system prompt
-    and the tools (on Chat Completions the system message leads ``messages``)."""
-    import json
-
-    from agent.model_metadata import estimate_tokens_rough
-
-    stable: list[Any] = [api_kwargs.get("tools") or []]
-    if api_mode == "anthropic_messages":
-        stable.append(api_kwargs.get("system") or [])
-    else:
-        messages = api_kwargs.get("messages") or []
-        if messages and isinstance(messages[0], dict) and messages[0].get("role") in ("system", "developer"):
-            stable.append(messages[0])
-    return estimate_tokens_rough(json.dumps(stable, default=str))
 
 
 # -- agent-facing seams (each a no-op when nothing is armed) ---------------------------------------

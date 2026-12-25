@@ -20,8 +20,12 @@ prefix is never a sample, see ``prompt_cache_clock.response_upstream``):
   markers (they only buy the write premium).
 - ``write-on-hit``: >= 2 hits that re-wrote the prefix. No keep-alives (a keep-alive cannot save).
 - learned lifetime: >= 2 misses at a gap longer than the longest hit ever seen (kept apart from the
-  recent gaps, so it survives their trim), shorter than the tier. Keep-alives fire at 5/6 of the shortest
-  such gap, or stop when that is under a minute. Never longer than the tier.
+  recent gaps, so it survives their trim), shorter than the tier. A read that stopped at the stable
+  system + tools prefix (other chats and cron jobs keep that warm while this chat's own part expired)
+  is a read, but neither a hit nor a miss for its gap. A chat whose own part is under ~5% of what its
+  previous request cached cannot be told from such a read, so its read still counts as a hit.
+  Keep-alives fire at 5/6 of the shortest such gap, or stop when that is under a minute. Never longer
+  than the tier.
 - ``explicit``: the implicit cache dies early (learned lifetime) while the explicit one reads: prefer
   markers for the model.
 
@@ -51,6 +55,12 @@ MIN_LEARNED_FIRE_SECONDS = 60.0
 _SAME_PREFIX_SHARE = 0.05
 #: Routine hits rewrite at most this share of what they read (a tail); used to skip unneeded writes.
 _REWRITE_SHARE = 0.5
+#: A read under this share of what the previous touch cached lost this chat's own part. A chat whose own
+#: part is under the rest (~5%) cannot be told from a read of the shared prefix alone: it stays a hit.
+_OWN_READ_SHARE = 0.95
+#: How far past the rough stable-prefix estimate (``prompt_cache_clock.stable_prefix_tokens``, bytes / 4,
+#: which undercounts dense tool-schema JSON) a read may go and still be the shared prefix alone.
+_PREFIX_ESTIMATE_SLACK = 1.5
 _GAPS_KEPT = 8
 _lock = threading.Lock()
 
@@ -143,14 +153,31 @@ def _routine_hit(entry: dict[str, Any], gap_s: Optional[float], read: int, write
             and now - float(entry.get("updated") or 0) < 24 * 3600)
 
 
+def rewrote_what_it_read(read: int, write: int) -> bool:
+    """A reply that wrote as many tokens as it read (within :data:`_SAME_PREFIX_SHARE`): it re-wrote the very
+    prefix it read, so what it left cached is that prefix once, not its read plus its write."""
+    return abs(write - read) <= _SAME_PREFIX_SHARE * read
+
+
+def _prefix_only(read: int, prefix_tokens: Optional[int], previous_cached: Optional[int]) -> bool:
+    """A read that found only the stable system + tools prefix: well under what the previous touch cached,
+    and no bigger than that prefix. Unknown sizes never make a read prefix-only; a chat whose own part is
+    under ~5% of ``previous_cached`` reads too much of it to be told apart (:data:`_OWN_READ_SHARE`)."""
+    return (bool(prefix_tokens) and bool(previous_cached)
+            and read < _OWN_READ_SHARE * previous_cached and read <= _PREFIX_ESTIMATE_SLACK * prefix_tokens)
+
+
 def observe(*, provider: str, base_url: str, model: str, explicit: bool, read: int, write: int,
             gap_s: Optional[float], tier_s: Optional[float], now: Optional[float] = None,
-            replay: bool = False, session_id: str = "") -> None:
+            replay: bool = False, session_id: str = "", prefix_tokens: Optional[int] = None,
+            previous_cached: Optional[int] = None) -> None:
     """Fold one response's cache usage. ``gap_s`` is the time since the same prefix was last touched
     (None when the clock knows no earlier touch); ``tier_s`` the lifetime the clock assumed for it;
     ``replay`` whether the request re-sent the prefix unchanged (a keep-alive); ``session_id`` the chat it
-    came from (a downgrade needs samples from two). A response that read and wrote nothing still counts
-    as a miss when the prefix had a cache entry."""
+    came from (a downgrade needs samples from two); ``prefix_tokens`` the rough size of the request's
+    stable system + tools prefix and ``previous_cached`` what the previous touch left cached (a read
+    of that prefix alone counts as a read, not as a hit at its gap). A response that read and wrote
+    nothing still counts as a miss when the prefix had a cache entry."""
     now = time.time() if now is None else now
     hit = read > 0
     known = gap_s is not None and tier_s is not None and gap_s < tier_s
@@ -166,10 +193,10 @@ def observe(*, provider: str, base_url: str, model: str, explicit: bool, read: i
                 return
             if hit:
                 entry["reads"] = int(entry.get("reads", 0)) + 1
-                if gap_s is not None:
+                if gap_s is not None and not _prefix_only(read, prefix_tokens, previous_cached):
                     _push(entry, "hit_gaps", gap_s)
                     entry["longest_hit"] = max(float(entry.get("longest_hit") or 0.0), round(gap_s, 1))
-                if replay and abs(write - read) <= _SAME_PREFIX_SHARE * read:
+                if replay and rewrote_what_it_read(read, write):
                     entry["write_on_hit"] = int(entry.get("write_on_hit", 0)) + 1
                     _push(entry, "write_on_hit_gaps", gap_s or 0.0, session_id)
             else:

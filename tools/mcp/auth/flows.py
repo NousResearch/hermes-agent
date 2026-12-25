@@ -22,6 +22,7 @@ from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generator
+from agent.ssl_verify import resolve_httpx_verify
 from urllib.parse import parse_qs, urlparse
 
 from hermes_cli.auth_device_flow import LoopbackHTTPServer
@@ -1185,7 +1186,8 @@ async def login_device(name, server_url, oauth_config):
     )
     httpx = sdk_httpx()
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False,
+                                     verify=resolve_httpx_verify(base_url=server_url)) as client:
             await _discover(client, provider)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)

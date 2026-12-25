@@ -157,6 +157,7 @@ import { ProjectDialog } from './project-dialog'
 import { filterToSessionBearingProjects, resolveLiveProjectFilter } from './project-filter'
 import {
   enteredProjectLiveRows,
+  enteredProjectLiveSessions,
   excludeProjectSessions,
   orderProjectsByIds,
   overlayLiveLanes,
@@ -999,10 +1000,13 @@ export function ChatSidebar({
     )
   }, [overviewEnteredProject, enteredProjectTree, orderRepos, isHiddenFromProjects])
 
-  const enteredProjectOverlaySessions = useMemo(
-    () => enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners),
-    [agentSessions, overviewEnteredProject, owners]
-  )
+  const enteredProjectOverlaySessions = useMemo(() => {
+    const ownerRows = enteredProjectLiveRows(overviewEnteredProject, agentSessions, owners)
+
+    return overviewEnteredProject
+      ? enteredProjectLiveSessions(overviewEnteredProject, ownerRows, projects, projectOwners)
+      : ownerRows
+  }, [agentSessions, overviewEnteredProject, owners, projects, projectOwners])
 
   // Overlay live `$sessions` onto the entered project so a just-created session
   // (which the backend snapshot hasn't folded in yet) counts as content and

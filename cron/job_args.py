@@ -512,6 +512,7 @@ _FORMAT_JOB_OPTIONAL_KEYS = (
 
 def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     from agent.redact import redact_sensitive_text
+    from cron.executions import execution_in_progress
 
     prompt = str(job.get("prompt") or "")
     skills = _canonical_skills(job.get("skill"), job.get("skills"))
@@ -549,6 +550,8 @@ def _format_job(job: dict[str, Any]) -> dict[str, Any]:
     for key in _FORMAT_JOB_OPTIONAL_KEYS:
         if job.get(key):
             result[key] = True if key == "no_agent" else job[key]
+    if execution_in_progress(job.get("live_execution")):
+        result["running"] = True
     stored_refs = job.get("context_from") or []
     if isinstance(stored_refs, str):
         stored_refs = [stored_refs]

@@ -307,6 +307,19 @@ def test_an_end_of_input_character_finishes_the_line_typed_so_far(sink, person):
     sink.wait_seen(f"{FLAGGED[:10]}after".encode())
 
 
+def test_text_before_an_end_of_input_character_stays_part_of_the_line(sink, person):
+    """A shell handed half a line by that character goes on reading the same line."""
+    someone = person("deny")
+    assert sink.call("write", f"{FLAGGED[:10]}\x04")["status"] == "ok"
+
+    refused = sink.call("submit", FLAGGED[10:])
+    assert sink.call("write", "after")["status"] == "ok"
+
+    assert refused["status"] == "blocked"
+    assert someone.asked == [FLAGGED]
+    sink.wait_seen(f"{FLAGGED[:10]}\x04after".encode())
+
+
 def test_a_finished_line_is_also_judged_without_the_text_kept_before_it(sink, approvals):
     """A key may have cleared what was typed (here Ctrl-U), so the line must pass on its own too."""
     approvals(mode="off", deny=["touch *"])

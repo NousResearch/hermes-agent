@@ -10,7 +10,8 @@ about to use), so nobody is asked about a process that has exited or has no stdi
 
 It judges finished lines, not single calls. Text that ends no line is written and kept, per sink,
 as the start of the next judgment. A line is judged when it ends: at a newline or carriage return,
-at an end-of-input character, or when stdin is closed. A line that follows kept text is judged
+at an end-of-input character, or when stdin is closed. Only a line end drops the kept text: after
+an end-of-input character a shell goes on reading the same line. A line that follows kept text is judged
 twice, with that text and on its own: a key in between may have cleared what was typed, and keys
 are not modelled. A refused call writes nothing and keeps what was kept (the process still holds
 it), so a later call cannot finish the same line unjudged.

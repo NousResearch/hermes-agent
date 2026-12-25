@@ -367,7 +367,6 @@ class TestSkillView:
 
         with (
             patch("tools.skills_tool.SKILLS_DIR", tmp_path),
-            patch("tools.skill_usage.bump_view") as bump_view,
             patch("tools.skill_usage.bump_use") as bump_use,
         ):
             _make_skill(tmp_path, "my-skill")
@@ -378,13 +377,31 @@ class TestSkillView:
             )
 
         assert json.loads(raw)["success"] is True
-        bump_view.assert_called_once_with("my-skill")
         bump_use.assert_called_once_with(
             "my-skill",
             task_id="task-view",
             session_id="session-view",
+            viewed=True,
         )
 
+    def test_registered_view_counts_view_and_use_in_one_write(self, tmp_path, monkeypatch):
+        """Each usage write is a locked rewrite plus fsync of the whole file, so one load makes one."""
+        from tools import skill_usage
+        from tools.skills_tool import _skill_view_with_bump
+
+        assert skill_usage.save_usage({})
+        writes = []
+        save = skill_usage.save_usage
+        monkeypatch.setattr(skill_usage, "save_usage", lambda data: writes.append(1) or save(data))
+        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
+            _make_skill(tmp_path, "my-skill")
+            for task in ("task-a", "task-b"):
+                assert json.loads(_skill_view_with_bump({"name": "my-skill"}, task_id=task))["success"] is True
+
+        record = skill_usage.get_record("my-skill")
+        assert (record["view_count"], record["use_count"]) == (2, 2)
+        assert record["last_viewed_at"] and record["last_used_at"]
+        assert len(writes) == 2
 
     def test_view_reference_files(self, tmp_path):
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):

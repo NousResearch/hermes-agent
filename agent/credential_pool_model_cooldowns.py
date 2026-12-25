@@ -304,13 +304,15 @@ class CredentialPoolModelCooldownMixin:
         they're left out. Read-only: never clears or persists a cooldown.
         """
         from agent.credential_pool import STATUS_DEAD, _exhausted_until
+        from agent.credential_pool_selection import usage_capped
 
         now = time.time()
         with self._lock:
             live = [entry for entry in self._entries if entry.last_status != STATUS_DEAD]
             sole = len(live) <= 1
             benched = {entry.id: until for entry in live
-                       if (until := _exhausted_until(entry, sole_credential=sole)) and until > now}
+                       if (until := _exhausted_until(entry, sole_credential=sole)) and until > now
+                       and not usage_capped(entry)}  # a soft usage cap still serves as the last resort
             if live and len(benched) == len(live):
                 return {"scope": "account", "resets_at": min(benched.values())}
             usable = [entry for entry in live if entry.id not in benched]

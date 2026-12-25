@@ -199,24 +199,29 @@ Before each request Hermes checks the plan windows of the login in use. The read
 cache that is refreshed in the background at most every three minutes, so a request normally never
 waits on the usage endpoint; the first request after start-up has no reading yet and is not capped.
 Once a window is at or above its cap, that login is benched until the window resets and the session
-continues on the next pooled login that has been read as under its own caps within the last three
-minutes. When the login in use is over its cap and a candidate has no such recent reading, the check
-starts that candidate's read and waits for it up to two and a half seconds; if the reading arrives
-under its caps the session moves there on this request, otherwise it stays. `hermes auth list` shows the
-bench with the reason `usage_cap`. A session that left a higher-priority login goes back to it once
-the window reopens.
+continues on the next pooled subscription login for the same endpoint that has been read as under its
+own caps within the last three minutes. A login without caps of its own needs such a reading too. When
+the login in use is over its cap and a candidate has no recent reading, the check starts that
+candidate's read, after renewing its token in the background if it has expired, and waits for it up to
+two and a half seconds; if the reading arrives under its caps the session moves there on this request,
+otherwise it stays. `hermes auth list` shows the bench with the reason `usage_cap`. A session that left a
+higher-priority login goes back to it once the window reopens.
 
-The check fails open. Unknown usage never benches a login, and when every login is over its caps the
+The bench is soft: when no other login is available, for example because the provider rejected the
+backup, sessions use the capped login again rather than fail. A login the provider itself rejected is
+never brought back this way.
+
+The check fails open. Unknown usage never benches a login, and when no other login is under its caps the
 session stays where it is. A failed usage read is retried after ten minutes, and the last good
-reading of a window counts until that window resets. The rest of the check runs with a five-second
-budget: if it hangs, the request goes out on the credential it has and the check stays off until it
-returns. Rotation
-on a provider 429 works as before. Without a `credential_pool_usage_caps` entry for the provider the
-feature is off. API keys have no plan windows and are never capped.
+reading of a window counts until that window resets. The whole check has one five-second budget: if it
+hangs, the request goes out without waiting longer and the check stays off until it returns. The bench is
+saved in the background, so a busy credential store does not delay the request. Rotation on a provider
+429 works as before, with a capped login as the last resort. Without a `credential_pool_usage_caps` entry for the provider the feature is off.
+API keys have no plan windows: they are never capped, and a soft cap never moves a session onto one.
 
 ### Demoting a healthy credential [#demoting-a-healthy-credential]
 
-The pool only benches a credential *after* the provider rejects it (429/402/401). To keep a
+Without a soft usage cap, the pool only benches a credential *after* the provider rejects it (429/402/401). To keep a
 credential you are actively using elsewhere — for example a Codex login whose weekly window
 you want to save for interactive work — out of the gateway's first pick *before* it runs dry,
 move it to the back of the `fill_first` order instead of removing it:

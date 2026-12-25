@@ -3,8 +3,9 @@
 The pool benches a credential only after the provider rejects it. A soft cap moves a live session
 off a subscription login earlier: before each request the plan windows of the credential in use
 are read (cached, refreshed in the background), and once a window is at or above its cap that login
-is benched until the window resets and the session continues on the next pooled login that is still
-under its own caps.
+is benched until the window resets and the session continues on the next pooled login for the same
+endpoint that is still under its own caps. The bench is soft: when no other login is available, the
+pool hands out a login benched only by its cap (``credential_pool_selection.usage_capped``).
 
 Config (``config.yaml``); no entry for the provider means the feature is off::
 
@@ -16,14 +17,15 @@ Config (``config.yaml``); no entry for the provider means the feature is off::
           backup: {seven_day: 50}
 
 The check fails open in every direction. Unknown usage never benches a login, and a login whose
-usage is unknown is never a target either: the session moves only to a login read as under its caps.
-When every login is over its caps the session stays where it is. And the check itself may not hold
+usage is unknown is never a target either, with or without caps of its own, and neither is an API key.
+When no other login is under its caps the session stays where it is. And the check itself may not hold
 up a request: a request normally never waits on the usage endpoint (see ``read_usage``), and the
-rest of the check runs on a helper thread with a time budget (see ``_guarded``); when the budget runs
+rest of the check runs on helper threads with one time budget (see ``_guarded``); when the budget runs
 out the request goes out on the credential it has, and the check stays off until the helper returns.
+Renewing a candidate's expired token and saving the bench run in the background.
 The one wait: when the login in use is over its cap and a candidate has no recent reading, the check
 waits a short, bounded time inside that budget for the candidate's read (see ``_fresh_usage``).
-Rotation on a provider 429 is untouched by all of this.
+Rotation on a provider 429 works as before, with a capped login as the last resort.
 """
 
 from __future__ import annotations
@@ -87,9 +89,10 @@ def load_caps(provider: str, label: Optional[str] = None) -> dict[str, float]:
     return caps
 
 
-def read_usage(entry: Any) -> Optional[Usage]:
+def read_usage(entry: Any, *, renew: bool = False) -> Optional[Usage]:
     """Plan windows of an Anthropic OAuth pool entry from the cache; None when unknown. Never
     waits on the usage endpoint: a due refresh runs on a helper thread and lands in the cache.
+    ``renew``: that thread first renews an expired token (an idle login's; a live one is the session's to renew).
 
     A window keeps its last good reading until it resets, because usage inside a window only
     grows: a failed or slow read must not let a capped login look free again."""
@@ -100,7 +103,8 @@ def read_usage(entry: Any) -> Optional[Usage]:
         due = bool(key) and key not in _refreshing and now - (hit[0] if hit else 0.0) >= _CACHE_TTL_SECONDS \
             and now - _failed_at.get(key, 0.0) >= _ERROR_TTL_SECONDS
         if due:
-            helper = _refreshing[key] = spawn_context_thread(_refresh, args=(entry, key), name="usage-caps-read")
+            helper = _refreshing[key] = spawn_context_thread(
+                _refresh, args=(entry, key, renew), name="usage-caps-read")
     if due:
         try:
             helper.start()
@@ -153,11 +157,26 @@ def _still_valid(sample: Optional[tuple[float, Usage]], now: float) -> Optional[
     return kept or None
 
 
-def _refresh(entry: Any, key: str) -> None:
+def _renewed(entry: Any) -> Any:
+    """The entry with its token renewed and saved, or as it was when that failed. Runs on a pool of its own:
+    an Anthropic refresh holds its pool's lock across the POST, and the session's pool must stay free."""
+    from agent.credential_pool import load_pool
+
+    pool = load_pool("anthropic")
+    row = next((row for row in pool.entries() if row.id == entry.id), None)
+    if row is not None and pool._entry_needs_refresh(row):
+        row = pool._refresh_entry(row, force=False)
+    return row or entry
+
+
+def _refresh(entry: Any, key: str, renew: bool = False) -> None:
     result: Optional[Usage] = None
     try:
         from agent.account_usage import _fetch_anthropic_account_usage
+        from agent.credential_pool_plugin import plugin_row_is_expiring
 
+        if renew and plugin_row_is_expiring(entry):
+            entry = _renewed(entry)
         token = str(getattr(entry, "runtime_api_key", "") or getattr(entry, "access_token", "") or "").strip()
         snapshot = _fetch_anthropic_account_usage(api_key=token) if token else None
         found: Usage = {}
@@ -198,8 +217,8 @@ def guard_state() -> dict[str, Any]:
     return {"off_for": float("inf") if stuck >= _GUARD_MAX_STUCK else off_for, "stuck": stuck}
 
 
-def _guarded(fn: Any, *args: Any, pool: Any = None) -> Any:
-    """``fn(*args)`` on a helper thread, waited for up to the budget; None when it is late.
+def _guarded(fn: Any, *args: Any, pool: Any = None, deadline: float) -> Any:
+    """``fn(*args)`` on a helper thread, waited for until ``deadline`` (monotonic); None when it is late.
 
     A late result is dropped, so nothing the helper works out is applied after the caller has
     moved on. After a timeout no new helper is started until this one returns (plus a settle
@@ -237,7 +256,7 @@ def _guarded(fn: Any, *args: Any, pool: Any = None) -> Any:
         helper.start()
     except RuntimeError:
         return None  # no thread to be had: skip the check rather than run it unguarded
-    if done.wait(_GUARD_BUDGET_SECONDS):
+    if done.wait(max(0.0, deadline - started)):
         return box["result"]
     with _guard_lock:
         if done.is_set():
@@ -256,11 +275,14 @@ def _plan(agent: Any) -> Optional[tuple]:
     """(pool, current, hit, cap, target, capped) when the live login is over its cap and another
     one is read as under its caps, else None. Changes nothing.
 
-    A candidate is a target only on a recent reading (younger than the cache TTL) that is under its
-    caps. Without one, the ``read_usage`` call here starts its background read (or joins the one
-    running) and the check waits a short, bounded time for it (``_fresh_usage``); a candidate still
-    unread, failed or over its caps after that is skipped. This wait happens only here, once the
-    login in use is over its cap; every other request goes out without waiting on the endpoint."""
+    A candidate is a target only when it is a subscription login for the session's endpoint, with a live
+    token and a recent reading (younger than the cache TTL) that is under its caps. Without a reading,
+    the ``read_usage`` call here starts its background read (or joins the one running) and the check
+    waits a short, bounded time for it (``_fresh_usage``); a candidate still unread, failed or over its
+    caps after that is skipped. This wait happens only here, once the login in use is over its cap;
+    every other request goes out without waiting on the endpoint."""
+    from agent.credential_pool import AUTH_TYPE_OAUTH, credential_pool_entry_serves_endpoint
+
     pool = agent._credential_pool
     model = getattr(agent, "model", None)
     current_id = getattr(agent, "_credential_pool_entry_id", None) or getattr(pool, "_current_id", None)
@@ -272,26 +294,26 @@ def _plan(agent: Any) -> Optional[tuple]:
     if hit is None:
         return None
     with pool._lock:
-        available, _pending = pool._available_entries(model=model)
+        available, _pending = pool._available_entries(model=model, endpoint_url=getattr(agent, "base_url", None))
     capped, unread = [(current, hit)], []
     deadline: Optional[float] = None
     for candidate in available:
-        if candidate.id == current.id:
+        if candidate.id == current.id or candidate.auth_type != AUTH_TYPE_OAUTH \
+                or not credential_pool_entry_serves_endpoint(candidate, getattr(agent, "base_url", None)):
             continue
-        candidate_caps = load_caps("anthropic", getattr(candidate, "label", None))
-        candidate_hit = None
-        if candidate_caps:
-            stale = _stale(candidate)  # before the read: a refresh it starts can land at once
-            usage = read_usage(candidate)
-            if usage is None or stale:
-                if deadline is None:  # one shared wait for all candidates of this check
-                    deadline = time.monotonic() + max(0.0, min(
-                        _TARGET_WAIT_SECONDS, _GUARD_BUDGET_SECONDS - _TARGET_WAIT_MARGIN_SECONDS))
-                usage = _fresh_usage(candidate, deadline)
-            if usage is None:
-                unread.append(getattr(candidate, "label", None) or candidate.id)
-                continue
-            candidate_hit = over_cap(usage, candidate_caps)
+        stale = _stale(candidate)  # before the read: a refresh it starts can land at once
+        usage = read_usage(candidate, renew=True)
+        if usage is None or stale:
+            if deadline is None:  # one shared wait for all candidates of this check
+                deadline = time.monotonic() + max(0.0, min(
+                    _TARGET_WAIT_SECONDS, _GUARD_BUDGET_SECONDS - _TARGET_WAIT_MARGIN_SECONDS))
+            usage = _fresh_usage(candidate, deadline)
+        if usage is not None and pool._entry_needs_refresh(candidate):  # adopt the token ``_renewed`` saved
+            candidate = pool._sync_anthropic_entry_from_credentials_file(pool._sync_entry_from_pool_store(candidate))
+        if usage is None or candidate is None or pool._entry_needs_refresh(candidate):
+            unread.append(getattr(candidate, "label", None) or getattr(candidate, "id", "a replaced login"))
+            continue
+        candidate_hit = over_cap(usage, load_caps("anthropic", getattr(candidate, "label", None)))
         if candidate_hit is None:
             return pool, current, hit, caps[hit[0]], candidate, capped
         capped.append((candidate, candidate_hit))
@@ -301,20 +323,41 @@ def _plan(agent: Any) -> Optional[tuple]:
                      getattr(current, "label", None) or current.id, ", ".join(map(str, unread)))
     elif now - _warned_at.get("all", 0.0) > _WARN_SECONDS:
         _warned_at["all"] = now
-        logger.warning("usage caps: every anthropic credential is over its cap; staying on %s",
+        logger.warning("usage caps: no other anthropic login is available under its cap; staying on %s",
                        getattr(current, "label", None) or current.id)
     return None
 
 
-def _bench(pool: Any, entry: Any, hit: tuple[str, float, Optional[float]]) -> None:
-    window, used, reset = hit
-    now = time.time()
-    context = {"reason": "usage_cap", "message": f"{window} usage {used:.0f}% >= cap",
-               "reset_at": reset if reset and reset > now else now + 3600}
+def _bench(pool: Any, capped: list, target: Any) -> None:
+    """Make ``target`` the pool's current login and bench the ``capped`` ones in memory; the save runs on its
+    own thread, because another process can hold the store for as long as a token refresh takes."""
+    from agent.credential_pool import STATUS_DEAD, PooledCredential, read_credential_pool
+    from agent.credential_pool_selection import FAILURE_REASON_USAGE_CAP, active_exhaustion, persisted_row
+
+    stored = read_credential_pool(pool.provider)
     with pool._lock:
-        live = next((e for e in pool.entries() if e.id == entry.id), None)
-        if live is not None:
-            pool._mark_exhausted(live, 429, context, failure_reason="usage_cap")
+        pool._current_id = target.id
+        for entry, (window, used, reset) in capped:
+            now = time.time()
+            live = next((e for e in pool.entries() if e.id == entry.id), None)
+            if live is None:
+                continue
+            seen = (live, PooledCredential.from_dict(pool.provider, persisted_row(stored, entry.id)))
+            if any(e.last_status == STATUS_DEAD or active_exhaustion(e, now=now, sole=False) for e in seen):
+                continue  # never replace a rejection the provider gave, here or in another process
+            pool._mark_exhausted(live, None, {
+                "reason": "usage_cap", "message": f"{window} usage {used:.0f}% >= cap",
+                "reset_at": reset if reset and reset > now else now + 3600,
+            }, persist=False, failure_reason=FAILURE_REASON_USAGE_CAP)
+    spawn_context_thread(_save_bench, args=(pool,), name="usage-caps-save").start()
+
+
+def _save_bench(pool: Any) -> None:
+    try:
+        with pool._refresh_locked(pool._single_use_refresh_lock_timeout()):  # waits for the store without the pool lock
+            pool._persist()
+    except (TimeoutError, OSError):
+        logger.info("usage caps: bench not saved; it holds in this session only", exc_info=True)
 
 
 def enforce_usage_caps(agent: Any) -> bool:
@@ -322,6 +365,7 @@ def enforce_usage_caps(agent: Any) -> bool:
     raises and never waits longer than the guard's budget.
 
     The decision is made on a helper thread; the swap runs here, on the thread that owns the turn."""
+    deadline = time.monotonic() + _GUARD_BUDGET_SECONDS  # one budget for the decision and the bench
     try:
         pool = getattr(agent, "_credential_pool", None)
         if pool is None or str(getattr(pool, "provider", "") or "").strip().lower() != "anthropic":
@@ -330,16 +374,13 @@ def enforce_usage_caps(agent: Any) -> bool:
 
         if not ((_load_config_safe() or {}).get("credential_pool_usage_caps") or {}).get("anthropic"):
             return False
-        plan = _guarded(_plan, agent, pool=pool)
+        plan = _guarded(_plan, agent, pool=pool, deadline=deadline)
         if not plan:
             return False
         pool, current, hit, cap, target, capped = plan
         if agent._swap_credential(target) is False:
             return False  # the target's route cannot serve this model; nothing was changed
-        for entry, entry_hit in capped:
-            _bench(pool, entry, entry_hit)
-        with pool._lock:
-            pool._current_id = target.id
+        _guarded(_bench, pool, capped, target, pool=pool, deadline=deadline)
         logger.info("usage caps: %s at %s %.0f%% (cap %.0f%%); session moved to %s",
                     getattr(current, "label", None) or current.id, hit[0], hit[1], cap,
                     getattr(target, "label", None) or target.id)

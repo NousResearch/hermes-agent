@@ -75,22 +75,35 @@ def active_exhaustion(entry: PooledCredential, *, now: float, sole: bool) -> boo
     return until is not None and now < until
 
 
+# Failure reason of a bench set by a soft usage cap (``credential_pool_usage_caps``), not by the provider.
+FAILURE_REASON_USAGE_CAP = "usage_cap"
+
+
+def usage_capped(entry: PooledCredential) -> bool:
+    """Benched by a soft usage cap only: the provider still serves this login, so it is the last resort
+    when no other one is available. A real rejection replaces the reason and ends that."""
+    from agent.credential_pool import STATUS_EXHAUSTED
+    return entry.last_status == STATUS_EXHAUSTED and entry.failure_reason == FAILURE_REASON_USAGE_CAP
+
+
 def eligible_pool_entries(entries: list[PooledCredential], *, model: Optional[str] = None,
                           ids: Optional[set[str]] = None) -> list[PooledCredential]:
-    """Read-only selection from hydrated rows. Never prune, clear a cooldown or refresh a grant."""
+    """Read-only selection from hydrated rows. Never prune, clear a cooldown or refresh a grant.
+    Rows benched only by a soft usage cap are returned when no other row fits."""
     from agent.credential_pool import (
         AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, STATUS_DEAD, model_cooldown_until)
     now, sole = time.time(), sole_credential(entries)
 
-    def fit(entry: PooledCredential) -> bool:
+    def fit(entry: PooledCredential, last_resort: bool) -> bool:
         if entry.last_status == STATUS_DEAD or model_cooldown_until(entry, model) is not None:
             return False
-        if active_exhaustion(entry, now=now, sole=sole):
+        if active_exhaustion(entry, now=now, sole=sole) and not (last_resort and usage_capped(entry)):
             return False
         if entry.auth_type == AUTH_TYPE_API_KEY:
             return bool(entry.runtime_api_key)
         return entry.auth_type != AUTH_TYPE_OAUTH or bool((entry.access_token or "").strip())
-    return [e for e in entries if (ids is None or e.id in ids) and fit(e)]
+    rows = [e for e in entries if ids is None or e.id in ids]
+    return [e for e in rows if fit(e, False)] or [e for e in rows if fit(e, True)]
 
 
 def pick_pool_entry(available: list[PooledCredential], strategy: str) -> PooledCredential:
@@ -506,7 +519,7 @@ class CredentialPoolSelectionMixin:
         # Only a fresh pick can take a different Claude Code login, never a bound lookup
         # (refresh=False), a reclaim, or the pre-pass before store reconciliation.
         available, pending_refresh = self._available_entries(
-            clear_expired=True, refresh=refresh, model=model, new_selection=refresh)
+            clear_expired=True, refresh=refresh, model=model, new_selection=refresh, endpoint_url=endpoint_url)
         available = _serving(available, endpoint_url)
         if not available:
             self._current_id = None
@@ -519,9 +532,10 @@ class CredentialPoolSelectionMixin:
         return self._record_pick(self._strategy_pick(available), available, count=count), pending_refresh
 
     def _rotate_to(
-        self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None,
+        self, exclude_ids: frozenset = frozenset(), model: Optional[str] = None, *, endpoint_url: Optional[str] = None,
     ) -> Optional[PooledCredential]:
         """The entry a rotation hands out, never one in ``exclude_ids`` (the entries it moves away from).
+        ``endpoint_url`` (the failed entry's) only decides when a soft-capped entry is the last resort.
 
         A Codex/xAI entry whose access token is expiring is refreshed before it is returned (#142473), or the caller
         retries an expired bearer and gives up; that POST runs outside the pool lock (``_post_outside_pool_lock``),
@@ -535,7 +549,8 @@ class CredentialPoolSelectionMixin:
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
-                listed, pending = self._available_entries(clear_expired=True, model=model, new_selection=True)
+                listed, pending = self._available_entries(
+                    clear_expired=True, model=model, new_selection=True, endpoint_url=endpoint_url)
                 available = [e for e in listed if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
                 # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have
@@ -644,7 +659,7 @@ class CredentialPoolSelectionMixin:
                 endpoint_url is None or credential_pool_entry_serves_endpoint(current, endpoint_url)
             ):
                 return current
-            available = _serving(self._available_entries(model=model)[0], endpoint_url)
+            available = _serving(self._available_entries(model=model, endpoint_url=endpoint_url)[0], endpoint_url)
             return next((e for e in available if current and e.id == current.id), next(iter(available), None))
 
     def reclaim(self, credential_id: str, *, model: Optional[str] = None) -> Optional[PooledCredential]:

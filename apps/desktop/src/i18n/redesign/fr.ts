@@ -172,6 +172,7 @@ export const frRedesign: RedesignOverlay = {
       'session.new': 'Nouvelle discussion',
       'session.newTab': 'Nouvel onglet de discussion',
       'session.next': 'Discussion suivante',
+      'session.last': 'Revenir à la dernière discussion',
       'session.prev': 'Discussion précédente',
       'session.slot.1': 'Basculer vers la discussion récente 1',
       'session.slot.2': 'Basculer vers la discussion récente 2',

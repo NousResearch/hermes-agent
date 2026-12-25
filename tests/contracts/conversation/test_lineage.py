@@ -227,6 +227,18 @@ def test_lineage_off_chain_segment_reads_itself(backend, scope_a):
     assert store_a.lineage.lineage(SessionId("lin-o-second")) == (SessionId("lin-o-second"),)
 
 
+def test_compression_ancestors_stop_at_first_fork_and_ignore_siblings(backend, scope_a, monkeypatch):
+    monkeypatch.setattr("hermes_cli.config.ensure_hermes_home", lambda: None)
+    store = backend.open(scope_a)
+    _chain(backend, scope_a, "root", "mid", "sibling")
+    store.sessions.create(_new("fork", parent_session_id=SessionId("mid"), lineage_kind=SessionLineageKind.RESET))
+    _continue(backend, scope_a, "fork", "tip", model_config={"_reset_from": "mid"})
+    ancestors = store.lineage.compression_ancestors
+    assert ancestors(SessionId("tip")) == {"tip", "fork"}
+    assert ancestors(SessionId("mid")) == {"mid", "root"}
+    assert ancestors(SessionId("missing")) == {"missing"}
+
+
 # ── conversation_root ─────────────────────────────────────────────────────────
 
 

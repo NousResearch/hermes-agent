@@ -6,10 +6,14 @@ from pathlib import Path
 import pytest
 
 import agent.runtime_cwd as rt
+import logging
+
 from agent.runtime_cwd import (
+    REMOTE_TERMINAL_BACKENDS,
     clear_session_cwd,
     resolve_agent_cwd,
     resolve_context_cwd,
+    scope_terminal_cwd,
     set_session_cwd,
 )
 
@@ -63,4 +67,71 @@ class TestSessionCwdOverride:
             assert resolve_agent_cwd() == tmp_path
         finally:
             rt._SESSION_CWD.reset(token)
+
+
+class TestRemoteTerminalBackendCwd:
+    """TERMINAL_CWD names a path inside the container/remote host on non-local backends."""
+
+    @pytest.mark.parametrize("backend", sorted(REMOTE_TERMINAL_BACKENDS))
+    def test_missing_remote_terminal_cwd_is_ignored_without_warning(
+        self, monkeypatch, caplog, backend,
+    ):
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CWD", "/nonexistent-container-workspace")
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() is None
+            assert resolve_agent_cwd() == Path(os.getcwd())
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+        assert scope_terminal_cwd() == "/nonexistent-container-workspace"
+
+    @pytest.mark.parametrize("backend", ["docker", "ssh"])
+    def test_colliding_local_dir_is_not_resolved_on_remote_backend(
+        self, monkeypatch, tmp_path, backend,
+    ):
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        assert resolve_context_cwd() is None
+        assert resolve_agent_cwd() == Path(os.getcwd())
+
+    def test_local_backend_still_warns_for_missing_terminal_cwd(self, monkeypatch, caplog):
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", "/nonexistent-local-workspace")
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() is None
+            assert resolve_agent_cwd() == Path(os.getcwd())
+        assert "TERMINAL_CWD does not exist: /nonexistent-local-workspace" in caplog.text
+
+    def test_plugin_remote_backend_skips_local_validation(self, monkeypatch, caplog):
+        import agent.terminal_env_registry as ter
+
+        monkeypatch.setenv("TERMINAL_ENV", "custom-cloud")
+        monkeypatch.setenv("TERMINAL_CWD", "/remote-only-dir")
+        monkeypatch.setattr(ter, "provider_flag", lambda b, attr, default=None: b == "custom-cloud" and attr == "is_remote")
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() is None
+            assert resolve_agent_cwd() == Path(os.getcwd())
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+
+    def test_multiplexed_terminal_scope_overrides_process_env(self, monkeypatch, tmp_path, caplog):
+        from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        token = set_terminal_scope({"TERMINAL_ENV": "docker", "TERMINAL_CWD": "/workspace"})
+        try:
+            with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+                assert resolve_context_cwd() is None
+                assert resolve_agent_cwd() == Path(os.getcwd())
+                assert scope_terminal_cwd() == "/workspace"
+        finally:
+            reset_terminal_scope(token)
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        token = set_terminal_scope({"TERMINAL_ENV": "local", "TERMINAL_CWD": str(tmp_path)})
+        try:
+            assert resolve_context_cwd() == tmp_path
+            assert resolve_agent_cwd() == tmp_path
+        finally:
+            reset_terminal_scope(token)
 

@@ -24,6 +24,7 @@ from hermes_constants import (
 from agent.cache_bounds import publish_lru
 from agent.model_guidance.follow_through import FOLLOW_THROUGH_GUIDANCE, FOLLOW_THROUGH_MODELS
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.runtime_cwd import REMOTE_TERMINAL_BACKENDS as _REMOTE_TERMINAL_BACKENDS
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
@@ -658,9 +659,8 @@ WSL_ENVIRONMENT_HINT = (
 )
 
 
-# Backends that run commands (and every file tool) in a separate container / remote host: host OS/$HOME/cwd
-# would mislead, so the agent only sees the machine it can touch.
-_REMOTE_TERMINAL_BACKENDS = frozenset({"docker", "modal", "daytona", "ssh", "vercel_sandbox", "managed_modal"})
+# Canonical remote backend set lives in ``agent.runtime_cwd`` (imported above as
+# ``_REMOTE_TERMINAL_BACKENDS``) so environment hints and local cwd resolution stay in sync.
 
 # Used when the live probe fails: only what the backend choice implies — never an invented cwd/user/$HOME.
 _BACKEND_FALLBACK_DESCRIPTIONS: dict[str, str] = {

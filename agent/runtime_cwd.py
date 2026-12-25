@@ -26,6 +26,13 @@ _SESSION_CWD: ContextVar = ContextVar("HERMES_SESSION_CWD", default=_UNSET)
 # inject this repo's contributor AGENTS.md as project context.
 _PACKAGE_ROOT = Path(project_root_str())
 
+# Backends whose ``terminal.cwd`` names a path inside a container or remote host rather
+# than the Hermes host filesystem. Canonical set shared with ``agent.prompt_builder`` so
+# local cwd resolution and environment hints never drift apart.
+REMOTE_TERMINAL_BACKENDS = frozenset({
+    "docker", "modal", "daytona", "ssh", "vercel_sandbox", "managed_modal",
+})
+
 
 def _is_install_tree(p: Path) -> bool:
     """True only when ``p`` IS the package root or sits inside it — ancestors
@@ -61,6 +68,14 @@ def reset_session_cwd(token: Token) -> None:
     _SESSION_CWD.reset(token)
 
 
+def _scope_terminal_env_var(name: str, default: str = "") -> str:
+    try:
+        from terminal_backends.terminal_scope import terminal_env
+    except ImportError:
+        return os.environ.get(name, default)
+    return terminal_env(name, default)
+
+
 def scope_terminal_cwd() -> str:
     """Scope-aware TERMINAL_CWD value (may be empty) — every cwd consumer reads through this.
 
@@ -68,11 +83,22 @@ def scope_terminal_cwd() -> str:
     the process-global env var may hold another profile's. Only an ImportError falls back: an
     active refusal scope must raise, not silently resolve the launch profile's cwd.
     """
+    return _scope_terminal_env_var("TERMINAL_CWD", "")
+
+
+def _is_remote_terminal_backend() -> bool:
+    """True when the active terminal scope runs in a container or on a remote host."""
+    backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend in REMOTE_TERMINAL_BACKENDS:
+        return True
+    if not backend or backend == "local":
+        return False
     try:
-        from terminal_backends.terminal_scope import terminal_env
-    except ImportError:
-        return os.environ.get("TERMINAL_CWD", "")
-    return terminal_env("TERMINAL_CWD", "")
+        from agent.terminal_env_registry import provider_flag
+
+        return bool(provider_flag(backend, "is_remote", False))
+    except Exception:
+        return False
 
 
 def _existing_dir(raw: str, label: str) -> Path | None:
@@ -100,6 +126,8 @@ def _resolve_configured_cwd(
             p = _existing_dir(override, "configured working directory")
             if p is not None or override_is_final:
                 return p
+    if _is_remote_terminal_backend():
+        return None
     raw = scope_terminal_cwd().strip()
     return _existing_dir(raw, "TERMINAL_CWD") if raw else None
 

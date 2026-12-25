@@ -33,6 +33,7 @@ def test_iso_instant_with_utc_designator():
     now = _epoch(2026, 11, 19, 9)
     text = "quota exhausted; resets 2026-11-20T06:00:00Z"
     assert reset_instant_from_message(text, now=now) == _epoch(2026, 11, 20, 15)
+    assert reset_instant_from_message("quota exhausted; resets 2026-11-20T15:00:00+09:00", now=now) == _epoch(2026, 11, 20, 15)
 
 
 def test_iso_instant_without_zone_reads_the_host_zone():
@@ -135,6 +136,47 @@ def test_unknown_zone_falls_back_to_the_announced_delta():
     "the nightly job resets 3pm (Asia/Tokyo)",   # no limit word before the verb
     "rate limit resets 2026-11-20",              # a date without a clock
     "rate limit resets at 25:00",                # impossible clock
+    "rate limit resets 5 times per hour",        # bare integer, not a clock
+    "quota resets 0",                            # bare zero, not midnight
+    "rate limit resets 12 days later",           # bare integer before unit
+    "rate limit resets at 15",                   # bare 24h hour without :MM or am/pm
+    "rate limit resets Nov 20, 5 requests",      # dated form with bare integer, not a clock
 ])
 def test_dateless_clock_is_only_trusted_for_a_limit(text):
-    assert reset_instant_from_message(text, now=_epoch(2026, 11, 20, 8, 53)) is None
+    assert reset_instant_from_message(text, now=_epoch(2026, 11, 19, 8, 53)) is None
+
+
+def test_compound_announced_delta_beats_bare_clock():
+    now = _epoch(2026, 11, 20, 8, 53)
+    assert reset_instant_from_message("Limit resets at 09:31 (in 1h 38m).", now=now) == now + 98 * 60
+    assert reset_instant_from_message("Limit resets at 09:31 (in 2hr, 15min).", now=now) == now + 135 * 60
+    assert reset_instant_from_message("Limit resets at 09:31 (in 1d 4h).", now=now) == now + 28 * 3600
+    assert reset_instant_from_message("Limit resets at 04:04 (in 1m).", now=now) == now + 60
+
+
+def test_bare_24h_daily_clock_parses_next_occurrence():
+    local_tz = datetime.now().astimezone().tzinfo
+    now = datetime(2026, 12, 25, 13, 0, tzinfo=local_tz).timestamp()
+    text = "You've hit your daily limit · resets 23:52 · add credits and turn on Keep going in /billing topup"
+    expected = datetime(2026, 12, 25, 23, 52, tzinfo=local_tz).timestamp()
+    assert reset_instant_from_message(text, now=now) == expected
+
+
+def test_time_first_dated_form_resolves_and_never_downgrades_to_today():
+    now_before = _epoch(2026, 11, 19, 9)
+    text_zone_first = "You've hit your weekly limit · resets at 3pm (Asia/Tokyo) on Nov 20"
+    text_zone_after = "You've hit your weekly limit · resets 3pm on Nov 20 (Asia/Tokyo)"
+    assert reset_instant_from_message(text_zone_first, now=now_before) == _epoch(2026, 11, 20, 15)
+    assert reset_instant_from_message(text_zone_after, now=now_before) == _epoch(2026, 11, 20, 15)
+
+    # Out-of-horizon or invalid date after "on" must return None, never fall back to today/tomorrow.
+    now_dec = _epoch(2026, 12, 25, 13)
+    assert reset_instant_from_message(text_zone_first, now=now_dec) is None
+    assert reset_instant_from_message("rate limit resets at 3pm (Asia/Tokyo) on Nov 32", now=now_before) is None
+    assert reset_instant_from_message("rate limit resets at 3pm on 2026-12-30", now=now_before) is None
+
+    # Non-date prose after "on" still parses the clock normally.
+    assert reset_instant_from_message(
+        "You've hit your weekly limit · resets 3pm (Asia/Tokyo) on your account",
+        now=_epoch(2026, 11, 19, 12),
+    ) == _epoch(2026, 11, 19, 15)

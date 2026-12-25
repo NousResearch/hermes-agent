@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
 import os
 import re
+import time
 
 _BOT_KEY = "hermes-bots"
 _BOT_CHAT = "Bot Chat"
@@ -60,7 +60,7 @@ async def register_bot(client, name: str, title: str) -> tuple[str, bool]:
             ui_meta={_BOT_KEY: {
                 "title": title,
                 "description": row.get("description") or "",
-                "created": int(datetime.now(timezone.utc).timestamp() * 1000),
+                "created": time.time_ns() // 1_000_000,
             }},
             ui_meta_expected_revisions={_BOT_KEY: revisions.get(_BOT_KEY, 0)},
         )
@@ -89,7 +89,8 @@ def register_local_bot(name: str, title: str) -> tuple[str, bool]:
     from hermes_cli.gateway_client import connect_gateway
     from hermes_cli.sessions_owner import live_owner
     from hermes_cli.profiles import get_profile_dir, profile_is_parked, profile_is_standalone
-    from hermes_constants import get_default_hermes_root, reset_hermes_home_override, set_hermes_home_override
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_constants import get_default_hermes_root
 
     if os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip():
         raise BotRegistrationError("Run this on the host that owns the profile, not through a remote gateway override.")
@@ -102,8 +103,7 @@ def register_local_bot(name: str, title: str) -> tuple[str, bool]:
         raise BotRegistrationError(f"Profile {name!r} does not exist on this host.")
     # An authenticated CLI ticket is profile-bound. Discover and dial as the
     # target, never route a write for it through the caller's default ticket.
-    token = set_hermes_home_override(target)
-    try:
+    with bind_profile_scope(target, hydrate_secrets=False, defer_terminal=True):
         endpoint = live_owner()
         if endpoint is None and not profile_is_parked(target) and not profile_is_standalone(target):
             # A just-installed profile may not be served until the next scan.
@@ -120,5 +120,3 @@ def register_local_bot(name: str, title: str) -> tuple[str, bool]:
                 return await register_bot(client, name, title)
 
         return asyncio.run(run())
-    finally:
-        reset_hermes_home_override(token)

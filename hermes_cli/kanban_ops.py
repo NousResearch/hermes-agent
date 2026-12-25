@@ -89,6 +89,7 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
             "rate_limited": res.rate_limited,
             "skipped_locked": res.skipped_locked,
             "memory_pressure": res.memory_pressure,
+            "slot_wait": res.slot_wait,
         }, ascii=True)
         return 0
     print(f"Reclaimed:    {res.reclaimed}")
@@ -130,6 +131,11 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         print("Skipped: another dispatcher holds this board's lock (no writes this tick)")
     if res.memory_pressure:
         print(f"Memory pressure {res.memory_pressure}: new workers restricted this tick")
+    if res.slot_wait:
+        print(
+            f"Waiting for a concurrency slot ({res.slot_wait}): "
+            f"concurrency cap reached; no worker started this tick (not a fault)"
+        )
     return 0
 
 
@@ -178,7 +184,7 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
     # nothing (broken profile, PATH drift, missing venv, credential loss) —
     # the per-task breaker auto-blocks quietly, so the operator needs a signal.
     HEALTH_WINDOW = 6  # ticks (default 30s at interval=5)
-    health_state = {"bad_ticks": 0, "last_warn_at": 0}
+    health_state = {"bad_ticks": 0, "last_warn_at": 0, "last_slot_log_at": 0}
 
     def _ready_queue_nonempty() -> bool:
         """Is there a ready+assigned+unclaimed task the dispatcher would spawn for?
@@ -191,9 +197,26 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
 
     def _on_tick(res):
         ready_pending = bool(res.skipped_unassigned) or _ready_queue_nonempty()
-        if ready_pending and not res.spawned:
+        now = int(time.time())
+        if kbd.is_slot_wait_only([res]):
+            # Cap full is a wait, not a fault: don't let the streak fill.
+            health_state["bad_ticks"] = 0
+            if ready_pending and res.slot_wait:
+                # Same throttled wait line as the gateway watcher (one per 5 minutes).
+                if now - health_state["last_slot_log_at"] >= 300:
+                    print(
+                        f"[{_fmt_ts(now)}] waiting for a free slot ({res.slot_wait}): "
+                        f"concurrency cap reached; ready tasks stay queued — not a fault.",
+                        file=sys.stderr, flush=True,
+                    )
+                    health_state["last_slot_log_at"] = now
+            else:
+                health_state["last_slot_log_at"] = 0
+        elif ready_pending and not res.spawned:
+            health_state["last_slot_log_at"] = 0
             health_state["bad_ticks"] += 1
         else:
+            health_state["last_slot_log_at"] = 0
             health_state["bad_ticks"] = 0
         # Warn once per HEALTH_WINDOW bad ticks, at most every 5 minutes.
         if health_state["bad_ticks"] >= HEALTH_WINDOW:

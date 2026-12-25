@@ -38,6 +38,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { ChevronDown, Loader2 } from '@/lib/icons'
 import { releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { cn } from '@/lib/utils'
+import { setSessionYolo } from '@/lib/yolo-session'
 import { $gateway } from '@/store/gateway'
 import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
@@ -76,7 +77,7 @@ import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 
-type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+type ApprovalChoice = 'once' | 'session' | 'always' | 'deny' | 'yolo'
 // A deny reason is one short line for the agent.
 const DENY_REASON_MAX = 500
 export const ApprovalPlacementContext = createContext<'inline' | 'floating'>('inline')
@@ -205,6 +206,46 @@ function ApprovalActivity({ floating, visible }: { floating: boolean; visible: b
   )
 }
 
+/** Whether a card offers "Approve everything in this chat". Only when the gateway says YOLO waives
+ *  it: a scheduled job, a folder, a site or an `approvals.tools: ask` rule always needs a person. Same gate as "Allow this session", so a request the gateway
+ *  limits to once/deny (a Smart DENY override) is not widened to the whole chat. */
+const offersYolo = (request: ApprovalRequest): boolean =>
+  Boolean(request.sessionId) && request.allowYolo === true && turnCardChoices(request).allowSession
+
+function SwitchToYoloItem({ onSelect, request }: { onSelect: () => void; request: ApprovalRequest }) {
+  const { t } = useI18n()
+
+  return offersYolo(request) ? (
+    <DropdownMenuItem onSelect={onSelect}>{t.assistant.approval.switchToYolo}</DropdownMenuItem>
+  ) : null
+}
+
+/**
+ * "Approve everything in this chat": arm the chat's YOLO (the same per-session flag as
+ * /yolo and the status-bar zap), then run the command cards already waiting in this chat.
+ * Calls made after the switch never ask; the ones queued before it were asked under the
+ * old mode, so they are answered here one by one. One by one, not `all: true`, because
+ * the canonical gateway protocol answers exactly one prompt per approval.respond.
+ */
+async function switchToYolo(gateway: NonNullable<ReturnType<typeof $gateway.get>>, sessionId: string) {
+  if (!(await setSessionYolo((method, params) => gateway.request(method, params), sessionId, true))) {
+    throw new Error('YOLO could not be enabled')
+  }
+
+  const queue = sessionApprovalRequests(sessionId)
+
+  for (const { requestId } of queue.get().filter(offersYolo)) {
+    // Read the live queue before every answer: another window may have settled this card while
+    // an earlier request was in flight, and answering a settled card throws.
+    const waiting = queue.get().find(item => item.requestId === requestId)
+
+    if (waiting) {
+      await answerApproval(gateway, waiting, 'once')
+      clearApprovalRequest(sessionId, requestId)
+    }
+  }
+}
+
 async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, reason?: string, include?: number[]) {
   const gateway = $gateway.get()
 
@@ -220,7 +261,12 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
     return
   }
 
-  await answerApproval(gateway, request, choice, false, reason, include)
+  if (choice === 'yolo' && request.sessionId) {
+    await switchToYolo(gateway, request.sessionId)
+  } else {
+    await answerApproval(gateway, request, choice, false, reason, include)
+  }
+
   triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
   clearApprovalRequest(request.sessionId, request.requestId)
   clearScheduleSelection(request)
@@ -870,6 +916,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
               {allowSession && (
                 <DropdownMenuItem onSelect={() => allow('session')}>{view.allowSession}</DropdownMenuItem>
               )}
+              <SwitchToYoloItem onSelect={() => void respond('yolo')} request={request} />
               {allowAlways && (
                 <DropdownMenuItem
                   onSelect={() => {

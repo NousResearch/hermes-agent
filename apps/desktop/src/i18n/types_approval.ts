@@ -9,6 +9,7 @@ export interface ApprovalCopy {
   commandDetails: string
   moreOptions: string
   allowSession: string
+  switchToYolo: string
   alwaysAllowMenu: string
   jumpToApproval: string
   reject: string

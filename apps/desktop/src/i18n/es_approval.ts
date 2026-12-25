@@ -12,6 +12,7 @@ export const esApproval: Partial<ApprovalCopy> = {
   command: 'Comando',
   moreOptions: 'Más opciones de aprobación',
   allowSession: 'Permitir esta sesión',
+  switchToYolo: 'Aprobar todo en este chat (YOLO)',
   alwaysAllowMenu: 'Permitir siempre…',
   jumpToApproval: 'Aprobación necesaria',
   reject: 'Rechazar',

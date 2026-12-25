@@ -15,6 +15,7 @@ import {
   approvalKindFields,
   type ApprovalRequest,
   clearAllPrompts,
+  clearApprovalRequest,
   sessionApprovalRequests,
   setApprovalRequest
 } from '@/store/prompts'
@@ -43,7 +44,13 @@ beforeAll(() => {
 function setRequest(
   command = 'rm -rf /tmp/x',
   allowPermanent?: boolean,
-  extra: { choices?: string[]; requestId?: string; serverRequestId?: string; smartDenied?: boolean } = {}
+  extra: {
+    allowYolo?: boolean
+    choices?: string[]
+    requestId?: string
+    serverRequestId?: string
+    smartDenied?: boolean
+  } = {}
 ) {
   $activeSessionId.set('sess-1')
   setApprovalRequest({ allowPermanent, command, description: 'dangerous command', sessionId: 'sess-1', ...extra })
@@ -384,6 +391,84 @@ describe('PendingApprovalStack', () => {
 
     expect(await screen.findByRole('menuitem', { name: /Always allow/ })).toBeTruthy()
     expect(screen.getByRole('menuitem', { name: /Allow this session/ })).toBeTruthy()
+  })
+
+  it('switches the chat to YOLO, then runs the commands already waiting in it', async () => {
+    const request = mockGateway().mockImplementation(async (method: string) =>
+      method === 'config.set' ? { value: '1' } : { resolved: true }
+    )
+
+    // As the gateway event becomes a card: only `allow_yolo` tells an `approvals.tools: ask` rule's card
+    // (or one from an older gateway, which never sends it) apart from an ordinary command.
+    const card = (prompt_id: string, wire: object) =>
+      setApprovalRequest({
+        command: 'terminal',
+        description: 'x',
+        requestId: prompt_id,
+        sessionId: 'sess-1',
+        ...approvalKindFields(canonicalPromptParams('approval', 'sess-1', { prompt_id, ...wire }))
+      })
+
+    $activeSessionId.set('sess-1')
+    card('req-1', { allow_yolo: true })
+    card('req-2', { allow_yolo: true })
+    card('ask-rule', {})
+    // YOLO does not waive a new scheduled job, and a once/deny card is never widened: both keep asking.
+    setApprovalRequest({ command: '', description: 'Daily', kind: 'schedule', requestId: 'job', sessionId: 'sess-1' })
+    setRequest('rm -rf /tmp/z', true, { allowYolo: true, requestId: 'denied', smartDenied: true })
+    render(<PendingApprovalStack />)
+
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /YOLO/ }))
+
+    await waitFor(() =>
+      expect(
+        sessionApprovalRequests('sess-1')
+          .get()
+          .map(item => item.requestId)
+      ).toEqual(['ask-rule', 'job', 'denied'])
+    )
+    const calls = request.mock.calls.filter(([method]) => method !== 'approval.pending')
+    // The bypass is armed BEFORE any card is answered, then each waiting command runs once.
+    expect(calls[0]).toEqual(['config.set', { key: 'yolo', session_id: 'sess-1', value: '1' }])
+    expect(calls.slice(1).map(([, params]) => [params.choice, params.request_id])).toEqual([
+      ['once', 'req-1'],
+      ['once', 'req-2']
+    ])
+
+    // The card in front now is the ask rule's: its menu has no YOLO item.
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
+    expect(await screen.findByRole('menuitem', { name: /Allow this session/ })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: /YOLO/ })).toBeNull()
+  })
+
+  it('still runs the other waiting commands when another window answers the clicked card first', async () => {
+    const request = mockGateway().mockImplementation(async (method: string, params?: { request_id?: string }) => {
+      if (method === 'config.set') {
+        // `approval.settled` lands while YOLO is being turned on.
+        clearApprovalRequest('sess-1', 'req-1')
+
+        return { value: '1' }
+      }
+
+      if (method === 'approval.respond' && params?.request_id === 'req-1') {
+        throw new Error('Prompt is stale or unavailable; reconnect before responding')
+      }
+
+      return { resolved: true }
+    })
+
+    setRequest('chmod -R 777 /tmp/x', true, { allowYolo: true, requestId: 'req-1' })
+    setRequest('rm -rf /tmp/y', true, { allowYolo: true, requestId: 'req-2' })
+    render(<PendingApprovalStack />)
+
+    fireEvent.keyDown(screen.getAllByRole('button', { name: /More approval options/ })[0]!, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /YOLO/ }))
+
+    await waitFor(() => expect(sessionApprovalRequests('sess-1').get()).toHaveLength(0))
+    expect(
+      request.mock.calls.filter(([method]) => method === 'approval.respond').map(([, params]) => params.request_id)
+    ).toEqual(['req-2'])
   })
 
   it('hides "Always allow" when the backend disallows a permanent allow', async () => {

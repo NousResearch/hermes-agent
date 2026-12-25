@@ -7,6 +7,7 @@ export const ruApproval: Partial<ApprovalCopy> = {
   command: 'Команда',
   moreOptions: 'Больше опций подтверждения',
   allowSession: 'Разрешить в этом сеансе',
+  switchToYolo: 'Одобрять всё в этом чате (YOLO)',
   alwaysAllowMenu: 'Всегда разрешать…',
   jumpToApproval: 'Нужно подтверждение',
   reject: 'Отклонить',

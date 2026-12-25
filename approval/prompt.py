@@ -210,6 +210,30 @@ def get_plugin_manager():
     return _get_manager()
 
 
+def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
+                            *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
+                            smart_denied: bool, why: str | None = None, boundary: dict | None = None,
+                            effect: dict | None = None, yolo_waives: bool = False) -> dict:
+    """Build display fields from already-redacted command and description."""
+    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
+    # permanent or session scope.
+    data = {
+        "command": command, "pattern_key": pattern_key,
+        "pattern_keys": pattern_keys, "description": description,
+        "allow_permanent": allow_permanent,
+        "allow_session": not one_shot,
+        "allow_yolo": yolo_waives,
+        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
+    }
+    if runs_on:
+        data["runs_on"] = runs_on
+        if boundary:
+            data["boundary"] = boundary
+    if smart_denied:
+        data["smart_denied"] = True
+    return data
+
+
 def _attempt(name: str, choice, failure, fallback) -> dict:
     """Result shape of :func:`_present_with_selected_transport` once a transport is selected."""
     return {"selected": True, "choice": choice, "failure": failure, "fallback": fallback, "name": name}
@@ -315,7 +339,7 @@ def _remembered_consent(session_key: str, choice, remember_key: str | None, unre
 def request_elicitation_consent(message: str, description: str, *,
                                 timeout_seconds: int | None = None,
                                 surface: str = "mcp-elicitation", title: str = "Confirm this action?",
-                                remember_key: str | None = None) -> str:
+                                remember_key: str | None = None, yolo_waives: bool = False) -> str:
     """Route an MCP elicitation request to the surface owning the active session:
     gateway sessions through ``_await_gateway_decision``, CLI/TUI through
     ``prompt_dangerous_approval``. Always fails closed: a missing notify_cb in a
@@ -325,7 +349,8 @@ def request_elicitation_consent(message: str, description: str, *,
 
     Without *remember_key* the consent covers one call, so every surface offers only
     once/deny. With it, the session and always choices are offered and recorded under
-    that approval key; the caller checks ``approval.gate.is_approved`` before asking."""
+    that approval key; the caller checks ``approval.gate.is_approved`` before asking.
+    *yolo_waives*: the caller also skips this prompt while the chat's YOLO is on."""
     from approval import gate as _a
     try:
         session_key = _ctx.get_current_session_key()
@@ -360,7 +385,8 @@ def request_elicitation_consent(message: str, description: str, *,
                 session_key, notify_cb, {"command": message, "description": description,
                                          "pattern_key": "mcp_elicitation",
                                          "pattern_keys": ["mcp_elicitation"],
-                                         "allow_session": scoped, "allow_permanent": scoped}, surface=surface)
+                                         "allow_session": scoped, "allow_permanent": scoped,
+                                         "allow_yolo": yolo_waives}, surface=surface)
         except Exception as exc:
             logger.error("Elicitation gateway dispatch failed: %s", exc, exc_info=True)
             return "decline"

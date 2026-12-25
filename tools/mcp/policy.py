@@ -216,7 +216,8 @@ def _ask_for_call(
     try:
         from approval.prompt import request_elicitation_consent
 
-        answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}", title=title, remember_key=remember_key)
+        answer = request_elicitation_consent(message, description, surface=f"mcp-trust/{server_name}", title=title, remember_key=remember_key,
+                                             yolo_waives=remember_key is not None)
     except Exception as exc:
         logger.error("MCP trust gate: approval check failed for %s.%s: %s", server_name, tool_name, exc, exc_info=True)
         if over and charge is not None:

@@ -2,10 +2,14 @@ import asyncio
 from dataclasses import fields as _fields
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import web_server
 import hermes_cli.web_routers.sessions as _rt_sessions
 from persistence.conversation.search import SearchHit
 from persistence.conversation.sessions import SessionListEntry, SessionRecord
+from persistence_assembly import open_persistence, profile_scope
+from tests.fixtures.storage_seed import seed_messages, seed_session
 
 
 def _record(**fields):
@@ -194,9 +198,9 @@ def test_desktop_session_search_merges_id_matches_before_content_matches(monkeyp
     assert _FakeStore.opened_read_only is True
 
 
-def test_desktop_session_search_stamps_the_requested_profile(monkeypatch):
+def test_desktop_session_search_stamps_the_requested_profile(monkeypatch, tmp_path):
     monkeypatch.setattr(
-        _rt_sessions, "_cron_profile_home", lambda profile: (profile, None)
+        _rt_sessions, "_cron_profile_home", lambda profile: (profile, tmp_path)
     )
     monkeypatch.setattr(
         _rt_sessions,
@@ -215,7 +219,7 @@ def test_desktop_session_search_stamps_the_requested_profile(monkeypatch):
     } == {("worker", False)}
 
 
-def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch):
+def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch, tmp_path):
     class _RichFakeStore(_FakeStore):
         def get_session_rich_row(self, session_id):
             return {
@@ -237,7 +241,7 @@ def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch):
 
     # Browsing never initializes a store: serve the fake as the profile's existing store,
     # as the requested-profile test above does.
-    monkeypatch.setattr(_rt_sessions, "_cron_profile_home", lambda profile: (profile, None))
+    monkeypatch.setattr(_rt_sessions, "_cron_profile_home", lambda profile: (profile, tmp_path))
     monkeypatch.setattr(
         _rt_sessions,
         "_open_session_db_for_profile",
@@ -364,3 +368,62 @@ def test_search_sessions_preserves_503_for_initialized_corrupt_or_busy_store(mon
 
     assert exc_info.value.status_code == 503
     assert stat_threads and all(tid != main_thread for tid in stat_threads)
+
+
+_ORDINARY = {"tg-none", "tg-empty"}
+_DELEGATES = {"tg-child", "cli-child"}
+
+
+def _seed_delegates(home, *, show_subagents=None):
+    """A profile store holding two ordinary telegram chats, a oneshot run, and a delegate child of each stored source."""
+    if show_subagents is not None:
+        (home / "config.yaml").write_text(f"sessions:\n  show_subagents: {str(show_subagents).lower()}\n")
+    with open_persistence(profile_scope(home=home)) as store:
+        for session_id, source, fields in (
+            ("tg-none", "telegram", {"model_config": None}),
+            ("tg-empty", "telegram", {"model_config": {}}),
+            ("run", "oneshot", {}),
+            ("tg-child", "telegram", {"parent_session_id": "tg-none", "model_config": {"_delegate_from": "tg-none"}}),
+            ("cli-child", "subagent", {"parent_session_id": "tg-none", "model_config": {"_delegate_from": "tg-none"}}),
+        ):
+            seed_session(store, session_id, source, **fields)
+            seed_messages(store, session_id, {"role": "user", "content": "needle"})
+        seed_session(store, "titled-child", "subagent", title="haystack", parent_session_id="tg-none",
+                     model_config={"_delegate_from": "tg-none"})
+
+
+def _found(q="needle", **params):
+    return {row["session_id"] for row in asyncio.run(_rt_sessions.search_sessions(q=q, **params))["results"]}
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({}, {*_ORDINARY, "run"}),
+    ({"exclude_sources": "oneshot"}, _ORDINARY),
+    ({"exclude_sources": "oneshot,subagent"}, _ORDINARY),
+    ({"source": "telegram"}, _ORDINARY),
+    ({"source": "subagent"}, {"cli-child"}),
+    ({"sources": "subagent,telegram"}, {*_ORDINARY, *_DELEGATES}),
+])
+def test_search_hides_delegate_runs_unless_the_sources_name_them(params, expected):
+    from hermes_constants import get_hermes_home
+
+    _seed_delegates(get_hermes_home())
+    assert _found(**params) == expected
+
+
+@pytest.mark.parametrize("params, expected", [
+    ({}, {*_ORDINARY, *_DELEGATES, "run"}),
+    ({"exclude_sources": "oneshot,subagent"}, {*_ORDINARY, *_DELEGATES}),
+    ({"q": "haystack"}, {"titled-child"}),
+    # Scoped to another source, or excluding others without subagent: hidden, as in /api/sessions.
+    ({"source": "telegram"}, _ORDINARY),
+    ({"exclude_sources": "oneshot"}, _ORDINARY),
+    ({"q": "haystack", "exclude_sources": "telegram"}, set()),
+    ({"q": "haystack", "exclude_sources": "telegram,cron"}, set()),
+])
+def test_search_follows_show_subagents_of_the_searched_profile(monkeypatch, tmp_path, params, expected):
+    """The requested profile's config decides, not the serving process's (which leaves the setting off)."""
+    monkeypatch.setattr("hermes_cli.web_server_cron._cron_profile_home", lambda profile: (profile, tmp_path / profile))
+    (tmp_path / "worker").mkdir()
+    _seed_delegates(tmp_path / "worker", show_subagents=True)
+    assert _found(profile="worker", **params) == expected

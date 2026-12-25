@@ -27,7 +27,7 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import subagent_listing_scope, subagent_search_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
@@ -478,6 +478,7 @@ async def search_sessions(
     auto-compression rotates a chat onto a fresh id and leaves the old segment
     in the FTS index.  Branches also use ``parent_session_id`` but are real
     alternate conversations — they are NOT collapsed into the parent.
+    Delegate runs are left out per ``subagent_search_scope``.
     """
     if not q or not q.strip():
         return {"results": []}
@@ -489,7 +490,8 @@ async def search_sessions(
             source_filter = source or None
             source_list = _csv(sources)
             include_sources = [source_filter] if source_filter else (source_list or None)
-            exclude_list = _csv(exclude_sources)
+            include_subagents, exclude_list = subagent_search_scope(
+                _history_profile_home(profile), sources=include_sources, exclude_sources=_csv(exclude_sources))
             now = time.time()
 
             def get_session(sid):
@@ -631,7 +633,7 @@ async def search_sessions(
                     title_rows = store.sessions.list_sessions(
                         SessionQuery(search_text=q.strip(), include_archived=True, order=SessionOrder.LAST_ACTIVE,
                                      sources=tuple(include_sources) if include_sources else None,
-                                     exclude_sources=tuple(exclude_list)),
+                                     exclude_sources=tuple(exclude_list), include_subagents=include_subagents),
                         SessionWindow(limit=safe_limit))
                 except Exception:  # health: allow BLE001 -- best-effort supplement lane: an old/odd store that rejects the search_query read must not fail the id+content results already collected
                     _log.debug("Title-match supplement skipped for %r", q[: 200])

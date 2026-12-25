@@ -43,8 +43,10 @@ from agent.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
-from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
-from agent import context_compressor_chronology as chronology
+from agent.context_compressor_prompt_rules import (
+    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
+    format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
+)
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
@@ -818,11 +820,13 @@ def _typed_user_text(content: str) -> str:
     return (describe_skill_invocation(content, separator=" ") or "") if skills_loaded_by_scaffold(content) else content
 
 
-def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
+def _build_verbatim_user_section(turns: list[dict[str, Any]], *, opening_only: bool = False) -> str:
+    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
+    ``opening_only``: just a short quote of the ones older than the previous summary."""
+    budget, cap = (_ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2) if opening_only else (_LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS)
     collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
-        if msg.get("role") != "user":
+        if msg.get("role") != "user" or (opening_only and not is_before_summary(msg)):
             continue
         row = _turns._strip_context_summary_handoff_message(msg) if _turns._is_context_summary_message(msg) else msg
         if row is None:
@@ -833,18 +837,17 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         content = _typed_user_text(verdict.human_text)
         if not verdict.explicit_user and _synthetic_user_row(content):
             continue
-        remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
+        remaining = budget - used
         if remaining <= 0:
             break
-        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
+        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(cap, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
-        text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        text = elide(text, min(cap, remaining))
         quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
-        note = f"{chronology.OLD_QUOTE_LABEL}\n" if chronology.is_before_summary(msg) else ""
-        collected.append(note + "> " + text.replace("\n", "\n> "))
+        collected.append((f"{OLD_QUOTE_LABEL}\n" if is_before_summary(msg) else "") + "> " + text.replace("\n", "\n> "))
         used += len(text)
-    return chronology.format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected)
+    return format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected, opening_only)
 
 
 def _build_recovery_footer(session_id: str, region_len: int) -> str:
@@ -3099,7 +3102,7 @@ class ContextCompressor(
                 )
                 content += block
             parts.append(f"[{role.upper()}]: {content}")
-        return parts
+        return label_records_before_summary(turns, parts)
 
     def _serialize_for_summary(self, turns: list[dict[str, Any]]) -> str:
         """Serialize turns into labeled, redacted text for the summarizer."""
@@ -3146,11 +3149,11 @@ class ContextCompressor(
                 turn_text = f"{prefix}; {turn_text}" if turn_text else prefix
             turn_label = "INTERNAL CONTEXT" if synthetic_user else str(role).upper()
             if turn_text.strip():
-                last_dropped_turns.append(f"{turn_label}: {turn_text.strip()}")
+                last_dropped_turns.append((f"{OLD_QUOTE_LABEL} " if is_before_summary(msg) else "") + f"{turn_label}: {turn_text.strip()}")
                 del last_dropped_turns[:-8]
             if len(text) > 600:
                 text = text[:420].rstrip() + " ... " + text[-160:].lstrip()
-            if role == "user" and text and not synthetic_user:
+            if role == "user" and text and not synthetic_user and not is_before_summary(msg):
                 user_asks.append(text)
             elif role == "assistant":
                 if tool_names:
@@ -3178,7 +3181,7 @@ class ContextCompressor(
         anchors = self._fallback_anchors(turns_to_summarize)
         user_asks = anchors["user_asks"]
         completed = anchors["completed"]
-        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else _NO_USER_TASK_SENTINEL
+        active_task = f"User asked: {user_asks[-1]!r}" if user_asks else carried_task(self._previous_summary) or _NO_USER_TASK_SENTINEL
         previous_summary_note = ""
         if self._previous_summary:
             previous_summary = redact_sensitive_text(self._previous_summary.strip())
@@ -3246,9 +3249,11 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         return result
 
     def _augment_summary_lean(self, summary: str, turns_to_summarize: list[dict[str, Any]]) -> str:
-        """Append deterministic lean-mode sections to a summary; no-op in legacy mode."""
+        """Append deterministic lean-mode sections to a summary; legacy mode only quotes the opening requests when no newer one was compacted."""
         if getattr(self, "tail_mode", "lean") != "lean":
-            return summary
+            if _LEAN_USER_MESSAGES_HEADING in summary or self._transcript_has_real_user_turn([m for m in turns_to_summarize if not is_before_summary(m)]):
+                return summary
+            return summary + _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize, opening_only=True))
         for heading, build in (
             (_LEAN_ANCHOR_HEADING, lambda: _redact_compaction_text(_build_anchor_index(turns_to_summarize))),
             (_LEAN_USER_MESSAGES_HEADING, lambda: _redact_compaction_text(_build_verbatim_user_section(turns_to_summarize))),
@@ -3414,8 +3419,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if getattr(self, "tail_mode", "lean") == "lean":
-            records = chronology.label_records_before_summary(
-                turns_to_summarize, self._serialize_records_for_summary(turns_to_summarize))
+            records = self._serialize_records_for_summary(turns_to_summarize)
             slices: list = []
             content_to_summarize, coverage = self._sample_summary_records(records, slices)
             self._record_summary_input_coverage(coverage)
@@ -3429,10 +3433,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content_to_summarize = TYPED_TURNS_POINTER
         else:
             typed_turns = []
-            content_to_summarize = self._bound_summary_input("\n\n".join(chronology.label_records_before_summary(
-                turns_to_summarize, self._serialize_records_for_summary(turns_to_summarize))))
-        if any(map(chronology.is_before_summary, turns_to_summarize)):
-            content_to_summarize += "\n\n" + chronology.BEFORE_SUMMARY_RULE
+            content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+        content_to_summarize += "\n\n" + BEFORE_SUMMARY_RULE if any(map(is_before_summary, turns_to_summarize)) else ""
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
@@ -3448,8 +3450,7 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._ground_historical_task_snapshot(
-                summary, [m for m in turns_to_summarize if not chronology.is_before_summary(m)])
+            summary = self._ground_historical_task_snapshot(summary, [m for m in turns_to_summarize if not is_before_summary(m)])
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
@@ -4508,8 +4509,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
         keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
-        window = [_window_row(i, messages[i]) for i in range(compress_start, summary_idx)]
-        window = chronology.mark_rows_before_summary(window, messages[summary_idx])
+        window = mark_rows_before_summary([_window_row(i, messages[i]) for i in range(compress_start, summary_idx)], messages[summary_idx])
         if not keeps_calls:
             window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]

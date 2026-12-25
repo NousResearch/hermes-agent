@@ -64,17 +64,6 @@ export const $portalDetachedSessionIds = persistentAtom<Readonly<Record<string, 
  *  reloads and devices with zero extra RPCs. */
 export const $portalNoProjectPreviewSessions = atom<Readonly<Record<string, SessionInfo[]>>>({})
 
-function tagOwnedNoProjectRow(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 export function setPortalNoProjectPreviewSessions(owner: AgentSidebarOwner, rows: readonly SessionInfo[]): void {
   const key = agentSidebarKey(owner)
   const seen = new Set<string>()
@@ -83,7 +72,7 @@ export function setPortalNoProjectPreviewSessions(owner: AgentSidebarOwner, rows
   for (const row of rows) {
     if (row?.id && !seen.has(row.id)) {
       seen.add(row.id)
-      tagged.push(tagOwnedNoProjectRow(row, owner))
+      tagged.push(tagPortalProjectTreeSession(row, owner))
     }
   }
 

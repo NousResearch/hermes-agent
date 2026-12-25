@@ -29,6 +29,8 @@ running from is off-limits.
 
 from __future__ import annotations
 
+import bisect
+import itertools
 import os
 import re
 import shlex
@@ -51,6 +53,8 @@ _COMMAND_PREFIXES = frozenset({"sudo", "command", "nohup", "exec", "env", "nice"
 # Shell grammar that stands in front of a command without being one: `{ rm x; }`,
 # `! rm x`, `if rm x; then rm y; else rm z; fi`, `while ...; do rm x; done`.
 _GROUPING_WORDS = frozenset({"{", "!", "if", "then", "elif", "else", "while", "until", "do"})
+# `$PWD` follows the shell's own `cd`: this process's value says nothing about it.
+_SHELL_DIRECTORY_VAR_RE = re.compile(r"\$\{?(?:OLD)?PWD\b")
 
 # Direct-deletion command names (basename, lowercase). `rm` covers POSIX and
 # git-bash; the Windows-native spellings cover cmd (`rd`, `del`, `rmdir /s`)
@@ -218,49 +222,72 @@ def _strip_prefixes(words: list[str]) -> list[str]:
     return out
 
 
-def _background_operators(segment: str) -> list[int]:
-    """Offsets of each ``&`` that is the shell's background operator: outside
-    quotes, not escaped, and not the ``&`` of a redirection (``2>&1``, ``<&3``)."""
+def _background_operators(command: str) -> list[int]:
+    """Offsets of each ``&`` that is the shell's background operator: outside quotes
+    and comments, not escaped and not the ``&`` of a redirection (``2>&1``,
+    ``&>file``, ``<&3``). Read over the whole line: the segment split cuts through
+    quoted text, so a segment alone cannot tell which quote is open. (An ``&&`` is
+    found too; the split has taken it out of every segment.)"""
     found, quote, index = [], "", 0
-    while index < len(segment):
-        char = segment[index]
+    while index < len(command):
+        char = command[index]
         if quote:
-            if char == "\\" and quote == '"':
+            if char == "\\" and quote != "'":  # `"..."` and `$'...'` honour a backslash
                 index += 1
-            elif char == quote:
+            elif char == quote[-1]:
                 quote = ""
         elif char == "\\":
             index += 1
         elif char in "'\"":
-            quote = char
-        elif char == "&" and segment[index - 1:index] not in ("<", ">"):
+            quote = "$'" if char == "'" and command[index - 1:index] == "$" else char
+        elif char == "#" and command[index - 1:index] in ("", " ", "\t", "\n", ";", "&", "|", "(", ")"):
+            end = command.find("\n", index)  # a comment: an apostrophe in it opens no quote
+            index = len(command) if end < 0 else end
+        elif char == "&" and command[index - 1:index] not in ("<", ">") and command[index + 1:index + 2] != ">":
             found.append(index)
         index += 1
     return found
 
 
-def _unread_commands(segment: str) -> list[tuple[str, list[str]]]:
-    """``(text, words)`` of each command in ``segment`` the walk does not read as
-    one: a command after a background ``&`` (so after ``|&`` too), and a command
-    behind grouping or a shell keyword (``(rm x)``, ``{ rm x; }``, ``then rm x``)."""
-    starts = [0, *(index + 1 for index in _background_operators(segment))]
+def _unread_commands(segment: str, operators: list[int]) -> list[tuple[str, list[str]]]:
+    """``(text, words)`` of each command in ``segment`` the walk does not read as one:
+    every command of a segment that a background ``&`` cuts at ``operators`` (``|&``
+    too), and a command behind grouping or a shell keyword (``(rm x)``, ``{ rm x; }``,
+    ``then rm x``, ``time (rm x)``)."""
+    bounds = [0, *(index + 1 for index in operators), len(segment) + 1]
     commands = []
-    for number, start in enumerate(starts):
-        text = segment[start:starts[number + 1] - 1] if number + 1 < len(starts) else segment[start:]
-        raw = _split_words(text)
-        words = list(raw)
+    for start, end in itertools.pairwise(bounds):
+        text = segment[start:end - 1]
+        read = words = _strip_prefixes(_split_words(text))
         while words and (words[0] in _GROUPING_WORDS or words[0].startswith("(")):
-            opened = words[0].lstrip("(") if words[0].startswith("(") else ""
-            words = [opened, *words[1:]] if opened else words[1:]  # `(rm x)`: the parenthesis needs no space
-        words = _strip_prefixes(words)
-        if words and (number or words != _strip_prefixes(raw)):
+            opened = words[0].lstrip("(") if words[0].startswith("(") else ""  # `(rm x)` needs no space
+            words = _strip_prefixes([opened, *words[1:]] if opened else words[1:])
+        if words and (operators or words != read):
             commands.append((text, words))
     return commands
 
 
-def _is_absolute_target(word: str) -> bool:
+def _is_absolute_target(word: str, home_fixed: bool) -> bool:
+    """Whether ``word`` names the same path from any directory the shell may be in."""
     word = word.strip("\"'")
-    return word.startswith("/") or os.path.isabs(os.path.expandvars(os.path.expanduser(word)))
+    if _SHELL_DIRECTORY_VAR_RE.search(word) or (not home_fixed and (word.startswith("~") or "HOME" in word)):
+        return False  # `HOME=X; rm ~/y`: the line moved home, like `cd` moves `$PWD`
+    try:
+        return word.startswith("/") or os.path.isabs(os.path.expandvars(os.path.expanduser(word)))
+    except ValueError:  # `~\x00`: no account lookup for such a name
+        return False
+
+
+def _without_group_close(words: list[str]) -> list[str]:
+    """``words`` minus the parentheses that close a group opened before them: ``(rm x)``
+    leaves one on the last word, while ``rm x-$(id -u)`` closes only its own."""
+    extra = sum(word.count(")") - word.count("(") for word in words)
+    out = list(words)
+    for at in reversed(range(len(out))):  # `(rm x) 2>/dev/null`: not always the last word
+        closing = min(extra, len(out[at]) - len(out[at].rstrip(")")))
+        if closing > 0:
+            out[at], extra = out[at][:-closing], extra - closing
+    return out
 
 
 def _version_spec_matches(spec: str, version: str, uv_root_name: str) -> bool:
@@ -363,7 +390,7 @@ def _uv_uninstall_target(words: list[str]) -> Optional[str]:
         uninstall_at = lowered.index("uninstall", python_at + 1)
     except ValueError:
         return None
-    specs = [spec.rstrip(")") for spec in words[uninstall_at + 1:]]  # `(uv python uninstall 3.11)`
+    specs = words[uninstall_at + 1:]
     for root, description in uv_entries:
         m = _UV_INSTALL_DIR_RE.match(root.replace("\\", "/"))
         version = m.group("version") if m else ""
@@ -404,15 +431,20 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     )
     home_known = re.search(r"\bHOME\b", command) is None  # `HOME=X; cd` goes to X
     parts = _SEGMENT_SEP_SPLIT_RE.split(command)
+    operators, offset = _background_operators(command), 0
+    home_fixed = "HOME=" not in command  # else `~` and `$HOME` are not this process's home
     for index in range(0, len(parts), 2):
         segment = parts[index]
         joiner = parts[index + 1] if index + 1 < len(parts) else ""
+        inside = operators[bisect.bisect_left(operators, offset):bisect.bisect_left(operators, offset + len(segment))]
         # Nothing tracks the directory such a command runs in, so only targets that
         # name the same path from anywhere are judged; the walk below is unchanged.
-        for text, unread in _unread_commands(segment):
-            hit = _segment_deletes_runtime(text, unread, os.path.basename(unread[0]).lower(), ("",), anywhere=False)
+        for text, unread in _unread_commands(segment, [at - offset for at in inside]):
+            hit = _segment_deletes_runtime(text, unread, os.path.basename(unread[0]).lower(), ("",),
+                                           anywhere=False, home_fixed=home_fixed)
             if hit:
                 return hit
+        offset += len(segment) + len(joiner)
         raw = _split_words(segment)
         words = _strip_prefixes(raw)
         if not raw or raw == ["\\"]:
@@ -428,7 +460,8 @@ def command_deletes_runtime(command: str) -> Optional[str]:
             change = _parse_directory_change(raw, segment=segment, home_known=home_known)
             walk.step(*walk.after_directory_change(change), joiner)
             continue
-        hit = _segment_deletes_runtime(segment, words, os.path.basename(words[0]).lower(), walk.cwds)
+        hit = _segment_deletes_runtime(segment, words, os.path.basename(words[0]).lower(), walk.cwds,
+                                       home_fixed=home_fixed)
         if hit:
             return hit
         walk.trusted = False  # this command may have created or removed directories
@@ -524,18 +557,21 @@ def _enterable(path: str) -> bool:
 
 
 def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tuple[str, ...], *,
-                             anywhere: bool = True) -> Optional[str]:
+                             anywhere: bool = True, home_fixed: bool = True) -> Optional[str]:
     """Protected path one command segment deletes, its relative targets read from each of ``cwds``
     (``anywhere=False``: relative targets are not judged)."""
+    closed = _without_group_close(words)
     if name == "uv":
-        return _uv_uninstall_target(words)
+        return _uv_uninstall_target(closed)
     if name not in _DELETING_COMMANDS and not (name == "find" and _FIND_DELETE_RE.search(segment)):
         return None
-    for word in (word for word in words[1:] if not word.startswith("-")):
+    for word, unclosed in zip(words[1:], closed[1:]):
+        if word.startswith("-"):
+            continue
         # `(rm x)` leaves the closing parenthesis on the last word: that reading is judged for a
         # target that needs no directory, since a group may have changed it (`(cd d && rm -rf x)`).
-        for spelling, relative in {word.rstrip(")"): False, word: anywhere}.items():
-            if not relative and not _is_absolute_target(spelling):
+        for spelling, relative in {unclosed: False, word: anywhere}.items():
+            if not relative and not _is_absolute_target(spelling, home_fixed):
                 continue
             for cwd in cwds:
                 hit = is_protected_path(_resolve_target(spelling, cwd))

@@ -399,6 +399,13 @@ def test_a_delete_after_a_background_ampersand_is_detected(fake_runtime, tmp_pat
         f"true & find {venv} -name '*.pyc' -delete",
         "true & uv python uninstall 3.11",
         f"cd {tmp_path} & rm -rf {venv}",
+        f"python -c 'import time; time.sleep(9)' & rm -rf {venv}",  # the walk splits at the quoted `;`
+        f"grep -E 'a|b' log & rm -rf {venv}",
+        f"# don't wait\ntrue & rm -rf {venv}",
+        f"true & rm -rf &>/dev/null {venv}",
+        f"true & rm -rf 2>&1 {venv}",
+        f"rm -rf {venv}& echo ok",
+        "uv python uninstall 3.11&",
     ):
         assert rsp.command_deletes_runtime(command) is not None, command
     other = tmp_path / "other-venv"
@@ -414,9 +421,10 @@ def test_an_ampersand_that_is_text_or_a_redirection_starts_nothing(fake_runtime)
         f"echo 'a & rm -rf {venv}'",
         f'echo "a \\" & rm -rf {venv}"',
         f"echo a \\& rm -rf {venv}",
+        f"echo $'it\\'s & rm -rf {venv}'",
         f"echo hi >& rm {venv}",  # bash: both streams go to a file named `rm`
-        f"echo {venv} 2>&1",
-        f"echo {venv} &>/dev/null",
+        f'echo "a; b & rm -rf {venv}"',
+        f"make # start & rm -rf {venv}",
     ):
         assert rsp.command_deletes_runtime(command) is None, command
 
@@ -426,7 +434,7 @@ def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
     for command in (
         f"(rm -f {exe})",
         f"( rm -f {exe} )",
-        f"((rm -f {exe}))",
+        f"( (rm -f {exe}) )",
         f'(rm -rf "{venv}")',
         f"{{ rm -f {exe}; }}",
         f"true && (rm -f {exe})",
@@ -446,6 +454,10 @@ def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
         "(uv python uninstall 3.11)",
         "true && (uv python uninstall cpython-3.11.9)",
         "if true; then uv python uninstall --all; fi",
+        f"time (rm -rf {venv})",
+        f"(rm -rf {venv}) 2>/dev/null",
+        f"time {{ rm -rf {venv}; }}",
+        f"true & time ! rm -rf {venv}",
     ):
         assert rsp.command_deletes_runtime(command) is not None, command
     other = tmp_path / "other-venv"
@@ -475,6 +487,31 @@ def test_a_relative_delete_in_a_group_is_not_read_from_a_directory_it_may_have_l
         f"cd {project} && sed -i 's/x/[&]/' f.txt && find . -name '*.bak' -delete",
     ):
         assert rsp.command_deletes_runtime(command) is None, command
+
+
+def test_a_target_the_shell_moves_or_builds_is_not_judged_behind_a_group(fake_runtime, tmp_path, monkeypatch):
+    install = Path(fake_runtime["venv"]).parent
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))  # an ancestor of the install
+    monkeypatch.setenv("PWD", str(install))
+    monkeypatch.chdir(install)
+    for command in (
+        "rm -rf /tmp/build-$(basename $HOME)",  # the `)` closes the substitution, not a group
+        "rm -f /tmp/lock.$(stat -c %u ~)",
+        "(rm -rf /tmp/build-$(basename $HOME))",
+        "(rm -rf /tmp/b-$(basename ~) /tmp/c)",
+        "rm -rf ./build # (not ~)",
+        f'(cd {project} && rm -rf "$PWD/venv")',
+        f'cd {project} && if [ -d venv ]; then rm -rf "$PWD/venv"; fi',
+        f"cd {project} && for v in a b; do rm -rf ${{PWD}}/venv; done",
+        f"export HOME={project}; make; if true; then find $HOME -type f -delete; fi",
+        f"HOME={project}; (rm -rf ~/hermes-agent/venv)",
+        "true & rm ~\x00",  # no account lookup can be made for it: not a path, not an error
+    ):
+        assert rsp.command_deletes_runtime(command) is None, command
+    assert rsp.command_deletes_runtime("(rm -rf ~/hermes-agent/venv)") is not None
+    assert rsp.command_deletes_runtime("if true; then rm -rf $HOME/hermes-agent/venv; fi") is not None
 
 
 def test_an_ampersand_leaves_what_was_already_detected(fake_runtime, tmp_path, monkeypatch):

@@ -433,6 +433,20 @@ class ProactivePruneMixin:
             current_tokens is None or current_tokens >= self.proactive_prune_tokens
         )
 
+    def note_projection_committed(self, credit: int) -> None:
+        """A committed projection stubbed rows every recorded prompt count priced. A speculative display seed
+        (``last_prompt_tokens`` above 0 and not paired with a real reading) priced the pre-projection rough
+        request: back to 0, so the next gate re-measures. Real readings lose ``credit``, the provider count the
+        caller re-priced its usage anchor by (0 without one: nothing proves the reading priced those rows), so
+        the provider-vs-rough gap stays whole. The -1 post-compaction sentinel is left alone."""
+        real = self.last_real_prompt_tokens
+        if self.last_prompt_tokens > 0 and self.last_prompt_tokens != real:
+            self.last_prompt_tokens = 0
+        elif credit > 0 and self.last_prompt_tokens > 0:
+            self.last_prompt_tokens = max(1, self.last_prompt_tokens - credit)
+        if credit > 0 and real > 0:
+            self.last_real_prompt_tokens = max(1, real - credit)
+
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None, accept: Optional[Callable[[list[dict[str, Any]]], bool]] = None,

@@ -1486,6 +1486,10 @@ def _redact_phone(m):
     return phone[:keep] + "****" + phone[-keep:]
 
 
+def _redact_exact_values(text: str) -> str:
+    return redact_secret_source_values(redact_registered_vault_values(text))
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
                           redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1532,7 +1536,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not text:
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = redact_secret_source_values(redact_registered_vault_values(text))
+    text = _redact_exact_values(text)
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
@@ -1654,17 +1658,13 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     return text
 
 
-def redact_derived_text(text: object) -> str:
-    """Strictly scrub model-visible text derived from stored conversation data.
+def _derived_shapes(text: str) -> str:
+    return redact_credential_shapes(text, force=True, redact_url_credentials=True) if text else text
 
-    Derived summaries and search metadata can re-enter unrelated prompts, so
-    the user's ordinary redaction opt-out must not expose secrets through them.
-    """
-    return redact_sensitive_text(
-        "" if text is None else str(text),
-        force=True,
-        redact_url_credentials=True,
-    )
+
+def redact_derived_text(text: object) -> str:
+    """Derived text re-enters unrelated prompts, so always use strict masking regardless of opt-out."""
+    return _derived_shapes(_redact_exact_values("" if text is None else str(text)))
 
 
 # Commands whose stdout is an env-var dump: terminal redaction runs the

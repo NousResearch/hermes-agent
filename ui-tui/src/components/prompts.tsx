@@ -1,5 +1,5 @@
 import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
@@ -106,7 +106,10 @@ type ApprovalKey = {
 }
 
 type ApprovalAction =
-  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
+  | { kind: 'choose'; choice: ApprovalChoice }
+  | { kind: 'move'; delta: -1 | 1 }
+  | { kind: 'noop' }
+  | { kind: 'page' }
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -226,7 +229,13 @@ export function batchApprovalLayout(rows: number, jobCount: number, optCount: nu
 }
 
 /** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
-function BatchJobRows({ fit, jobs, kept, sel, t }: {
+function BatchJobRows({
+  fit,
+  jobs,
+  kept,
+  sel,
+  t
+}: {
   fit: ReturnType<typeof batchApprovalLayout>
   jobs: NonNullable<ApprovalReq['jobs']>
   kept: ReadonlySet<number>
@@ -237,7 +246,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {fit.jobStart > 0 ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text>
+      ) : null}
       {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
         const i = fit.jobStart + offset
 
@@ -254,7 +265,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
         <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
       ) : null}
       <Text color={kept.size ? t.color.muted : t.color.warn}>
-        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+        {kept.size
+          ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length)
+          : T.prompt.approval.schedule.batchNone}
       </Text>
     </Box>
   )
@@ -270,23 +283,35 @@ function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: nu
     : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
+/** Keys that start a message over an optional card: any text but a lone digit or `v`, which answer and page it. */
+export const startsMessage = (ch: string, drafting: boolean, paged: boolean): boolean =>
+  /[^\s\p{Cc}]/u.test(ch) && (drafting || ch.length > 1 || !(/\d/.test(ch) || (paged && /v/i.test(ch))))
+
+export function ApprovalPrompt({ cols = 80, drafting = false, onChoice, onTell, req, t }: ApprovalPromptProps) {
   const T = useT()
   const jobs = req.jobs ?? []
   // The cursor starts on the first choice; on a batched card the job rows sit above it.
-  const [sel, setSel] = useState(jobs.length)
+  const opts = approvalRows(req)
+  const firstSel = jobs.length + (req.optional && drafting ? Math.max(0, opts.indexOf('deny')) : 0)
+  const [sel, setSel] = useState(firstSel)
   const [page, setPage] = useState(0)
   const [telling, setTelling] = useState(false)
   const [instruction, setInstruction] = useState('')
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
-  const opts = approvalRows(req)
+  // Set from the first typed key until the text field has mounted: keys in between belong to the message.
+  const typed = useRef(false)
   const termRows = useStdout().stdout?.rows ?? 24
 
   useEffect(() => {
     setPage(0)
-    setSel(req.jobs?.length ?? 0)
+    setSel(firstSel)
     setKept(new Set(req.jobs?.map(j => j.index)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new card resets the cursor
   }, [req])
+
+  useEffect(() => {
+    typed.current = false
+  }, [telling])
 
   const toggle = (index: number) =>
     setKept(prev => {
@@ -317,6 +342,16 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       }
 
       return
+    }
+
+    if (req.optional && !key.ctrl && !key.meta && !key.escape && !key.return) {
+      if (typed.current || startsMessage(ch, drafting, pages > 1)) {
+        typed.current = true
+        setInstruction(text => text + ch)
+        setTelling(true)
+
+        return
+      }
     }
 
     const action = jobs.length
@@ -717,6 +752,8 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
 
 interface ApprovalPromptProps {
   cols?: number
+  /** Unsent text waits in the composer: on an optional card Enter then answers Deny, never Allow. */
+  drafting?: boolean
   /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
   onChoice: (s: string, include?: number[]) => void
   onTell: (instruction: string) => void

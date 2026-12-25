@@ -1068,7 +1068,7 @@ def dump_api_request_debug(
 ) -> Optional[Path]:
     """Dump the request body from api_kwargs (minus transport keys) for debugging provider 4xx failures."""
     try:
-        body = {k: v for k, v in copy.deepcopy(api_kwargs).items() if v is not None and k != "timeout"}
+        body = {k: v for k, v in api_kwargs.items() if v is not None and k != "timeout"}  # omit_base64 below copies
         api_key = None
         # anthropic_messages keeps its SDK client on ``_anthropic_client`` (``client`` is None):
         # read the key from there so the dump does not say "Bearer None" (#24293).

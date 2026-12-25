@@ -440,7 +440,9 @@ def fuzzy_find_and_replace(content: str, old_string: str, new_string: str,
     stripped = None if result else _gutter_stripped_old(content, old_string)
     if result is None and stripped is not None:
         result = _gutter_recovery(content, *stripped, new_string, replace_all, correction_notes, keep)
-    elif result is None:
+    # A numeric first column can identify a record. Neither a similar line nor
+    # matching surrounding lines prove that a missing record is the intended one.
+    elif result is None and not re.search(r'(?m)^[ \t]*[0-9]+[\t,|]', old_string):
         result = _run_strategy_chain(content, old_string, new_string, replace_all, _SIMILARITY_TIER, keep)
     if result is None:
         _note_edit_match(None, "no_match")

@@ -130,6 +130,29 @@ class TestOpenCodeGoKimiReasoning:
         assert top_level == {}
 
 
+class TestOpenCodeGoK3Reasoning:
+    def test_k3_pro_fast_max_reaches_chat_completions(self, opencode_go_profile):
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            model="kimi-k3.1-pro-fast",
+            messages=[{"role": "user", "content": "ping"}],
+            tools=None,
+            provider_profile=opencode_go_profile,
+            reasoning_config={"enabled": True, "effort": "max"},
+            base_url="https://opencode.ai/zen/go/v1",
+        )
+        assert kwargs["reasoning_effort"] == "max"
+        assert "thinking" not in kwargs.get("extra_body", {})
+
+    def test_no_config_preserves_k3_server_default(self, opencode_go_profile):
+        extra_body, top_level = opencode_go_profile.build_api_kwargs_extras(
+            reasoning_config=None, model="kimi-k3.1-pro-fast"
+        )
+        assert extra_body == {}
+        assert top_level == {}
+
+
 class TestOpenCodeGoDeepSeekThinking:
     """DeepSeek V4 models use DeepSeek-style thinking controls on OpenCode Go."""
 
@@ -158,6 +181,21 @@ class TestOpenCodeGoDeepSeekThinking:
         )
         assert extra_body == {"thinking": {"type": "disabled"}}
         assert top_level == {}
+
+
+class TestOpenCodeGoGLM53Reasoning:
+    def test_glm53_fast_max_reaches_chat_completions(self, opencode_go_profile):
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            model="glm-5.3-fast",
+            messages=[{"role": "user", "content": "ping"}],
+            tools=None,
+            provider_profile=opencode_go_profile,
+            reasoning_config={"enabled": True, "effort": "max"},
+            base_url="https://opencode.ai/zen/go/v1",
+        )
+        assert kwargs["reasoning_effort"] == "max"
 
 
 class TestOpenCodeGoGLM52Reasoning:

@@ -55,7 +55,6 @@ from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
-from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
@@ -63,6 +62,7 @@ from agent.conversation_compression_store import (
     UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
+    forget_replaced_usage, release_to_committed_history,
 )
 
 logger = logging.getLogger(__name__)
@@ -3310,12 +3310,7 @@ def _finish_compaction_boundary(
         compressed, system_prompt=new_system_prompt or "", tools=agent.tools or None
     )
     compressor.last_compression_rough_tokens = _compressed_est
-    compressor.last_prompt_tokens = -1
-    compressor.last_completion_tokens = 0
-    compressor.awaiting_real_usage_after_compression = True
-    # Transcript rewritten: invalidate the usage anchor's base snapshot explicitly
-    # (its structural check would fail closed anyway); estimate until re-anchored.
-    set_usage_anchor(agent, None)
+    forget_replaced_usage(agent)
     # Arm the effectiveness verdict only after a completed rewrite crosses the
     # boundary so later usage isn't charged to an attempt that changed nothing.
     if compression_made_progress:
@@ -3946,7 +3941,7 @@ def compress_context(
     if not (current and _rows_known) or (in_place and held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store)):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
-        lease.release()
+        messages = release_to_committed_history(agent, lease, messages)
         return messages, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True

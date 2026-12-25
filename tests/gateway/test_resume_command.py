@@ -931,11 +931,15 @@ class TestSameMatrixRoomThreadScoping:
         return SessionSource(platform=Platform.MATRIX, chat_id=chat_id,
                              chat_type="group", user_id=user_id, thread_id=thread_id)
 
-    def test_same_room_no_thread_still_shared(self):
+    @pytest.mark.parametrize("per_user", [True, False])
+    def test_same_room_no_thread_follows_the_room_session_key(self, per_user):
+        """A shared room key is one session for every member; a per-user key (the default) is not."""
         runner = _make_runner()
+        runner.config = SimpleNamespace(group_sessions_per_user=per_user, thread_sessions_per_user=False)
         a = self._msrc(user_id="@alice:hs")
         b = self._msrc(user_id="@bob:hs")
-        assert runner._same_matrix_room(a, b) is True
+        assert runner._same_origin_chat(a, b) is not per_user
+        assert runner._same_origin_chat(a, a) is True
 
 
     def test_cross_thread_same_room_blocked(self):
@@ -944,7 +948,7 @@ class TestSameMatrixRoomThreadScoping:
         runner = _make_runner()
         caller = self._msrc(thread_id="thread-a")
         victim_origin = self._msrc(thread_id="thread-b")
-        assert runner._same_matrix_room(caller, victim_origin) is False
+        assert runner._same_origin_chat(caller, victim_origin) is False
 
 
 class TestResumeCallerAdminAmbiguousScope:

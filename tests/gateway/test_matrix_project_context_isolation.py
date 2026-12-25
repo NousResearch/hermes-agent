@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -343,3 +344,204 @@ async def test_matrix_resume_cross_room_requires_explicit_flag_and_warns():
     runner.session_store.switch_session.assert_called_once()
 
 
+BOB = "@bob:example.org"
+
+
+def _stored(runner, rows: dict[str, dict]) -> None:
+    """Make *rows* (session id -> stored session row) what the storage interface returns by id."""
+    async def get(session_id):
+        row = rows.get(session_id)
+        return None if row is None else SimpleNamespace(session_id=session_id, as_session_row=lambda: row)
+    runner.persistence.aio.sessions.get = AsyncMock(side_effect=get)
+
+
+def _switched_to(runner) -> list[str]:
+    return [call.args[1] for call in runner.session_store.switch_session.call_args_list]
+
+
+def _room_b_caller(user_id: str | None) -> SessionSource:
+    return replace(_make_matrix_source(PROJECT_B_ROOM_ID, PROJECT_B_NAME, PROJECT_B_TOPIC), user_id=user_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("caller, allowed", [(SENDER, True), (BOB, False)], ids=["owner", "other-user"])
+async def test_matrix_cross_room_resume_reaches_only_the_callers_own_session(live, caller, allowed):
+    """``--cross-room`` lifts the room boundary for the caller's OWN session (the documented use:
+    reach your project session from another room). It gives no access to another participant's
+    session: resuming that loads their transcript and appends to it."""
+    source_a = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    caller_b = _room_b_caller(caller)
+    entry_a = _entry(source_a, "session-a", "Project A Plan")
+    entry_b = _entry(caller_b, "session-b", "Project B Plan")
+    runner = _make_runner(caller_b, [entry_a, entry_b] if live else [entry_b])
+    runner.session_store.switch_session.return_value = entry_a
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER,
+                                   "chat_id": PROJECT_A_ROOM_ID}})
+
+    result = await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller_b))
+
+    assert _switched_to(runner) == (["session-a"] if allowed else [])
+    assert ("Cross-room resume" in result) is allowed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+async def test_matrix_cross_room_resume_stays_on_matrix_sessions(live):
+    """A session of another platform is not a Matrix room to cross into, whoever its user id names."""
+    caller_b = _room_b_caller(SENDER)
+    telegram = SessionSource(platform=Platform.TELEGRAM, chat_id="4242", chat_type="dm", user_id=SENDER)
+    entry_t = replace(_entry(telegram, "session-t", "Private notes"), platform=Platform.TELEGRAM, chat_type="dm")
+    entry_b = _entry(caller_b, "session-b", "Project B Plan")
+    runner = _make_runner(caller_b, [entry_b, entry_t] if live else [entry_b])
+    runner.session_store.get_or_create_session.return_value = entry_b
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _stored(runner, {"session-t": {"id": "session-t", "source": "telegram", "user_id": SENDER, "chat_id": "4242"}})
+
+    result = await runner._handle_resume_command(_event("/resume --cross-room Private notes", caller_b))
+
+    runner.session_store.switch_session.assert_not_called()
+    assert "different user or chat" in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("admins, allowed", [([BOB], True), ([], False)], ids=["configured-admin", "no-admin"])
+async def test_matrix_cross_room_resume_of_another_users_session_takes_a_configured_admin(admins, allowed):
+    source_a = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    caller_b = _room_b_caller(BOB)
+    entry_a = _entry(source_a, "session-a", "Project A Plan")
+    runner = _make_runner(caller_b, [entry_a, _entry(caller_b, "session-b", "Project B Plan")])
+    runner.config = GatewayConfig(platforms={Platform.MATRIX: PlatformConfig(
+        enabled=True, extra={"group_allow_admin_from": admins} if admins else {})})
+    runner.session_store.switch_session.return_value = entry_a
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+
+    await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller_b))
+
+    assert _switched_to(runner) == (["session-a"] if allowed else [])
+
+
+@pytest.mark.asyncio
+async def test_matrix_cross_room_resume_keeps_an_earlier_session_of_a_shared_room():
+    """A shared room key is one session for every member, so an earlier session of the room (no
+    longer routed, hence no live origin) stays reachable for a member who did not open it."""
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    bob = replace(alice, user_id=BOB, user_name="Bob")
+    current = _entry(bob, "session-current", "Current")
+    runner = _make_runner(bob, [current])
+    runner.config.group_sessions_per_user = False
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-old"
+    _stored(runner, {"session-old": {"id": "session-old", "source": "matrix", "user_id": SENDER,
+                                     "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
+
+    await runner._handle_resume_command(_event("/resume --cross-room Old plan", bob))
+
+    assert _switched_to(runner) == ["session-old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("chat_type, thread, opener, same_room, allowed", [
+    ("dm", "$handoff", "system:handoff", True, True),  # /handoff thread of the caller's own DM
+    ("dm", None, SENDER, True, True),  # direct room with several members: one session for the room
+    ("group", "$cron", "system:cron", True, True),  # a thread is shared by default
+    ("group", None, SENDER, True, False),  # a co-member's per-user session
+    ("dm", "$handoff", "system:handoff", False, False),  # a room the caller is not known to be in
+    ("group", "$cron", "system:cron", False, False),
+])
+async def test_matrix_cross_room_resume_of_a_room_keyed_session_needs_the_same_room(
+        live, chat_type, thread, opener, same_room, allowed):
+    """A DM room, a shared room and a shared thread are keyed on the room, so the stored user is only
+    who opened the session; being in that room is what gives access to it."""
+    bob = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC),
+                  user_id=BOB, chat_type=chat_type)
+    target = replace(bob, user_id=opener, thread_id=thread,
+                     chat_id=PROJECT_A_ROOM_ID if same_room else PROJECT_B_ROOM_ID)
+    current, wanted = _entry(bob, "session-current", "Current"), _entry(target, "session-t", "Plan")
+    wanted.session_key += ":other-lane"  # a DM room has one key: keep both entries in the routing table
+    runner = _make_runner(bob, [current, wanted] if live else [current])
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": opener, "thread_id": thread,
+                                   "chat_id": target.chat_id, "chat_type": chat_type}})
+
+    await runner._handle_resume_command(_event("/resume --cross-room Plan", bob))
+
+    assert _switched_to(runner) == (["session-t"] if allowed else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("live", [True, False], ids=["live-origin", "persisted-row"])
+@pytest.mark.parametrize("flag", ["", "--cross-room "])
+@pytest.mark.parametrize("then, now", [("dm", "group"), ("group", "dm")], ids=["room-grew", "room-shrank"])
+@pytest.mark.parametrize("caller, allowed", [(BOB, False), (SENDER, True)], ids=["other-member", "owner"])
+async def test_matrix_resume_after_the_room_changed_size(live, flag, then, now, caller, allowed):
+    """Matrix reads a room with two members as a DM, so inviting or losing a member changes the
+    room's type. That gives nobody the sessions another member had before the change."""
+    alice_then = replace(_make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC), chat_type=then)
+    caller_now = replace(alice_then, user_id=caller, chat_type=now)
+    current, wanted = _entry(caller_now, "session-current", "Current"), _entry(alice_then, "session-t", "Plan")
+    wanted.session_key += ":other-lane"
+    runner = _make_runner(caller_now, [current, wanted] if live else [current])
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": SENDER,
+                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": then}})
+
+    await runner._handle_resume_command(_event(f"/resume {flag}Plan", caller_now))
+
+    # Without a live origin a plain /resume asks for the flag, on every Matrix session.
+    assert _switched_to(runner) == (["session-t"] if allowed and (live or flag) else [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_id, unreadable", [(None, False), (SENDER, True)], ids=["no-user-id", "unreadable-row"])
+async def test_matrix_cross_room_resume_without_proof_is_refused(user_id, unreadable):
+    caller = _room_b_caller(user_id)
+    runner = _make_runner(caller, [_entry(caller, "session-b", "Project B Plan")])
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": user_id,
+                                   "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
+    if unreadable:
+        # The title lookup reads the id first, then the ownership check reads the row.
+        runner.persistence.aio.sessions.get = AsyncMock(side_effect=[None, OSError("unreadable")])
+
+    await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller))
+
+    assert _switched_to(runner) == []
+
+
+@pytest.mark.asyncio
+async def test_matrix_resume_refusal_for_another_users_session_names_no_room_and_no_flag():
+    source_a = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    caller_b = _room_b_caller(BOB)
+    runner = _make_runner(caller_b, [_entry(source_a, "session-a", "Project A Plan"),
+                                     _entry(caller_b, "session-b", "Project B Plan")])
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+
+    result = await runner._handle_resume_command(_event("/resume Project A Plan", caller_b))
+
+    runner.session_store.switch_session.assert_not_called()
+    assert PROJECT_A_NAME not in result and PROJECT_A_ROOM_ID not in result
+    assert "--cross-room" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("per_user", [True, False])
+async def test_matrix_same_room_resume_follows_the_room_session_key(per_user):
+    """In a per-user room (``group_sessions_per_user``, the default) a co-member's session is
+    theirs: another participant may neither resume nor list it. A shared room key is one session
+    for everyone, so there any member may."""
+    alice = _make_matrix_source(PROJECT_A_ROOM_ID, PROJECT_A_NAME, PROJECT_A_TOPIC)
+    bob = replace(alice, user_id=BOB, user_name="Bob")
+    entry_alice = _entry(alice, "session-alice", "Alice notes")
+    runner = _make_runner(bob, [entry_alice, _entry(bob, "session-bob", "Bob notes")])
+    runner.config.group_sessions_per_user = per_user
+    runner.session_store.get_or_create_session.return_value = _entry(bob, "session-bob", "Bob notes")
+    runner.session_store.switch_session.return_value = entry_alice
+    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-alice"
+
+    visible = await runner._resume_row_visible(bob, {"id": "session-alice"}, allow_all=False)
+    await runner._handle_resume_command(_event("/resume Alice notes", bob))
+
+    assert visible is not per_user
+    assert _switched_to(runner) == ([] if per_user else ["session-alice"])

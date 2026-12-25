@@ -620,8 +620,8 @@ def save_text_in_place(target: Path, text: str) -> None:
     if os.name == "nt":
         atomic_write_text(target, text, preserve_mode=True)
         return
-    folder = _open_folder_in_place(target.parent)
     staged = f".tmp_{secrets.token_hex(8)}.tmp"
+    folder = _open_folder_in_place(target.parent)
     try:
         try:
             kept = os.stat(target.name, dir_fd=folder, follow_symlinks=False)
@@ -630,26 +630,35 @@ def save_text_in_place(target: Path, text: str) -> None:
         if kept is not None and not stat.S_ISREG(kept.st_mode):
             kept = None  # a link placed since the checks is replaced, and gives the new file nothing
         mode = stat.S_IMODE(kept.st_mode) if kept else default_new_file_mode()
-        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+
+        def keep_owner_and_mode(output) -> None:
+            # After the text is written: a write clears set-id bits, and the mode has to outlast it.
+            if kept is not None:
+                with suppress(OSError):
+                    os.fchown(output.fileno(), kept.st_uid, kept.st_gid)
+            if mode is not None:
+                os.fchmod(output.fileno(), mode)
+
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as output:
-                if kept is not None:
-                    with suppress(OSError):
-                        os.fchown(fd, kept.st_uid, kept.st_gid)
-                if mode is not None:
-                    os.fchmod(fd, mode)
+            with open(staged, "x", encoding="utf-8", opener=lambda name, flags: os.open(
+                    name, flags | os.O_NOFOLLOW, 0o600, dir_fd=folder)) as output:
                 output.write(text)
                 output.flush()
-                os.fsync(fd)
+                keep_owner_and_mode(output)
+                os.fsync(output.fileno())
             try:
                 os.replace(staged, target.name, src_dir_fd=folder, dst_dir_fd=folder)
             except OSError as exc:
                 if exc.errno not in (errno.EXDEV, errno.EBUSY):
                     raise
                 # A file that is itself a mount point cannot be renamed over: rewrite it, in the same folder.
-                fd = os.open(target.name, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, dir_fd=folder)
-                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                with open(target.name, "w", encoding="utf-8", opener=lambda name, flags: os.open(
+                        name, (flags & ~os.O_CREAT) | os.O_NOFOLLOW, dir_fd=folder)) as output:
                     output.write(text)
+                    output.flush()
+                    keep_owner_and_mode(output)
+                    with suppress(OSError):
+                        os.fsync(output.fileno())
                 os.unlink(staged, dir_fd=folder)
         except BaseException:
             with suppress(OSError):

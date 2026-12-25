@@ -16,14 +16,13 @@ from typing import Any, NamedTuple, Optional
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
     host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
-from hermes_cli.model_normalize import normalize_model_for_provider
+from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
 # Re-exported: callers/tests patch hermes_cli.model_switch.<name>.
 from hermes_cli.model_switch_providers import (
-    _declared_item_id, _entry_models_discovered, _extra_headers_from_config,
-    _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
+    _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, named_alias_needs_custom_route, user_alias_table)
 from hermes_cli.route_identity import normalize_route_base_url
 
@@ -52,6 +51,24 @@ def _declared_model_ids(value: Any) -> list[str]:
             seen.add(model_id.lower())
             ids.append(model_id)
     return ids
+
+
+def _declared_item_id(item: dict) -> Any:
+    """``id`` of a ``[{"id": ...}]`` entry, falling back to ``name`` when blank/missing."""
+    model_id = item.get("id")
+    return model_id if isinstance(model_id, str) and model_id.strip() else item.get("name")
+
+
+def _entry_models_discovered(entry: Any) -> bool:
+    """True when the entry's ``models`` mapping was auto-discovered by Hermes.
+
+    Current shape: entry-level ``models_discovered: true``. Older versions wrote an in-mapping
+    ``__discovered_model_catalog__: true`` sentinel — accepted on read (the next save migrates it)."""
+    if not isinstance(entry, dict):
+        return False
+    models = entry.get("models")
+    return entry.get("models_discovered") is True or (
+        isinstance(models, dict) and models.get("__discovered_model_catalog__") is True)
 
 
 def _models_config_is_allowlist(value: Any, discovered: bool = False) -> bool:
@@ -364,20 +381,7 @@ def resolve_startup_model_route(
             model=direct.model, provider=alias_provider, base_url=direct.base_url, api_key=alias_key or "")
 
     if explicit_provider:
-        # An explicit provider does not forfeit the configured ``provider/model``
-        # decode (#175788): ``--provider ollama -m ollama/<model>`` with a
-        # configured ``ollama`` entry must not keep the redundant prefix on
-        # the wire. The helper returns None for unconfigured/mismatched
-        # prefixes, leaving the raw string to the downstream pipeline.
-        from hermes_cli.model_startup_prefix import explicit_prefix_route
-
-        decoded = explicit_prefix_route(
-            raw, explicit_provider, user_providers, custom_providers)
-        return (
-            StartupModelRoute(model=decoded[0], provider=decoded[1])
-            if decoded is not None
-            else None
-        )
+        return None
     # ``custom:<name>:<model>`` / ``<provider>:<model>`` — the same qualified form ``/model``
     # accepts. Left undecoded, the configured default provider receives the unsplit string as
     # the model name and the whole prompt goes to its endpoint before it 404s (#73943). The
@@ -1648,7 +1652,7 @@ def _validate_switch(st: _Switch) -> Optional[ModelSwitchResult]:
     from hermes_cli.models_local import _get_ollama_request_headers
     from hermes_cli.models_validate import validate_requested_model
     st.new_model = _resolve_named_custom_model_id(st.new_model, st.target_provider, st.custom_providers)
-    st.new_model = normalize_model_for_provider(st.new_model, st.target_provider)
+    st.new_model = normalize_model_for_provider(strip_ollama_prefix(st.new_model, st.base_url), st.target_provider)
 
     from hermes_cli.chat_catalog import is_known_non_chat_model
     if is_known_non_chat_model(st.new_model):

@@ -2818,7 +2818,7 @@ def _try_custom_endpoint() -> tuple[Optional[Any], Optional[str]]:
         return None, None
     if custom_base.lower().startswith(_CODEX_AUX_BASE_URL.lower()):
         return None, None
-    model = _read_main_model_for_aux() or "gpt-4o-mini"
+    model = _normalize_resolved_model(_read_main_model_for_aux(), "custom", custom_base) or "gpt-4o-mini"
     logger.debug("Auxiliary client: custom endpoint (%s, api_mode=%s)", model, custom_mode or "chat_completions")
     _clean_base, _dq = _extract_url_query_params(custom_base)
     _extra = {"default_query": _dq} if _dq else {}
@@ -4500,13 +4500,13 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     return install_llm_response_hook(AsyncOpenAI(**async_kwargs)), model
 
 
-def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optional[str]:
+def _normalize_resolved_model(model_name: Optional[str], provider: str, base_url: str = "") -> Optional[str]:
     """Normalize a resolved model for the provider that will receive it."""
     if not model_name:
         return model_name
     try:
-        from hermes_cli.model_normalize import normalize_model_for_provider
-        return normalize_model_for_provider(model_name, provider)
+        from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
+        return normalize_model_for_provider(strip_ollama_prefix(model_name, base_url), provider)
     except Exception:
         return model_name
 
@@ -4842,7 +4842,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
             from hermes_cli.auth import normalize_actual_base_url
             custom_base = normalize_actual_base_url(custom_base)
         final_model = _normalize_resolved_model(
-            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider,
+            model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini", provider, custom_base,
         )
         _clean_base, _dq = _extract_url_query_params(custom_base)
         extra = {"default_query": _dq} if _dq else {}
@@ -4859,7 +4859,7 @@ def _resolve_custom_branch(req: _ResolveRequest) -> _ResolveResult:
     for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
         client, default = try_fn()
         if client is not None:
-            final_model = _normalize_resolved_model(model or default, provider)
+            final_model = _normalize_resolved_model(model or default, provider, str(getattr(client, "base_url", "") or ""))
             # ``client.api_key`` may be a callable (Azure Entra bearer provider);
             # wrapping decisions only need base_url + api_mode.
             _raw_ckey = getattr(client, "api_key", "")
@@ -4924,7 +4924,7 @@ def _resolve_named_custom_branch(req: _ResolveRequest) -> Optional[_ResolveResul
         or (req.main_runtime.get("model") if req.main_runtime else None)
         or _read_main_model_for_aux()
         or "gpt-4o-mini",
-        provider,
+        provider, custom_base,
     )
     # An OpenCode-family entry (``opencode-go-bridge``, #85589) persisted the api_mode of whichever
     # model was selected at save time; the relay picks the wire per model (#98799).

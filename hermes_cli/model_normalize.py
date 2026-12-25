@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Optional
+from urllib.parse import urlparse
 
 # First hyphen-delimited token of a bare model name → vendor slug used by aggregator APIs
 # ("claude-sonnet-4.6" → "anthropic/claude-sonnet-4.6").
@@ -117,42 +118,39 @@ def _normalize_provider_alias(provider_name: str) -> str:
         return raw
 
 
-def _is_ollama_endpoint(base_url: Optional[str]) -> bool:
+def is_ollama_endpoint(base_url: Optional[str]) -> bool:
     """True only for explicit Ollama signatures (port 11434 or an ``ollama`` host label).
-
-    Mirrors ``_looks_like_ollama_endpoint`` in the custom provider profile; that
-    module is plugin-loaded, not a plain import, so the signature is duplicated
-    here instead of depending on plugin registration order.
-    """
+    Arbitrary localhost may be llama.cpp / vLLM / LM Studio."""
     raw = (base_url or "").strip()
     if not raw:
         return False
-    from urllib.parse import urlparse
-
-    parsed = urlparse(raw if "://" in raw else f"//{raw}")
-    try:
+    try:  # urlparse raises ValueError on malformed ports ("host:99999"); treat as not-Ollama.
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
         if parsed.port == 11434:
             return True
     except ValueError:
         return False
     host = (parsed.hostname or "").lower().rstrip(".")
-    return bool(host) and (
-        host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split(".")
-    )
+    return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
 
 
-def _strip_matching_provider_prefix(
-    model_name: str, target_provider: str, *, base_url: Optional[str] = None
-) -> str:
+def strip_ollama_prefix(model_name: str, base_url: Optional[str]) -> str:
+    """``ollama/<model>`` -> ``<model>`` when *base_url* is an Ollama endpoint, which 404s on the prefix
+    (#175788). Every other endpoint keeps it: a LiteLLM-style proxy serves real ``ollama/<id>`` ids.
+    Only that literal prefix goes, so ``hf.co/user/model`` and ``user/model`` stay whole."""
+    prefix, _, rest = (model_name or "").strip().partition("/")
+    return rest.strip() if rest.strip() and prefix.lower() == "ollama" and is_ollama_endpoint(base_url) else model_name
+
+
+def _strip_matching_provider_prefix(model_name: str, target_provider: str) -> str:
     """Strip ``provider/`` or ``provider:`` only when the prefix matches the target provider, so
     arbitrary slash-bearing ids aren't mangled while ``zai/glm-5.1`` is repaired for ``zai``. The colon
     form is Hermes's own ``provider:model`` switch syntax (``-m openai-codex:gpt-5.6-sol``); left intact
     it reaches the wire and the Codex backend rejects it with HTTP 400 (#64787). Only the FIRST separator
     counts, so an Ollama-style ``qwen3:8b`` tag is never split on a later colon. ``custom`` is a bucket,
     not a vendor: an alias resolving to it (``ollama``) may be a real LiteLLM-style routing prefix, so
-    only a literal ``custom/`` / ``custom:`` prefix is redundant there — unless *base_url* is a known
-    Ollama endpoint, where an alias prefix (``ollama/``) is just the documented config form and the
-    bare name is what the wire expects (#175788)."""
+    only a literal ``custom/`` / ``custom:`` prefix is redundant there (callers that know the endpoint
+    apply ``strip_ollama_prefix`` first)."""
     cut = min((i for i in (model_name.find("/"), model_name.find(":")) if i >= 0), default=-1)
     if cut < 0:
         return model_name
@@ -161,11 +159,7 @@ def _strip_matching_provider_prefix(
         return model_name
     normalized_target = _normalize_provider_alias(target_provider)
     if normalized_target == "custom":
-        if prefix.strip().lower() == "custom":
-            return remainder.strip()
-        if _is_ollama_endpoint(base_url) and _normalize_provider_alias(prefix) == "custom":
-            return remainder.strip()
-        return model_name
+        return remainder.strip() if prefix.strip().lower() == "custom" else model_name
     normalized_prefix = _normalize_provider_alias(prefix)
     return remainder.strip() if normalized_prefix and normalized_prefix == normalized_target else model_name
 
@@ -225,15 +219,9 @@ def suggest_prefixed_model_id(provider: str, model_name: str) -> Optional[str]:
     return repaired if repaired != name else None
 
 
-def normalize_model_for_provider(
-    model_input: str, target_provider: str, *, base_url: Optional[str] = None
-) -> str:
+def normalize_model_for_provider(model_input: str, target_provider: str) -> str:
     """Translate a model name (bare, vendor-prefixed or native) into what the target provider's API
-    expects. ``target_provider`` should already be canonical. Never raises.
-
-    ``base_url`` only matters for the ``custom`` bucket: an alias prefix such as
-    ``ollama/`` is stripped only when the resolved endpoint is an Ollama
-    endpoint, so proxies serving real ``ollama/<id>`` ids are untouched."""
+    expects. ``target_provider`` should already be canonical. Never raises."""
     name = (model_input or "").strip()
     if not name:
         return name
@@ -282,7 +270,7 @@ def normalize_model_for_provider(
         return bare if "/" in bare else _normalize_for_deepseek(bare)
 
     if provider in _MATCHING_PREFIX_STRIP_PROVIDERS:
-        result = _strip_matching_provider_prefix(name, provider, base_url=base_url)
+        result = _strip_matching_provider_prefix(name, provider)
         return result.lower() if provider in _LOWERCASE_MODEL_PROVIDERS else result
 
     # Unknown names (a local NIM container, a proxied model) pass through untouched.

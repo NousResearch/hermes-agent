@@ -111,8 +111,8 @@ def _main_scoped_cfg(cfg: Any, provider: str, model: str, requested_provider: st
     main_model = str(model_cfg.get("default") or "").strip()
     main_provider = _canonical_provider(str(model_cfg.get("provider") or ""))
 
-    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x`` runs as ``x``)
-        return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower()
+    def _norm(name: str) -> str:  # compare as the runtime names it (``custom/x``, ``ollama/x`` run as ``x``)
+        return (normalize_model_for_provider(name, main_provider or provider) or name).strip().lower().removeprefix("ollama/")
 
     same_model = not main_model or _norm(main_model) == _norm(model or "")
     same_provider = not main_provider or main_provider in {_canonical_provider(p) for p in (provider, requested_provider) if p}

@@ -1715,21 +1715,3 @@ def alias_credential_on_disk(raw_cfg: Any, result: Any) -> dict[str, str]:
         return {}
     field = next((f for f in ("api_key", "key_env") if _clean(entry.get(f))), None)
     return {field: _clean(entry[field])} if field else {}
-
-
-def _declared_item_id(item: dict) -> Any:
-    """``id`` of a ``[{"id": ...}]`` entry, falling back to ``name`` when blank/missing."""
-    model_id = item.get("id")
-    return model_id if isinstance(model_id, str) and model_id.strip() else item.get("name")
-
-
-def _entry_models_discovered(entry: Any) -> bool:
-    """True when the entry's ``models`` mapping was auto-discovered by Hermes.
-
-    Current shape: entry-level ``models_discovered: true``. Older versions wrote an in-mapping
-    ``__discovered_model_catalog__: true`` sentinel — accepted on read (the next save migrates it)."""
-    if not isinstance(entry, dict):
-        return False
-    models = entry.get("models")
-    return entry.get("models_discovered") is True or (
-        isinstance(models, dict) and models.get("__discovered_model_catalog__") is True)

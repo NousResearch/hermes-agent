@@ -362,11 +362,11 @@ def _finalize_routing(agent, api_mode, credential_pool):
 
     with suppress(Exception):
         from hermes_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS, normalize_model_for_provider
+            _AGGREGATOR_PROVIDERS, normalize_model_for_provider, strip_ollama_prefix
         )
 
         if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
+            agent.model = normalize_model_for_provider(strip_ollama_prefix(agent.model, agent.base_url), agent.provider)
 
     # Nous model policy follows the ROUTE (the welcome host serves one model); a credential-pool
     # swap can change the route later, so ``_swap_credential`` applies the same helper again.
@@ -1501,9 +1501,9 @@ def _scope_context_length_to_default_runtime(
     _active_runtime_model = agent.model
     if _configured_default_model:
         with suppress(Exception):
-            from hermes_cli.model_normalize import normalize_model_for_provider
+            from hermes_cli.model_normalize import normalize_model_for_provider, strip_ollama_prefix
             _configured_default_runtime_model = normalize_model_for_provider(
-                _configured_default_model, agent.provider
+                strip_ollama_prefix(_configured_default_model, agent.base_url), agent.provider
             )
             _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)

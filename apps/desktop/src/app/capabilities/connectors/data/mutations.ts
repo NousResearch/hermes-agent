@@ -17,8 +17,9 @@ import {
   clearAccountOperation,
   startAccountOperation
 } from './account-operations'
-import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
+import { accountsFor, memberDisabledTools, memberEnables, memberRevision, readPolicy } from './join'
 import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
+import { saveOwnRules } from './own-rules'
 import {
   asConnectorError,
   connectAccountConnectors,
@@ -94,7 +95,10 @@ export function useConnectorToolsSave(
       }
 
       try {
-        const result = await setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected)
+        const result =
+          (await saveOwnRules(scope, rules =>
+            rules.saveTools({ connector, disabledTools: disabled, expectedRevision: expected })
+          )) ?? (await setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected))
 
         written.current = remember(seenRevision, result.revision)
       } catch (error) {
@@ -143,8 +147,16 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
       try {
         return await attempt(async () => {
           const cached = queryClient.getQueryData<ConnectorPolicyGetResult>(connectorsPolicyQueryKey(scope))
-          const seen = memberRevision(readPolicy(cached ?? (await connectorPolicy(owner))))
-          const expected = tokenFor(written.current, seen)
+          const policy = readPolicy(cached ?? (await connectorPolicy(owner)))
+          const seen = memberRevision(policy)
+
+          // Off for every agent, by a rule from before each agent had its own switch.
+          const lifted =
+            enabled && !memberEnables(policy, connector)
+              ? await saveOwnRules(scope, rules => rules.turnAppOn(connector))
+              : null
+
+          const expected = lifted?.revision ?? tokenFor(written.current, seen)
 
           if (expected === undefined) {
             throw new Error(translateNow('connectorsPage.dialog.rulesReadOnly'))

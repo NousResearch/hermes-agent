@@ -9,6 +9,7 @@ logical cwd via `_SESSION_CWD`.
 
 import logging
 import os
+import re
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,9 @@ _PACKAGE_ROOT = Path(project_root_str())
 REMOTE_TERMINAL_BACKENDS = frozenset({
     "docker", "modal", "daytona", "ssh", "vercel_sandbox", "managed_modal",
 })
+
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
 
 
 def _is_install_tree(p: Path) -> bool:
@@ -86,19 +90,33 @@ def scope_terminal_cwd() -> str:
     return _scope_terminal_env_var("TERMINAL_CWD", "")
 
 
-def _is_remote_terminal_backend() -> bool:
+def _docker_mounts_host_cwd(raw: str) -> bool:
+    """True when docker binds a host TERMINAL_CWD into the container.
+
+    Mirrors ``gateway.session_policy.terminal_uses_host_cwd`` and
+    ``tools.terminal_tool``'s Windows drive-path auto-mount so host workspaces
+    stay resolvable while container-only paths stay quiet.
+    """
+    mounts = (_scope_terminal_env_var("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "") or "").strip().lower()
+    return mounts in _TRUTHY_ENV or bool(_WINDOWS_DRIVE_RE.match(raw))
+
+
+def _is_remote_terminal_backend(backend: str | None = None) -> bool:
     """True when the active terminal scope runs in a container or on a remote host."""
-    backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend is None:
+        backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
     if backend in REMOTE_TERMINAL_BACKENDS:
         return True
     if not backend or backend == "local":
         return False
     try:
         from agent.terminal_env_registry import provider_flag
-
-        return bool(provider_flag(backend, "is_remote", False))
-    except Exception:
+    except ImportError:
         return False
+    return bool(
+        provider_flag(backend, "is_remote", False)
+        or provider_flag(backend, "is_container", False)
+    )
 
 
 def _existing_dir(raw: str, label: str) -> Path | None:
@@ -126,10 +144,16 @@ def _resolve_configured_cwd(
             p = _existing_dir(override, "configured working directory")
             if p is not None or override_is_final:
                 return p
-    if _is_remote_terminal_backend():
-        return None
     raw = scope_terminal_cwd().strip()
-    return _existing_dir(raw, "TERMINAL_CWD") if raw else None
+    if not raw:
+        return None
+    backend = (_scope_terminal_env_var("TERMINAL_ENV", "local") or "local").strip().lower()
+    if backend == "docker" and _docker_mounts_host_cwd(raw):
+        p = Path(raw).expanduser()
+        return p if p.is_dir() else None
+    if _is_remote_terminal_backend(backend):
+        return None
+    return _existing_dir(raw, "TERMINAL_CWD")
 
 
 def process_cwd() -> str:

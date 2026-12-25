@@ -101,12 +101,57 @@ class TestRemoteTerminalBackendCwd:
             assert resolve_agent_cwd() == Path(os.getcwd())
         assert "TERMINAL_CWD does not exist: /nonexistent-local-workspace" in caplog.text
 
-    def test_plugin_remote_backend_skips_local_validation(self, monkeypatch, caplog):
+    def test_docker_mount_cwd_to_workspace_resolves_existing_host_dir(
+        self, monkeypatch, tmp_path, caplog,
+    ):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() == tmp_path
+            assert resolve_agent_cwd() == tmp_path
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+
+    def test_docker_mount_cwd_to_workspace_skips_warning_for_missing_container_path(
+        self, monkeypatch, caplog,
+    ):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "true")
+        monkeypatch.setenv("TERMINAL_CWD", "/nonexistent-container-workspace")
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() is None
+            assert resolve_agent_cwd() == Path(os.getcwd())
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+
+    def test_docker_windows_drive_path_resolves_when_existing_without_mount_flag(
+        self, monkeypatch, caplog,
+    ):
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.delenv("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", raising=False)
+        monkeypatch.setenv("TERMINAL_CWD", "C:/nonexistent-win-workspace")
+        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
+            assert resolve_context_cwd() is None
+            assert resolve_agent_cwd() == Path(os.getcwd())
+        assert "TERMINAL_CWD does not exist" not in caplog.text
+
+        monkeypatch.setattr(Path, "is_dir", lambda self: str(self) == "C:/existing-win-workspace")
+        monkeypatch.setenv("TERMINAL_CWD", "C:/existing-win-workspace")
+        assert resolve_context_cwd() == Path("C:/existing-win-workspace")
+        assert resolve_agent_cwd() == Path("C:/existing-win-workspace")
+
+    @pytest.mark.parametrize("flag", ["is_remote", "is_container"])
+    def test_plugin_remote_or_container_backend_skips_local_validation(
+        self, monkeypatch, caplog, flag,
+    ):
         import agent.terminal_env_registry as ter
 
         monkeypatch.setenv("TERMINAL_ENV", "custom-cloud")
         monkeypatch.setenv("TERMINAL_CWD", "/remote-only-dir")
-        monkeypatch.setattr(ter, "provider_flag", lambda b, attr, default=None: b == "custom-cloud" and attr == "is_remote")
+        monkeypatch.setattr(
+            ter,
+            "provider_flag",
+            lambda b, attr, default=None: b == "custom-cloud" and attr == flag,
+        )
         with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
             assert resolve_context_cwd() is None
             assert resolve_agent_cwd() == Path(os.getcwd())

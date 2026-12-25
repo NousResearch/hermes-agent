@@ -186,7 +186,8 @@ _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 # render (up to sessions.max_export_messages rows, ~0.8s at the default cap); onboarding.start = session
 # creation + a prompt.submit; onboarding.state = a bounded wait on the boot-time due answer (classic);
 # sessionless onboarding.state/set_run retire legacy setup metadata and read/write the installation's
-# guide progress.
+# guide progress. rollback.restore = git checkout of the whole tree after waiting up to the git timeout
+# for another session's checkpoint snapshot to release the store lock.
 _LONG_HANDLERS = frozenset({
     "approval.pending", "approval.received", "approval.save_rule",
     "session.foreign.list", "session.foreign.preview", "session.foreign.import",
@@ -196,7 +197,7 @@ _LONG_HANDLERS = frozenset({
     "pet.cells", "pet.gallery", "pet.generate", "pet.hatch", "pet.info", "pet.select", "pet.thumb",
     "image.render", "learning.frames", "plugins.manage", "plugins.catalog.lookup", "reload.mcp", "mcp.servers.test",
     "mcp.servers.oauth.start",
-    "process.list", "profiles.configure", "profiles.create", "profiles.describe", "profiles.get_asset",
+    "process.list", "rollback.restore", "profiles.configure", "profiles.create", "profiles.describe", "profiles.get_asset",
     "profiles.list", "profiles.set_asset", "bot_relay.roster.sync", "bot_relay.outbox.drain",
     "bot_relay.deliver", "bot_relay.reply", "image.generate", "projects.discover_repos",
     "projects.record_repos", "projects.for_cwd", "projects.tree", "projects.project_sessions",

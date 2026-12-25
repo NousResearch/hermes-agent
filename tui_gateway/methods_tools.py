@@ -1178,8 +1178,10 @@ def _(rid, params: dict, session) -> dict:
                     data={"reason": "invalid_params", "field": "all", "detail": "must be a boolean"})
     # Full-history rollback mutates session history → rejected mid-turn (prompt.submit
     # would drop the agent's output or clobber it). File-scoped only touches disk.
-    if not file_path and session.get("running"):
-        return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
+    with session["history_lock"]:
+        if not file_path and session.get("running"):
+            return _err(rid, 4009, busy_message("rollback restore", bool(session.get("_manual_compress_active"))))
+        admitted_version = session.get("history_version")
 
     def go(mgr, cwd):
         if reason := _container_checkpoint_refusal(session, mgr, cwd):
@@ -1192,6 +1194,11 @@ def _(rid, params: dict, session) -> dict:
         if result.get("success") and not file_path:
             removed = 0
             with session["history_lock"]:
+                # Runs on the RPC pool, so a prompt can start (or finish) a turn while git restores: never
+                # cut that turn. Same fence as the owner's revision-checked rewind (session_tui_ops).
+                if session.get("running") or session.get("history_version") != admitted_version:
+                    raise RuntimeError("checkpoint restored, but session history was not rewound: "
+                                       "a turn started meanwhile")
                 history, user_indices = _user_turn_indices(session)
                 # Not a turn /undo kept: only one that made or followed this checkpoint.
                 if _tools_mod("agent.checkpoints.undo_hint").rollback_rewinds_newest_turn(history, user_indices, taken):

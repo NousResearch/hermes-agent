@@ -1048,7 +1048,9 @@ class GatewaySlashCommandsMixin(
         reason = mgr.unsupported_backend_reason()
         if reason and arg:
             return reason
-        checkpoints = mgr.list_checkpoints(cwd)
+        # Git and the store-lock wait (up to the git timeout while another session snapshots) run off
+        # the loop every chat shares; this chat's guard still holds its next message until we reply.
+        checkpoints = await asyncio.to_thread(mgr.list_checkpoints, cwd)
         if not arg:
             listing = format_checkpoint_list(checkpoints, cwd)
             return f"{reason}\n{listing}" if reason else listing
@@ -1061,7 +1063,8 @@ class GatewaySlashCommandsMixin(
             target_hash = resolve_checkpoint_ref(checkpoints, arg)
         except ValueError:
             return t("gateway.rollback.invalid_number", max=len(checkpoints))
-        result = mgr.restore(cwd, target_hash, safe=not restore_all)
+        # A cancelled await leaves the worker to finish: the restore runs once and frees the lock itself.
+        result = await asyncio.to_thread(mgr.restore, cwd, target_hash, safe=not restore_all)
         if not result["success"]:
             return t("gateway.rollback.restore_failed", error=result["error"])
         msg = t("gateway.rollback.restored", hash=result["restored_to"], reason=result["reason"])

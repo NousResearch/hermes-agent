@@ -46,8 +46,9 @@ export function runGatewayEnsure(
     child.stderr?.on('data', data => { stderr = (stderr + data.toString()).slice(-4096) })
     child.on('error', () => { clearTimeout(timer); clearTimeout(forceTimer); reject(new Error(`Could not run ${label}`)) })
     // A client that exits on SIGTERM still resolves (callers such as restartLocalGatewayOwner log a
-    // non-zero exit and re-ensure); only one that outlives the force-kill deadline rejects. An
-    // expired run never reads as success, and its last diagnostic line names the deadline.
+    // non-zero exit; a stale-owner ensure then refuses to attach if the owner is still stale). Only
+    // one that outlives the force-kill deadline rejects. An expired run never reads as success, and
+    // its last diagnostic line names the deadline.
     child.on('close', code => {
       clearTimeout(timer)
       clearTimeout(forceTimer)
@@ -79,11 +80,15 @@ export function assertLocalGatewayAction(endpoint: GatewayEndpoint, action: stri
   }
 }
 
+/** Outcome of `hermes gateway restart`. Desktop owner restarts return this so a refused restart
+ *  (live sessions, no TTY) cannot be mistaken for success. */
+export type GatewayOwnerRestartResult = { code: number; stdout: string; stderr: string }
+
 /** Requests a restart of a ready owner whose code differs from this client's. Resolves as soon as the
  *  restart is requested: `{ done }` settles when the restart client exits; null when none was requested.
  *  Never awaited to completion before re-discovery: a supervised restart waits for the old owner to
  *  drain, and a turn parked on approval/clarify there waits for an answer only this window can give. */
-export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }) => Promise<null | { done: Promise<void> }>
+export type StaleGatewayRestart = (endpoint: GatewayEndpoint, stale: { gateway: string; client: string }) => Promise<null | { done: Promise<GatewayOwnerRestartResult | void> }>
 
 /** The profile whose `hermes --profile P gateway restart` replaces the process behind `endpoint`:
  *  the multiplexer root (`default`) for a served secondary, else the endpoint's own profile home. */
@@ -94,15 +99,29 @@ export function gatewayOwnerProfile(endpoint: GatewayEndpoint): string {
   return path.basename(path.dirname(home)) === 'profiles' ? path.basename(home) : 'default'
 }
 
-/** `hermes --profile P gateway restart --detach`: without a service, the CLI would otherwise run the
- *  replacement as this bounded client, a child its timeout kills. A runtime older than `--detach`
- *  names the flag argparse rejects (exit 2); it gets its old restart, which still works wherever a
- *  service owns the gateway, instead of no restart at all. */
+/** One diagnostic line from a restart client's output. Prefer the live-session refusal: Desktop used
+ *  to log only the last combined line, which hid that refusal behind a later stderr hint (#168592). */
+export function gatewayRestartDiagnostic(result: { stdout?: string; stderr?: string }): string {
+  const lines = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const refusal = lines.find(line => /^Refusing to (?:restart|stop) the gateway:/i.test(line) || /live session\(s\) would be interrupted/i.test(line))
+
+  return refusal || lines.slice(-3).join(' ')
+}
+
+function ownerRestartFailed(outcome: GatewayOwnerRestartResult | void): outcome is GatewayOwnerRestartResult {
+  return Boolean(outcome && outcome.code !== 0)
+}
+
+/** `hermes --profile P gateway restart --yes --detach`: Desktop has no TTY, so without `--yes` the
+ *  live-session guard refuses and exits 1 whenever any session, cron job or worker is live. Without
+ *  a service, the CLI would otherwise run the replacement as this bounded client, a child its
+ *  timeout kills. A runtime older than `--detach` names the flag argparse rejects (exit 2); it gets
+ *  its old restart, which still works wherever a service owns the gateway, instead of no restart. */
 export async function runGatewayOwnerRestart(
   run: (args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>,
   ownerProfile: string
 ): Promise<{ code: number; stdout: string; stderr: string }> {
-  const args = ['--profile', ownerProfile, 'gateway', 'restart']
+  const args = ['--profile', ownerProfile, 'gateway', 'restart', '--yes']
   const result = await run([...args, '--detach'])
 
   return result.code === 2 && /unrecognized arguments:.*--detach/.test(result.stderr) ? run(args) : result
@@ -112,7 +131,7 @@ export async function runGatewayOwnerRestart(
  *  only when it is this machine's gateway. Returns whether a restart ran. */
 export async function restartLocalGatewayBehind(
   connection: { gatewayEndpoint?: GatewayEndpoint } | null | undefined,
-  restart: (ownerProfile: string) => Promise<void>
+  restart: (ownerProfile: string) => Promise<unknown>
 ): Promise<boolean> {
   const endpoint = connection?.gatewayEndpoint
 
@@ -126,12 +145,14 @@ export async function restartLocalGatewayBehind(
  *  (a service unit pinned to another checkout) is then attached as-is instead of being restarted
  *  on every dial. */
 export function createStaleGatewayRestarter(
-  restart: (ownerProfile: string) => Promise<void>,
+  restart: (ownerProfile: string) => Promise<GatewayOwnerRestartResult | void>,
   log: (message: string) => void
 ): StaleGatewayRestart {
-  // Concurrent dials (primary + a served profile) that see the same stale owner share ONE restart;
-  // a dial arriving after it finished attaches as-is.
-  const restarts = new Map<string, { done: boolean; promise: Promise<void> }>()
+  // Concurrent dials (primary + a served profile) that see the same stale owner share ONE restart.
+  // A dial after a successful restart that could not move the owner (a unit pinned to another
+  // checkout) attaches as-is. A refused or failed restart is retried: attaching would pin Desktop
+  // to a gateway whose package may already be gone (#168592).
+  const restarts = new Map<string, { done: boolean; ok: boolean; promise: Promise<GatewayOwnerRestartResult | void> }>()
 
   return async (endpoint, stale) => {
     const key = `${gatewayOwnerProfile(endpoint)}\n${stale.gateway}\n${stale.client}`.toLowerCase()
@@ -141,16 +162,26 @@ export function createStaleGatewayRestarter(
       return { done: pending.promise }
     }
 
-    if (pending) {
+    if (pending?.ok) {
       log(`[gateway] owner still runs ${stale.gateway} (this Hermes is ${stale.client}) after a restart; attaching as-is`)
 
       return null
     }
 
     log(`[gateway] owner runs ${stale.gateway} but this Hermes is ${stale.client}; restarting it`)
-    const entry = { done: false, promise: restart(gatewayOwnerProfile(endpoint)).catch(() => undefined) }
+    const entry = {
+      done: false,
+      ok: false,
+      promise: restart(gatewayOwnerProfile(endpoint)).then(
+        outcome => outcome,
+        error => ({ code: 1, stdout: '', stderr: error instanceof Error ? error.message : String(error) })
+      )
+    }
     restarts.set(key, entry)
-    void entry.promise.then(() => { entry.done = true })
+    void entry.promise.then(outcome => {
+      entry.done = true
+      entry.ok = !ownerRestartFailed(outcome)
+    })
 
     return { done: entry.promise }
   }
@@ -235,6 +266,24 @@ async function reensureDuringRestart(
   }
 }
 
+/** After a stale-owner restart, a still-ready owner on the old code is attachable only when the
+ *  restart itself succeeded (a unit pinned to another checkout). A refused or failed restart is a
+ *  boot error: attaching reported "ready" on a gateway whose package could already be gone. */
+async function refuseFailedStaleRestart(
+  done: Promise<GatewayOwnerRestartResult | void>,
+  result: { code: number },
+  payload: Record<string, any>
+): Promise<void> {
+  if (isRestartWait(payload)) {return}
+  const outcome = await done
+  const stillStale = result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
+
+  if (!stillStale || !ownerRestartFailed(outcome)) {return}
+  const detail = gatewayRestartDiagnostic(outcome)
+
+  throw new Error(`Gateway restart failed (exit ${outcome.code})${detail ? `: ${detail}` : ''}. Owner still runs ${stillStale.gateway} but this Hermes is ${stillStale.client}. Use hermes gateway restart --yes for recovery.`)
+}
+
 export function primaryGatewayLaunch(restartStale: StaleGatewayRestart, mode?: 'store-rollback') {
   const args = ['gateway', 'ensure', '--json']
 
@@ -256,11 +305,13 @@ export async function ensureLocalGateway(
   const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then
-  // take whatever answers the re-ensure.
+  // take whatever answers the re-ensure. A refused restart that leaves the same stale owner
+  // ready is a boot failure, not "Hermes gateway is ready" (#168592, #171355).
   const restart = stale ? await restartStale!(payload.endpoint, stale) : null
 
   if (restart) {
-    ({ result, payload } = await reensureDuringRestart(run, restart.done, payload.endpoint.instance_id))
+    ({ result, payload } = await reensureDuringRestart(run, restart.done.then(() => undefined), payload.endpoint.instance_id))
+    await refuseFailedStaleRestart(restart.done, result, payload)
   }
 
   // A graceful restart's after-turn wait still owns its turns (#139041): attach to it so a turn parked

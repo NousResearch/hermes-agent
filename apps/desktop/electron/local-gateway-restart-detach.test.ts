@@ -28,7 +28,7 @@ test.skipIf(process.platform === 'win32')('a stale-owner restart asks for a deta
   const result = await runGatewayOwnerRestart(hermes.run, 'work')
 
   expect(result.code).toBe(0)
-  expect(await hermes.calls()).toEqual(['--profile work gateway restart --detach'])
+  expect(await hermes.calls()).toEqual(['--profile work gateway restart --yes --detach'])
 })
 
 // apps/desktop/AGENTS.md "Compatibility": a runtime older than `--detach` still restarts (its old
@@ -38,5 +38,5 @@ test.skipIf(process.platform === 'win32')('a runtime that predates --detach stil
   const result = await runGatewayOwnerRestart(hermes.run, 'default')
 
   expect(result.code).toBe(0)
-  expect(await hermes.calls()).toEqual(['--profile default gateway restart --detach', '--profile default gateway restart'])
+  expect(await hermes.calls()).toEqual(['--profile default gateway restart --yes --detach', '--profile default gateway restart --yes'])
 })

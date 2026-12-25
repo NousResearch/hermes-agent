@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect } from 'react'
 import { useEventCallback } from 'usehooks-ts'
 
 import type { InputEvent, Key } from '../events/input-event.js'
@@ -16,6 +16,9 @@ type Options = {
    */
   isActive?: boolean
 }
+
+/** Read at event time: true makes the subtree ignore input, e.g. while it is mounted but hidden. */
+export const InputGate = createContext(() => false)
 
 /**
  * This hook is used for handling user input.
@@ -43,6 +46,7 @@ type Options = {
  */
 const useInput = (inputHandler: Handler, options: Options = {}) => {
   const { setRawMode, exitOnCtrlC, inputEmitter } = useStdin()
+  const isGated = useContext(InputGate)
 
   // useLayoutEffect (not useEffect) so that raw mode is enabled synchronously
   // during React's commit phase, before render() returns. With useEffect, raw
@@ -69,7 +73,7 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
   // reference stable while reading latest isActive/inputHandler from
   // closure (it syncs via useLayoutEffect, so it's compiler-safe).
   const handleData = useEventCallback((event: InputEvent) => {
-    if (options.isActive === false) {
+    if (options.isActive === false || isGated()) {
       return
     }
 

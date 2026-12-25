@@ -1,0 +1,54 @@
+# Nous-approved MCP catalog entry.
+# Presence in this directory = approval. Merged via PR review.
+manifest_version: 1
+
+name: tisko
+description: 'Tisko wealth simulator: look at plans, run simulations, and try what-if changes.'
+source: https://api.tisko-finance.com/docs
+
+# Official vendor-hosted remote MCP (URL-only — Hermes never spawns a local
+# process for this entry). Authentication is a user-created access key
+# (Settings, then AI agent access, on tisko-finance.com), sent as a Bearer
+# token. For http + api_key, Hermes requires auth.env to declare
+# MCP_TISKO_API_KEY and then writes the Authorization header itself as
+# Bearer ${MCP_TISKO_API_KEY}. Do not put a real key in this file.
+
+transport:
+  type: http
+  url: https://api.tisko-finance.com/mcp
+
+auth:
+  type: api_key
+  env:
+    - name: MCP_TISKO_API_KEY
+      prompt: "Tisko access key (create it at tisko-finance.com under Settings, then AI agent access; paste the key only, without the word Bearer)"
+      required: true
+      secret: true
+
+# Composer-suggestion triggers (desktop brand pills).
+suggest:
+  keywords:
+    - tisko
+    - wealth simulator
+  hosts:
+    - tisko-finance.com
+    - api.tisko-finance.com
+
+post_install: |
+  Create an access key at https://tisko-finance.com under Settings, then
+  AI agent access. Choose a scope (Read, Run, or Edit) and which accounts
+  the key may see. Hermes will ask for that key as MCP_TISKO_API_KEY and
+  store it in ~/.hermes/.env. It sends the key as a Bearer token. Do not
+  type the key into the chat.
+
+  Docs: https://api.tisko-finance.com/docs
+  Privacy: https://tisko-finance.com/privacy
+  Terms: https://tisko-finance.com/terms
+  Support: support@tisko-finance.com
+
+  After the key is saved, restart the session or run `/reload mcp` so
+  the tools load. Try “List my accounts.” If a request needs a higher
+  scope, create a new key with that level.
+
+  Tisko is a wealth simulator. Results are hypothetical, not advice,
+  and it does not move money or make payments.

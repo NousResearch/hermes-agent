@@ -12,7 +12,7 @@ import { isHermesCloudUrl } from '@hermes/shared'
 import { computed, map, type ReadableAtom } from 'nanostores'
 
 import { checkHermesUpdate } from '@/api/system'
-import type { DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
+import type { DesktopMachineUpdateBlocker, DesktopRegistryConnection, DesktopUpdateStatus } from '@/global'
 import { shortVersion } from '@/lib/version-label'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $connectionSockets, type ConnectionSocketState } from '@/store/connection-sockets'
@@ -39,6 +39,10 @@ export type MachineVersion =
       target: null | string
       /** Its backend can update itself from the app (`can_apply`). */
       updatable: boolean
+      /** Desktop will not update this machine itself (an SSH host gateway it attached to, or a
+       *  macOS drain it cannot prove): the badge stays, but no Update is offered and Update all
+       *  leaves it out. */
+      blocker?: DesktopMachineUpdateBlocker
       /** This device's answer came from the app's own updater, so its update is the app's. */
       viaApp?: true
     }
@@ -58,19 +62,36 @@ const cleanVersion = (value: null | string | undefined): null | string =>
   value && value !== 'unknown' ? shortVersion(value) : null
 
 /** One machine's version from its backend's update check (already mapped by `mapBackendCheck`). */
-export function machineVersionFrom(status: DesktopUpdateStatus, cloud: boolean): KnownMachineVersion {
+export function machineVersionFrom(
+  status: DesktopUpdateStatus,
+  cloud: boolean,
+  blocker?: DesktopMachineUpdateBlocker | null
+): KnownMachineVersion {
   const waiting = (status.behind ?? 0) > 0 || Boolean(status.updateAvailable)
   const behind = status.supported !== false && !status.error && !status.rollback && !status.held && waiting
 
   return {
     behind,
+    ...(blocker ? { blocker } : {}),
     checked: status.supported !== false && !status.error,
     cloud,
     current: cleanVersion(status.currentVersion),
     state: 'known',
     target: behind ? cleanVersion(status.latestTag ?? status.sourceVersion) : null,
-    updatable: !cloud && status.supported !== false
+    updatable: !cloud && status.supported !== false && !blocker
   }
+}
+
+/** Attach main's known refusal reason to a machine's answer: its badge stays, its Update does not. */
+export function withUpdateBlocker(
+  version: MachineVersion,
+  blocker: DesktopMachineUpdateBlocker | null | undefined
+): MachineVersion {
+  if (!blocker || version.state !== 'known' || version.cloud) {
+    return version
+  }
+
+  return { ...version, blocker, updatable: false }
 }
 
 /** This device is the desktop app and the agent it runs: one update brings both current (a bundled
@@ -104,10 +125,25 @@ export interface ProbeOptions {
    *  so a cold machine reads `unknown` until it is opened or the user asks. A Hermes Cloud machine
    *  is asked passively either way. */
   interactive?: boolean
+  /** Main's known SSH update blocker for this machine; null means it reported none. Omitted asks. */
+  blocker?: DesktopMachineUpdateBlocker | null
   sleep?: (ms: number) => Promise<void>
 }
 
 const wait = (ms: number) => new Promise<void>(resolve => globalThis.setTimeout(resolve, ms))
+
+/** Which SSH machines main would refuse to update right now; a failed read leaves the old answer. */
+async function readUpdateBlockers(): Promise<Record<string, DesktopMachineUpdateBlocker>> {
+  if (typeof window === 'undefined') {
+    return {}
+  }
+
+  try {
+    return (await window.hermesDesktop?.connections?.updateBlockers?.()) ?? {}
+  } catch {
+    return {}
+  }
+}
 
 /** Ask one machine's backend for its version, retrying a bounded number of times. */
 export async function probeMachineVersion(
@@ -184,9 +220,17 @@ export async function refreshMachineVersion(
   // and path) and answer for the old machine: let it land first.
   const probe = () => probeMachineVersion(row.id, isCloudMachineRow(row), options)
   const pending = previous && previous.target !== target ? previous.settled.then(probe) : probe()
+  const pendingBlockers = row.kind === 'ssh' && options.blocker === undefined ? readUpdateBlockers() : null
 
   probes.set(row.id, { generation, settled: pending.catch(() => undefined), target })
   const result = await pending
+  const blocker =
+    row.kind === 'ssh'
+      ? options.blocker !== undefined
+        ? options.blocker
+        : ((await pendingBlockers)?.[row.id] ?? null)
+      : null
+  const version = withUpdateBlocker(result, blocker)
 
   // An answer for where the row led before an edit is not this machine's.
   if (!stillLeadsTo(row.id, target)) {
@@ -194,11 +238,11 @@ export async function refreshMachineVersion(
   }
 
   if (probes.get(row.id)?.generation === generation) {
-    publish(row, result, target, Boolean(options.interactive))
+    publish(row, version, target, Boolean(options.interactive))
   }
 
   // The caller acts on this answer itself: a newer background probe may own the shared entry.
-  return row.kind === 'local' ? withClientUpdater(result, clientUpdater?.get() ?? null) : result
+  return row.kind === 'local' ? withClientUpdater(version, clientUpdater?.get() ?? null) : version
 }
 
 // A machine restarts after its update; ask it again once it has had time to come back.
@@ -219,7 +263,13 @@ export async function refreshMachineVersions(
   options: ProbeOptions = {}
 ): Promise<Partial<Record<string, MachineVersion>>> {
   const rows = $connectionsRegistry.get()?.connections ?? []
-  const answers = await Promise.all(rows.map(row => refreshMachineVersion(row, options)))
+  // One read for the whole fleet: each SSH answer carries the blocker main knows for it.
+  const blockers = rows.some(row => row.kind === 'ssh') ? await readUpdateBlockers() : {}
+  const answers = await Promise.all(
+    rows.map(row =>
+      refreshMachineVersion(row, row.kind === 'ssh' ? { ...options, blocker: blockers[row.id] ?? null } : options)
+    )
+  )
 
   return Object.fromEntries(rows.map((row, index) => [row.id, answers[index]]))
 }
@@ -254,7 +304,10 @@ function followClientUpdater(client: DesktopUpdateStatus | null): void {
 /** A socket to a machine just opened, so it is warm: a background probe can now get its answer. */
 function probeOpenedMachines(next: Readonly<Record<string, ConnectionSocketState>>, previous: Readonly<Record<string, ConnectionSocketState>>) {
   for (const row of $connectionsRegistry.get()?.connections ?? []) {
-    if (next[row.id] === 'open' && previous[row.id] !== 'open' && $machineVersions.get()[row.id]?.state !== 'known') {
+    const version = $machineVersions.get()[row.id]
+    // An SSH connection opening is a fresh bootstrap (it may attach to the host gateway): its
+    // version and blocker may have changed, so re-ask even a known one.
+    if (next[row.id] === 'open' && previous[row.id] !== 'open' && (row.kind === 'ssh' || version?.state !== 'known')) {
       void refreshMachineVersion(row)
     }
   }

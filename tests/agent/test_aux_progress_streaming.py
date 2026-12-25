@@ -549,6 +549,33 @@ class TestContentBearingProgress:
 
         assert ticks == [1]
 
+    @pytest.mark.parametrize(
+        ("names", "expected"),
+        [
+            (("term", "inal"), "terminal"),
+            (("l", "lama_index"), "llama_index"),
+            (("l", "l", "ama_index"), "llama_index"),
+            (("terminal", "terminal"), "terminal"),
+        ],
+    )
+    def test_chat_stream_tool_name_fragments_are_assembled(self, names, expected):
+        accumulator = _ChatStreamAccumulator()
+
+        for name in names:
+            accumulator.feed(
+                _chunk(
+                    tool_calls=[
+                        SimpleNamespace(
+                            index=0,
+                            id="call_1",
+                            function=SimpleNamespace(name=name, arguments=""),
+                        )
+                    ]
+                )
+            )
+
+        assert accumulator.finish().choices[0].message.tool_calls[0].function.name == expected
+
     def test_openrouter_reasoning_details_keep_compression_alive(self):
         """Reasoning-only streams must refresh the compression idle fence."""
         ticks = []

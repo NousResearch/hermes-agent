@@ -52,6 +52,7 @@ from agent.codex_headers import (
 )
 from agent.codex_runtime import _codex_event_has_content
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
+from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
 
 # `openai.OpenAI` is imported lazily (~240 ms cold); `OpenAI` below is a proxy
 # so in-module calls, `auxiliary_client.OpenAI` reads and
@@ -6909,7 +6910,7 @@ class _ChatStreamAccumulator:
         self.content_parts: list[str] = []
         self.reasoning_parts: list[str] = []
         self.reasoning_details: list[Any] = []
-        self.tool_calls_acc: dict[int, dict[str, Any]] = {}
+        self.tool_calls_acc = _ToolCallAccumulator()
         self.finish_reason = self.usage = None
         self.resp_id = ""
         self.resp_model = model or ""
@@ -6952,19 +6953,12 @@ class _ChatStreamAccumulator:
         """Merge tool-call fragments by index; True when any fragment carried data."""
         made_progress = False
         for tc in (getattr(delta, "tool_calls", None) or []):
-            idx = getattr(tc, "index", 0) or 0
-            acc = self.tool_calls_acc.setdefault(idx, {"id": "", "name": "", "arguments": []})
-            if getattr(tc, "id", None):
-                acc["id"] = tc.id
-                made_progress = True
+            self.tool_calls_acc.feed(tc)
             fn = getattr(tc, "function", None)
-            if fn is not None:
-                if getattr(fn, "name", None):
-                    acc["name"] = fn.name
-                    made_progress = True
-                if getattr(fn, "arguments", None):
-                    acc["arguments"].append(fn.arguments)
-                    made_progress = True
+            if getattr(tc, "id", None) or any(
+                getattr(fn, field, None) for field in ("name", "arguments")
+            ):
+                made_progress = True
         return made_progress
 
     def feed(self, chunk: Any) -> bool:
@@ -7018,11 +7012,11 @@ class _ChatStreamAccumulator:
 
     def finish(self) -> Any:
         tool_calls = None
-        if self.tool_calls_acc:
+        if self.tool_calls_acc.acc:
             tool_calls = [
                 SimpleNamespace(id=acc["id"], type="function", function=SimpleNamespace(
-                    name=acc["name"], arguments="".join(acc["arguments"])))
-                for _idx, acc in sorted(self.tool_calls_acc.items())]
+                    name=acc["function"]["name"], arguments=acc["function"]["arguments"]))
+                for _idx, acc in sorted(self.tool_calls_acc.materialize().items())]
         message = SimpleNamespace(
             role="assistant", content="".join(self.content_parts), tool_calls=tool_calls,
             reasoning="".join(self.reasoning_parts) or None,

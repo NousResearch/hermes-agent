@@ -42,8 +42,9 @@ from speech.command_provider import (
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from utils import is_truthy_value
 from speech.synthesis.delivery import (
-    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
-    _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
+    _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _convert_to_amr,
+    _looks_like_amr, _remove_quietly, _repair_ogg_container, _resolve_audio_delivery_profile,
+    _split_text_for_tts)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
@@ -175,6 +176,12 @@ def wants_opus_voice(platform: str) -> bool:
     from gateway.platform_registry import registered_trait
     return bool(registered_trait(platform, "opus_voice", False))
 
+
+def wants_amr_voice(platform: str) -> bool:
+    """Native voice bubbles on *platform* need AMR (WeCom-style): a plugin entry declaring ``amr_voice``."""
+    from gateway.platform_registry import registered_trait  # health: allow PLC0415 -- mirrors wants_opus_voice's lazy registry import
+    return bool(registered_trait(platform, "amr_voice", False))
+
 # MEDIA:<path> is a line-level gateway protocol. A filename containing an anchored media
 # directive forges a second attachment whenever the path is echoed into the tool result
 # (media_tag / file_path fields, error text): the collector scans producer output with a
@@ -263,6 +270,7 @@ def _synthesize_builtin(engine: str, text: str, file_str: str, tts_config: dict[
 
 def _finalize_voice_delivery(
     file_str: str, provider: str, command_provider_config: Optional[dict[str, Any]], want_opus: bool,
+    want_amr: bool = False,
 ) -> tuple:
     """Voice-bubble eligibility (Opus-converting when needed) -> ``(path, voice_compatible)``.
 
@@ -273,6 +281,12 @@ def _finalize_voice_delivery(
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
     elif provider not in BUILTIN_TTS_PROVIDERS:
         opted_in = _plugin_provider_is_voice_compatible(provider)
+    elif want_amr and not want_opus:
+        # AMR-only platform (e.g. WeCom): any ffmpeg-readable output converts; real AMR passes.
+        if _looks_like_amr(file_str):
+            return file_str, True
+        amr_path = _convert_to_amr(file_str)
+        return (amr_path, True) if amr_path else (file_str, False)
     elif want_opus and provider in _FFMPEG_OPUS_PROVIDERS and not file_str.endswith(".ogg"):
         opus_path = _convert_to_opus(file_str)
         return (opus_path, True) if opus_path else (file_str, False)
@@ -284,6 +298,11 @@ def _finalize_voice_delivery(
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
     # ``TTSProvider.voice_compatible`` (mirrors the command-provider opt-in). Plugins that already write
     # Opus skip the ffmpeg conversion.
+    if want_amr and not want_opus:
+        if _looks_like_amr(file_str):
+            return file_str, True
+        amr_path = _convert_to_amr(file_str)
+        return (amr_path, True) if amr_path else (file_str, False)
     if not file_str.endswith(".ogg"):
         file_str = _convert_to_opus(file_str) or file_str
     return file_str, file_str.endswith(".ogg")
@@ -412,7 +431,8 @@ def _tool_failure(prefix: str, provider: str, exc: BaseException) -> str:
 
 def _text_to_speech_single(
     text: str, file_str: str, *, provider: str, tts_config: dict[str, Any],
-    command_provider_config: Optional[dict[str, Any]], want_opus: bool, instructions: Optional[str],
+    command_provider_config: Optional[dict[str, Any]], want_opus: bool, want_amr: bool = False,
+    instructions: Optional[str],
 ) -> str:
     """Synthesize one provider-safe chunk into *file_str*; returns the result envelope.
 
@@ -445,7 +465,7 @@ def _text_to_speech_single(
         # Sniff once for every provider: MP3/WAV bytes in a .ogg path render as 0-second bubbles.
         file_str = _repair_ogg_container(file_str)
         file_str, voice_compatible = _finalize_voice_delivery(
-            file_str, provider, command_provider_config, want_opus)
+            file_str, provider, command_provider_config, want_opus, want_amr=want_amr)
         logger.info("TTS audio saved: %s (%s bytes, provider: %s)", file_str, f"{os.path.getsize(file_str):,}", provider)
         return json.dumps({
             "success": True, "file_path": file_str, "media_tag": _media_tag([file_str], voice_compatible),
@@ -531,6 +551,7 @@ def text_to_speech_tool(
         logger.info("TTS text for provider %s split into %d chunks (input=%d chars, cap=%d)",
                     provider, len(chunks), len(text), max_len)
     platform, want_opus = _session_platform()
+    want_amr = wants_amr_voice(platform) and not want_opus
     delivery_profile = _resolve_audio_delivery_profile(platform, tts_config)
     base_path, error = _resolve_output_base(
         output_path, provider, command_provider_config, want_opus)
@@ -542,6 +563,7 @@ def text_to_speech_tool(
         encoded_paths, chunk_results = _synthesize_chunks(
             chunks, base_path, generated_artifacts, provider=provider, tts_config=tts_config,
             command_provider_config=command_provider_config, want_opus=want_opus,
+            want_amr=want_amr,
             instructions=instructions)
         voice_compatible = bool(chunk_results) and all(bool(r.get("voice_compatible")) for r in chunk_results)
         delivery_base = base_path.with_suffix(Path(encoded_paths[0]).suffix)

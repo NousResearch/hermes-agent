@@ -207,6 +207,9 @@ class PlatformTraits:
     opus_voice: bool = False
     """Whether voice notes must be Ogg/Opus. Hermes converts others before `send` or `standalone_send` gets
     them. Without ffmpeg the original file arrives."""
+    amr_voice: bool = False
+    """Whether voice notes must be AMR-NB (WeCom-style). Hermes converts others before `send` or
+    `standalone_send` gets them. Without an ffmpeg that has the AMR-NB encoder, the original file arrives."""
     listen_port: tuple[str, int] | None = None
     """The setting that holds the port the transport opens, and its default. When one gateway serves
     several profiles, only the default profile may run such a platform. `Platform.binds_port` narrows

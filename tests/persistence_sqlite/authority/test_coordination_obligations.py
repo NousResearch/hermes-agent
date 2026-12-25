@@ -19,7 +19,8 @@ from persistence.sqlite.gateway import _delivery_ledger
 from tests.contracts.authority.test_coordination import dead_pid
 from tests.persistence_sqlite.authority.conftest import NOW
 from tests.persistence_sqlite.authority.test_coordination_delegations import _forbid_probes_and_connections, dump
-from tests.persistence_sqlite.conftest import store_for
+from tests.persistence_sqlite.conftest import profile_home, store_for
+from tests.persistence_sqlite.core._lent_store import lent_store
 
 pytestmark = pytest.mark.usefixtures("clock")
 
@@ -196,19 +197,20 @@ def test_the_table_step_runs_once_per_writer_connection_outside_any_transaction(
     assert runs == [False]
 
 
-def test_a_new_writer_connection_runs_the_table_step_again(backend, scope_a):
+def test_a_new_writer_connection_runs_the_table_step_again(scope_a):
     """A file restored in place without the table comes back on a new writer connection, which runs the step again,
     as each connection main's gateway/delivery_ledger.py opened did."""
-    store = backend.open(scope_a)
-    store.coordination.record_delivery_obligation(obligation_id="a", session_key="k", platform="telegram", chat_id="1",
-                                                  thread_id=None, content="x", owner=LIVE)
-    with sqlite3.connect(store_for(scope_a)) as conn:
-        conn.execute("DROP TABLE delivery_obligations")
-    conn.close()
-    holder = store.holder()
-    with holder._lock:
-        holder._close_connection_quietly(holder._conn)
-        holder._conn = None
-    store.coordination.record_delivery_obligation(obligation_id="b", session_key="k", platform="telegram", chat_id="1",
-                                                  thread_id=None, content="y", owner=LIVE)
-    assert store.coordination.list_obligation_owners() == {RecordedOwner(pid=LIVE.pid, started_at=LIVE.started_at)}
+    # Lend the same holder across both writes: a registry release would also reset the per-holder setup cache.
+    with StoreHolder(profile_home(scope_a.name) / "state.db") as holder:
+        store = lent_store(holder)
+        store.coordination.record_delivery_obligation(obligation_id="a", session_key="k", platform="telegram", chat_id="1",
+                                                      thread_id=None, content="x", owner=LIVE)
+        with sqlite3.connect(store_for(scope_a)) as conn:
+            conn.execute("DROP TABLE delivery_obligations")
+        conn.close()
+        # Release the WAL guard with the connection, then reopen on the same holder.
+        holder.close()
+        store.coordination.record_delivery_obligation(obligation_id="b", session_key="k", platform="telegram", chat_id="1",
+                                                      thread_id=None, content="y", owner=LIVE)
+        assert store.holder() is holder
+        assert store.coordination.list_obligation_owners() == {RecordedOwner(pid=LIVE.pid, started_at=LIVE.started_at)}

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { parseCheckOutput } from './app-installer'
 import { checkLightPackage, type LightPackageCheckDeps } from './light-app-installer'
 import type { AppInstallerMainEntry } from './msix-stage'
 
@@ -21,7 +20,7 @@ function entry(over: Partial<AppInstallerMainEntry> = {}): AppInstallerMainEntry
 async function check(installed: object, feed = entry(), over: Partial<LightPackageCheckDeps> = {}) {
   const prepare = vi.fn(async () => 'update.appinstaller')
 
-  const { code, stdout } = await checkLightPackage({
+  const result = await checkLightPackage({
     identityName: IDENTITY,
     prepare,
     command: async () => ({ stdout: JSON.stringify(installed), stderr: '' }),
@@ -29,7 +28,7 @@ async function check(installed: object, feed = entry(), over: Partial<LightPacka
     ...over
   })
 
-  return { prepare, result: parseCheckOutput(code, stdout) }
+  return { prepare, result }
 }
 
 describe('the App Installer check of a Light package', () => {

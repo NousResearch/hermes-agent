@@ -1,8 +1,9 @@
 // The App Installer update check for Light, which ships no Python to ask winrt with.
 //
 // Windows still names the feed the package was installed from; Light reads that feed's version and
-// compares it with the installed one. It answers in the payload checker's own JSON and exit codes
-// (hermes_cli/windows_appinstaller_update.py), so AppInstallerStrategy treats both the same.
+// compares it with the installed one.
+
+import type { AppInstallerCheck } from '../app-updater'
 
 import { newerWindowsVersion } from './app-installer'
 import { type NativeCommandResult, runChannelCommand } from './channel-native'
@@ -64,7 +65,7 @@ async function installedPackage(deps: LightPackageCheckDeps): Promise<{ version:
 }
 
 /** Resolves in every case: a check that could not run is an unknown, never "no update". */
-export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<{ code: number; stdout: string }> {
+export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<AppInstallerCheck> {
   try {
     const { version, source } = await installedPackage(deps)
     channelPublicBase(source)
@@ -75,11 +76,8 @@ export async function checkLightPackage(deps: LightPackageCheckDeps): Promise<{ 
       version
     )
 
-    return { code: available ? 2 : 0, stdout: JSON.stringify({ available, source_uri: source }) }
+    return { available, sourceUri: source }
   } catch (error) {
-    return {
-      code: 1,
-      stdout: JSON.stringify({ available: null, error: error instanceof Error ? error.message : String(error) })
-    }
+    return { available: null, error: error instanceof Error ? error.message : String(error) }
   }
 }

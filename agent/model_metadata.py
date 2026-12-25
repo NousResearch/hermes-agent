@@ -37,6 +37,7 @@ from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and be
     _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
+from agent.lmstudio_models import is_lmstudio_models_payload, lmstudio_loaded_context
 from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
@@ -755,7 +756,7 @@ def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[st
     # Most specific first: (name, paths tried until one answers 200, body check). LM Studio answers /api/tags
     # with {"error": ...} and 200, so Ollama's body must carry "models"; older llama.cpp builds have no /v1 prefix.
     waterfall = (
-        ("lm-studio", (f"{lmstudio_url}/api/v1/models",), lambda r: True),
+        ("lm-studio", (f"{lmstudio_url}/api/v1/models",), is_lmstudio_models_payload),
         ("ollama", (f"{server_url}/api/tags",), lambda r: "models" in r.json()),
         ("llamacpp", (f"{server_url}/v1/props", f"{server_url}/props"), lambda r: "default_generation_settings" in r.text),
         ("vllm", (f"{server_url}/version",), lambda r: "version" in r.json()),
@@ -960,16 +961,6 @@ def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: 
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 
-def _lmstudio_loaded_context(model: dict[str, Any]) -> Optional[int]:
-    """Context of the first loaded LM Studio instance (the runtime value), else None."""
-    for inst in model.get("loaded_instances", []) or []:
-        cfg = inst.get("config", {}) if isinstance(inst, dict) else None
-        ctx = cfg.get("context_length") if isinstance(cfg, dict) else None
-        if isinstance(ctx, int) and ctx > 0:
-            return ctx
-    return None
-
-
 def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[str, dict[str, Any]]:
     """LM Studio ``/api/v1/models`` → cache; context comes from the first loaded instance."""
     response = model_metadata_http.get(_lmstudio_server_root(normalized).rstrip("/") + "/api/v1/models", headers=headers, timeout=(5, 10), verify=model_metadata_http.resolve_verify(normalized))
@@ -979,7 +970,7 @@ def _lmstudio_native_models(normalized: str, headers: dict[str, str]) -> dict[st
         model_id = (model.get("key") or model.get("id")) if isinstance(model, dict) else None
         if not model_id:
             continue
-        entry = _endpoint_model_entry(model, model_id, _lmstudio_loaded_context(model))
+        entry = _endpoint_model_entry(model, model_id, lmstudio_loaded_context(model))
         _add_model_aliases(cache, model_id, entry)
         alt_id = model.get("id")
         if isinstance(alt_id, str) and alt_id and alt_id != model_id:

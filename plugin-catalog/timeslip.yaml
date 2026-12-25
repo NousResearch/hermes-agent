@@ -1,0 +1,24 @@
+name: timeslip
+title: TimeSlip
+repo: https://github.com/syin31437-collab/TimeSlip
+sha: f52836859b015a81546c65dc0f542c5ac5c3f19b
+subdir: integrations/hermes/catalog/timeslip
+description: >-
+  Fork a protected DeepSeek chat before a prompt. Rewind the conversation, private
+  notes, preferences and managed text together. Keep the old attempt available to
+  the user. Paid prompts and reviews send selected context to DeepSeek using
+  DEEPSEEK_API_KEY via Hermes. Local commands work offline.
+maintainer: syin31437-collab
+tier: community
+category: memory
+version: "0.4.0"
+requires_hermes: ">=1.1.1"
+platforms: [macos]
+known_issues:
+  - "Separate CLI chat. Does not rewind ordinary Hermes sessions or global memory"
+  - "Keep the legacy 0.17 adapter in a separate profile"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

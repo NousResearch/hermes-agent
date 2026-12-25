@@ -23,7 +23,6 @@ import { useNavigate } from 'react-router'
 
 import { useApprovalOwnerSync, useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import {
-  STATUSBAR_WAITING,
   StatusbarControls,
   StatusbarDragHostContext,
   type StatusbarItem,
@@ -147,11 +146,11 @@ export function statusBarItems(
   hiddenIds: readonly string[] = [],
   order: readonly string[] = []
 ): StatusbarItem[] {
+  // An opted-in readout with no data yet keeps its chip, showing the waiting placeholder ('—'):
+  // the bar's chip set stays the same in every chat instead of dropping out until the first turn
+  // reports (the classic bar never dropped it either).
   const shown = items.filter(
-    item =>
-      !item.hidden &&
-      (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id)) &&
-      item.label !== STATUSBAR_WAITING
+    item => !item.hidden && (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
   )
 
   const leading = leadingItems(shown, contributed)

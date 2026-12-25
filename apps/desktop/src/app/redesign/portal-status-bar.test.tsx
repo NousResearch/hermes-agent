@@ -43,9 +43,10 @@ const PLUGINS = new Set(['some-plugin:item'])
 const ids = (items: readonly StatusbarItem[]) => items.map(entry => entry.id)
 
 describe('the redesign’s split of the statusbar', () => {
-  it('puts the chat’s readouts on the bar, workspace first, then plugins’, update pill last, without waiting or hidden ones', () => {
+  it('puts the chat’s readouts on the bar, workspace first, then plugins’, update pill last, without hidden ones — a waiting readout keeps its chip', () => {
     expect(ids(statusBarItems(BAR, PLUGINS))).toEqual([
       'workspace-cwd',
+      'context-usage',
       'cache-hit-rate',
       'approval-mode',
       'some-plugin:item',
@@ -56,6 +57,7 @@ describe('the redesign’s split of the statusbar', () => {
   it('keeps a readout the user hid in classic off the bar', () => {
     expect(ids(statusBarItems(BAR, PLUGINS, ['cache-hit-rate', 'approval-mode']))).toEqual([
       'workspace-cwd',
+      'context-usage',
       'some-plugin:item',
       'version-client'
     ])
@@ -68,8 +70,15 @@ describe('the redesign’s split of the statusbar', () => {
   it('lays the chips out in the user’s saved order, update pills still closing the bar', () => {
     expect(
       ids(statusBarItems(BAR, PLUGINS, [], ['some-plugin:item', 'approval-mode', 'workspace-cwd', 'version-client']))
-      // The order never saw the cache readout: it keeps its shipped second slot.
-    ).toEqual(['some-plugin:item', 'cache-hit-rate', 'approval-mode', 'workspace-cwd', 'version-client'])
+      // The order never saw the cache readout: it keeps its shipped slot.
+    ).toEqual([
+      'some-plugin:item',
+      'context-usage',
+      'cache-hit-rate',
+      'approval-mode',
+      'workspace-cwd',
+      'version-client'
+    ])
   })
 
   it('closes the bar with the update pills, app then backend, even when the user hid them', () => {

@@ -1,4 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { registry } from '@/contrib/registry'
@@ -10,7 +11,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 
-import { __resetBackendSkinSync } from './backend-sync'
+import { $backendCustomCSS, __resetBackendSkinSync } from './backend-sync'
 import { modePref, skinPref, ThemeProvider, useTheme } from './context'
 import { midnightTheme } from './presets'
 import { requestMode, requestTheme } from './request'
@@ -100,6 +101,42 @@ describe('requestTheme', () => {
       act(() => $selectedStoredSessionId.set(null))
       forgetSessionOwnerHintsForSession(home)
       forgetSessionOwnerHintsForSession(work)
+    }
+  })
+
+  it('paints only the incoming palette when focus and the owner stylesheet change together', () => {
+    const work = 'saved-work-chat'
+    $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
+    setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
+    skinPref.assign('work', 'midnight')
+    skinPref.assign('default', 'noir')
+    modePref.assign('default', 'dark')
+    $backendCustomCSS.set({ noir: 'body { color: red; }' })
+
+    const paints: string[] = []
+    function PaletteReader() {
+      ctx = useTheme()
+      useLayoutEffect(() => {
+        paints.push(cssVar('--theme-background-seed'))
+      })
+
+      return null
+    }
+
+    try {
+      render(
+        <ThemeProvider>
+          <PaletteReader />
+        </ThemeProvider>
+      )
+      paints.length = 0
+      act(() => $selectedStoredSessionId.set(work))
+      expect(ctx.themeName).toBe('midnight')
+      expect(paints).toEqual([ctx.theme.colors.background])
+    } finally {
+      act(() => $selectedStoredSessionId.set(null))
+      forgetSessionOwnerHintsForSession(work)
+      act(() => $connection.set(null))
     }
   })
 

@@ -11,7 +11,17 @@
 
 import { ensureContrast, mix, parseColor } from '@hermes/shared/color'
 import { useStore } from '@nanostores/react'
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useState
+} from 'react'
 
 import { $registryVersion } from '@/contrib/registry'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
@@ -394,12 +404,6 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   root.classList.toggle('dark', isDark)
 
-  // Translucency is tuned per appearance, and "appearance" means the palette
-  // actually painted — a skin that keeps a bright surface in "dark" wants
-  // light's tint. Publishing from here covers the boot paint too, so the very
-  // first resolved state main is told about is already the right one.
-  setAppearance(rendered)
-
   // Brand seeds feed every glass + shadcn token via `color-mix()` in styles.css.
   const seeds: Record<string, string> = {
     '--theme-foreground': c.foreground,
@@ -530,7 +534,9 @@ if (typeof window !== 'undefined') {
   const resolved = resolveMode(pref)
   const theme = deriveTheme(normalizeSkin(storedSkin(profile)), resolved)
   applyTheme(theme, resolved)
-  syncNativeTheme(pref, renderedModeFor(theme.colors, resolved))
+  const rendered = renderedModeFor(theme.colors, resolved)
+  setAppearance(rendered)
+  syncNativeTheme(pref, rendered)
 }
 
 // ─── Context ────────────────────────────────────────────────────────────────
@@ -580,6 +586,12 @@ const ThemeContext = createContext<ThemeContextValue>({
   clearThemePreview: () => {}
 })
 
+const readAppearance = (profile: string) => ({
+  profile,
+  themeName: typeof window === 'undefined' ? null : skinPref.stored(profile),
+  mode: typeof window === 'undefined' ? ('system' as const) : modePref.resolve(profile)
+})
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   // Keep the boot paint until connected, then follow chat focus even if the gateway stays put.
   const focusedProfile = useStore($focusedWindowProfile)
@@ -610,20 +622,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [portalShell, userThemes, backendThemes, registryVersion]
   )
 
-  const [themeName, setThemeNameState] = useState<null | string>(() =>
-    typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)
-  )
+  const [appearance, setAppearanceState] = useState(() => readAppearance(profileKey))
+  // Focus also swaps the backend palette and stylesheet. Resolve the incoming pick
+  // in the same render so we never commit the outgoing skin with the new CSS.
+  if (appearance.profile !== profileKey) {
+    setAppearanceState(readAppearance(profileKey))
+  }
+  const { themeName, mode } = appearance
 
-  const [mode, setModeState] = useState<ThemeMode>(() =>
-    typeof window === 'undefined' ? 'system' : modePref.resolve(BOOT_PROFILE_KEY)
-  )
-
-  // Follow profile switches: paint the profile's assigned skin + mode and
-  // remember it for the next boot's first paint.
   useEffect(() => {
     rememberActiveProfileKey(profileKey)
-    setThemeNameState(skinPref.stored(profileKey))
-    setModeState(modePref.resolve(profileKey))
   }, [profileKey])
 
   // Appearance is per-profile localStorage, and every desktop window is another
@@ -636,10 +644,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      const live = $focusedWindowProfile.get()
-
-      setThemeNameState(skinPref.stored(live))
-      setModeState(modePref.resolve(live))
+      setAppearanceState(readAppearance($focusedWindowProfile.get()))
     }
 
     window.addEventListener('storage', onStorage)
@@ -702,7 +707,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // in front of the theme's own stack, so an empty value is exactly the theme.
   const chatFontFamily = useStore($chatFontFamily)
 
-  useEffect(() => applyTheme(paintedTheme, paintedMode, chatFontFamily), [paintedTheme, paintedMode, chatFontFamily])
+  useInsertionEffect(
+    () => applyTheme(paintedTheme, paintedMode, chatFontFamily),
+    [paintedTheme, paintedMode, chatFontFamily]
+  )
+
+  // Translucency follows the painted palette, not the requested mode. Keep
+  // store updates out of the CSS insertion pass.
+  useLayoutEffect(() => setAppearance(renderedMode), [renderedMode])
 
   // Keep the native window appearance pinned to the app theme (vibrancy
   // material, titlebar, new-window pre-paint background).
@@ -715,7 +727,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     skinPref.assign(profile, next, focused)
     if (focused) {
       setPreview(null)
-      setThemeNameState(next)
+      setAppearanceState(current => ({ ...current, themeName: next }))
     }
   }, [])
 
@@ -726,7 +738,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const setMode = useCallback((next: ThemeMode) => {
     recordFeatureUse('skins')
     setPreview(null)
-    setModeState(next)
+    setAppearanceState(current => ({ ...current, mode: next }))
     modePref.assign($focusedWindowProfile.get(), next)
   }, [])
 

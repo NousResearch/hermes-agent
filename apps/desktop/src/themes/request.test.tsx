@@ -103,28 +103,33 @@ describe('requestTheme', () => {
     }
   })
 
-  it('keeps a late Marketplace pick with the initiating chat without repainting the current one', () => {
+  it.each([null, 'noir'])('keeps a late Marketplace pick in Work with fallback %s', fallback => {
     const work = 'saved-work-chat'
     $connection.set({ mode: 'local', sharedPrimary: true } as HermesConnection)
     setSessionOwnerHint(work, { connectionId: 'local', profile: 'work', targetProfile: 'work' })
-    skinPref.assign('work', 'mono')
-    skinPref.assign('default', 'noir')
+    if (fallback) {
+      skinPref.assign('work', 'mono')
+      skinPref.assign('default', fallback)
+    }
 
     try {
       $selectedStoredSessionId.set(work)
       renderProbe()
       const onInstalled = ctx.setTheme
       act(() => $selectedStoredSessionId.set(null))
+      const initial = ctx.themeName
       act(() => onInstalled('midnight'))
 
-      expect(ctx.themeName).toBe('noir')
-      expect(skinPref.resolve('default')).toBe('noir')
+      expect(ctx.themeName).toBe(initial)
       act(() => $selectedStoredSessionId.set(work))
       expect(ctx.themeName).toBe('midnight')
+      act(() => $selectedStoredSessionId.set(null))
+      expect(ctx.themeName).toBe(initial)
+      expect(skinPref.stored('default')).toBe(fallback)
     } finally {
       act(() => $selectedStoredSessionId.set(null))
       forgetSessionOwnerHintsForSession(work)
-      $connection.set(null)
+      act(() => $connection.set(null))
     }
   })
 

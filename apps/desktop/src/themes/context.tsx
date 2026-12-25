@@ -114,7 +114,7 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
   const stored = (profile: string): string | null => {
     promoteUnanimousLegacy(record, legacy)
 
-    return storedStringRecord(record)[profile] ?? storedString(legacy)
+    return storedStringRecord(record)[profile] ?? (storedString(legacy) || null)
   }
 
   return {
@@ -123,6 +123,10 @@ const profilePref = <T extends string>(record: string, legacy: string, normalize
     resolve: (profile: string): T => normalize(stored(profile)),
     assign: (profile: string, value: T, mirror = true): void => {
       if (profile !== 'default') {
+        if (!mirror && storedString(legacy) === null) {
+          // Don't let legacy migration promote a first, background install on the next read.
+          persistString(legacy, '')
+        }
         persistStringRecord(record, { ...storedStringRecord(record), [profile]: value })
       }
       if (profile === 'default' || mirror) {

@@ -51,13 +51,15 @@ const REPLAY = {
 //             send is bound (a new chat creates its session first) the tagged echo counts as `shown` only.
 //   working : that session's own busy state (`sessionBusy`), never the foreground chat's.
 // `shown` reads the whole pair (the user's own echo is acknowledgement). `evidence` reads the work: the
-// pair's text outside its user message(s), so a tool row naming the replayed command counts. `final` reads
-// only what the assistant wrote for the user, its reply text parts (SELECTORS.replyContent inside an
-// assistant message): a tool row, a status line or reasoning that happens to hold the answer text is
-// evidence, never the delivered answer. Self-contained: serialized into the page.
+// pair's text outside its user message(s), so a tool row naming the replayed command counts. The answer is
+// read only in what the assistant wrote for the user, its reply text parts (SELECTORS.replyContent inside
+// an assistant message), per message (its data-message-id) in paint order: `replies` is
+// [{ message, answers: [bool per reply text part] }]. A tool row, status line or reasoning holding the
+// answer text is evidence, never the answer. Which reply part is the turn's FINAL answer is decided only once
+// the turn has settled (turnSegments, attributeFinal). Self-contained: serialized into the page.
 export function classifyPair(pair, { evidence, answer, userSelector, assistantSelector, replySelector }) {
   if (!pair) {
-    return { shown: false, evidence: false, final: false }
+    return { shown: false, evidence: false, replies: [] }
   }
 
   const visit = el => {
@@ -73,13 +75,67 @@ export function classifyPair(pair, { evidence, answer, userSelector, assistantSe
   }
 
   const work = visit(pair)
-  const replies = [...pair.querySelectorAll(assistantSelector)].flatMap(a => [...a.querySelectorAll(replySelector)])
 
-  return {
-    shown: pair.innerText.trim() !== '',
-    evidence: evidence.some(e => work.includes(e)),
-    final: replies.some(r => r.innerText.includes(answer))
+  const replies = [...pair.querySelectorAll(assistantSelector)].map(a => ({
+    message: a.getAttribute('data-message-id'),
+    answers: [...a.querySelectorAll(replySelector)].map(r => r.innerText.includes(answer))
+  }))
+
+  return { shown: pair.innerText.trim() !== '', evidence: evidence.some(e => work.includes(e)), replies }
+}
+
+// The turn's reply text segments, keyed by message/part structure, never by text: `<tool calls before it>.<its
+// ordinal among the text parts after that many calls>` over the turn's messages (turnParts: [{ id, parts:
+// [{ kind: 'text' | 'tool' | 'other', empty }] }]). The key survives the live bubbles being replaced by the
+// stored merged message (new message ids, same parts) and tells a note before a tool call from the final
+// text after it, whatever either says. Returns { byMessage: { [id]: [key per non-empty text part] }, last }.
+// Self-contained: serialized into the page.
+export function turnSegments(parts) {
+  const byMessage = {}
+  const ordinal = {}
+  let tools = 0
+  let last = null
+
+  for (const message of parts || []) {
+    const keys = []
+
+    for (const part of message.parts) {
+      if (part.kind === 'tool') {
+        tools += 1
+      } else if (part.kind === 'text' && !part.empty) {
+        ordinal[tools] = (ordinal[tools] ?? -1) + 1
+        last = `${tools}.${ordinal[tools]}`
+        keys.push(last)
+      }
+    }
+
+    byMessage[message.id] = keys
   }
+
+  return { byMessage, last }
+}
+
+// The segment keys a sample shows holding the answer: each painted reply text part mapped to its part by
+// its own message's data-message-id and its place among that message's non-empty text parts. While the turn
+// works nothing folds and the store may be ahead of the paint by parts appended at the end, so parts align
+// from the start; once it has settled, notes may have folded away ahead of the final text, so they align from
+// the end. A message the store does not hold, or with more painted parts than stored ones, maps to nothing.
+// Self-contained: serialized into the page.
+export function answerSegments(replies, segments, working) {
+  const keys = []
+
+  for (const { message, answers } of replies) {
+    const texts = segments.byMessage[message]
+
+    if (!texts || answers.length > texts.length) {
+      continue
+    }
+
+    const offset = working ? 0 : texts.length - answers.length
+    answers.forEach((has, i) => has && keys.push(texts[offset + i]))
+  }
+
+  return keys.sort()
 }
 
 // The measured turn's identity in the page: { bound, ambiguous, session, pair }. Self-contained.
@@ -99,14 +155,15 @@ export function measuredTurn(tag, record, drive, root, { pairSelector, userSelec
   }
 
   const session = record.sessions[0]
+  const submission = record.submissions?.[0] ?? null
 
   if (drive.activeSession() !== session) {
-    return { bound: true, ambiguous: false, session, pair: null }
+    return { bound: true, ambiguous: false, session, submission, pair: null }
   }
 
   const pairs = tagged()
 
-  return { bound: true, ambiguous: pairs.length > 1, session, pair: pairs.length === 1 ? pairs[0] : null }
+  return { bound: true, ambiguous: pairs.length > 1, session, submission, pair: pairs.length === 1 ? pairs[0] : null }
 }
 
 export const recorder = (tag, { evidence, answer }) => `(async () => {
@@ -117,21 +174,44 @@ export const recorder = (tag, { evidence, answer }) => `(async () => {
     assistantSelector: ${JSON.stringify(SELECTORS.assistantMessage)}, replySelector: ${JSON.stringify(SELECTORS.replyContent)}, pairSelector: ${JSON.stringify(SELECTORS.turnPair)} }
   const classify = ${classifyPair.toString()}
   const measured = ${measuredTurn.toString()}
+  const turnSegments = ${turnSegments.toString()}
+  const answerSegments = ${answerSegments.toString()}
+  const attributeFinal = ${attributeFinal.toString()}
   const frames = []
   let queued = false
-  const state = { armed: false, live: true, frames }
+  // byMessage: the latest part structure seen for each of the turn's messages (the store can lag the paint)
+  const state = { armed: false, live: true, frames, byMessage: {} }
+  const read = () => {
+    const record = window.__PERF_OWNERS__ && window.__PERF_OWNERS__.tags[tag]
+    const own = measured(tag, record, drive, document, opts)
+    const working = own.session === null ? true : drive.sessionBusy(own.session)
+    // the turn's own messages and parts, only while its pair is in front: the store, found by this send's
+    // submission id, which exists only once the send is bound and unambiguous
+    const segments = turnSegments(own.pair && own.submission ? drive.turnParts(own.submission) : null)
+    return { own, working, segments }
+  }
+  // The final segment, once the turn has settled: the last text part of the turn (after its last tool call).
+  state.finalSegment = () => {
+    const { working, segments } = read()
+    return working ? null : segments.last
+  }
+  // Retrospective attribution of the recorded frames (see attributeFinal).
+  state.attributed = () => attributeFinal(frames, state.finalSegment(), state.byMessage)
   const sample = () => {
     queued = false
     // a callback queued before stop() never adds a sample to a stopped recording
     if (!state.live) return
-    const record = window.__PERF_OWNERS__ && window.__PERF_OWNERS__.tags[tag]
-    const own = measured(tag, record, drive, document, opts)
+    const { own, working, segments } = read()
     const seen = classify(own.pair, opts)
-    // unbound: the echo acknowledges; evidence and the answer count only once the send is bound
+    Object.assign(state.byMessage, segments.byMessage)
+    // unbound: the echo acknowledges; evidence and the answer count only once the send is bound (and its pair
+    // in front). replies: what this frame paints (which reply parts of which message hold the answer), the
+    // observation only; which segment is final, and so which frame first painted it, is decided after the turn
+    // settles, so a note painted now can never be credited as the final answer.
     const f = { at: Date.now(), bound: own.bound, ambiguous: own.ambiguous, front: own.pair !== null, shown: seen.shown,
-      evidence: own.bound && seen.evidence, final: own.bound && seen.final, working: own.session === null ? true : drive.sessionBusy(own.session) }
+      evidence: own.bound && seen.evidence, replies: own.pair && own.submission ? seen.replies : [], working }
     const last = frames[frames.length - 1]
-    if (!last || ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'final', 'working'].some(k => last[k] !== f[k])) frames.push(f)
+    if (!last || ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'working'].some(k => last[k] !== f[k]) || JSON.stringify(last.replies) !== JSON.stringify(f.replies)) frames.push(f)
   }
   const schedule = () => { if (!queued && state.live) { queued = true; requestAnimationFrame(sample) } }
   const observer = new MutationObserver(schedule)
@@ -320,7 +400,7 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
     while (Date.now() < deadline) {
       await sleep(200)
       const state = await cdp.eval(`(() => {
-        const f = window.__FIRST_PROGRESS__.frames
+        const f = window.__FIRST_PROGRESS__.attributed()
         const last = f[f.length - 1]
         return { n: f.length, ambiguous: f.some(x => x.ambiguous), done: !!last && last.bound && !last.ambiguous && last.front && last.final && !last.working }
       })()`)
@@ -340,7 +420,7 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
     }
   } finally {
     // the recorder (and the hold's arming) never outlives its turn, whatever ended it
-    frames = await cdp.eval('(() => { window.__FIRST_PROGRESS__.stop(); return window.__FIRST_PROGRESS__.frames })()').catch(() => null)
+    frames = await cdp.eval('(() => { const s = window.__FIRST_PROGRESS__; const frames = s.attributed(); s.stop(); return frames })()').catch(() => null)
   }
 
   if (frames?.some(f => f.ambiguous)) {
@@ -363,6 +443,20 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
     splashes_closed: readiness.splashes_closed,
     ...progressTimeline(frames, { submitAt, generationDoneAt: generationDoneAt(providerLog, turnId) })
   }
+}
+
+// Retrospective attribution, once the turn has settled: each frame's painted reply parts mapped to segments
+// with the latest part structure seen for their message (byMessage: the store can lag the paint by a frame or
+// more, so a frame is never judged by the store of its own moment), `answer` the segments it painted holding
+// the answer, and `final` when that includes the settled turn's final segment. final_ms is so the first paint
+// of the answer in the final segment: never a note's paint, never the idle time. No final segment (still
+// working, ambiguous, not in front): no frame is final. Self-contained: serialized into the page.
+export function attributeFinal(frames, finalSegment, byMessage) {
+  return frames.map(f => {
+    const answer = answerSegments(f.replies || [], { byMessage }, f.working)
+
+    return { ...f, answer, final: Boolean(finalSegment) && answer.includes(finalSegment) }
+  })
 }
 
 /**
@@ -389,7 +483,7 @@ const p50 = (timelines, key) => {
 
 // The __PERF_DRIVE__ methods first-progress and the helpers it reaches (composer-ready, idle/cleanup,
 // redial, new chat) call.
-export const FIRST_PROGRESS_DRIVE = ['activeSession', 'sessionBusy', 'onSessionChange', 'connected', 'freshDraftKey', 'reconnect', 'sessionsLoading', 'workingSessions']
+export const FIRST_PROGRESS_DRIVE = ['activeSession', 'sessionBusy', 'onSessionChange', 'turnParts', 'connected', 'freshDraftKey', 'reconnect', 'sessionsLoading', 'workingSessions']
 
 export default {
   name: 'first-progress',

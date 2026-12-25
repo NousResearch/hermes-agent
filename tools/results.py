@@ -449,7 +449,17 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
     The write is read back and compared byte-for-byte before the caller tells the model "Full
     output saved": a partially-flushed or corrupted file (quota, ENOSPC race) fails closed to the
     bounded inline truncation instead of referencing an archive that silently lost bytes.
+
+    The file is owner-only: it holds raw tool output (``env``, a config file, an MCP reply). The folder keeps
+    its own mode, because the sandboxes mount it. One exception keeps the umask: a prune original on the Docker
+    backend. An image that runs as another non-root user could not open it, and unlike a spill, whose
+    readability is probed first (:func:`_sandbox_visible_spillover_path`), its stub has no fallback.
     """
+    mode = 0o666 if subdir == PRUNED_SUBDIR and _archive_backend() == "docker" else 0o600
+
+    def create(name, flags):
+        return os.open(name, flags, mode)
+
     data = content.encode("utf-8", errors="replace")
     created = False
     try:
@@ -461,7 +471,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         # the fallback: a prior transcript may still refer to either path.
         while True:
             try:
-                stream = open(path, "xb")
+                stream = open(path, "xb", opener=create)
             except FileExistsError:
                 if exclusive:
                     raise
@@ -476,7 +486,7 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                     # An identical retry may reach the fallback while it is still being
                     # written. Save a separate copy rather than waiting or losing the link.
                     path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
-                    stream = open(path, "xb")
+                    stream = open(path, "xb", opener=create)
                     break
             else:
                 break

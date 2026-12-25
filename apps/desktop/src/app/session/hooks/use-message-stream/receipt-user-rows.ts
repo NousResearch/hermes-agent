@@ -123,7 +123,8 @@ export function hasMissingReceiptUserRow(
   if (!hasExplicitVisibleUserRows) {
     const lastUserIndex = messages.findLastIndex(message => message.role === 'user' && !message.hidden)
     const turnOpenedHidden = messages.some(
-      (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden && message.afterHiddenPrompt === true
+      (message, index) =>
+        index > lastUserIndex && message.role === 'assistant' && !message.hidden && message.afterHiddenPrompt === true
     )
 
     if (turnOpenedHidden) {

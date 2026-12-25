@@ -66,7 +66,11 @@ it('asks the owner to hold a compressed chat’s queue, parked under its lineage
   })
   reconcileOwnerQueueHold('root', true)
 
-  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({ session_id: 'runtime', hold_queue: true, [USER_STOP]: true })
+  expect(stopInterruptParams('runtime', ['tip', 'runtime'])).toEqual({
+    session_id: 'runtime',
+    hold_queue: true,
+    [USER_STOP]: true
+  })
 })
 
 it("marks a person's Stop even with nothing to hold, never Send now's interrupt", () => {

@@ -159,10 +159,19 @@ it('does not assign the foreground registry owner to a legacy untagged row', asy
   const write = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
   const legacy = { ...row, connection_id: undefined }
   const { result } = renderHook(() => useSimplifiedPinWrites('gateway-b', vi.fn()))
-  await act(async () => { await result.current.setPinned(legacy, true) })
-  expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: true }, {
-    connectionId: null, pinnedRoute: true, profile: 'research'
+  await act(async () => {
+    await result.current.setPinned(legacy, true)
   })
+  expect(write).toHaveBeenCalledWith(
+    'chat',
+    'PATCH',
+    { pinned: true },
+    {
+      connectionId: null,
+      pinnedRoute: true,
+      profile: 'research'
+    }
+  )
   expect(result.current.value({ ...legacy, connection_id: 'gateway-b' })).toBeUndefined()
 })
 
@@ -241,9 +250,9 @@ it('unpins an untagged primary row instead of its remote same-ID twin open in a 
   vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => {
     requests.push({ connectionId: request.connectionId, method: request.method, path: request.path })
 
-    return (request.method === 'PATCH'
-      ? { ok: true }
-      : { exists: true, runtime_generation: 1, runtime_revision: 1 }) as never
+    return (
+      request.method === 'PATCH' ? { ok: true } : { exists: true, runtime_generation: 1, runtime_revision: 1 }
+    ) as never
   })
   // The twin is open in a tile on the remote machine, so the real owner lookup
   // resolves that route first. The clicked sidebar row, however, is the
@@ -279,9 +288,15 @@ it('clears every connection to one gateway when one route unpins the shared pin'
   })
 
   // Both routes reach ONE gateway, so the write and its paint cover the chat, not just `direct`.
-  expect(write).toHaveBeenCalledWith('chat', 'PATCH', { pinned: false }, {
-    connectionId: 'direct', profile: 'default'
-  })
+  expect(write).toHaveBeenCalledWith(
+    'chat',
+    'PATCH',
+    { pinned: false },
+    {
+      connectionId: 'direct',
+      profile: 'default'
+    }
+  )
   expect($sessions.get().every(row => row.pinned === false)).toBe(true)
   expect(hook.current.value(ssh)).toBe(false)
   expect(simplifiedPins($sessions.get(), ['chat'], new Set(), hook.current.value, 'direct', installIdOf)).toEqual([])
@@ -430,9 +445,16 @@ it('pins an untagged research FTS hit through the research profile scope', async
     await result.current.setPinned(hit, true)
   })
 
-  expect(mutate).toHaveBeenCalledWith('older-research', 'PATCH', { pinned: true }, {
-    connectionId: null, pinnedRoute: true, profile: 'research'
-  })
+  expect(mutate).toHaveBeenCalledWith(
+    'older-research',
+    'PATCH',
+    { pinned: true },
+    {
+      connectionId: null,
+      pinnedRoute: true,
+      profile: 'research'
+    }
+  )
 })
 
 it('re-filters a bare search-only pin when the ambient request switches to another machine', async () => {
@@ -454,7 +476,7 @@ it('re-filters a bare search-only pin when the ambient request switches to anoth
   expect(result.current.rows).not.toContainEqual(expect.objectContaining({ id: 'older-bare' }))
 })
 
-it("repaints a secondary-gateway Portal cache on a direct unpin so it stays unpinned", async () => {
+it('repaints a secondary-gateway Portal cache on a direct unpin so it stays unpinned', async () => {
   vi.useFakeTimers()
   vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
   const cached = makeSessionInfo({

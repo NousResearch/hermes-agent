@@ -81,11 +81,22 @@ def test_shared_import_reaches_the_production_portal_over_https_only(refresh_url
         assert any("ignoring invalid portal_base_url" in rec.getMessage() for rec in caplog.records)
 
 
+def test_shared_import_reads_the_retired_production_address_as_the_default_portal(refresh_urls, import_shared):
+    """``auth.json`` maps ``api.nousresearch.com`` to the default Portal when it loads; an older
+    shared store can still hold it, and its token belongs to the same Portal."""
+    imported = import_shared("https://api.nousresearch.com")
+
+    assert refresh_urls == [DEFAULT_NOUS_PORTAL_URL]
+    assert imported is not None and imported["portal_base_url"] == DEFAULT_NOUS_PORTAL_URL
+    assert auth_mod._read_shared_nous_state()["portal_base_url"] == DEFAULT_NOUS_PORTAL_URL
+
+
 @pytest.mark.parametrize("stored, override", [
     ("https://portal.example.net", None),        # host outside the allowlist
     (STAGING, None),                             # a staging sign-in, importing profile has no override
     ("portal.staging-nousresearch.com", None),   # the same without a scheme
     ("https://[portal.nousresearch.com", None),  # unparseable authority
+    ("https://api.nousresearch.com", STAGING),   # the retired production address
     ("https://portal.nousresearch.com", STAGING),  # a production sign-in under a staging override
     ("", STAGING),                               # blank means the default Portal
 ])

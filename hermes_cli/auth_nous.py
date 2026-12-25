@@ -825,6 +825,7 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
             # Full state dict so refresh_nous_oauth_from_state has every field it needs.
             # The shared file's Portal URL passes the resolvers' gate first. A token is only good where it
             # was issued and a terminal rejection clears the file for every profile, so skip another host.
+            _migrate_stale_nous_portal_url({"nous": shared})
             portal = _nous_portal_base_url(shared)
             if _portal_host(portal) != _portal_host(shared.get("portal_base_url")):
                 logger.warning("Shared Nous sign-in is for another Portal than %s; not importing it", portal)

@@ -828,19 +828,20 @@ class FALVideoGenProvider(VideoGenProvider):
                                  managed=managed)
         if refusal:
             return _fal_error(refusal[0], refusal[1], prompt, model=family_id)
+        if "edit_sequence" in options:
+            from . import sequence
+
+            return sequence.run(self, family_id, prompt, refs, tier, options, task_id)
         kfields = {}
-        if kplan:
-            try:
+        try:
+            if kplan:
                 image_url_norm, end_image_norm, kfields, loose = kling.prepare(
                     kplan, refs=refs, image_url=image_url_norm, end_image_url=end_image_norm, managed=managed, task_id=task_id)
-            except ValueError as exc:
-                return _fal_error(str(exc), "invalid_input_media", prompt, model=family_id)
-            refs = {"image": loose} if loose else {}
-        elif refs:
-            try:
+                refs = {"image": loose} if loose else {}
+            elif refs:
                 refs = references.prepare(refs, managed=managed, task_id=task_id)
-            except ValueError as exc:
-                return _fal_error(str(exc), "invalid_reference_input", prompt, model=family_id)
+        except ValueError as exc:
+            return _fal_error(str(exc), "invalid_input_media" if kplan else "invalid_reference_input", prompt, model=family_id)
         if image_url_norm and not kplan:  # local files and data: URLs → fal CDN upload (managed) or inline data: URL (direct)
             from tools.fal_media_inputs import prepare_media_inputs
             try:

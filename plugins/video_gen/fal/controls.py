@@ -24,8 +24,10 @@ def properties(family_id: str) -> dict[str, Any]:
     if family_id in ("seedance-2.5", "seedance-2.6"):
         props.update(
             task={**_choice("auto", "reference", "editing", "extension"), "description": (
-                "References only. For swaps use editing with @Video1 and @Image1. Editing follows source length; "
-                "extension continues a clip. Input and output video are billed.")},
+                "Swap: editing with @Video1 and @Image1. Input + output billed.")},
+            edit_sequence={"type": "integer", "minimum": 0, "description": (
+                "Editing one local clip: reuse permitted paths, auto-split/retime, keep soundtrack. "
+                "0 plans free; then pass approved job count. Omit audio.")},
             output_format=_choice("mp4", "mov"),
             seed={"type": "integer", "description": "Reference jobs only."},
         )
@@ -84,6 +86,8 @@ def strict_error(family_id: str, family: dict[str, Any], modality: str, *, promp
                  negative_prompt: Any, audio: Any, seed: Any, upscale: Any, model_options: dict[str, Any]) -> str | None:
     """Why a family that opted in cannot run these settings exactly as given, else None. ``family`` is the entry as seen
     on the endpoint this job runs on (``references.reference_family`` for reference jobs)."""
+    if "edit_sequence" in model_options and any((audio is not None, upscale, seed is not None, negative_prompt)):
+        return "Sequence edits keep source audio. Omit audio, upscale, seed and negative_prompt."
     aspects = family["aspect_ratios"] or ()
     if family.get("aspect_follows_input") and aspect_ratio is not None:
         image_sets_it = modality == "image" and "aspect_ratio" in family.get("image_drop_keys", ())
@@ -138,6 +142,11 @@ def validate(family_id: str, supplied: Any, refs: dict, duration: int | None,
         raise ValueError("Editing follows the source video length; omit duration.")
     if options.get("task") in ("editing", "extension") and aspect_ratio not in (None, "auto"):
         raise ValueError("Editing and extension follow the source framing; omit aspect_ratio.")
+    if "edit_sequence" in options:
+        if options.get("task") != "editing" or len(refs["video"]) != 1 or refs.get("audio"):
+            raise ValueError("edit_sequence requires task=editing, one local video and optionally reference images.")
+        if options.keys() - {"task", "edit_sequence"}:
+            raise ValueError("Use only task and edit_sequence in model_options for a soundtrack-preserving MP4 edit.")
     if options.get("draft") and resolution not in (None, "480p"):
         raise ValueError("Draft requires 480p; omit resolution or disable draft.")
     return options

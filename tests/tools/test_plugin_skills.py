@@ -284,6 +284,33 @@ class TestSkillViewQualifiedName:
         [loaded] = [event for _, event in events if event["action"] == "loaded"]
         assert loaded["provenance"] == "installed"
 
+    def test_view_counts_use_under_the_canonical_name(self, tmp_path):
+        """``plugin:<namespace>:<skill>`` is an alias: its use lands on the resolved name."""
+        from tools.skill_usage import load_usage
+        from tools.skills_tool import _skill_view_with_bump
+
+        self._register_skill(tmp_path)
+        result = json.loads(_skill_view_with_bump({"name": "plugin:superpowers:writing-plans"}))
+
+        assert result["success"] is True
+        usage = load_usage()
+        assert list(usage) == ["superpowers:writing-plans"]
+        assert usage["superpowers:writing-plans"]["view_count"] == 1
+        assert usage["superpowers:writing-plans"]["use_count"] == 1
+
+    def test_unreadable_skill_file_returns_error(self, tmp_path):
+        from tools.skills_tool import skill_view
+
+        md = self._register_skill(tmp_path)
+        md.unlink()
+        md.mkdir()  # still exists, so the stale-entry cleanup does not apply, but cannot be read
+
+        result = json.loads(skill_view("superpowers:writing-plans"))
+
+        assert result["success"] is False
+        assert "Failed to read skill 'superpowers:writing-plans'" in result["error"]
+        assert self.pm.find_plugin_skill("superpowers:writing-plans") == md
+
     def test_invalid_namespace_returns_error(self, tmp_path):
         from tools.skills_tool import skill_view
 

@@ -458,6 +458,45 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   }
 }
 
+// Status collapses untracked folders into one row. Git treats a directory
+// opposite /dev/null as a tree comparison, so preview its files individually.
+async function untrackedFolderDiff(cwd: string, gitBin: string, env: NodeJS.ProcessEnv, folder: string) {
+  const options = { cwd, env, timeoutMs: 30_000 }
+  const listing = await execGit(
+    gitBin,
+    readGitArgs(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', folder]),
+    { ...options, maxOutputBytes: 4 * 1024 * 1024 }
+  ).catch(() => null)
+
+  if (!listing || listing.code !== 0) {
+    return '# Folder preview unavailable\n'
+  }
+
+  // Nested repositories remain opaque. Bound both process fan-out and total preview size.
+  const files = listing.stdout.split('\0').filter(name => name.startsWith(folder) && !name.endsWith('/'))
+  const visible = files.slice(0, 50)
+  const parts: string[] = []
+
+  for (let i = 0; i < visible.length; i += 4) {
+    const batch = await Promise.all(
+      visible.slice(i, i + 4).map(async name => {
+        const result = await execGit(
+          gitBin,
+          readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', name]),
+          { ...options, maxOutputBytes: 256 * 1024 }
+        ).catch(() => null)
+
+        return result?.code === 1 ? result.stdout : ''
+      })
+    )
+
+    parts.push(...batch.filter(Boolean))
+  }
+
+  const omitted = files.length - parts.length
+  return parts.join('') + (omitted ? `# ${omitted} more file(s) omitted\n` : '')
+}
+
 async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   if (gitBin === null) {
     return ''
@@ -492,6 +531,10 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   if (staged) {
     return safe(['--cached', '--', filePath])
+  }
+
+  if (filePath.endsWith('/')) {
+    return untrackedFolderDiff(cwd, gitBin || 'git', env, filePath)
   }
 
   const worktree = await safe(['--', filePath])

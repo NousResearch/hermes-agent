@@ -163,11 +163,28 @@ function parseHunks(diff: string): ParsedHunk[] {
   return hunks
 }
 
+// A collapsed folder can supply several Git patches. Parse each independently
+// so headers never become context lines in the preceding file's last hunk.
+export function parseDiff(diff: string): DiffLine[] {
+  const patches = diff.split(/^(?=diff --git )/m)
+
+  if (patches.length === 1) {
+    return parseFileDiff(diff)
+  }
+
+  return patches.flatMap((patch): DiffLine[] => {
+    const name = /^\+\+\+ (?:b\/)?([^\t\n]+)/m.exec(patch)?.[1]
+    const lines = parseFileDiff(patch)
+
+    return name ? [{ kind: 'context', text: name }, ...lines] : lines
+  })
+}
+
 // Cleaned diff → renderable lines: file-headers + `@@` hunks dropped (a blank
 // separator kept between hunks), markers stripped, kind recorded. Old/new line
 // numbers are tracked from each `@@ -a,b +c,d @@` header so a caller that wants
 // a gutter (the preview) can render them; the blank separator carries none.
-function parseDiff(diff: string): DiffLine[] {
+function parseFileDiff(diff: string): DiffLine[] {
   const hunks = parseHunks(diff)
 
   if (hunks.length === 0) {

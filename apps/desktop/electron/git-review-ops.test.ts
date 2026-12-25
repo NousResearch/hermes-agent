@@ -1180,3 +1180,101 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+const uncommittedDiff = (dir: string, filePath: string, staged = false) =>
+  reviewDiff(dir, filePath, 'uncommitted', null, staged, 'git')
+
+test('reviewDiff synthesizes an all-add diff for an untracked file', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, 'fresh.txt'), 'alpha\nbeta\n')
+
+  const diff = await uncommittedDiff(dir, 'fresh.txt')
+
+  assert.match(diff, /\+alpha/)
+  assert.match(diff, /\+beta/)
+})
+
+test('reviewDiff expands an untracked directory into its files', async () => {
+  const dir = makeRepo()
+
+  fs.mkdirSync(path.join(dir, 'newdir', 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'newdir', 'one.txt'), 'first\n')
+  fs.writeFileSync(path.join(dir, 'newdir', 'sub', 'two.txt'), 'second\n')
+
+  const diff = await uncommittedDiff(dir, 'newdir/')
+
+  assert.notEqual(diff.trim(), '')
+  assert.match(diff, /\+first/)
+  assert.match(diff, /\+second/)
+  // Every file is named, so the renderer can label a multi-file payload.
+  assert.match(diff, /newdir\/one\.txt/)
+  assert.match(diff, /newdir\/sub\/two\.txt/)
+})
+
+test('reviewDiff expands an untracked directory whose path contains spaces', async () => {
+  const dir = makeRepo()
+
+  fs.mkdirSync(path.join(dir, 'Fallout Vault', '20 Projects'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'Fallout Vault', '20 Projects', 'note.md'), 'vault note\n')
+
+  const diff = await uncommittedDiff(dir, 'Fallout Vault/')
+
+  assert.match(diff, /\+vault note/)
+})
+
+test('reviewDiff skips gitignored files when expanding an untracked directory', async () => {
+  const dir = makeRepo()
+
+  fs.writeFileSync(path.join(dir, '.gitignore'), '*.log\n')
+  fs.mkdirSync(path.join(dir, 'logs'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'logs', 'keep.txt'), 'kept\n')
+  fs.writeFileSync(path.join(dir, 'logs', 'noisy.log'), 'ignored\n')
+
+  const diff = await uncommittedDiff(dir, 'logs/')
+
+  assert.match(diff, /\+kept/)
+  assert.doesNotMatch(diff, /\+ignored/)
+})
+
+test('reviewDiff caps a huge untracked directory and says what it dropped', async () => {
+  const dir = makeRepo()
+
+  fs.mkdirSync(path.join(dir, 'generated'), { recursive: true })
+
+  for (let i = 0; i < 60; i++) {
+    fs.writeFileSync(path.join(dir, 'generated', `f-${String(i).padStart(3, '0')}.txt`), `line ${i}\n`)
+  }
+
+  const diff = await uncommittedDiff(dir, 'generated/')
+
+  assert.match(diff, /\+line 0/)
+  // Truncation is never silent.
+  assert.match(diff, /10 more file\(s\) omitted/)
+})
+
+test('reviewDiff returns empty for a nested git repo the outer repo cannot see into', async () => {
+  const dir = makeRepo()
+  const nested = path.join(dir, 'nested_repo')
+
+  fs.mkdirSync(nested, { recursive: true })
+  execFileSync('git', ['init', '-q'], { cwd: nested })
+  fs.writeFileSync(path.join(nested, 'inner.txt'), 'inner\n')
+
+  // Opaque to the outer repo — the pane shows the folder empty-state for this,
+  // not the generic "No diff to show".
+  assert.equal(await uncommittedDiff(dir, 'nested_repo/'), '')
+})
+
+test('folder preview skips oversized patches and stays within the selected folder', async () => {
+  const dir = makeRepo()
+  for (const folder of ['notes[1]', 'notes1']) {
+    fs.mkdirSync(path.join(dir, folder))
+    fs.writeFileSync(path.join(dir, folder, 'item.txt'), folder)
+  }
+  fs.writeFileSync(path.join(dir, 'notes[1]', 'large.txt'), 'x'.repeat(300_000))
+  const diff = await uncommittedDiff(dir, 'notes[1]/')
+  assert.ok(diff.includes('+notes[1]'))
+  assert.ok(!diff.includes('+notes1'))
+  assert.match(diff, /1 more file\(s\) omitted/)
+})

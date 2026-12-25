@@ -1373,7 +1373,8 @@ class CheckpointManager:
         if bad and bad.timed_out:
             return {"success": False, "error": f"{_NOT_SNAPSHOTTED}: {bad.why}"}
         try:
-            with store_lock(_resolve_checkpoint_base()):
+            # Wait out a session mid-snapshot rather than refuse the rollback the user asked for.
+            with store_lock(_resolve_checkpoint_base(), wait=_GIT_TIMEOUT):
                 return self._restore(working_dir, commit_hash, file_path, safe, None if bad else tip)
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}

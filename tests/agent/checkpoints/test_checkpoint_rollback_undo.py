@@ -400,3 +400,36 @@ def test_latest_checkpoint_collected_during_the_check_falls_back_to_a_full_check
 
     assert gone == [True]
     assert result["success"], result
+
+
+def test_rollback_waits_for_a_session_mid_snapshot_instead_of_refusing(mgr, work_dir, monkeypatch):
+    # The lock is taken after the latest checkpoint has been read back, seconds later on a large
+    # project, when another session is often mid-snapshot; refusing then failed most rollbacks.
+    import threading
+
+    from agent.checkpoints.pruning import store_lock
+
+    older, _latest = _two_checkpoints(mgr, work_dir)
+    held, release = threading.Event(), threading.Event()
+
+    def other_session():
+        with store_lock(manager._resolve_checkpoint_base()):
+            held.set()
+            release.wait(10)
+
+    real_run_git = manager._run_git
+    holder = threading.Thread(target=other_session)
+
+    def run_git(args, *a, **kw):
+        if "--verify-objects" in args and not holder.is_alive() and not held.is_set():
+            holder.start()
+            assert held.wait(10)
+            threading.Timer(0.5, release.set).start()
+        return real_run_git(args, *a, **kw)
+
+    monkeypatch.setattr(manager, "_run_git", run_git)
+    result = mgr.restore(str(work_dir), older)
+    holder.join(10)
+
+    assert held.is_set()
+    assert result["success"], result

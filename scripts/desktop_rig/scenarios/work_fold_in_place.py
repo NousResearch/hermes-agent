@@ -114,7 +114,7 @@ def _run_shape(leg, name: str, steps: str) -> None:
     leg.click(selector='[data-slot="composer-rich-input"]', timeout=60)
     prompt = f"Is the build ok? ({name})"
     script = leg.out_dir.parent / "steps.json"
-    known = json.loads(script.read_text(encoding="utf-8")) if script.exists() else {}
+    known = json.loads(script.read_text(encoding="utf-8-sig")) if script.exists() else {}
     script.write_text(json.dumps({**known, prompt: steps}), encoding="utf-8")
     # A prompt an earlier attempt left unsent is replaced, not added to.
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="a", code="KeyA", modifiers=2, commands=["selectAll"])

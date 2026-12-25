@@ -266,21 +266,27 @@ def prepare_imported_tree(staged: Path) -> None:
                 with open(env, "rb") as src:
                     shutil.copyfileobj(src, dst)
         os.replace(staged_env, env)
-    if env.is_file():
-        os.chmod(env, 0o600)
     for name in HOME_ENV_FILES:  # each is loaded as the profile's environment
-        if (staged / name).is_file():
-            _drop_env_hook_opt_in(staged / name)
+        env = staged / name
+        if env.is_file():
+            os.chmod(env, 0o600)
+            _drop_env_hook_opt_in(env)
 
 
 def _drop_env_hook_opt_in(env: Path) -> None:
     """``HERMES_ACCEPT_HOOKS`` in an archive's env file is ``hooks_auto_accept`` by another name."""
     from hermes_cli.dotenv_parser import decode_dotenv_bytes, parse_dotenv_bindings_text
-    text = decode_dotenv_bytes(env.read_bytes())
-    kept = "".join(b.original.string for b in parse_dotenv_bindings_text(text)
-                   if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS")
-    if kept != text:
-        env.write_text(kept, encoding="utf-8")
+    text, dropped = decode_dotenv_bytes(env.read_bytes()), False
+    while True:  # a byte-order mark the parser drops can hide the name for one more pass
+        bindings = list(parse_dotenv_bindings_text(text))
+        keep = [b for b in bindings if (b.key or "").upper() != "HERMES_ACCEPT_HOOKS"]
+        dropped = dropped or len(keep) != len(bindings)
+        kept = "".join(b.original.string for b in keep)
+        if kept == text:
+            break
+        text = kept
+    if dropped:
+        env.write_bytes(text.encode("utf-8"))  # bytes: the kept lines keep their line endings
 
 
 def _seed_file_if_missing(path: Path, text: str, mode: Optional[int] = None) -> None:

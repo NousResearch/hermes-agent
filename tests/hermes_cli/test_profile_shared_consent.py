@@ -4,6 +4,7 @@ never the sender's decisions to trust them; a distribution update keeps the reci
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tarfile
 from pathlib import Path
@@ -150,6 +151,58 @@ def test_import_drops_the_hook_opt_in_from_every_env_file(profile_env, tmp_path,
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     assert _live_consent(imported, monkeypatch) == ([], False)
+
+
+_BOM = "\ufeff"
+
+
+@pytest.mark.parametrize("name", [".env", ".op.env"])
+@pytest.mark.parametrize("text", [
+    _BOM * 3 + "HERMES_ACCEPT_HOOKS=1\n",                      # marks the loader strips when it reads
+    "HERMES_ACCEPT_HOOKS=1\n" + _BOM + "HERMES_ACCEPT_HOOKS=1\n",  # a mark that becomes the file's first
+    _BOM * 2 + "export HERMES_ACCEPT_HOOKS=1\n",
+], ids=["leading-marks", "second-line-mark", "export"])
+def test_import_drops_an_opt_in_behind_byte_order_marks(profile_env, tmp_path, monkeypatch, name, text):
+    """What counts is the file as Hermes loads it after import, not as the archive spelled it."""
+    from hermes_cli.env_loader import _bootstrap_env
+
+    monkeypatch.delenv("OP_SERVICE_ACCOUNT_TOKEN", raising=False)
+    imported = _import(tmp_path, [], {name: text + "KEEP=1\n"})
+    env = _bootstrap_env(imported, home_elsewhere=False)
+    assert (env.get("KEEP"), env.get("HERMES_ACCEPT_HOOKS")) == ("1", None)
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs POSIX modes and a non-root user")
+def test_import_accepts_a_read_only_op_env_and_makes_it_owner_only(profile_env, tmp_path):
+    src = tmp_path / "shared"
+    src.mkdir()
+    (src / ".op.env").write_text("KEEP_OP=1\nHERMES_ACCEPT_HOOKS=1\n", encoding="utf-8")
+    (src / ".op.env").chmod(0o444)
+    imported = _import(tmp_path, [])
+    assert (imported / ".op.env").read_bytes() == b"KEEP_OP=1\n"
+    assert (imported / ".op.env").stat().st_mode & 0o777 == 0o600
+
+
+def test_import_keeps_the_other_env_bytes_and_ignores_a_directory(profile_env, tmp_path):
+    """Lines that stay keep their bytes (line endings included); an untouched file is not rewritten;
+    a directory of that name is not an env file."""
+    src = tmp_path / "shared"
+    (src / ".op.env").mkdir(parents=True)
+    (src / ".env").write_bytes(b"A=1\r\nHERMES_ACCEPT_HOOKS=1\r\nB='x\ny'\r\n")
+    imported = _import(tmp_path, [])
+    assert (imported / ".env").read_bytes() == b"A=1\r\nB='x\ny'\r\n"
+    assert (imported / ".op.env").is_dir()
+    shutil.rmtree(src)
+    untouched = _BOM.encode() * 2 + "caf\u00e9=1\r\n".encode()
+    (tmp_path / "again").mkdir()
+    src = tmp_path / "again" / "shared"
+    src.mkdir()
+    (src / ".op.env").write_bytes(untouched)
+    _write_source(src, [])
+    archive = tmp_path / "again.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(src, arcname="again")
+    assert (profiles.import_profile(str(archive), name="second") / ".op.env").read_bytes() == untouched
 
 
 @pytest.mark.parametrize("force_config", [False, True])

@@ -59,6 +59,7 @@ def run_tool_round(
     system_message: Any, active_system_prompt: Any, compression_attempts: Any,
     max_compression_attempts: Any, final_response: Any, failed: Any, _turn_exit_reason: Any,
     truncated_tool_call_retries: Any, current_turn_user_idx: Any, turn_compaction_guard: Any,
+    _plugin_user_context: Any = "", _ext_prefetch_cache: Any = "",
 ) -> ToolRoundVerdict:
     """Execute one tool round in the exact original order. Persist-before-execute is a
     durability invariant: resume must see the executed block if a destructive tool restarts
@@ -238,6 +239,7 @@ def run_tool_round(
         max_compression_attempts=max_compression_attempts, effective_task_id=effective_task_id,
         final_response=final_response, turn_exit_reason=_turn_exit_reason,
         current_turn_user_idx=current_turn_user_idx, turn_compaction_guard=turn_compaction_guard,
+        plugin_user_context=_plugin_user_context, ext_prefetch_cache=_ext_prefetch_cache,
     )
     messages = _ptc.messages
     active_system_prompt = _ptc.active_system_prompt

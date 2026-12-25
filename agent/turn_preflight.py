@@ -9,9 +9,10 @@ overflow warnings. Nothing here imports ``agent.conversation_loop`` at module le
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
@@ -21,7 +22,9 @@ from agent.conversation_compression import (
 )
 from agent.compaction.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.prepared_compaction import defer_for_running_prepared
-from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
+from agent.turn_context import (
+    _review_fork_first_request_pending, compose_multimodal_context_part, timed_out_request_fits_window,
+)
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
     _reanchor, _reset_retry_state_after_compaction,
@@ -335,6 +338,7 @@ def compress_after_tool_results(
     active_system_prompt: Any, conversation_history: Any, compression_attempts: int,
     max_compression_attempts: int, effective_task_id: Any, final_response: Any,
     turn_exit_reason: Any, current_turn_user_idx: int, turn_compaction_guard: TurnCompactionGuard,
+    plugin_user_context: Any = "", ext_prefetch_cache: Any = "",
 ) -> PostToolCompressionVerdict:
     """Post-tool-call compression decision. Pressure comes from API-reported
     ``prompt_tokens`` (a tight lower bound; thinking models inflate completion tokens),
@@ -400,7 +404,8 @@ def compress_after_tool_results(
             return _verdict(False)
         _projected = _project_instead_of_summary(
             agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id,
-            current_pressure_tokens=_real_tokens)
+            current_pressure_tokens=_real_tokens,
+            request_context=compose_multimodal_context_part(ext_prefetch_cache or "", plugin_user_context or "") or "")
         if _projected is not messages:
             messages = _projected
             return _verdict(False)
@@ -478,58 +483,110 @@ def compress_after_tool_results(
 
 def _project_instead_of_summary(
     agent: Any, compressor: Any, messages: list, system_prompt: Any, turn_start: int | None, effective_task_id: Any,
-    *, current_pressure_tokens: int = 0,
+    *, current_pressure_tokens: int = 0, request_context: str = "",
 ) -> list:
     """Before an elective summary: the recoverable tool-result prune (byte-exact archive + pointer stub,
     running turn kept), committed only when the projected request re-measures under the threshold. Returns
     the projected list, else the same ``messages`` object (summary proceeds on untouched rows, so the
-    summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune runs
-    on its cold-cache gate (no trigger, no warm runway). Engines without explicit ``accept`` are not projected."""
+    summarizer still reads the originals). The summary would rewrite the prefix anyway, so the prune enters
+    on its cold-cache gate; its runway/credit accounting follows the real cache state.
+
+    Fit: the projected rows rewrite the anchored prefix, so they are re-measured rough. Everything the caller's
+    pressure carried beyond the rough rows (the provider-vs-rough gap of an anchored reading, request-only
+    prefill/system/turn context, the assembled extras) is kept as one overhead, or the request-only part
+    alone when the caller measured less (``request_context``: the turn's plugin/memory context the next
+    request adds), then floored at the last real reading as the next request assembly does. A MoA route is
+    never projected: its advisor guidance is request-only, absent from the anchor and unknown post-tool.
+    The rewrite holds the session compression lock (skipped while another holder has it) and releases it
+    before any fallback summary. Engines without explicit ``accept`` are not projected."""
+    if _prune_hook(compressor, explicit_accept=True) is None or agent.provider == "moa":
+        return messages
     from agent import turn_context as _tc
     from agent.conversation_loop import _pressure_with_real_floor
-    from agent.interrupt_control import (
-        detach_undispatched_steer_rows,
-        reattach_undispatched_steer_rows,
-    )
+    from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    rough_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "", anchored=False)
+    overhead = max(int(current_pressure_tokens or 0) - rough_before, _request_only_tokens(agent, request_context))
+    with _session_compression_lock(agent) as locked:
+        if not locked:
+            return messages
+        detached = detach_undispatched_steer_rows(agent, messages)
+        result = messages
+        try:
+            def _fits(projected: list) -> bool:
+                measured = [*projected, *detached] if detached else projected
+                rough = _tc._preflight_request_tokens(agent, measured, system_prompt or "", anchored=False)
+                return not compressor.should_compress(_pressure_with_real_floor(compressor, rough + overhead))
+
+            result = _proactive_tool_result_prune(
+                agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
+                cold_cache=True, account_as_cold=prompt_cache_is_cold(agent), accept=_fits)
+        finally:
+            reattach_undispatched_steer_rows(result, detached)
+    return result
+
+
+def _request_only_tokens(agent: Any, request_context: str) -> int:
+    """Rough tokens the next request adds outside the transcript and the active system prompt: prefill
+    messages, the ephemeral system prompt and the turn's injected plugin/memory context."""
     from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
-    raw_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "")
-    try:
-        prefill = agent.prefill_messages
-    except AttributeError:
-        prefill = None
-    try:
-        ephemeral = agent.ephemeral_system_prompt
-    except AttributeError:
-        ephemeral = None
-    request_only = (
+    prefill, ephemeral = agent.prefill_messages, agent.ephemeral_system_prompt
+    return (
         (estimate_messages_tokens_rough(prefill) if isinstance(prefill, list) and prefill else 0)
         + (estimate_tokens_rough(ephemeral) if isinstance(ephemeral, str) and ephemeral else 0)
+        + (estimate_tokens_rough(request_context) if request_context else 0)
     )
-    extra_tokens = max(0, int(current_pressure_tokens or 0) - raw_before, request_only)
 
-    detached = detach_undispatched_steer_rows(agent, messages)
-    result = messages
+
+@contextlib.contextmanager
+def _session_compression_lock(agent: Any) -> Iterator[bool]:
+    """Hold the durable session compression lock for an elective history rewrite. Yields ``False`` (skip)
+    while another holder has it or the lock lookup/acquire fails; ``True`` without a lock only where the
+    summary path also runs unlocked (no store or session, or a store without the lock API)."""
+    from agent.agent_init_session import agent_interface
+    from agent.conversation_compression import _compression_lock_holder, _resolve_lock_api
+
+    db, sid, store = agent._session_db, agent.session_id or "", agent_interface(agent)
+    try_acquire, lookup_error = _resolve_lock_api(db, store)
+    if lookup_error is None and (try_acquire is None or not sid):
+        yield True
+        return
+    holder = _compression_lock_holder(agent)
     try:
-        def _fits(projected: list) -> bool:
-            measured = [*projected, *detached] if detached else projected
-            tokens = _tc._preflight_request_tokens(agent, measured, system_prompt or "") + extra_tokens
-            # Rewriting older rows invalidates the usage anchor, so the next assemble_api_request
-            # applies _pressure_with_real_floor; mirror it here so we never commit stubs that still summarize.
-            tokens = _pressure_with_real_floor(compressor, tokens)
-            return not compressor.should_compress(tokens)
-
-        result = _proactive_tool_result_prune(
-            agent, compressor, messages, 0, turn_start=turn_start, effective_task_id=effective_task_id,
-            cold_cache=True, accept=_fits)
+        acquired = lookup_error is None and bool(try_acquire(sid, holder, ttl_seconds=300.0))
+    except Exception:  # health: allow BLE001 -- a failed acquire skips the elective rewrite (fail closed)
+        logger.debug("projection compression lock acquire failed; skipping", exc_info=True)
+        acquired = False
+    if not acquired:
+        yield False
+        return
+    try:
+        yield True
     finally:
-        reattach_undispatched_steer_rows(result, detached)
-    return result
+        try:
+            if store is not None:
+                store.coordination.release_compression_lock(session_id=sid, holder=holder)
+            elif db is not None:
+                db.release_compression_lock(sid, holder)
+        except Exception:  # health: allow BLE001 -- the holder-scoped lease expires on its TTL
+            logger.warning("projection compression lock release failed (session=%s)", sid, exc_info=True)
+
+
+def _prune_hook(compressor: Any, *, explicit_accept: bool = False) -> Any:
+    """The engine's ``prune_tool_results_only`` hook, or None. ``explicit_accept``: only an engine that
+    declares ``accept`` by name (a ``**kwargs`` hook would ignore the fit check and commit anyway)."""
+    prune = getattr(compressor, "prune_tool_results_only", None)
+    if not callable(prune) or (explicit_accept and not accepts_keyword_argument(prune, "accept", explicit=True)):
+        return None
+    return prune
 
 
 def _proactive_tool_result_prune(
     agent: Any, compressor: Any, messages: list, current_tokens: int, *, turn_start: int | None = None,
     effective_task_id: Any = None, cold_cache: bool | None = None, accept: Any = None,
+    account_as_cold: bool | None = None,
 ) -> list:
     """Proactive tool-result prune (deterministic, no LLM, keeps tail): the pruned list when one
     committed, else the same ``messages`` object. No-op unless proactive_prune_tokens is exceeded;
@@ -548,8 +605,8 @@ def _proactive_tool_result_prune(
         if _prune_would_have_run(compressor, current_tokens):
             _record_checkpoint_gate_suppression(agent, "the proactive tool-result prune")
         return messages
-    prune = getattr(compressor, "prune_tool_results_only", None)
-    if not callable(prune):
+    prune = _prune_hook(compressor, explicit_accept=accept is not None)
+    if prune is None:
         return messages
     # The built-in prunes only a session with a store row; it opts in to that gate, so a plugin engine
     # that keeps its own originals is never held to the built-in's private fields.
@@ -558,13 +615,13 @@ def _proactive_tool_result_prune(
         return messages
     kwargs: dict[str, Any] = {"current_tokens": current_tokens}
     if accept is not None:
-        if not accepts_keyword_argument(prune, "accept", explicit=True):
-            return messages
         kwargs["accept"] = accept
     if accepts_keyword_argument(prune, "cold_cache"):  # older plugin engines keep their signature
         from agent.prompt_cache_clock import prompt_cache_is_cold
 
         kwargs["cold_cache"] = prompt_cache_is_cold(agent) if cold_cache is None else cold_cache
+    if account_as_cold is not None and accepts_keyword_argument(prune, "account_as_cold"):
+        kwargs["account_as_cold"] = account_as_cold
     if isinstance(turn_start, int) and accepts_keyword_argument(prune, "turn_start"):
         kwargs["turn_start"] = turn_start  # the running turn is never shortened
     try:

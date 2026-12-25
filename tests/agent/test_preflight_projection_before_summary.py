@@ -45,6 +45,37 @@ def _stored(db, sid):
     return rows
 
 
+def _pair(cid: str, body: str) -> list[dict]:
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{"id": cid, "type": "function", "function": {
+            "name": "read_file", "arguments": json.dumps({"path": cid})}}]},
+        {"role": "tool", "tool_call_id": cid, "content": body},
+    ]
+
+
+def _two_turns(new_bodies: int) -> tuple[list[dict], int]:
+    """An older turn of seven read results (above the cold prune's reclaim gate), then the running turn's ``new_bodies`` fresh results
+    (protected: the projection never shortens the running turn). Returns rows and the priced-prefix
+    length (everything through the running turn's user row)."""
+    rows: list[dict] = [{"role": "user", "content": "read them"}]
+    for i in range(7):
+        rows += _pair(f"o{i}", f"OLD{i} " + "x" * 12_000)
+    rows += [{"role": "assistant", "content": "delivered"}, {"role": "user", "content": "now these"}]
+    priced = len(rows)
+    for i in range(new_bodies):
+        rows += _pair(f"c{i}", f"NEW{i} " + "y" * 12_000)
+    return rows, priced
+
+
+def _pruned_files() -> list[Path]:
+    pruned = Path(os.environ["HERMES_HOME"]) / "cache" / "pruned"
+    return sorted(pruned.iterdir()) if pruned.exists() else []
+
+
+def _stubbed(rows: list[dict]) -> int:
+    return sum(1 for m in rows if m.get("role") == "tool" and "full result:" in str(m.get("content")))
+
+
 def _run_gate(
     ask: str,
     guard: TurnCompactionGuard | None = None,
@@ -52,6 +83,12 @@ def _run_gate(
     last_prompt_tokens: int = 0,
     prefill_messages: list[dict] | None = None,
     moa_prepared_request: dict | None = None,
+    rows: list[dict] | None = None,
+    anchor_prefix: int = 0,
+    turn_start: int | None = None,
+    foreign_lock: bool = False,
+    provider: str = "openrouter",
+    threshold: int = 20_000,
 ):
     guard = guard or TurnCompactionGuard()
     home = Path(os.environ["HERMES_HOME"])
@@ -59,12 +96,14 @@ def _run_gate(
     summaries: list[list[dict]] = []
     try:
         db.sessions.create(NewSession(session_id="s", source="cli"))
-        db.messages.append_batch("s", [NewMessage.from_live(m) for m in _transcript(ask)])
+        db.messages.append_batch("s", [NewMessage.from_live(m) for m in (rows or _transcript(ask))])
         before = _stored(db, "s")
+        if foreign_lock:
+            assert db.coordination.try_acquire_compression_lock(session_id="s", holder="other", ttl_seconds=300)
         with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
-        comp._threshold_tokens = 20_000
+        comp._threshold_tokens = threshold
         if last_prompt_tokens:
             comp.update_from_response({"prompt_tokens": last_prompt_tokens, "completion_tokens": 100, "total_tokens": last_prompt_tokens + 100})
 
@@ -73,13 +112,17 @@ def _run_gate(
             return [messages[0], {"role": "user", "content": "[summary]"}, messages[-1]], "sys"
 
         agent = SimpleNamespace(
-            context_compressor=comp, compression_enabled=True, model="test", provider="openrouter",
+            context_compressor=comp, compression_enabled=True, model="test", provider=provider,
             base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
-            prefill_messages=prefill_messages or [],
+            prefill_messages=prefill_messages or [], ephemeral_system_prompt=None, _session_db=db, persistence=db,
         )
+        if anchor_prefix:
+            from agent.usage_anchor import capture_usage_anchor
+
+            agent._usage_anchor = capture_usage_anchor(last_prompt_tokens, 0, before[:anchor_prefix])
         v = PreflightGateVerdict(
             action="fallthrough", pending_moa_prepared_request=None, messages=before, active_system_prompt="sys",
             conversation_history=None, api_call_count=1, compression_attempts=0, final_response=None, failed=False,
@@ -87,16 +130,18 @@ def _run_gate(
             _provider_overflow_recovery_pending=False, _last_preflight_pressure=None,
         )
         tokens = tc._preflight_request_tokens(agent, before, "sys")
-        if last_prompt_tokens:
+        if last_prompt_tokens and not anchor_prefix:
             tokens = max(tokens, last_prompt_tokens)
         assert tokens >= comp.threshold_tokens
         guard_skips = guard.admits_skip(agent, tokens)
         v = run_preflight_compression(
             agent, v, compressor=comp, request_pressure_tokens=tokens, provider_overflow_preflight=False,
             defer_preflight=lambda _t: False, moa_prepared_request=moa_prepared_request, system_message="sys",
-            user_message=ask, max_compression_attempts=3, effective_task_id="t", turn_start=len(before) - 1,
-            turn_compaction_guard=guard,
+            user_message=ask, max_compression_attempts=3, effective_task_id="t",
+            turn_start=len(before) - 1 if turn_start is None else turn_start, turn_compaction_guard=guard,
         )
+        if foreign_lock:
+            assert db.coordination.get_compression_lock_holder(session_id="s") == "other"
         return before, v, summaries, comp, agent, guard_skips
     finally:
         db.close()
@@ -201,3 +246,148 @@ def test_projection_skips_kwargs_only_plugin_engine():
     agent = SimpleNamespace(compression_checkpoint_required=False)
     out = _proactive_tool_result_prune(agent, _KwargsEngine(), msgs, 0, accept=lambda _m: True)
     assert out is msgs and called == []
+
+
+def test_projection_counts_the_provider_gap_of_an_anchored_request():
+    """Dense/non-ASCII content: the provider counts more than the rough estimator. The anchored gate
+    figure carries that gap; rewriting old rows retires the anchor, so the fit check must keep the gap
+    rather than re-measure rough-only. Last real reading is under the threshold, so the floor alone
+    cannot reject."""
+    rows, priced = _two_turns(new_bodies=8)
+    rough_prefix = tc.estimate_request_tokens_rough(rows[:priced], system_prompt="sys")
+    provider_prefix = rough_prefix + 8_000  # what the provider reported for the priced prefix
+    assert provider_prefix < 30_000
+    before, v, summaries, _comp, _agent, _skips = _run_gate(
+        "now these", rows=rows, anchor_prefix=priced, last_prompt_tokens=provider_prefix, turn_start=priced - 1,
+        threshold=30_000)
+
+    assert v.action == "continue" and len(summaries) == 1, "the projected request would still be over threshold"
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    assert _pruned_files() == []
+
+
+def test_projection_commits_under_an_anchored_gap_that_still_fits():
+    """Positive control for the gap case: same anchored shape, fewer fresh results; the projected
+    request plus the whole provider gap fits, so the projection replaces the summary."""
+    rows, priced = _two_turns(new_bodies=3)
+    rough_prefix = tc.estimate_request_tokens_rough(rows[:priced], system_prompt="sys")
+    _before, v, summaries, _comp, _agent, _skips = _run_gate(
+        "now these", rows=rows, anchor_prefix=priced, last_prompt_tokens=rough_prefix + 8_000,
+        turn_start=priced - 1, threshold=30_000)
+
+    assert v.action == "continue" and summaries == []
+    assert _stubbed(v.messages) == 7 and len(_pruned_files()) == 7
+
+
+def test_projection_skips_while_another_holder_has_the_compression_lock():
+    """A projection is a durable history rewrite: it commits only under the session compression lock.
+    With another holder in place it changes nothing (the summary path's own lock-skip applies)."""
+    before, _v, summaries, _comp, _agent, _skips = _run_gate("continue", foreign_lock=True)
+
+    db = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])), eager=True)
+    try:
+        assert [m.get("content") for m in _stored(db, "s")] == [m.get("content") for m in before]
+    finally:
+        db.close()
+    assert _pruned_files() == []
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+
+
+def test_projection_releases_its_lock_after_committing():
+    _before, v, summaries, _comp, _agent, _skips = _run_gate("continue")
+
+    assert v.action == "continue" and summaries == [] and _stubbed(v.messages)
+    db = open_persistence(profile_scope(home=Path(os.environ["HERMES_HOME"])), eager=True)
+    try:
+        assert db.coordination.get_compression_lock_holder(session_id="s") is None
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("cold", [False, True])
+def test_projection_accounts_the_prune_by_the_real_cache_state(cold):
+    """The projection enters on the cold gate (the summary would rewrite the prefix anyway), but a
+    warm-cache commit must move the warm runway and bank no cold credit."""
+    with patch("agent.prompt_cache_clock.prompt_cache_is_cold", return_value=cold):
+        _before, v, summaries, comp, _agent, _skips = _run_gate("continue")
+
+    assert v.action == "continue" and summaries == [] and _stubbed(v.messages)
+    if cold:
+        assert comp._proactive_prune_cold_credit > 0 and comp._proactive_prune_rearm_tokens == 0
+    else:
+        assert comp._proactive_prune_cold_credit == 0 and comp._proactive_prune_rearm_tokens > 0
+
+
+def test_moa_route_leaves_the_elective_summary_untouched():
+    """MoA advisor guidance is request-only and absent from the anchor and the transcript: the fit check
+    cannot see it, so a MoA route takes the summary on untouched originals, as before projection."""
+    before, v, summaries, _comp, _agent, _skips = _run_gate("continue", provider="moa")
+
+    assert v.action == "continue" and len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    assert _pruned_files() == []
+
+
+def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = ""):
+    from agent.turn_preflight import compress_after_tool_results
+
+    home = Path(os.environ["HERMES_HOME"])
+    db = open_persistence(profile_scope(home=home), eager=True)
+    summaries: list[list[dict]] = []
+    try:
+        db.sessions.create(NewSession(session_id="s", source="cli"))
+        db.messages.append_batch("s", [NewMessage.from_live(m) for m in _transcript("continue")])
+        before = _stored(db, "s")
+        with patch("agent.context_compressor.get_model_context_length", return_value=40_000):
+            comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
+        comp.bind_session_state(session_db=db, session_id="s", persistence=db)
+        comp._threshold_tokens = 20_000
+
+        def _summary(messages, _system, **_kw):
+            summaries.append(messages)
+            return [messages[0], {"role": "user", "content": "[summary]"}, messages[-1]], "sys"
+
+        agent = SimpleNamespace(
+            context_compressor=comp, compression_enabled=True, model="test", provider=provider,
+            base_url="https://openrouter.ai/api/v1", _compression_feasibility_checked=True, tools=None,
+            _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
+            _interrupt_requested=False, compression_checkpoint_required=False, _emit_warning=lambda _m: None,
+            max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,
+            _safe_print=lambda *_a: None,
+            _warn_context_overflow_blocked=lambda *_a, **_k: None, api_mode="chat_completions",
+            _current_turn_message_uid=None,
+        )
+        extra = {"plugin_user_context": plugin_user_context} if plugin_user_context else {}
+        out = compress_after_tool_results(
+            agent, messages=before, system_message="sys", user_message="continue", active_system_prompt="sys",
+            conversation_history=None, compression_attempts=0, max_compression_attempts=3, effective_task_id="t",
+            final_response=None, turn_exit_reason=None, current_turn_user_idx=len(before) - 1,
+            turn_compaction_guard=TurnCompactionGuard(), **extra,
+        )
+        return before, out, summaries
+    finally:
+        db.close()
+
+
+def test_post_tool_moa_without_aggregator_usage_summarizes_originals():
+    before, _out, summaries = _run_post_tool(provider="moa")
+
+    assert len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    assert _pruned_files() == []
+
+
+def test_post_tool_counts_request_only_turn_context_without_usage():
+    """The provider omitted usage, so post-tool pressure is the rough transcript. The turn's plugin /
+    memory context reaches the next request only: the fit check must count it."""
+    before, _out, summaries = _run_post_tool(plugin_user_context="C" * 80_000)
+
+    assert len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    assert _pruned_files() == []
+
+
+def test_post_tool_projection_without_usage_still_replaces_the_summary():
+    _before, out, summaries = _run_post_tool()
+
+    assert summaries == [] and _stubbed(out.messages)

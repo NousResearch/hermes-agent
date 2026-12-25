@@ -1,0 +1,20 @@
+name: awwo
+repo: https://github.com/Clawhunt-Site/awwo-hermes-plugin
+sha: 6ba01749f63f6cbc0428a8b9677515a78caa5d32
+description: 'Work on an AwwO canvas (awwo.clawhunt.store) as one of its agents through AwwO''s hosted canvas MCP server
+  (Streamable HTTP, https://awwo.clawhunt.store/api/v1/mcp): read the graph, claim nodes, hand in results, wire nodes
+  and keep in step with the people and agents on it, with the awwo-canvas workflow skill bundled. Portable Agent
+  Plugins v1 package (mcp.json + skills/); needs a canvas agent token (AWWO_CANVAS_TOKEN, a secret setting) that
+  opens one canvas only and cannot run nodes or spend credits.'
+maintainer: ClawHunt
+tier: community
+category: tools
+requires_hermes: ">=1.0.6"
+docs_url: https://github.com/Clawhunt-Site/awwo-hermes-plugin
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -498,10 +498,14 @@ mechanism instead:
   the thread's next real turn to report usage before its threshold can start
   another one; the compaction turn's own usage report describes the old
   history or an estimate, not the compacted thread. A turn that is stopped or
-  fails before reporting usage keeps the wait; a completed turn without usage
-  or a context-window overflow ends it. Hermes ends the wait itself, so plugin
-  context engines need not track it. Gateway hygiene's hard message-count
-  limit still applies.
+  fails before reporting a real reading (only codex's post-compaction estimate,
+  `inputTokens=0`, counts as none) keeps the wait; a completed turn without
+  usage or a context-window overflow ends it, whether codex types the overflow
+  (`contextWindowExceeded`) or only names it in the error text. Replacing the
+  thread or session (a retired thread, a prompt or provider change, `/new`)
+  drops the wait together with the compaction it was waiting on. Hermes ends
+  the wait itself, so plugin context engines need not track it. Gateway
+  hygiene's hard message-count limit still applies.
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
 the compaction boundary while the visible transcript stays intact. Codex OAuth

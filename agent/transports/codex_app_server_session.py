@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from agent.codex_responses_adapter import _format_responses_error
+from agent.error_classifier import FailoverReason, classify_api_error
 from agent.redact import redact_sensitive_text
 from agent.transports.codex_app_server import (
     CodexAppServerClient, CodexAppServerError, CodexAppServerTransportError,
@@ -56,7 +57,8 @@ class TurnResult:
     token_usage_last: Optional[dict[str, Any]] = None
     model_context_window: Optional[int] = None
     compacted: bool = False
-    # turn/completed failed with codexErrorInfo=contextWindowExceeded: the thread itself is over the window.
+    # The turn hit a context-window overflow (see _names_context_overflow): the thread itself is over the
+    # window. Sticky: an untyped turn/completed after a typed `error` notification does not reset it.
     context_window_exceeded: bool = False
     # Codex likely wedged (turn timeout, dead subprocess, token refresh failure): caller respawns next turn.
     should_retire: bool = False
@@ -410,6 +412,8 @@ class CodexAppServerSession:
             self._retire(result, self._format_error_with_stderr(f"{label} failed", exc))
         except CodexAppServerError as exc:
             self._set_classified_error(result, f"{label} failed", exc.message, exc)
+            result.context_window_exceeded = (result.context_window_exceeded or _names_context_overflow(exc.message)
+                                              or (isinstance(exc.data, dict) and _names_context_overflow(exc.data)))
         except TimeoutError as exc:
             hint = _classify_oauth_failure(stderr=self._stderr_blob(40))
             self._retire(result, hint or self._format_error_with_stderr(f"{label} timed out", exc))
@@ -445,6 +449,9 @@ class CodexAppServerSession:
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
         _apply_accounting_notification(result, note)
+        if note.get("method") == "error" and _names_context_overflow((note.get("params") or {}).get("error")):
+            # Typed overflow in an `error` notification (also when drained before an approval request).
+            result.context_window_exceeded = True
         self._track_pending_file_change(note)
         projection = projector.project(note)
         if projection.messages:
@@ -558,11 +565,13 @@ class CodexAppServerSession:
                 return aborted
             turn_obj = (note.get("params") or {}).get("turn") or {}
             turn_status = turn_obj.get("status")
-            if turn_status and turn_status not in {"completed", "interrupted"} and turn_obj.get("error"):
+            if turn_status == "interrupted":
+                # Server-ended turn (as compact_thread reads it): not a completed reply that omitted usage.
+                result.interrupted = True
+            elif turn_status and turn_status != "completed" and turn_obj.get("error"):
                 err_msg = _format_responses_error(turn_obj["error"], str(turn_status))
                 self._set_classified_error(result, f"turn ended status={turn_status}", err_msg, err_msg)
-                result.context_window_exceeded = (
-                    isinstance(turn_obj["error"], dict) and turn_obj["error"].get("codexErrorInfo") == "contextWindowExceeded")
+                result.context_window_exceeded = result.context_window_exceeded or _names_context_overflow(turn_obj["error"])
             return True
 
         self._drive_turn(
@@ -810,6 +819,20 @@ def _summarize_file_changes(raw_changes: list) -> str:
     if len(paths) > 3:
         preview += f", +{len(paths) - 3} more"
     return f"{counts}: {preview}" if preview else counts
+
+
+def _names_context_overflow(error: Any) -> bool:
+    """codex-rs ``codexErrorInfo == "contextWindowExceeded"`` is the typed overflow verdict. An overflow codex
+    does not map to it (a custom provider's error: missing or other code) is recognised by the shared overflow
+    classifier on its message, so every overflow ends the post-compaction wait; transient failures do not."""
+    message = error
+    if isinstance(error, dict):
+        if error.get("codexErrorInfo") == "contextWindowExceeded":
+            return True
+        message = error.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return False
+    return classify_api_error(RuntimeError(message)).reason is FailoverReason.context_overflow
 
 
 def _apply_accounting_notification(result: TurnResult, note: dict) -> None:

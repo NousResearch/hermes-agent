@@ -229,6 +229,10 @@ def test_host_consumes_its_compaction_latch_on_a_plugin_engine(usage, prompt_tok
     assert engine.updates[-1]["prompt_tokens"] == prompt_tokens  # the contract's keys, even without usage
 
 
+_ESTIMATE = {"inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0,
+             "totalTokens": 12_000}
+
+
 def _finish(agent, **turn):
     turn = SimpleNamespace(**{"token_usage_last": None, "model_context_window": None, "compacted": False,
                               "tool_iterations": 0, "final_text": "", "interrupted": False, "error": None, **turn})
@@ -242,6 +246,9 @@ def _finish(agent, **turn):
     (dict(error="turn ended status=failed: out of room", context_window_exceeded=True), True),
     (dict(), True),  # a completed reply without usage still ends the wait (#2153)
     (dict(interrupted=True, token_usage_last={"inputTokens": 20_000, "outputTokens": 5, "totalTokens": 20_005}), True),
+    # Codex's post-compaction estimate (inputTokens=0) is not a reading of the compacted thread.
+    (dict(interrupted=True, token_usage_last=_ESTIMATE), False),
+    (dict(error="turn ended status=failed: server overloaded", token_usage_last=_ESTIMATE), False),
 ])
 def test_only_a_turn_that_measured_the_thread_settles_the_compaction_verdict(turn, settles):
     agent, db, _ = _make_codex_agent(awaiting=True)
@@ -256,3 +263,20 @@ def test_only_a_turn_that_measured_the_thread_settles_the_compaction_verdict(tur
     assert compressor.awaiting_real_usage_after_compression is (not settles)
     # A stopped or failed turn without usage is no evidence that the provider omits usage.
     assert compressor.usage_less_calls == (1 if settles and not turn.get("token_usage_last") else 0)
+
+
+def test_a_native_compaction_reporting_only_its_estimate_arms_the_wait_and_a_stop_keeps_it():
+    """Codex compacted the thread itself, then the turn stopped before the next model reply: the estimate must
+    neither stop the compaction from arming the wait nor end it, while the session totals still count it."""
+    agent, db, _ = _make_codex_agent(awaiting=False)
+    for name, value in dict(_iters_since_skill=0, _skill_nudge_interval=0, _turns_since_memory=0,
+                            valid_tool_names=set(), _emit_status=lambda *_: None, event_callback=None).items():
+        setattr(agent, name, value)
+    compressor = agent.context_compressor
+    compressor.compression_count, compressor.last_prompt_tokens = 0, 90_000
+
+    _finish(agent, compacted=True, interrupted=True, token_usage_last=_ESTIMATE, thread_id="th", turn_id="tu")
+
+    assert compressor.awaiting_real_usage_after_compression is True
+    assert compressor.last_prompt_tokens == -1  # the pre-compaction reading is not reused
+    assert compressor.updates == [] and agent.session_api_calls == 1 and len(db.queued) == 1

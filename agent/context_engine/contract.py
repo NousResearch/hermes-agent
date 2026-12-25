@@ -343,6 +343,11 @@ class ContextEngine(ABC):
     def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn."""
 
+    def discard_pending_compaction_verdict(self) -> None:
+        """Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or
+        provider change, session reset): the pending verdict (``awaiting_real_usage_after_compression``) goes."""
+        self.awaiting_real_usage_after_compression = False
+
     def on_session_reset(self) -> None:
         """/new or /reset: reset per-session state (default: counters and token tracking)."""
         # Reset cross-call calibration state captured under the PREVIOUS model. These fields encode "the

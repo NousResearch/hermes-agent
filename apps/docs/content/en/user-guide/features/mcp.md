@@ -297,7 +297,7 @@ OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` di
 
 Hermes restores cached metadata on startup. If it is missing and stored tokens exist, Hermes attempts metadata discovery before refresh; keeping the metadata file avoids that extra discovery step and preserves the discovered token endpoint. Missing metadata does not by itself require a new login, but failed discovery or refresh can still require re-authorization.
 
-If the token endpoint answers a refresh with HTTP 429 or 5xx, Hermes keeps the sign-in and reports a temporary connection error instead of starting a new login. It waits for the server's `Retry-After` (one second when missing or unreadable) before it refreshes again. A rejected grant (`400 invalid_grant`) still requires signing in again.
+If the token endpoint answers a refresh with HTTP 429 or 5xx, Hermes keeps the sign-in and reports a temporary connection error instead of starting a new login. It waits for the server's `Retry-After` (one second when missing or unreadable, at most an hour) before it refreshes again. A rejected grant (`400 invalid_grant`) still requires signing in again.
 
 Refresh tokens are bound to the authorization server that granted them: Hermes records the discovered issuer alongside the cached tokens and, if a server's advertised authorization server ever changes (server migration, metadata edit, or hijack), the stored refresh token is dropped instead of being sent to the new issuer. The current access token keeps working until it expires, then a normal re-authorization runs against the new issuer.
 

@@ -103,6 +103,8 @@ class TestSkillPrunedMarkerEmit:
         pair_one, pair_two = _skill_view_pair("call_1", "one", 300), _skill_view_pair("call_2", "two", 300)
         row = {**pair_one[0], "tool_calls": pair_one[0]["tool_calls"] + pair_two[0]["tool_calls"]}
         assert _collect_ghosted_skill_names([row, pair_one[1], pair_two[1]]) == ["one", "two"]
+        # A later round may reuse the same id for a different skill.
+        assert _collect_ghosted_skill_names(pair_one + _skill_view_pair("call_1", "two", 300)) == ["one", "two"]
 
     def test_marker_extractor_round_trips_the_emitted_marker(self):
         """Emit and check sides share one canonical string.

@@ -19,6 +19,7 @@ import pytest
 
 from agent import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
+from agent.context_compressor_window import summary_view
 from tools.results import ARCHIVE_POINTER_SEP
 from agent.prepared_compaction import PreparedCompaction
 from agent.conversation_compression_manual import CompressRequest, compress_now
@@ -63,11 +64,33 @@ def _compressor(session_id="s1"):
     return c
 
 
-def _round(i, content, name="read_file"):
+def _round(i, content, name="read_file", **args):
     cid = f"call_{i}"
+    args = args or {"path": f"f{i}.py"}
     return [{"role": "assistant", "content": "", "tool_calls": [
-        {"id": cid, "type": "function", "function": {"name": name, "arguments": json.dumps({"path": f"f{i}.py"})}}]},
+        {"id": cid, "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]},
         {"role": "tool", "tool_call_id": cid, "content": content}]
+
+
+def test_reused_call_id_preserves_each_read_path_in_prune_and_fallback(home):
+    rows = [*_round(1, "A" * 2000, path="config.yaml"), *_round(1, "B" * 2000, path="events.log"),
+            {"role": "assistant", "content": "done"}]
+    compressor = _compressor()
+    pruned, _ = compressor._prune_old_tool_results(rows, protect_tail_count=1)
+    actions = compressor._fallback_anchors(rows)["completed"]
+    for first, second in ((pruned[1]["content"], pruned[3]["content"]), actions[-2:]):
+        assert "config.yaml" in first and "events.log" not in first
+        assert "events.log" in second
+
+
+def test_reused_call_id_keeps_only_the_clarify_result_filtered(home):
+    answer = json.dumps({"responses": [{"status": "answered", "user_response": "Friday"}], "outcome": "submitted"})
+    rows = [{"role": "user", "content": "Check the schedule."}, *_round(1, answer, "clarify", question="When?"),
+            *_round(1, "file contents"), {"role": "assistant", "content": "done"}]
+    plan, _ = _compressor()._prune_old_tool_results(rows, protect_tail_count=1, min_prune_chars=0)
+    view = summary_view(plan, rows, 1, 5)
+    assert view[2]["content"] == '[clarify] user responded: "Friday"'
+    assert view[4] == rows[4]
 
 
 def _transcript(n=24, chars=12_000):

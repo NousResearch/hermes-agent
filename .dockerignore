@@ -152,3 +152,6 @@ plans/
 /*.png.bak
 *.tar.gz
 *.tgz
+
+# macOS AppleDouble metadata — breaks the sqlite lazy-loader
+._*

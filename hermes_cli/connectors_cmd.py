@@ -222,7 +222,9 @@ def _disconnect(args) -> int:
             print("Nothing removed.")
             return 0
     PortalConnectorClient().delete_account(row["connectionId"])
-    print(f"Removed {app} account {name}.")
+    from awareness.consent import account_removed
+
+    print(f"Removed {app} account {name}.{' Hermes stopped watching it.' if account_removed(row['connectionId']) else ''}")
     return 0
 
 

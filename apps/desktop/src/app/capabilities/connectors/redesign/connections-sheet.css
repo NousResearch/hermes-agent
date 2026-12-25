@@ -141,11 +141,6 @@
   align-items: center;
   gap: 0.75rem;
   padding-block: 0.5rem;
-  list-style: none;
-}
-
-:root[data-shell='portal'] .conn-account-row + .conn-account-row {
-  border-top: 1px solid var(--portal-stroke-divider);
 }
 
 :root[data-shell='portal'] .conn-sheet-close:focus-visible,

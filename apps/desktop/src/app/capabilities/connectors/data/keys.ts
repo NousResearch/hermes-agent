@@ -38,6 +38,8 @@ export const connectorsPolicyQueryKey = (scope: ProfileScope) => scoped(scope, '
 
 export const connectorToolsQueryKey = (scope: ProfileScope, slug: string) => scoped(scope, 'tools', slug)
 
+export const watchStatusQueryKey = (scope: ProfileScope) => scoped(scope, 'watch')
+
 export const pluginServersQueryKey = (scope: ProfileScope) => scoped(scope, 'plugin-servers')
 
 export const PLUGIN_SERVERS_STALE_TIME = 5 * MINUTE

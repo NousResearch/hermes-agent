@@ -8,6 +8,7 @@ import type {
 } from '@hermes/shared'
 import { JsonRpcGatewayError } from '@hermes/shared'
 
+import { GATEWAY_NOT_CONNECTED_MESSAGE } from '@/api/client'
 import { getApiRequestConnection, type ProfileScope } from '@/hermes'
 import { requestGatewayForAgent } from '@/store/gateway'
 
@@ -60,6 +61,12 @@ export function isConnectorReason(cause: unknown, ...reasons: readonly Connector
 
   return reason !== undefined && reasons.includes(reason)
 }
+
+const CONNECTING_RETRIES = 5
+
+/** A read's retry rule: only while the machine's socket is still connecting. */
+export const retryWhileConnecting = (count: number, error: Error): boolean =>
+  count < CONNECTING_RETRIES && error.message === GATEWAY_NOT_CONNECTED_MESSAGE
 
 const ACCOUNT_OWNER: AccountOwner = { type: 'account' }
 
@@ -183,5 +190,11 @@ export const setMcpBearerToken = (scope: ProfileScope, name: string, value: stri
   call(scope, 'mcp.servers.set_api_key', { name, value }, 'foreground')
 
 export const listMcpServers = (scope: ProfileScope) => call(scope, 'mcp.servers.list', {})
+
+export const watchStatus = (scope: ProfileScope) => call(scope, 'awareness.status', {})
+
+/** `account` is `<app>@<connection id>`, or a watched account's own key. */
+export const setAccountWatch = (scope: ProfileScope, account: string, on: boolean) =>
+  call(scope, 'awareness.watch.set', { account, on }, 'foreground')
 
 export const mcpServerStatus = (scope: ProfileScope) => call(scope, 'mcp.servers.status', {})

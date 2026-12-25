@@ -100,11 +100,17 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     expect(conflictsFor('profile.switch.2', 'mod+2')).toContain('session.new')
   })
 
-  it('treats Backspace and Delete during capture as a cleared binding', async () => {
+  it('clears bare Backspace and Delete but records modified chords', async () => {
     const keybinds = await import('./keybinds')
 
     expect(keybinds.captureStep('Backspace', null)).toEqual({ type: 'set', combos: [] })
-    expect(keybinds.captureStep('Delete', 'mod+b')).toEqual({ type: 'set', combos: [] })
+    expect(keybinds.captureStep('Backspace', 'backspace')).toEqual({ type: 'set', combos: [] })
+    expect(keybinds.captureStep('Backspace', 'mod+shift+backspace')).toEqual({
+      type: 'set',
+      combos: ['mod+shift+backspace']
+    })
+    expect(keybinds.captureStep('Delete', 'alt+delete')).toEqual({ type: 'set', combos: ['alt+delete'] })
+    expect(keybinds.captureStep('Delete', 'delete')).toEqual({ type: 'set', combos: [] })
     expect(keybinds.captureStep('Escape', null)).toEqual({ type: 'cancel' })
     expect(keybinds.captureStep('b', null)).toEqual({ type: 'wait' })
     expect(keybinds.captureStep('b', 'mod+b')).toEqual({ type: 'set', combos: ['mod+b'] })

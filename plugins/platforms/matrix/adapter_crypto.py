@@ -108,6 +108,8 @@ class MissedKeyShares:
         return encrypted
 
     async def _retry(self, room_id: str) -> None:
+        """Only our own lock is held while the server answers: a first message in another room needs mautrix's."""
+        from mautrix.types import EventType
         olm = self._olm
         async with self._lock:
             session, devices = self._missed[room_id]
@@ -117,7 +119,9 @@ class MissedKeyShares:
                 for (user_id, device_id), device in devices.items():
                     wanted[user_id][device_id] = device
                 try:
-                    await olm._create_outbound_sessions(wanted)
+                    # Without mautrix's claim lock: an overlapping claim only gives a device a second, equally
+                    # valid Olm session.
+                    await olm._create_outbound_sessions_locked(wanted)
                 except Exception:  # raised when the only device asked for still has no key
                     logger.debug("Matrix: no one-time keys yet for %s", room_id, exc_info=True)
             async with olm._olm_lock:
@@ -126,29 +130,32 @@ class MissedKeyShares:
                     devices.clear()
                     return
                 members = await olm.client.state_store.get_members(room_id)
-                found: dict = defaultdict(dict)
-                for user_id, device_id in list(devices):
+                messages: dict = defaultdict(dict)
+                for key in list(devices):
+                    user_id, device_id = key
                     device = await olm.crypto_store.get_device(user_id, device_id)  # re-read: trust may have changed
                     if device is None or user_id not in members:
-                        del devices[user_id, device_id]
+                        del devices[key]
                         continue
                     result = await self._find(session, user_id, device_id, device)
                     if isinstance(result, tuple):
-                        found[user_id][device_id] = result
-                    elif (user_id, device_id) in session.users_ignored:  # blocked or below the trust policy
-                        del devices[user_id, device_id]
-                if not found:
-                    return
-                reached = {(user_id, device_id) for user_id in found for device_id in found[user_id]}
-                try:
-                    await olm._encrypt_and_share_group_session(session, found)
-                except Exception:
-                    session.users_shared_with -= reached
-                    logger.warning("Matrix: room key retry for %s failed, will try again", room_id, exc_info=True)
-                    return
-                for key in reached:
-                    del devices[key]
-                logger.info("Matrix: the room key for %s now reached %s", room_id, _names(reached))
+                        session.users_shared_with.discard(key)  # not until the server has taken it
+                        messages[user_id][device_id] = await olm._encrypt_olm_event(
+                            *result, EventType.ROOM_KEY, session.share_content)
+                    elif key in session.users_ignored:  # blocked or below the trust policy
+                        del devices[key]
+            if not messages:
+                return
+            try:
+                await olm.client.send_to_device(EventType.TO_DEVICE_ENCRYPTED, messages)
+            except Exception:
+                logger.warning("Matrix: room key retry for %s failed, will try again", room_id, exc_info=True)
+                return
+            reached = {(user_id, device_id) for user_id in messages for device_id in messages[user_id]}
+            session.users_shared_with |= reached
+            for key in reached:
+                devices.pop(key, None)
+            logger.info("Matrix: the room key for %s now reached %s", room_id, _names(reached))
 
 
 def _names(devices: Any) -> str:

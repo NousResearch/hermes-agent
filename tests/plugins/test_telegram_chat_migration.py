@@ -14,6 +14,7 @@ from telegram import Bot, Update
 from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
 
+from approval import clarify_gateway
 from gateway import mirror
 from gateway.config import ChannelOverride, GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import resolve_channel_prompt
@@ -80,6 +81,13 @@ def test_each_conversation_goes_on_where_it_already_runs():
 
     assert str(NEW) in key("alice") and key("bob") == key("bob", OLD)
     assert str(STRANGER) in key("bob", STRANGER)
+    # Alice's turn in the old conversation asks her something: what she types next is the answer.
+    clarify_gateway.register("q1", key("alice", OLD), "Which one?", None)
+    try:
+        assert key("alice") == key("alice", OLD)
+    finally:
+        clarify_gateway.clear_session(key("alice", OLD))
+    assert str(NEW) in key("alice")
 
 
 @pytest.mark.parametrize("configured", [OLD, NEW])

@@ -158,7 +158,7 @@ class NewSessionBinding:
 
 @dataclass(frozen=True, slots=True)
 class SessionBinding:
-    """One stored creation receipt, detached from the store. ``lineage`` is the stored chain, ``(session_id,)`` when the receipt carries none; ``current_target`` is the stored ``entry['session_id']``. Compression and resets advance both, so a re-read may show a later target."""
+    """One stored creation receipt, detached from the store. ``lineage`` is the stored chain, ``(session_id,)`` when the receipt carries none; ``current_target`` is the stored ``entry['session_id']``. Compression and resets advance both, so a re-read may show a later target. ``yolo`` is the choice ``record_yolo`` stored, None without one; the one in ``entry`` is a copy that may be older."""
 
     profile_id: str
     principal_id: str
@@ -169,6 +169,7 @@ class SessionBinding:
     policy: Mapping[str, JsonValue]
     lineage: tuple[SessionId, ...]
     legacy_session_id: Optional[str] = None
+    yolo: Optional[bool] = None
 
     @property
     def current_target(self) -> SessionId:
@@ -290,7 +291,7 @@ class SessionBindingRepository(Protocol):
         ...
 
     def record_yolo(self, *, epoch: int, session_id: SessionId, enabled: bool | None) -> None:
-        """One write: epoch, then the ``/yolo`` choice (``yolo`` and ``yolo_toggle``; ``None`` removes it) in the receipt's entry and its route's entry. Without a receipt nothing is written."""
+        """One write: epoch, then the ``/yolo`` choice in the receipt's own ``yolo`` (``None`` removes it). Without a receipt nothing is written."""
         ...
 
     def target_has_history(self, session_id: str) -> bool:

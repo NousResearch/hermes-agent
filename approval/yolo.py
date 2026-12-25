@@ -72,13 +72,11 @@ def apply_launch_yolo(session_key: str) -> None:
     approval.enable_session_yolo(session_key)
 
 
-def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False,
-                         fresh: bool = False) -> None:
+def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch: bool = False) -> None:
     """Restore the authoritative routing value, including OFF, before frozen launch seeding.
 
     ``persisted`` None means nobody toggled this route: the ``--yolo`` launch policy (*launch*) is seeded
-    once per boundary instead, so an untouched entry never reads as a revocation. *fresh*: the stored
-    value replaces what this process holds, because another gateway may have changed it in between.
+    once per boundary instead, so an untouched entry never reads as a revocation.
     """
     if not session_key:
         return
@@ -87,10 +85,18 @@ def restore_gateway_yolo(session_key: str, persisted: Optional[bool], *, launch:
             apply_launch_yolo(session_key)
         return
     with approval._lock:
-        if session_key in approval._launch_yolo_applied and not fresh:
+        if session_key in approval._launch_yolo_applied:
             return  # after restoration, the live toggle remains authoritative in this process
         approval._launch_yolo_applied.add(session_key)
         (approval._session_yolo.add if persisted else approval._session_yolo.discard)(session_key)
+
+
+def forget_gateway_yolo(prefix: str) -> None:
+    """Drop what this process holds for the routes under *prefix*: another gateway served them since, so the
+    next restore takes the stored value."""
+    with approval._lock:
+        for held in (approval._session_yolo, approval._launch_yolo_applied):
+            held.difference_update([key for key in held if key.startswith(prefix)])
 
 
 def transfer_session_yolo(old_key: str, new_key: str) -> None:

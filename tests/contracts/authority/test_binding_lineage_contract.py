@@ -186,7 +186,7 @@ def test_move_local_routes_takes_the_reset_count_along(backend, scope_a):
 
 
 def test_yolo_choice_is_recorded_and_an_unrecorded_one_moves_as_off(backend, scope_a):
-    # CONTRACT: ``record_yolo`` stores the choice in the receipt's entry and the route's entry, and None removes it; no receipt, no write; a stale epoch is refused. ``move_local_routes`` keeps a recorded choice and records OFF where there is none.
+    # CONTRACT: ``record_yolo`` stores the choice in the receipt, beside its entry, and None removes it; no receipt, no write; a stale epoch is refused. ``move_local_routes`` keeps a recorded choice and records OFF where there is none.
     store_a = backend.open(scope_a)
     epoch = begin(store_a)
     chats = {}
@@ -197,16 +197,16 @@ def test_yolo_choice_is_recorded_and_an_unrecorded_one_moves_as_off(backend, sco
         store_a.bindings.record_yolo(epoch=epoch, session_id=sid, enabled=choice)
 
     def recorded(namespace: str):
-        routes = store_a.routing.load_routing_entries()
-        found = {name: store_a.bindings.receipt(sid).entry.get("yolo_toggle") for name, sid in chats.items()}
-        assert found == {name: json.loads(routes[f"agent:{namespace}:local:dm:{sid}"]).get("yolo_toggle") for name, sid in chats.items()}
-        return found
+        assert all(store_a.bindings.receipt(sid).route == f"agent:{namespace}:local:dm:{sid}" for sid in chats.values())
+        return {name: store_a.bindings.receipt(sid).yolo for name, sid in chats.items()}
 
     assert recorded("main") == {"on": True, "off": False, "none": None}
     store_a.bindings.record_yolo(epoch=epoch, session_id=SessionId("nobody"), enabled=True)
     assert_refusal(lambda: store_a.bindings.record_yolo(epoch=epoch + 1, session_id=chats["off"], enabled=True), "stale_epoch")
     assert store_a.bindings.move_local_routes(epoch=epoch, old_name="default", new_name="work") == 3
     assert recorded("work") == {"on": True, "off": False, "none": False}
+    routes = store_a.routing.load_routing_entries()
+    assert {name: json.loads(routes[f"agent:work:local:dm:{sid}"])["yolo_toggle"] for name, sid in chats.items()} == recorded("work")
 
 
 def test_adopt_untracked_compression_appends_the_steps_once(backend, scope_a):

@@ -213,8 +213,8 @@ class LineageWriteVerbs:
                     continue
                 target = new + route[len(old):]
                 entry.update(session_key=target, origin=renamed(entry["origin"]))
-                if entry.get("yolo_toggle") is None:
-                    entry.update(yolo=False, yolo_toggle=False)
+                choice = receipt.setdefault("yolo", False)
+                entry.update(yolo=choice, yolo_toggle=choice)
                 receipt["route"] = target
                 meta[f"{RECEIPT_PREFIX}{owner}"] = receipt
                 for row in sessions.values():
@@ -247,8 +247,7 @@ class LineageWriteVerbs:
             if saved is None:
                 return
             receipt = copy.deepcopy(decode(saved))
-            receipt["entry"].update(yolo=enabled is True, yolo_toggle=enabled)
+            receipt.pop("yolo", None)
+            if enabled is not None:
+                receipt["yolo"] = enabled
             staged.authority["meta"][f"{RECEIPT_PREFIX}{session_id}"] = receipt
-            if (routed := staged.scope.setdefault("routing", {}).setdefault("", {}).get(receipt["route"])) is not None:
-                entry = json.loads(routed.entry_json)
-                store_route(staged.scope, receipt["route"], {**entry, "yolo": enabled is True, "yolo_toggle": enabled})

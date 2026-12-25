@@ -45,13 +45,9 @@ class _Moves:
     async def to_standalone(self):
         from gateway.config import GatewayConfig
         from gateway.run import GatewayRunner
-        from gateway.run_runtime import initialize_gateway_runtime, release_profile_home, unserve_profile_runtime
+        from gateway.run_runtime import initialize_gateway_runtime
         from gateway.runtime_ownership import process_ownership
-        await self._leave_standalone()
-        if self.host is not None and self.host.session_authorities.for_home(self.home) is not None:
-            assert await unserve_profile_runtime(self.host, self.home)
-            close_stores_under(self.home)
-            release_profile_home(self.host, self.home)
+        await self.leave()
         self.env.setenv('HERMES_HOME', str(self.home))
         process_ownership.reserve([self.home])
         config = GatewayConfig()
@@ -59,6 +55,15 @@ class _Moves:
         self.alone = GatewayRunner(config)
         await initialize_gateway_runtime(self.alone)
         return self.alone.session_authority
+
+    async def leave(self):
+        """Nobody serves the profile. The host's gateway goes on without it."""
+        from gateway.run_runtime import release_profile_home, unserve_profile_runtime
+        await self._leave_standalone()
+        if self.host is not None and self.host.session_authorities.for_home(self.home) is not None:
+            assert await unserve_profile_runtime(self.host, self.home)
+            close_stores_under(self.home)
+            release_profile_home(self.host, self.home)
 
     async def _leave_standalone(self):
         from gateway.run_runtime import _retire_profile_authority
@@ -421,10 +426,76 @@ async def test_a_moved_chat_whose_choice_was_not_recorded_asks(moves, first, sec
     sid = _create(authority, yolo=True)
     assert await _yolo(authority, sid, remembered) == remembered
     raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
-        "UPDATE state_meta SET value=json_remove(value,'$.entry.yolo','$.entry.yolo_toggle') WHERE key=?", (policy_key(sid),)))
+        "UPDATE state_meta SET value=json_remove(value,'$.yolo') WHERE key=?", (policy_key(sid),)))
     for side in (second, first):
         authority = await _arrive(moves, side, sid)
         assert await _yolo(authority, sid) == 'off'
+
+
+@pytest.mark.asyncio
+@SIDES
+@pytest.mark.parametrize('moved', [False, True], ids=['restarted', 'moved'])
+async def test_yolo_turned_off_outranks_an_older_on_in_the_receipt(moves, first, second, moved):
+    """A compression by an earlier build copied the route's entry into the receipt, so the receipt can hold an ON
+    from before the user turned it off. That copy never turns it on again, on a restart or on a move."""
+    authority = await moves.to(first)
+    sid = _create(authority)
+    assert await _yolo(authority, sid, 'on') == 'on'
+    assert await _yolo(authority, sid, 'off') == 'off'
+    raw_holder(authority.persistence)._execute_write(lambda conn: conn.execute(
+        "UPDATE state_meta SET value=json_remove(json_set(value,'$.entry.yolo',json('true'),"
+        "'$.entry.yolo_toggle',json('true')),'$.yolo') WHERE key=?", (policy_key(sid),)))
+    if not moved:
+        await moves.leave()
+    authority = await _arrive(moves, second if moved else first, sid)
+    assert await _yolo(authority, sid) == 'off'
+
+
+@pytest.mark.asyncio
+@SIDES
+@pytest.mark.parametrize('moved', [False, True], ids=['restarted', 'moved'])
+async def test_yolo_turned_off_again_after_a_failed_write_stays_off(moves, monkeypatch, first, second, moved):
+    authority = await moves.to(first)
+    sid = _create(authority)
+    assert await _yolo(authority, sid, 'on') == 'on'
+    with monkeypatch.context() as broken:
+        def fail(*_args, **_kwargs):
+            raise OSError('disk full')
+        broken.setattr(type(authority.persistence.bindings), 'record_yolo', fail)
+        assert await _yolo(authority, sid, 'off') == 'off'
+        assert await _yolo(authority, sid) == 'off'
+    assert await _yolo(authority, sid, 'off') == 'off'
+    if not moved:
+        await moves.leave()
+    authority = await _arrive(moves, second if moved else first, sid)
+    assert await _yolo(authority, sid) == 'off'
+
+
+@pytest.mark.asyncio
+async def test_two_yolo_choices_at_once_leave_one_answer(moves, monkeypatch):
+    """Two clients of one chat: the receipt and the route's entry end with the same choice."""
+    import threading
+    authority = await moves.to('host')
+    sid = _create(authority)
+    store, route = authority.runner.session_store, authority.sessions[sid].route
+    bindings, second_done = type(authority.persistence.bindings), threading.Event()
+    record, recorded = bindings.record_yolo, threading.Event()
+
+    def slow(self, *, enabled, **kwargs):
+        record(self, enabled=enabled, **kwargs)
+        if enabled is False:
+            recorded.set()
+            second_done.wait(1)  # the other choice gets every chance to come in between
+
+    monkeypatch.setattr(bindings, 'record_yolo', slow)
+
+    def second():
+        recorded.wait(10)
+        store.set_session_yolo(route, True)
+        second_done.set()
+
+    await asyncio.gather(asyncio.to_thread(store.set_session_yolo, route, False), asyncio.to_thread(second))
+    assert store.lookup_by_session_key(route).yolo is authority.persistence.bindings.receipt(sid).yolo
 
 
 @pytest.mark.asyncio

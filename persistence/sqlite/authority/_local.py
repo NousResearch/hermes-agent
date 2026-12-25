@@ -152,8 +152,8 @@ def move_local_routes(holder, *, epoch, old_name, new_name):
     def move(conn, route, owner, receipt, entry, origin):
         target = new + route[len(old):]
         entry.update(session_key=target, origin=reoriginate(origin))
-        if entry.get('yolo_toggle') is None:  # a choice only the gateway it leaves knows, or none: ask
-            entry.update(yolo=False, yolo_toggle=False)
+        choice = receipt.setdefault('yolo', False)  # none recorded: only the gateway it leaves may know one, so ask
+        entry.update(yolo=choice, yolo_toggle=choice)
         receipt['route'] = target
         conn.execute('UPDATE state_meta SET value=? WHERE key=?', (_json(receipt), POLICY_PREFIX + str(owner)))
         for sid, stored in conn.execute('SELECT id,origin_json FROM sessions WHERE session_key=?', (route,)).fetchall():
@@ -206,15 +206,14 @@ def move_local_routes(holder, *, epoch, old_name, new_name):
 
 
 def record_yolo(holder, *, epoch, session_id, enabled):
-    """Keep a chat's ``/yolo`` choice in its receipt, and in its route's entry: a compression copies that one."""
+    """Keep a chat's ``/yolo`` choice in its receipt, beside the entry: a compression replaces that one with
+    the route's, which can be older."""
     from ..conversation._store.local import POLICY_PREFIX
-    choice, key = json.dumps({'yolo': enabled is True, 'yolo_toggle': enabled}), POLICY_PREFIX + session_id
 
     def write(conn):
         _epoch(conn, epoch)
-        conn.execute("UPDATE gateway_routing SET entry_json=json_patch(entry_json,?) WHERE scope='' AND session_key="
-                     "(SELECT json_extract(value,'$.route') FROM state_meta WHERE key=?)", (choice, key))
-        conn.execute("UPDATE state_meta SET value=json_patch(value,json_object('entry',json(?))) WHERE key=?", (choice, key))
+        conn.execute('UPDATE state_meta SET value=json_patch(value,?) WHERE key=?',
+                     (json.dumps({'yolo': enabled}), POLICY_PREFIX + session_id))
     holder._execute_write(write)
 
 
@@ -242,7 +241,7 @@ def binding_record(receipt):
             profile_id=receipt['profile_id'], principal_id=receipt['principal_id'], request_id=receipt['request_id'],
             session_id=SessionId(receipt['session_id']), route=receipt['route'], entry=receipt['entry'],
             policy=receipt['policy'], lineage=tuple(SessionId(sid) for sid in lineage),
-            legacy_session_id=receipt.get('legacy_session_id'))
+            legacy_session_id=receipt.get('legacy_session_id'), yolo=receipt.get('yolo'))
     except (AttributeError, TypeError, KeyError) as exc:
         raise AuthorityRefusal('storage_unavailable') from exc
 
@@ -254,6 +253,8 @@ def receipt_of(binding):
                'entry': dict(binding.entry), 'policy': dict(binding.policy)}
     if binding.legacy_session_id is not None:
         receipt['legacy_session_id'] = binding.legacy_session_id
+    if binding.yolo is not None:
+        receipt['yolo'] = binding.yolo
     if binding.lineage != (binding.session_id,):
         receipt['lineage'] = list(binding.lineage)
     return json.loads(json.dumps(receipt))

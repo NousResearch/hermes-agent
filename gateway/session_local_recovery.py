@@ -96,6 +96,8 @@ def _stored_receipt(authority, sid):
                'policy': binding.policy, 'lineage': list(binding.lineage)}
     if binding.legacy_session_id is not None:
         receipt['legacy_session_id'] = binding.legacy_session_id
+    if binding.yolo is not None:
+        receipt['yolo'] = binding.yolo
     return receipt
 
 
@@ -258,7 +260,6 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
     from gateway.session_authority import LiveSession
     from gateway.session_local import LocalSessionAdapter
     from gateway.session_policy_refresh import pending_refresh, publish_committed_policy
-    from approval.yolo import restore_gateway_yolo
     receipt, source, route, entry, policy = prepared
     chat_id, target, store = source.chat_id, entry.session_id, authority.runner.session_store
     adapter = local_adapter(authority)
@@ -275,13 +276,15 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
                 if not stray and current.session_id not in receipt.get('lineage', [sid]):
                     raise AuthorityRefusal('admission_conflict')
                 current = None
-            # An explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a cold restore)
-            # is the receipt's: another gateway may have served the chat since this one stored its entry.
-            # A toggle from before receipts recorded it is only in the entry. An untoggled one stays
-            # None and keeps following the launch policy.
-            if current is not None and entry.yolo is None:
+            # The receipt's entry is the creation copy; a persisted entry for the same target keeps the
+            # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
+            # cold restore). An untoggled entry stays None and keeps following the launch policy.
+            # A choice recorded in the receipt itself comes first: another gateway may have served
+            # the chat since this one stored its entry.
+            if 'yolo' in receipt:
+                entry.yolo = receipt['yolo']
+            elif current is not None:
                 entry.yolo = current.yolo
-            restore_gateway_yolo(route, entry.yolo, fresh=True)
             entry.origin = source
             _publish_local_route_locked(store, entry)
         adapter.policies[chat_id] = policy
@@ -623,6 +626,10 @@ async def adopt_local_routes(authority):
     current = authority.runner.session_store._resolve_profile_for_key(local_source(authority, '', '')) or 'default'
     if current not in ('default', name):
         return
+    if current != 'default':
+        from approval.yolo import forget_gateway_yolo
+        from persistence.housekeeping.profile_identity import profile_namespace
+        forget_gateway_yolo(profile_namespace(current) + 'local:')
     from persistence import STORE_FAILURES
     try:
         moved = await authority_persistence(authority).aio.bindings.move_local_routes(

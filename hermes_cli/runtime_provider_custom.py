@@ -485,6 +485,19 @@ def codex_model_provider_id(requested_provider: str, *, base_url: Optional[str] 
         )
         if declared or label.startswith("custom:"):
             raise ValueError("The named Codex provider is not enabled or configured")
+        # Direct API aliases expand outside resolve_provider. A relay URL left behind by a removed
+        # named entry must not be mistaken for the public API or a currently configured proxy.
+        if label in _DIRECT_API_BASE_URLS:
+            active_url = _route_key(base_url)
+            if not active_url or active_url == _route_key(_DIRECT_API_BASE_URLS[label]):
+                return None
+            model_cfg = config.get("model")
+            if (isinstance(model_cfg, dict) and _clean(model_cfg.get("provider")).lower() == label
+                    and active_url == _route_key(model_cfg.get("base_url"))):
+                return None
+            if active_url == _route_key(get_secret_str("OPENAI_BASE_URL", "")):
+                return None
+            raise ValueError("The direct Codex provider does not match the active route endpoint")
         # Preserve Codex's configured default for existing built-in routes and local aliases.
         # A deleted/unknown named route must not silently inherit that default.
         try:
@@ -492,7 +505,7 @@ def codex_model_provider_id(requested_provider: str, *, base_url: Optional[str] 
         except rp.AuthError as exc:
             raise ValueError("The named Codex provider is not enabled or configured") from exc
         return None
-    configured_url = entry.get("base_url")
+    configured_url = _clean(entry.get("base_url"))
     if base_url and _route_key(base_url) != _route_key(configured_url):
         from hermes_cli.models import normalize_opencode_base_url
 

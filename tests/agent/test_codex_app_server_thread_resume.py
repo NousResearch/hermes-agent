@@ -168,7 +168,7 @@ def test_named_codex_route_refuses_mismatched_endpoint(monkeypatch, provider):
 
 @pytest.mark.parametrize("provider,requested_provider", [
     ("new-relay", "new-relay"), ("custom:new-relay", "new-relay"), ("custom", "new-relay"),
-    ("vllm", "vllm"), ("custom", "vllm"),
+    ("vllm", "vllm"), ("custom", "vllm"), ("custom", "openai"),
 ])
 def test_disabled_named_provider_fails_before_opening_a_codex_thread(monkeypatch, provider, requested_provider):
     from types import SimpleNamespace
@@ -189,6 +189,151 @@ def test_disabled_named_provider_fails_before_opening_a_codex_thread(monkeypatch
     assert not result["completed"] and result["api_calls"] == 0
     assert "not enabled or configured" in result["error"]
     client.assert_not_called()
+
+
+def test_direct_api_alias_defers_to_named_provider(monkeypatch):
+    from types import SimpleNamespace
+
+    import hermes_cli.runtime_provider as rp
+    from agent.codex_runtime import _codex_model_provider
+
+    agent = SimpleNamespace(provider="custom", requested_provider="openai", base_url="https://api.openai.com/v1")
+    monkeypatch.setattr(rp, "load_config", lambda: {"providers": {}})
+    assert _codex_model_provider(agent) is None
+
+    agent.base_url = "https://relay.example/v1"
+    monkeypatch.setattr(rp, "load_config", lambda: {"providers": {"openai": {"api": agent.base_url}}})
+    assert _codex_model_provider(agent) == "openai"
+
+
+def test_deleted_openai_entry_does_not_drop_the_recorded_codex_provider(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import hermes_cli.runtime_provider as rp
+    from agent.codex_runtime import _codex_model_provider, run_codex_app_server_turn
+
+    # The public URL is valid for the direct alias too, so URL validation alone cannot catch this.
+    url = "https://api.openai.com/v1"
+    config = {"providers": {"openai": {"api": url}}}
+    monkeypatch.setattr(rp, "load_config", lambda: config)
+    session = Mock()
+    session_factory = Mock(side_effect=AssertionError("must not create a default Codex session"))
+    monkeypatch.setattr(session_mod, "CodexAppServerSession", session_factory)
+    agent = SimpleNamespace(provider="custom", requested_provider="openai", base_url=url,
+                            _codex_session=session, _codex_session_prompt="prompt")
+    agent._codex_session_model_provider = _codex_model_provider(agent)
+    assert agent._codex_session_model_provider == "openai"
+
+    del config["providers"]["openai"]
+    for _ in range(2):  # Retiring the failed session must not clear the guard on retry.
+        result = run_codex_app_server_turn(agent, user_message="hi", original_user_message="hi",
+                                           messages=[], effective_task_id="t")
+        assert not result["completed"] and result["api_calls"] == 0
+        assert "not enabled or configured" in result["error"]
+        assert agent._codex_session_model_provider == "openai"
+    session.run_turn.assert_not_called()
+    session_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("initial_alias", ["openai", "office-relay"])
+def test_deleted_openai_display_name_does_not_drop_its_codex_provider(monkeypatch, tmp_path, initial_alias):
+    from types import SimpleNamespace
+
+    import hermes_cli.runtime_provider as rp
+    from agent.codex_runtime import _ensure_codex_session, run_codex_app_server_turn
+
+    url = "https://api.openai.com/v1"
+    providers = {"office-relay": {"name": "openai", "api": url}}
+    monkeypatch.setattr(rp, "load_config", lambda: {"providers": providers})
+    monkeypatch.setattr(session_mod, "CodexAppServerClient", _WireClient)
+    monkeypatch.setattr(_WireClient, "instances", [])
+    agent = SimpleNamespace(provider="custom", requested_provider=initial_alias, base_url=url,
+                            session_cwd=str(tmp_path))
+
+    _ensure_codex_session(agent)
+    session = agent._codex_session
+    session.ensure_started()
+    assert _WireClient.instances[0].requests[0][1]["modelProvider"] == "office-relay"
+    assert agent._codex_session_requested_alias == initial_alias
+
+    # Selecting the display alias on the same provider id must update the marker without a restart.
+    agent.requested_provider = "openai"
+    _ensure_codex_session(agent)
+    assert agent._codex_session is session
+    assert agent._codex_session_requested_alias == "openai"
+
+    del providers["office-relay"]
+    for _ in range(2):
+        result = run_codex_app_server_turn(agent, user_message="hi", original_user_message="hi",
+                                           messages=[], effective_task_id="t")
+        assert not result["completed"] and result["api_calls"] == 0
+        assert "not enabled or configured" in result["error"]
+        assert agent._codex_session_requested_alias == "openai"
+        assert agent._codex_session_model_provider == "office-relay"
+    assert len(_WireClient.instances) == 1
+
+
+def test_intentional_switch_from_another_named_alias_to_direct_openai(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import hermes_cli.runtime_provider as rp
+    from agent.codex_runtime import _ensure_codex_session
+
+    url = "https://api.openai.com/v1"
+    # Even the legacy fallback id must not block a switch when a different alias was recorded.
+    providers = {"openai": {"name": "office-relay", "api": url}}
+    monkeypatch.setattr(rp, "load_config", lambda: {"providers": providers})
+    monkeypatch.setattr(session_mod, "CodexAppServerClient", _WireClient)
+    monkeypatch.setattr(_WireClient, "instances", [])
+    agent = SimpleNamespace(provider="custom", requested_provider="office-relay", base_url=url,
+                            session_cwd=str(tmp_path))
+
+    _ensure_codex_session(agent)
+    agent._codex_session.ensure_started()
+    assert _WireClient.instances[0].requests[0][1]["modelProvider"] == "openai"
+
+    del providers["openai"]
+    agent.requested_provider = "openai"
+    _ensure_codex_session(agent)
+    agent._codex_session.ensure_started()
+    (method, params), = _WireClient.instances[1].requests
+    assert method == "thread/start" and "modelProvider" not in params
+
+
+def test_unconfigured_openai_alias_rejects_a_stale_relay_url(monkeypatch):
+    from types import SimpleNamespace
+
+    import hermes_cli.runtime_provider as rp
+    from agent.codex_runtime import _codex_model_provider
+
+    url = "https://stale-relay.example/v1"
+    monkeypatch.setattr(rp, "load_config", lambda: {"model": {"provider": "openrouter", "base_url": url}})
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://current-proxy.example/v1")
+    agent = SimpleNamespace(provider="custom", requested_provider="openai", base_url=url)
+    with pytest.raises(ValueError, match="does not match the active route endpoint"):
+        _codex_model_provider(agent)
+
+
+@pytest.mark.parametrize("source", ["absent", "model", "env"])
+def test_unconfigured_openai_alias_keeps_the_codex_default_for_known_routes(monkeypatch, source):
+    from types import SimpleNamespace
+
+    from hermes_cli import runtime_provider as rp, runtime_provider_custom as custom
+    from agent.codex_runtime import _codex_model_provider
+
+    proxy_url = "https://proxy.example/v1/"
+    config = {"model": {"provider": "openai", "base_url": proxy_url}} if source == "model" else {}
+    monkeypatch.setattr(rp, "load_config", lambda: config)
+
+    def read_url_only(name, default):
+        assert name == "OPENAI_BASE_URL"
+        return proxy_url if source == "env" else default
+
+    monkeypatch.setattr(custom, "get_secret_str", read_url_only)
+    agent = SimpleNamespace(provider="custom", requested_provider="openai",
+                            base_url=None if source == "absent" else proxy_url.rstrip("/"))
+    assert _codex_model_provider(agent) is None
 
 
 def test_open_code_provider_accepts_canonical_codex_endpoint(monkeypatch):

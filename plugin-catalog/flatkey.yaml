@@ -1,8 +1,8 @@
 name: flatkey
 title: Flatkey
 repo: https://github.com/flatkey-ai/hermes-flatkey
-sha: "c9fc62988f6d2779c7010f69aa6604e2818ebf6b"
-version: "1.0.0"
+sha: "7e79f5dcf0f158e3f0b16efa589a36e328322c28"
+version: "1.0.1"
 description: >-
   Flatkey as a Hermes model provider (`--provider flatkey`, or Flatkey in `hermes model`): one API key
   for DeepSeek V4.1 Flash, GLM 5.4, Kimi K3.1 Pro, Qwen4 Max, MiniMax M4 and the other chat models of

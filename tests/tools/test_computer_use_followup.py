@@ -74,6 +74,19 @@ def test_missing_followup_gates_escalation_without_losing_outcome(backend, batch
     assert receipt["ok"] and receipt["effect"] == "suspected_noop"
 
 
+@pytest.mark.parametrize("batch", [False, True])
+def test_missing_followup_keeps_advice_for_typing_that_landed_nothing(backend, batch):
+    backend.type_text.return_value = ActionResult(
+        True, "type", code="type_text_incomplete", meta={"delivered_chars": 0, "requested_chars": 3})
+    backend.capture.side_effect = RuntimeError("window closed")
+    step = {"action": "type", "text": "abc"}
+    args = {"action": "run_steps", "steps": [step]} if batch else step
+    result = json.loads(tool._dispatch(backend, args["action"], {**args, "capture_after": True}))
+    backend.type_text.assert_called_once()
+    assert result["observation_error"] and "set_value" in result["hint"]
+    assert result["verdict"]["recommended"] == "set_value" and "0 characters landed" in result["verdict"]["hint"]
+
+
 def test_failed_aux_frame_is_not_evidence_for_next_click(backend, monkeypatch):
     monkeypatch.setattr(tool, "_last_screenshot_state", {})
     monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: True)

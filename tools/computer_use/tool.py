@@ -1602,10 +1602,13 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
 def _missing_observation(payload: dict[str, Any], reason: str, *, ax: bool = False) -> str:
     """Preserve delivery facts, but do not advise reissuing input on a missing observation."""
     mode = " in som or vision mode" if ax else ""
-    hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
-            "do not repeat delivered input.")
-    if payload["verdict"]["decision"] == "escalate":
-        payload["verdict"]["hint"] = hint
+    if payload["verdict"].get("recommended") == "set_value":  # no typed character landed: that advice repeats nothing
+        hint = f"Capture the intended window again{mode} for a fresh element index, then use set_value; do not type again."
+    else:
+        hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
+                "do not repeat delivered input.")
+        if payload["verdict"]["decision"] == "escalate":
+            payload["verdict"]["hint"] = hint
     return json.dumps({**payload, "observation_error": reason, "hint": hint})
 
 

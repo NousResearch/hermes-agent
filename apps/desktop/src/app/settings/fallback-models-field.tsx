@@ -25,6 +25,15 @@ interface FallbackEntry extends Record<string, unknown> {
   model: string
 }
 
+// `owner` is the provider the entry's hidden settings were written for. It stays behind while
+// another provider is picked without a model yet, so undoing that pick keeps the settings. It
+// is editor state only and is never emitted.
+interface FallbackRow {
+  entry: FallbackEntry
+  id: number
+  owner: string
+}
+
 // Normalize the raw config value (`fallback_providers`: a list of
 // `{provider, model, ...}` dicts) into editor rows. Defensive against legacy
 // string entries ("provider/model") so the editor never crashes on odd data.
@@ -107,10 +116,10 @@ export function FallbackModelsField({
     entries.map(entry => {
       nextRowIdRef.current += 1
 
-      return { entry, id: nextRowIdRef.current }
+      return { entry, id: nextRowIdRef.current, owner: entry.provider }
     })
 
-  const [rows, setRows] = useState<{ entry: FallbackEntry; id: number }[]>(() => wrapRows(normalizeEntries(value)))
+  const [rows, setRows] = useState<FallbackRow[]>(() => wrapRows(normalizeEntries(value)))
   const stepRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   // Last complete chain we emitted (or seeded). Autosave echoes the same
   // filtered list back through `value`; ignore that echo so draft rows stay.
@@ -130,7 +139,7 @@ export function FallbackModelsField({
     setRows(wrapRows(persisted))
   }, [value])
 
-  const commit = (next: { entry: FallbackEntry; id: number }[]) => {
+  const commit = (next: FallbackRow[]) => {
     const complete = completeEntries(next.map(item => item.entry))
 
     setRows(next)
@@ -146,7 +155,14 @@ export function FallbackModelsField({
         }
 
         const entry: FallbackEntry = { ...item.entry, ...patch }
-        const previous = item.entry.provider
+
+        // A provider without a model is an unfinished pick and is not saved: the settings stay
+        // with their owner until a model completes the pair.
+        if (!entry.provider || !entry.model) {
+          return { ...item, entry }
+        }
+
+        const previous = item.owner
         const lowered = previous.toLowerCase()
 
         // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
@@ -186,7 +202,7 @@ export function FallbackModelsField({
           }
         }
 
-        return { ...item, entry }
+        return { ...item, entry, owner: entry.provider }
       })
     )
 
@@ -207,7 +223,7 @@ export function FallbackModelsField({
     requestAnimationFrame(() => stepRefs.current[`${moved.id}:${focusDir}`]?.focus())
   }
 
-  const renderRow = (item: { entry: FallbackEntry; id: number }, index: number) => {
+  const renderRow = (item: FallbackRow, index: number) => {
     const { entry, id } = item
     const providerRow = providers.find(provider => provider.slug === entry.provider)
     const isCard = variant === 'card'

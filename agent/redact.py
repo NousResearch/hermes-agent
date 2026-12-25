@@ -1203,7 +1203,7 @@ def _decode_url_param_name(name: str) -> str:
         if next_value == decoded:
             break
         decoded = next_value
-    return re.sub(r"(?:\[[^\[\]]*\])+\Z", "", decoded)  # ``token[]`` / ``key%5B0%5D`` classify as their base name
+    return re.sub(r"(?<!\])(?:\[[^\[\]]*\])+\Z", "", decoded)  # ``token[]`` -> ``token``; lookbehind: one try per run
 
 
 def _canonical_url_param_name(name: str) -> str:

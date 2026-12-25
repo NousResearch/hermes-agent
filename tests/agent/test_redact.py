@@ -887,6 +887,13 @@ class TestStrictUrlCredentialRedaction:
         assert (redact_sensitive_text(text, redact_url_credentials=True)
                 == "https://x.test/cb?access_token%5B0%5D=***&view=public")
 
+    def test_long_run_of_encoded_bracket_pairs_classifies_in_linear_time(self):
+        # A name that ends in something else after the run: each pair restarted the suffix scan (quadratic).
+        text = "/m?a" + "%5B%5D" * 40_000 + "x=1"
+        t0 = time.perf_counter()
+        assert redact_sensitive_text(text, redact_url_credentials=True) == text
+        assert time.perf_counter() - t0 < 2.0
+
 
 class TestBareTokenUserinfoRedaction:
     """Regression tests for #6396 — a bare credential in URL userinfo

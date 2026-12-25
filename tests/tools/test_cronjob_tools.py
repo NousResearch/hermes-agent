@@ -834,3 +834,122 @@ class TestScheduleKnobToolSurface:
             action="create", prompt="x", schedule="every 2h", grace_minutes=30))
         assert created["success"] is False
         assert "grace_minutes" in created["error"]
+
+
+class TestCronSessionCreateGuard:
+    """Loop prevention, CLI half of #25752: a cron-spawned agent is denied the cronjob
+    model toolset (_resolve_cron_disabled_toolsets) unless cron.allow_agent_scheduling
+    lifts it, but its terminal reaches the same cronjob() (``hermes cron add``) with the
+    HERMES_CRON_SESSION marker in its env. Creation must refuse under that marker with
+    the same switch; every other action stays available."""
+
+    @pytest.fixture(autouse=True)
+    def _setup_cron_dir(self, tmp_path, monkeypatch):
+        monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+        monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+        monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+        # Marker unbound ("never bound here") so get_session_env falls back to os.environ:
+        # earlier classes in this file leave the var explicitly cleared, which masks env.
+        from gateway.session_context import reset_session_vars
+
+        reset_session_vars()
+        yield
+        reset_session_vars()
+
+    @staticmethod
+    def _set_agent_scheduling(enabled: bool):
+        from hermes_cli.config import get_config_path
+
+        get_config_path().write_text(
+            "cron:\n  allow_agent_scheduling: true\n" if enabled else "cron: {}\n",
+            encoding="utf-8")
+
+    def test_create_blocked_from_cron_session(self):
+        from gateway.session_context import set_session_vars, clear_session_vars
+
+        tokens = set_session_vars(cron_session="1")
+        try:
+            result = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+            assert result["success"] is False
+            assert "loop prevention" in result["error"]
+            assert "allow_agent_scheduling" in result["error"]
+            assert json.loads(cronjob(action="list"))["count"] == 0
+        finally:
+            clear_session_vars(tokens)
+
+    def test_create_blocked_with_marker_from_subprocess_env(self, monkeypatch):
+        # A cron-spawned shell inherits the marker through os.environ, not the ContextVar.
+        monkeypatch.setenv("HERMES_CRON_SESSION", "1")
+        result = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+        assert result["success"] is False
+        assert "loop prevention" in result["error"]
+
+    def test_create_blocked_when_config_unreadable(self):
+        # Broken YAML: load_config serves defaults, the switch reads as off, create stays blocked.
+        from gateway.session_context import set_session_vars, clear_session_vars
+
+        tokens = set_session_vars(cron_session="1")
+        try:
+            from hermes_cli.config import get_config_path
+            get_config_path().write_text("cron: [unclosed\n", encoding="utf-8")
+            result = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+            assert result["success"] is False
+            assert json.loads(cronjob(action="list"))["count"] == 0
+        finally:
+            clear_session_vars(tokens)
+
+    def test_create_allowed_when_agent_scheduling_enabled(self, monkeypatch):
+        from gateway.session_context import set_session_vars, clear_session_vars
+
+        self._set_agent_scheduling(enabled=True)
+        from cron import scheduler
+
+        real = scheduler.create_job_with_scheduler_registration
+        calls = []
+
+        def spy(**kw):
+            calls.append(kw)
+            return real(**kw)
+
+        monkeypatch.setattr(scheduler, "create_job_with_scheduler_registration", spy)
+        tokens = set_session_vars(cron_session="1")
+        try:
+            result = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+        finally:
+            clear_session_vars(tokens)
+        assert result["success"] is True
+        assert len(calls) == 1
+        from cron.jobs import get_job
+        assert get_job(result["job_id"]) is not None
+
+    def test_create_allowed_without_cron_session(self):
+        result = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+        assert result["success"] is True
+
+    def test_list_still_works_with_marker_set(self):
+        from gateway.session_context import set_session_vars, clear_session_vars
+
+        tokens = set_session_vars(cron_session="1")
+        try:
+            listing = json.loads(cronjob(action="list"))
+            assert listing["success"] is True
+            assert listing["count"] == 0
+        finally:
+            clear_session_vars(tokens)
+
+    def test_pause_and_resume_still_work_with_marker_set(self):
+        from gateway.session_context import set_session_vars, clear_session_vars
+
+        self._set_agent_scheduling(enabled=True)
+        job_id = json.loads(cronjob(action="create", prompt="x", schedule="every 1h"))["job_id"]
+        self._set_agent_scheduling(enabled=False)
+        tokens = set_session_vars(cron_session="1")
+        try:
+            paused = json.loads(cronjob(action="pause", job_id=job_id))
+            assert paused["success"] is True
+            assert paused["job"]["state"] == "paused"
+            resumed = json.loads(cronjob(action="resume", job_id=job_id))
+            assert resumed["success"] is True
+            assert resumed["job"]["state"] == "scheduled"
+        finally:
+            clear_session_vars(tokens)

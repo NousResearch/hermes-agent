@@ -9,14 +9,18 @@ lost attempt:
   A2  an elapsed ``claim_expires`` never leaves the card ``running`` after one tick, even
       with no heartbeat and no pid (and even behind a settled owner receipt);
   A3  every such booking increments ``consecutive_failures``, so ``kanban.failure_limit``
-      covers this outcome class and the card blocks at the limit.
+      covers this outcome class and the card blocks at the limit;
+  A4  except when the gateway's own stop or death ended the attempt (#171827).
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import psutil
 import pytest
@@ -205,20 +209,20 @@ def test_a_crash_whose_output_quotes_protocol_violation_is_not_one(board):
 
 # --- A2: an elapsed claim lock is never "still running" after one tick ---------------------
 
-@pytest.mark.parametrize("shape, error", [
-    (dict(record_worker_pid=False, owner=False), "stale_lock="),
-    (dict(record_worker_pid=False, owner=True), "owner admission settled interrupted"),
-    (dict(owner=False), "stale_lock="),
-    (dict(owner=True, worker_lost="managed_worker_failed"), "managed worker lost: managed_worker_failed"),
+@pytest.mark.parametrize("shape, error, failures", [
+    (dict(record_worker_pid=False, owner=False), "stale_lock=", 1),
+    (dict(record_worker_pid=False, owner=True), "owner admission settled interrupted", 0),
+    (dict(owner=False), "stale_lock=", 1),
+    (dict(owner=True, worker_lost="managed_worker_failed"), "managed worker lost: managed_worker_failed", 1),
 ], ids=["no-pid", "no-pid-receipt", "dead-pid", "dead-pid-lost"])
-def test_an_elapsed_claim_never_stays_running_after_one_tick(board, shape, error):
+def test_an_elapsed_claim_never_stays_running_after_one_tick(board, shape, error, failures):
     run_id = board.running("t_lapsed", claim_expires_in=CLAIM_LAPSED, heartbeat_age=None, **shape)
     board.tick(failure_limit=2)
     row, run = board.state("t_lapsed"), board.run(run_id)
     assert row["status"] == "ready"
     assert run["outcome"] == "reclaimed"
     assert error in run["error"]
-    assert row["consecutive_failures"] == 1
+    assert row["consecutive_failures"] == failures
 
 
 def test_a_settled_receipt_with_a_live_gateway_owner_no_longer_holds_the_claim(board):
@@ -306,3 +310,161 @@ def test_a_loss_recorded_against_a_superseded_run_is_dropped(board):
     board.conn.commit()
     record_worker_loss(policy, "managed_worker_failed", pid=1234, bound=False)
     assert count() == 1
+
+
+# --- A4: a gateway stop or loss ends the attempt without spending a retry (#171827) ---------
+
+STOP = "Gateway restarting"
+GONE = _absent_pid(base=3_950_000)
+
+
+def attempt(board, tid, *, gateway=GONE, admitted=True, bound=True, result=None, loss=None,
+            settled="interrupted", cause=None, claimed_by=FINGERPRINT, expired=False) -> int:
+    """Claim ``tid`` again and leave what its worker and ``gateway`` had recorded when both were gone."""
+    if kb.get_task(board.conn, tid) is None:
+        board.conn.execute("INSERT INTO tasks (id, title, assignee, status, created_at) "
+                           "VALUES (?, ?, 'fan', 'ready', ?)", (tid, tid, NOW - 86400))
+        board.conn.commit()
+    claim = kb.claim_review_task if board.state(tid)["status"] == "review" else kb.claim_task
+    run_id, lock = claim(board.conn, tid).current_run_id, f"{HOST}:{gateway}"
+    board.conn.execute(
+        "UPDATE tasks SET worker_pid=?, worker_started_at=?, claim_lock=?, claim_expires=? WHERE id=?",
+        (_absent_pid(), FINGERPRINT, lock, NOW + (CLAIM_LAPSED if expired else 900), tid))
+    if claimed_by:
+        board.conn.execute("UPDATE task_events SET payload=json_set(payload, '$.gateway', ?) "
+                           "WHERE run_id=? AND kind='claimed'", (claimed_by, run_id))
+    session, request, worker = f"owner-{run_id}", f'kanban:["default","{tid}",{run_id}]', _absent_pid(3_700_000)
+    if admitted:
+        board.event(tid, run_id, "owner_admitted", {
+            "db": str(board.ledger), "session_id": session, "request_id": request, "pid": gateway}, NOW)
+        seed_session(board.store, session, "cli")
+        if cause is None:
+            seed_admission(board.store, session, request, *(("terminal", settled) if settled else ("started",)))
+        else:
+            admissions, epoch = board.store.admissions, board.store.runtime.begin_epoch(instance_id=session)
+            admissions.admit(epoch=epoch, principal_id="seed", session_id=session, request_id=request,
+                             payload={"text": "work"})
+            turn = admissions.claim(epoch=epoch, session_id=session)
+            admissions.settle(epoch=epoch, admission_id=turn.admission_id, generation=turn.generation,
+                              outcome="interrupted", result={"result": {"interrupt_message": cause}, "usage": {}})
+        if bound:
+            board.event(tid, run_id, "worker_bound",
+                        {"pid": worker, "claim_lock": lock, "started_at": FINGERPRINT}, NOW)
+    if result is not None:
+        board.event(tid, run_id, "worker_result", {"pid": worker, "claim_lock": lock, "exit_code": result}, NOW)
+    if loss is not None:
+        board.event(tid, run_id, "worker_lost", {"reason": "EOFError", "claim_lock": lock, **loss}, NOW)
+    board.conn.commit()
+    return run_id
+
+
+@pytest.mark.parametrize("shape", [
+    dict(cause=STOP, result=130),
+    dict(cause=STOP, result=130, gateway=os.getpid()),
+    dict(cause=STOP, result=130, expired=True),
+    dict(),
+    dict(settled=None),
+    dict(bound=False),
+    dict(bound=False, expired=True),
+    dict(loss={"gateway_stopping": True}, settled=None, gateway=os.getpid()),
+    dict(admitted=False),
+    dict(admitted=False, expired=True),
+], ids=["stopped", "stopped-gateway-still-exiting", "stopped-expired", "killed", "killed-not-settled-yet",
+        "killed-before-the-worker-started", "same-expired", "worker-died-first", "killed-before-admission",
+        "same-expired-claim"])
+def test_a_gateway_restart_spends_no_retry(board, shape):
+    """The report's example: a running card goes 0, 1, 2 failures and is blocked after two restarts."""
+    for count in (1, 2):
+        run_id = attempt(board, "t_mid", **shape)
+        board.tick(failure_limit=2)
+        row, run = board.state("t_mid"), board.run(run_id)
+        assert (row["status"], row["consecutive_failures"]) == ("ready", 0)
+        assert run["outcome"] == "reclaimed" and row["last_failure_error"] == run["error"]
+        assert json.loads(run["metadata"])["gateway_interruptions"] == count
+
+
+@pytest.mark.parametrize("shape, outcome, failures", [
+    (dict(result=1), "crashed", 1),
+    (dict(result=0), "crashed", 0),   # protocol violation: has its own budget
+    (dict(result=75), "rate_limited", 0),
+    (dict(loss={}), "crashed", 1),
+    (dict(cause="Stop requested", result=130), "crashed", 1),
+    (dict(result=130, gateway=os.getpid()), "crashed", 1),
+    (dict(settled="failed"), "crashed", 1),
+    (dict(admitted=False, claimed_by=None), "crashed", 1),
+], ids=["worker-failed", "silent-exit", "quota", "worker-lost", "person-stopped-it", "gateway-alive",
+        "turn-failed", "one-shot-dispatch"])
+def test_a_worker_that_ended_by_itself_keeps_its_own_accounting(board, shape, outcome, failures):
+    run_id = attempt(board, "t_own", **shape)
+    board.tick(failure_limit=5)
+    assert board.run(run_id)["outcome"] == outcome
+    assert board.state("t_own")["consecutive_failures"] == failures
+    assert "gateway_interruptions" not in json.loads(board.run(run_id)["metadata"])
+
+
+def test_one_restart_does_not_block_every_running_card(board):
+    """Three identical crashes in one tick read as systemic and block at once. One restart is not that."""
+    cards = [f"t_{n}" for n in range(4)]
+    for tid in cards:
+        attempt(board, tid)
+    assert not board.tick(failure_limit=2).auto_blocked
+    assert {(board.state(t)["status"], board.state(t)["consecutive_failures"]) for t in cards} == {("ready", 0)}
+
+
+@pytest.mark.parametrize("shape", [dict(), dict(bound=False, expired=True)], ids=["crash-sweep", "expired-claim"])
+def test_a_card_that_loses_its_gateway_every_time_still_blocks(board, shape):
+    """A card whose own work stops the gateway must not loop for ever. Its neighbours count alone too."""
+    def failures():
+        for tid in ("t_loop", "t_near", "t_next"):
+            attempt(board, tid, **shape)
+        board.tick(failure_limit=2)
+        states = {(board.state(t)["status"], board.state(t)["consecutive_failures"])
+                  for t in ("t_loop", "t_near", "t_next")}
+        assert len(states) == 1
+        return states.pop()
+
+    assert [failures() for _ in range(5)] == [("ready", 0)] * 3 + [("ready", 1), ("blocked", 2)]
+    for tid in ("t_loop", "t_near", "t_next"):
+        assert kb.unblock_task(board.conn, tid)
+    board.conn.execute("UPDATE task_events SET created_at = created_at + 1 WHERE kind = 'unblocked'")
+    assert failures() == ("ready", 0)
+
+
+def test_an_interrupted_review_returns_to_its_reviewer(board):
+    first = board.running("t_rev")
+    assert kb.request_review(board.conn, "t_rev", summary="24 bolts", reviewer="audit", expected_run_id=first)
+    attempt(board, "t_rev")
+    board.tick(failure_limit=2)
+    row = board.state("t_rev")
+    assert (row["status"], row["assignee"], row["consecutive_failures"]) == ("review", "audit", 0)
+
+
+def test_gateway_stop_causes_match_the_gateway():
+    from gateway import run
+    assert kanban_owner_recovery._GATEWAY_STOP_CAUSES == {
+        run._INTERRUPT_REASON_GATEWAY_SHUTDOWN, run._INTERRUPT_REASON_GATEWAY_RESTART}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("signal_after", [None, 0.0, 0.2], ids=["in-service", "stopping", "signal-just-after"])
+async def test_the_owner_marks_a_loss_its_own_stop_explains(board, monkeypatch, signal_after):
+    from gateway import session_kanban
+    from gateway.session_managed_worker import _record_lost_attempt
+    monkeypatch.setattr(session_kanban, "GATEWAY_STOP_WAIT_S", 0.5)
+    run_id = board.running("t_stop")
+    runner = SimpleNamespace(_stop_task=None)
+    if signal_after is not None:
+        asyncio.get_running_loop().call_later(signal_after, setattr, runner, "_stop_requested_by_signal", True)
+    authority = SimpleNamespace(runner=runner, mutations=set(), loop=asyncio.get_running_loop())
+    await _record_lost_attempt(authority, _owner_policy(board, "t_stop", run_id), EOFError(), "EOFError", None)
+    lost, = [e.payload for e in kb.list_events(board.conn, "t_stop") if e.kind == "worker_lost"]
+    assert lost.get("gateway_stopping", False) is (signal_after is not None)
+
+
+@pytest.mark.parametrize("stopping, state", [(True, ("running", 0)), (False, ("ready", 1))])
+def test_a_stopping_gateway_leaves_its_dead_workers_to_the_next_one(board, stopping, state):
+    """A host shutdown stops workers and gateway together, and the gateway can see the workers dead first."""
+    attempt(board, "t_down", settled=None, gateway=os.getpid())
+    with kanban_owner_recovery.dispatching_as_gateway(lambda: stopping):
+        board.tick(failure_limit=2)
+    assert (board.state("t_down")["status"], board.state("t_down")["consecutive_failures"]) == state

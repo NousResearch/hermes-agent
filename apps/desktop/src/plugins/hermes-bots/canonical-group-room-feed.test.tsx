@@ -142,6 +142,23 @@ it('counts messages rather than room events and bounds initial reads in a sparse
   expect(screen.queryByText('m150')).toBeNull()
 })
 
+it('keeps the derived cycle when the bounded web window starts after the latest user message', async () => {
+  window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  const source = { ...message(1, 'start'), event_id: 'd', payload: { text: 'start', thread_id: 'T' } }
+  const member = (seq: number) => ({
+    ...message(seq),
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ada' },
+    payload: { text: `m${seq}`, member_id: 'ada', discussion_event_id: 'd', thread_id: 'T' }
+  })
+  const done = { ...message(42, 'done'), kind: 'room.activity', payload: { text: 'done', discussion_event_id: 'd', thread_id: 'T', status: 'settled' } }
+  serveRoom({ log: [source, ...Array.from({length: 40}, (_, i) => member(i + 2)), done], changeEvents: true })
+  const view = render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m41')
+  expect(screen.queryByText('start')).toBeNull()
+  expect(view.container.querySelector('[data-room-cycle="settled"]')).toBeTruthy()
+})
+
 it('reads only what is new after the first refresh, across pages', async () => {
   const room = { log: [message(1), message(2), message(3)], changeEvents: true, pageSize: 2 }
   serveRoom(room)

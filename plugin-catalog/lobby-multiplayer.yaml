@@ -1,6 +1,6 @@
 name: lobby-multiplayer
-repo: https://github.com/hunterlaidlawwork/lobby-multiplayer
-sha: 7189fbc4a498fad5b543907f186b1c96652f0651
+repo: https://github.com/Lobotomy-Labs/build-lobby
+sha: 55e386577dd803485a4a28a56bb66ab1eb0dfd43
 subdir: plugin
 title: Build Lobby
 description: >-
@@ -14,15 +14,15 @@ description: >-
   link tick runs cloudflared to expose the lobby on trycloudflare.com; state and the host
   code are written to ~/.lobby/desktop-<ts>/; the master brain calls your configured model
   provider through Hermes. No telemetry, no self-updater.
-maintainer: hunterlaidlawwork
+maintainer: Lobotomy-Labs
 tier: community
 category: desktop
 requires_hermes: ">=0.23.6"
-docs_url: https://github.com/hunterlaidlawwork/lobby-multiplayer#readme
-version: "1.0.7"
-image: https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/7189fbc4a498fad5b543907f186b1c96652f0651/docs/banner.png
+docs_url: https://github.com/Lobotomy-Labs/build-lobby#readme
+version: "1.0.8"
+image: https://raw.githubusercontent.com/Lobotomy-Labs/build-lobby/55e386577dd803485a4a28a56bb66ab1eb0dfd43/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/hunterlaidlawwork/lobby-multiplayer/7189fbc4a498fad5b543907f186b1c96652f0651/docs/screenshot-lobby.png
+  - https://raw.githubusercontent.com/Lobotomy-Labs/build-lobby/55e386577dd803485a4a28a56bb66ab1eb0dfd43/docs/screenshot-lobby.png
 readme: true
 platforms: []
 known_issues:

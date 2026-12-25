@@ -652,8 +652,8 @@ class CLILoopsMixin:
                     pass
                 elif accepted:
                     _cprint(f"  {t('cli.steer.queued', preview=_preview(payload))}")
-                else:
-                    _cprint(f"  {t('cli.steer.rejected_empty')}")
+                else:  # provably not taken (the turn is past its last tool call): runs as the next message
+                    self._queue_enqueue(payload)
         else:
             self._pending_input.put(queued_text(payload))
             _cprint(f"  {t('cli.steer.no_agent_queued', preview=_preview(payload))}")

@@ -26,6 +26,7 @@ from agent.subagents.registry import (
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+    settle_child_cost,
 )
 from tools.terminal_tool import set_approval_callback
 
@@ -495,10 +496,11 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any,
+    owner_session_record: Any, status: str = "running", task_index: int = 0,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
-    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them."""
+    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
+    ``status="queued"``: a built child still waiting for its slot, registered so stop by id reaches it."""
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
@@ -519,9 +521,11 @@ def _register_child(
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
+        "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
-        "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
+        "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
+        "accepting_steer": status == "running",  # a queued child has no turn to deliver steering into yet
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.
@@ -1400,6 +1404,9 @@ class _ChildRun:
                 release_unstarted(child)  # a continue that failed before record_start: its claim goes back
             if self.subagent_id:
                 _mark_subagent_resumable(self.subagent_id, retained)
+            # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+            with _quiet("Late subagent cost settlement failed", exc_info=True):
+                settle_child_cost(child)
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)

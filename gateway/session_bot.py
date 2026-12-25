@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import time
 
+from agent.model_metadata import estimate_tokens_rough
 from agent.turn_author import parse_turn_author
 
 from gateway.session_contract import SessionActor, SessionRef
@@ -17,6 +18,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
+from bots.dm_delivery import MESSAGE_MAX_CHARS
 from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
 from bots.live_delivery import _TERMINAL, _delivery_id, _read, bot_chat_target
 logger = logging.getLogger(__name__)
@@ -27,7 +29,7 @@ from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_recei
 _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
-_BOT_DM_MAX_CHARS = 16200
+_BOT_DM_MAX_CHARS = MESSAGE_MAX_CHARS + 200
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
 
@@ -577,6 +579,11 @@ def _retry_eligible(authority, record):
     from gateway.session_results import admission_result
     saved = admission_result(store, record['admission_id'])
     if saved is None:
+        return False
+    # A message larger than the model's window fails on an empty chat too: its retry would only reset
+    # the fresh chat again, dropping whatever ran there in between.
+    window = saved['result'].get('context_length') or 0
+    if window and estimate_tokens_rough(record['message']) >= window:
         return False
     from bots.failure_reasons import RETRY_NONE, result_retry_action
     return result_retry_action(saved['result']) != RETRY_NONE

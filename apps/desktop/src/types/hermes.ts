@@ -1,4 +1,10 @@
-import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice, ToolLabel } from '@hermes/shared'
+import type {
+  ConnectionRequestPayload,
+  FreeTierChallengePayload,
+  FreeTierNotice,
+  PromptCacheMiss,
+  ToolLabel
+} from '@hermes/shared'
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
@@ -1038,6 +1044,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** Why the latest prompt-cache miss happened (`agent/prompt_cache_lifecycle/miss.py`); absent until a reply. */
+  cache_miss?: PromptCacheMiss
   /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
   cache_warm_until?: number
   calls: number
@@ -1307,6 +1315,8 @@ export interface SkillInfo extends Partial<CatalogManagedInstallation> {
   provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
+  /** Set when the installed skill is on the revocation list and cannot load. */
+  revoked?: string
 }
 
 /** One entry of the built-in optional-skills catalog (optional-skills/ in the
@@ -1574,8 +1584,8 @@ export interface StatusResponse {
    *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
   real_browser_profile?: boolean
   /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
-   *  launched and so has no profile to copy yet. Absent when it is true. */
-  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
+   *  launched and so has no profile to copy yet, or a browser engine that can't load one. Absent when it is true. */
+  real_browser_profile_blocker?: 'engine' | 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

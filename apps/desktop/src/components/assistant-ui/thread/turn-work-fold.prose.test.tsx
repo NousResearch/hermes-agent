@@ -52,7 +52,7 @@ afterEach(() => {
   $activeSessionId.set(null)
 })
 
-describe('a settled turn folds its steps, never its prose', () => {
+describe('a settled turn folds its steps and notes, never its final message', () => {
   it('keeps the user’s typed directory answer visible while other work folds', async () => {
     const said = 'Use the local files instead.'
     const directory = {
@@ -84,8 +84,8 @@ describe('a settled turn folds its steps, never its prose', () => {
       'report, call and closer each in their own bubble',
       [settled('a-1', [text(REPORT)]), settled('a-2', [thought, call]), settled('a-3', [text(CLOSER)])]
     ]
-  ])('keeps a report written before the last call in view (%s)', async (_shape, messages) => {
-    const { container, getAllByText, queryAllByRole } = render(
+  ])('folds a report written before the last call, and opens onto it (%s)', async (_shape, messages) => {
+    const { container, getAllByText, queryAllByRole, queryAllByText } = render(
       <ThreadRuntime messages={[userMessage(), ...messages]}>
         <Thread />
       </ThreadRuntime>
@@ -95,7 +95,7 @@ describe('a settled turn folds its steps, never its prose', () => {
     const checkFold = (open: boolean) => {
       expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(open ? 1 : 0)
       expect(queryAllByRole('button', { name: /thought/i })).toHaveLength(open ? 1 : 0)
-      expect(getAllByText(REPORT)).toHaveLength(1)
+      expect(queryAllByText(REPORT)).toHaveLength(open ? 1 : 0)
       expect(getAllByText(CLOSER)).toHaveLength(1)
     }
     const toggle = () => within(summary(container)!).getByRole('button')
@@ -104,9 +104,9 @@ describe('a settled turn folds its steps, never its prose', () => {
     checkFold(true)
     fireEvent.click(toggle())
     checkFold(false)
-    // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding prose.
+    // Only a bubble of nothing but folded work is hidden whole (styles.css), never one holding the final message.
     const hiddenWhole = [...container.querySelectorAll('[data-slot="aui_work-folded-message"]')]
-    expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(REPORT))).toHaveLength(0)
+    expect(hiddenWhole.filter(mark => mark.closest('[data-message-id]')?.textContent?.includes(CLOSER))).toHaveLength(0)
   })
 })
 

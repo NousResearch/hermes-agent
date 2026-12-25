@@ -129,6 +129,11 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
         lines.append(f'Context usage: {used:,} tokens')
     if count := int(getattr(compressor, 'compression_count', 0) or 0):
         lines.append(f'Compressions: {count:,}')
+    if agent is None:  # a resident agent's breakdown carries its own miss line
+        from agent.prompt_cache_lifecycle.miss import render_miss_line
+        from gateway.session_usage import held_cache_miss
+        if miss_line := render_miss_line(held_cache_miss(authority, ref, stored)):
+            lines.append(miss_line)
     return '\n'.join(lines)
 
 
@@ -197,8 +202,15 @@ async def context_breakdown(connection, ref, params) -> dict:
                     payload = live_context_breakdown(agent, conversation, replay=replay)
                     payload['context_files'] = context_file_sources_for_agent(agent)
                 live.context_breakdown = (key, payload)
-            # A window edit alone doesn't change the categories. Apply it even on a cache hit.
-            return {**payload, **_idle_gauge(payload, window)} if agent is None else dict(payload)
+            if agent is not None:
+                return dict(payload)
+            # A window edit alone doesn't change the categories, and a worker publishes its miss ledger without
+            # moving the transcript: apply both on every read, never inside the cached categories.
+            result = {**payload, **_idle_gauge(payload, window)}
+            from gateway.session_usage import held_cache_miss
+            if (miss := held_cache_miss(authority, ref, tip)) is not None:
+                result['prompt_cache_miss'] = miss
+            return result
 
     return await asyncio.to_thread(build)
 

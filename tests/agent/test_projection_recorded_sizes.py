@@ -262,3 +262,47 @@ def test_fallback_after_projection_keeps_the_repriced_anchor_for_the_next_gate()
         out = _post_tool(agent, _tool_round(db, v.messages, "fb"), len(before) - 1)
         assert summaries == [] and not out.end_turn
         assert anchored_context_tokens(out.messages, agent._usage_anchor) < threshold
+
+
+def test_native_responses_replayable_checkpoint_declines_projection(monkeypatch):
+    """Pre-checkpoint rows are omitted from native Responses wire requests, so projection must not drop the anchor."""
+    with _session(_rows("now these")) as (db, comp, agent, summaries):
+        before = _stored(db)
+        provider = tc.estimate_request_tokens_rough(before, system_prompt="sys") + 8_000
+        comp._threshold_tokens = provider - 1_000
+        anchor = _real_reading(comp, agent, before, provider)
+        monkeypatch.setattr(
+            "agent.codex_responses_adapter.has_replayable_native_compaction_checkpoint",
+            lambda _a, _m: True,
+        )
+        tokens = tc._preflight_request_tokens(agent, before, "sys")
+        v = _gate(agent, comp, before, len(before) - 1, tokens)
+        assert len(summaries) == 1 and _stubbed(v.messages) == 0
+        assert agent._usage_anchor is not anchor or agent._usage_anchor["prompt_tokens"] == provider
+
+
+def test_post_tool_projection_does_not_double_count_already_stamped_request_context():
+    """When turn setup already stamped plugin_user_context onto api_content, post-tool projection counts it once."""
+    injected = "P" * 40_000  # ~10,000 rough tokens; double-counting pushes projected pressure well over threshold
+    with _session(_rows("now these")) as (db, comp, agent, summaries):
+        before = _stored(db)
+        user_idx = len(before) - 1
+        before[user_idx]["api_content"] = f"{injected}\n\n{before[user_idx]['content']}"
+        projected_rough = tc._preflight_request_tokens(
+            agent,
+            [m if m.get("role") != "tool" else {**m, "content": "[stub]" * 40} for m in before],
+            "sys",
+            anchored=False,
+        )
+        # Threshold sits above single-counted projected size (incl. output budget) but below double-counted (+10k).
+        comp._threshold_tokens = projected_rough + 5_000
+        raw_rough = tc._preflight_request_tokens(agent, before, "sys", anchored=False)
+        assert comp.should_compress(raw_rough)
+        out = compress_after_tool_results(
+            agent, messages=before, system_message="sys", user_message="now these", active_system_prompt="sys",
+            conversation_history=None, compression_attempts=0, max_compression_attempts=3, effective_task_id="t",
+            final_response=None, turn_exit_reason=None, current_turn_user_idx=user_idx,
+            turn_compaction_guard=TurnCompactionGuard(), plugin_user_context=injected,
+        )
+        assert summaries == [] and _stubbed(out.messages) == 6
+

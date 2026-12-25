@@ -405,7 +405,9 @@ def compress_after_tool_results(
         _projected = _project_instead_of_summary(
             agent, _compressor, messages, active_system_prompt, current_turn_user_idx, effective_task_id,
             current_pressure_tokens=_real_tokens,
-            request_context=compose_multimodal_context_part(ext_prefetch_cache or "", plugin_user_context or "") or "")
+            request_context=_unstamped_request_context(
+                messages, current_turn_user_idx, ext_prefetch_cache or "", plugin_user_context or "",
+            ))
         if _projected is not messages:
             messages = _projected
             return _verdict(False)
@@ -506,10 +508,16 @@ def _project_instead_of_summary(
     if _prune_hook(compressor, explicit_accept=True) is None or agent.provider == "moa":
         return messages
     from agent import turn_context as _tc
+    from agent.codex_responses_adapter import has_replayable_native_compaction_checkpoint
     from agent.conversation_loop import _pressure_with_real_floor
     from agent.interrupt_control import detach_undispatched_steer_rows, reattach_undispatched_steer_rows
     from agent.prompt_cache_clock import prompt_cache_is_cold
     from agent.usage_anchor import anchored_context_tokens, repriced_usage_anchor
+
+    if has_replayable_native_compaction_checkpoint(agent, messages):
+        # Rows before a replayable native Responses checkpoint are excluded from the wire request,
+        # so stubbing them removes zero wire bytes while repricing would falsely drop prompt_tokens.
+        return messages
 
     pressure = int(current_pressure_tokens or 0)
     rough_before = _tc._preflight_request_tokens(agent, messages, system_prompt or "", anchored=False)
@@ -582,6 +590,29 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
     snapshot = agent._turn_preflight_display_snapshot
     if isinstance(snapshot, int) and not isinstance(snapshot, bool):
         agent._turn_preflight_display_snapshot = compressor.last_prompt_tokens
+
+
+def _unstamped_request_context(
+    messages: list[dict[str, Any]], current_turn_user_idx: int,
+    ext_prefetch_cache: str, plugin_user_context: str,
+) -> str:
+    """Return turn-injected context only when not already stamped onto the measured user row."""
+    ctx = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context) or ""
+    if not ctx or not (0 <= current_turn_user_idx < len(messages)):
+        return ctx
+    row = messages[current_turn_user_idx]
+    if not isinstance(row, dict):
+        return ctx
+    api_content = row.get("api_content")
+    if isinstance(api_content, str) and ctx in api_content:
+        return ""
+    content = row.get("content")
+    if isinstance(content, list) and any(
+        isinstance(part, dict) and isinstance(part.get("text"), str) and ctx in part["text"]
+        for part in content
+    ):
+        return ""
+    return ctx
 
 
 def _request_only_tokens(agent: Any, request_context: str) -> int:

@@ -79,9 +79,9 @@ def test_concurrent_checks_start_one_usage_read_per_login(monkeypatch):
     threads = [threading.Thread(target=caps.read_usage, args=(_entry(),), daemon=True) for _ in range(8)]
     for thread in threads:
         thread.start()
-    time.sleep(0.3)
-    release.set()
-    for thread in threads:
+    for thread in threads:  # read_usage answers from the cache, so every caller returns before the read does
         thread.join(10)
+        assert not thread.is_alive()
+    release.set()
     _settle()
     assert len(calls) == 1

@@ -26,7 +26,7 @@ from collections.abc import Set as AbstractSet
 from typing import Any, Dict, List, Optional, Tuple
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
-from tools.context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread, script_stop_scope
 from tools.registry import registry, tool_error
 
 from hermes_time import get_timezone_name
@@ -673,6 +673,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     return json.dumps(result, ensure_ascii=False)
 
 
+@script_stop_scope()
 def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[list[str]],
                     reset: bool = False, session_id: Optional[str] = None,
                     turn_id: Optional[str] = None, conversation_id: Optional[str] = None) -> str:
@@ -786,9 +787,13 @@ def execute_code(
                              user_summary=_guard.get("user_summary"))
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
+    # An explicit stop is not stale: do not start.
     if _guard.get("user_approved"):
         from tools.context import clear_current_thread_interrupt
-        clear_current_thread_interrupt()
+        if not clear_current_thread_interrupt():
+            return json.dumps({"status": "interrupted", "output": _format_interrupted_output(""),
+                               "error": "The code did not run: a stop was requested before it started.",
+                               "tool_calls_made": 0, "duration_seconds": 0}, ensure_ascii=False)
     from hermes_cli.observability.shared_metrics_loop import record_execution_backend
     from terminal_backends.hosted_scope import hosted_scope
     # A hosted agent's code runs only in its sandbox, never in a kernel on this host.

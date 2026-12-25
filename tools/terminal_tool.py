@@ -41,7 +41,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, hard_stop_pending
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
@@ -1120,7 +1120,7 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
-from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
+from tools.terminal_tool_result import _cwd_fallback_note, _error_json, _stopped_before_start, finalize_foreground_result
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1241,15 +1241,6 @@ def _resolve_command_cwd(
         )
         return _container_visible_default(default_cwd, env_type, env)
     return coerce_ssh_remote_cwd(recorded or _container_visible_default(default_cwd, env_type, env), env_type)
-
-
-def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
-    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
-    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
-    if status is not None:
-        body["status"] = status
-    body.update(extra)
-    return json.dumps(body, ensure_ascii=False)
 
 
 def _fatal_error_json(e: BaseException) -> str:
@@ -1576,10 +1567,11 @@ def _run_foreground(
     # loop: drop a stale bit that landed during the approval-wait so it
     # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
     # a genuine interrupt during the backoff sleep must survive and abort
-    # the next attempt (rc 130).
+    # the next attempt (rc 130). An explicit stop is not stale: do not start.
     if clear_interrupt:
         from tools.context import clear_current_thread_interrupt
-        clear_current_thread_interrupt()
+        if not clear_current_thread_interrupt():
+            return _stopped_before_start()
 
     for retry_count in range(max_retries + 1):
         try:
@@ -1786,6 +1778,9 @@ def terminal_tool(
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
+                # A detached process never polls the interrupt, so this is its last check.
+                if verdict.approved_run and hard_stop_pending():
+                    raise _Rejected(_stopped_before_start())
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
                     task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,

@@ -9,7 +9,8 @@ const LISTINGS = [
   ['```python', 'def is_fence(line):', '    return line.startswith("```")', 'first = parts[0]', 'cost = "$5"', '```'],
   ['````markdown', '```js', 'const a = arr[0];', '```', '````'],
   ['~~~md', '```sh', 'export A=$5; echo \\(x\\)', '```', '~~~'],
-  ['```js', 'const tilde = "~~~ and $5 [1]"', '```']
+  ['```js', 'const tilde = "~~~ and $5 [1]"', '```'],
+  ['```py', '# so a second ``run start`` (or the unit) waits', '```']
 ].map(lines => lines.join('\n'))
 
 describe('fenced code segmentation', () => {

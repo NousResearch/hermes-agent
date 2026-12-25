@@ -508,6 +508,20 @@ function hasCloseFenceLine(body: string, marker: string): boolean {
   return false
 }
 
+function scrubProseBackticks(text: string): string {
+  let out = text.replace(/`{3,}/g, '')
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    // Match EXACTLY 2 backticks (not part of a longer run) on each side.
+    out = out.replace(/(?<!`)``(?!`)\s*(?<!`)``(?!`)/g, '')
+    out = out.replace(/(^|[^`])``(?=\s|[.,;:!?)\]'"\u2014\u2013-]|$)/g, '$1')
+  }
+
+  return out
+}
+
+// Fenced code passes through byte for byte: the scrub reads ``name`` in a
+// docstring as noise and would change the listing.
 function scrubBacktickNoise(text: string): string {
   const balancedFenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n[ \t]*\3[ \t]*(?=\n|$)/g
   const protectedRanges: { end: number; start: number }[] = []
@@ -536,31 +550,16 @@ function scrubBacktickNoise(text: string): string {
 
   protectedRanges.sort((a, b) => a.start - b.start)
 
-  const fenceNoiseRe = /`{3,}/g
   let out = ''
   let cursor = 0
 
   for (const range of protectedRanges) {
-    out += text.slice(cursor, range.start).replace(fenceNoiseRe, '')
+    out += scrubProseBackticks(text.slice(cursor, range.start))
     out += text.slice(range.start, range.end)
     cursor = range.end
   }
 
-  out += text.slice(cursor).replace(fenceNoiseRe, '')
-
-  for (let pass = 0; pass < 2; pass += 1) {
-    // Match EXACTLY 2 backticks (not part of a longer run) on each side.
-    // Without the lookbehind/lookahead, two adjacent triple-backtick
-    // fences with only whitespace between them get spliced together —
-    // e.g. ```bash\n...\n```\n\n```latex matches the regex's
-    // last-2-of-bash-close + \n\n + first-2-of-latex-open and the
-    // surrounding fence markers collapse into a single longer block,
-    // which the markdown parser then treats as ONE giant code block.
-    out = out.replace(/(?<!`)``(?!`)\s*(?<!`)``(?!`)/g, '')
-    out = out.replace(/(^|[^`])``(?=\s|[.,;:!?)\]'"\u2014\u2013-]|$)/g, '$1')
-  }
-
-  return out
+  return out + scrubProseBackticks(text.slice(cursor))
 }
 
 // Runs on the ACCUMULATED text every streaming flush, so an unterminated block

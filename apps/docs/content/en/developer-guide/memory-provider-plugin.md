@@ -282,6 +282,48 @@ Hermes to apply changes to existing sessions. Built-in memory and normal
 plugin-hook spilling are unaffected. See
 [Plugins — oversized-context spill](./plugins/index.md#oversized-context-spill).
 
+### Recall the model can already see
+
+A prefetched block rides the user turn it was injected into and is replayed with that turn on every
+later request, until compression drops or summarizes it. So before injecting, Hermes leaves out any
+fact that a recall block the next request still sends already shows. A fact is a bullet (`- text`)
+together with every indented line beneath it (details, provenance, a loose list's indented line),
+under **the same heading path**: every non-bullet line at column 0 above it in your block (headings,
+labels, prose). A changed detail, the same bullet under another parent heading, or a nested child
+moved under another parent by indentation alone is a new fact (indentation counts relative to the
+bullet). Only blocks Hermes itself injected count as visible: a recall block a user pasted into a
+message, typed into an image turn or that a release before this rule wrote is never a reason to leave
+a fact out, though any such block showing a different fact still makes earlier copies stale. That
+includes a block quoted in the message being answered, which the request sends after every earlier
+copy. Visible means visible in the request that is sent: on a Codex Responses route that replays a
+native compaction checkpoint, only blocks after the newest checkpoint count, because older user rows
+are kept only within a retention budget. When a later request of the turn needs a fact the turn start
+left out, it goes into the turn's own memory block, which is rewritten as the one block full injection would
+send; the user's text and plugin context keep their bytes. The memory block comes after the user's text and any
+`pre_llm_call` plugin context, so a memory-like fence a plugin returns never reads as the newest value; on an
+image or other multi-part turn, the saved-memory change note follows it as its own part. If native compaction
+must cut that message, it keeps the user's text and as much plugin context (and note) as it would otherwise
+keep, and the memory block whole.
+Nothing is injected when every fact and heading of the new block is already visible. A fact is only
+left out while it is still the latest word: if a later block shows a fact your provider no longer
+returns (a possible correction), the earlier facts are injected again, so a value that changes back
+appears at the end of the conversation. Return the same text for the same fact and a corrected fact
+as changed text: a changed fact always passes, and an unchanged one comes back once the turn that
+showed it is compressed away or no longer replayed. Multimodal turns and context engines that
+override `select_context()` always receive the full recall.
+
+### Recall outcomes
+
+Each `prefetch_all()` records one content-free reason per provider, readable as
+`MemoryManager.recall_outcomes()` and logged once per turn as an INFO line in `agent.log`
+(`Memory recall outcome: <provider>=<code>`): `recalled`, `no_match` (your `prefetch()` returned
+nothing), `truncated` (cut by the spill cap), `timed_out`, `skipped_stuck` (an earlier call is
+still running), `failed` (your `prefetch()` raised) or `refused` (the caller is not the agent your
+instance is bound to). A turn with no semantic signal ("thanks", "continue", or a bare `/skill`
+invocation with no instruction) asks no provider and logs `skipped` (`refused` for a non-owner). A turn whose first request carries no recall the model lacks logs `already_visible`;
+otherwise the recall indicator is shown, once, as that request goes out.
+The line never carries the query, the recalled text or a count of what was left out.
+
 ## Pre-Compress Checkpoints (fail-closed)
 
 `on_pre_compress()` is best-effort by default: if your provider raises, the

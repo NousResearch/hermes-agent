@@ -694,8 +694,18 @@ def test_recall_indicator_emitted_when_memory_injected():
 
     # A substantive query — a trivial prompt ("hi", "hello") skips prefetch_all
     # entirely, so there'd be nothing to indicate. See is_trivial_prompt.
-    _build(agent, user_message="what did we decide about the deploy pipeline?")
+    ctx = _build(agent, user_message="what did we decide about the deploy pipeline?")
+    agent._emit_status.assert_not_called()  # shown by the turn's first request, not the prologue
 
+    from agent.turn_context import build_api_messages
+    send = types.SimpleNamespace(
+        api_mode="chat_completions", ephemeral_system_prompt=None, _compression_warning=None,
+        _current_turn_timestamp=agent._current_turn_timestamp, session_id=agent.session_id,
+        _copy_reasoning_content_for_api=lambda _s, _t: None, _should_sanitize_tool_calls=lambda: False)
+    build_api_messages(send, ctx.messages, current_turn_user_idx=ctx.current_turn_user_idx,
+                       ext_prefetch_cache=ctx.ext_prefetch_cache, plugin_user_context="", active_system_prompt="",
+                       recall_state=ctx.turn_recall)
+    ctx.turn_recall.announce_first()  # announce_api_call, as the request goes out
     agent._emit_status.assert_any_call("👁️ Hindsight — recalled 2 memories")
 
 

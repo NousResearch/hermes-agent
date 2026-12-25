@@ -11,7 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-from typing import Any
+from typing import Any, Optional
+
+from agent.memory_context import TurnRecall
 
 from agent.delegation_context import is_delegated_child_context
 from agent.image_replay import shorten_attachment_notes
@@ -89,7 +91,7 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
 def assemble_api_request(
     agent: Any, *, messages: Any, current_turn_user_idx: Any, _ext_prefetch_cache: Any,
     _plugin_user_context: Any, active_system_prompt: Any,
-    pending_moa_prepared_request: Any, request_logger: Any,
+    pending_moa_prepared_request: Any, request_logger: Any, _turn_recall: Optional[TurnRecall] = None,
 ) -> AssembledRequest:
     """Assemble the request in the original order. ORDER IS LOAD-BEARING: cache breakpoints
     are injected only after whitespace normalization, the orphan sweep, thinking-only drop /
@@ -107,7 +109,7 @@ def assemble_api_request(
     api_messages, effective_system = build_api_messages(
         agent, messages, current_turn_user_idx=current_turn_user_idx,
         ext_prefetch_cache=_ext_prefetch_cache, plugin_user_context=_plugin_user_context,
-        active_system_prompt=active_system_prompt,
+        active_system_prompt=active_system_prompt, recall_state=_turn_recall,
     )
 
     # Ephemeral prefill messages go right after the system prompt, API-call-time only.

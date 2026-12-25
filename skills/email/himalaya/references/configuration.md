@@ -1,4 +1,4 @@
-# Himalaya Configuration Reference
+# Himalaya Configuration Reference (v3.0+)
 
 Configuration file location: `~/.config/himalaya/config.toml`
 
@@ -10,54 +10,40 @@ email = "user@example.com"
 display-name = "Your Name"
 default = true
 
-# IMAP backend for reading emails
-backend.type = "imap"
-backend.host = "imap.example.com"
-backend.port = 993
-backend.encryption.type = "tls"
-backend.login = "user@example.com"
-backend.auth.type = "password"
-backend.auth.raw = "your-password"
+# IMAP backend (v3.0 dotted-key syntax)
+imap.server = "imaps://imap.example.com:993"
+imap.sasl.plain.username = "user@example.com"
+imap.sasl.plain.password.command = "pass show email/password"
+# Or for raw password (not recommended):
+# imap.sasl.plain.password.raw = "your-password"
 
-# SMTP backend for sending emails
-message.send.backend.type = "smtp"
-message.send.backend.host = "smtp.example.com"
-message.send.backend.port = 587
-message.send.backend.encryption.type = "start-tls"
-message.send.backend.login = "user@example.com"
-message.send.backend.auth.type = "password"
-message.send.backend.auth.raw = "your-password"
+# SMTP backend
+smtp.server = "smtp://smtp.example.com:587"
+smtp.starttls = true
+smtp.sasl.plain.username = "user@example.com"
+smtp.sasl.plain.password.command = "pass show email/password"
 
-# Folder aliases — required whenever server folder names differ
-# from himalaya's canonical names. See "Folder Aliases" below.
-folder.aliases.inbox = "INBOX"
-folder.aliases.sent = "Sent"
-folder.aliases.drafts = "Drafts"
-folder.aliases.trash = "Trash"
+# Folder aliases
+mailbox.alias.sent = "Sent"
+mailbox.alias.drafts = "Drafts"
+mailbox.alias.trash = "Trash"
 ```
 
 ## Password Options
 
-### Raw password (testing only, not recommended)
-
-```toml
-backend.auth.raw = "your-password"
-```
-
 ### Password from command (recommended)
 
 ```toml
-backend.auth.cmd = "pass show email/imap"
-# backend.auth.cmd = "security find-generic-password -a user@example.com -s imap -w"
+imap.sasl.plain.password.command = "pass show email/password"
+# Or with arguments as array:
+# imap.sasl.plain.password.command = ["security", "find-generic-password", "-a", "user@example.com", "-s", "imap", "-w"]
 ```
 
-### System keyring (requires keyring feature)
+### Raw password (testing only)
 
 ```toml
-backend.auth.keyring = "imap-example"
+imap.sasl.plain.password.raw = "your-password"
 ```
-
-Then run `himalaya account configure <account>` to store the password.
 
 ## Gmail Configuration
 
@@ -67,34 +53,24 @@ email = "you@gmail.com"
 display-name = "Your Name"
 default = true
 
-backend.type = "imap"
-backend.host = "imap.gmail.com"
-backend.port = 993
-backend.encryption.type = "tls"
-backend.login = "you@gmail.com"
-backend.auth.type = "password"
-backend.auth.cmd = "pass show google/app-password"
+# IMAP backend
+imap.server = "imaps://imap.gmail.com:993"
+imap.sasl.plain.username = "you@gmail.com"
+imap.sasl.plain.password.command = "pass show google/app-password"
 
-message.send.backend.type = "smtp"
-message.send.backend.host = "smtp.gmail.com"
-message.send.backend.port = 587
-message.send.backend.encryption.type = "start-tls"
-message.send.backend.login = "you@gmail.com"
-message.send.backend.auth.type = "password"
-message.send.backend.auth.cmd = "pass show google/app-password"
+# SMTP backend (Gmail uses smtps:// port 465)
+smtp.server = "smtps://smtp.gmail.com:465"
+smtp.sasl.plain.username = "you@gmail.com"
+smtp.sasl.plain.password.command = "pass show google/app-password"
 
-# Gmail folder mapping. Without these, save-to-Sent fails after
-# SMTP delivery succeeds (Gmail's Sent folder is `[Gmail]/Sent Mail`,
-# not `Sent`), and `himalaya message send` exits non-zero. Any
-# caller that retries on that error will re-run SMTP — duplicate
-# emails to recipients. Always include this block for Gmail.
-folder.aliases.inbox = "INBOX"
-folder.aliases.sent = "[Gmail]/Sent Mail"
-folder.aliases.drafts = "[Gmail]/Drafts"
-folder.aliases.trash = "[Gmail]/Trash"
+# Gmail folder mapping (REQUIRED for Gmail)
+mailbox.alias.sent = "[Gmail]/Sent Mail"
+mailbox.alias.drafts = "[Gmail]/Drafts"
+mailbox.alias.trash = "[Gmail]/Trash"
+mailbox.alias.archive = "[Gmail]/All Mail"
 ```
 
-**Note:** Gmail requires an App Password if 2FA is enabled.
+**Note:** Gmail requires an App Password if 2FA is enabled. Generate one at https://myaccount.google.com/apppasswords
 
 ## iCloud Configuration
 
@@ -103,62 +79,33 @@ folder.aliases.trash = "[Gmail]/Trash"
 email = "you@icloud.com"
 display-name = "Your Name"
 
-backend.type = "imap"
-backend.host = "imap.mail.me.com"
-backend.port = 993
-backend.encryption.type = "tls"
-backend.login = "you@icloud.com"
-backend.auth.type = "password"
-backend.auth.cmd = "pass show icloud/app-password"
+imap.server = "imaps://imap.mail.me.com:993"
+imap.sasl.plain.username = "you@icloud.com"
+imap.sasl.plain.password.command = "pass show icloud/app-password"
 
-message.send.backend.type = "smtp"
-message.send.backend.host = "smtp.mail.me.com"
-message.send.backend.port = 587
-message.send.backend.encryption.type = "start-tls"
-message.send.backend.login = "you@icloud.com"
-message.send.backend.auth.type = "password"
-message.send.backend.auth.cmd = "pass show icloud/app-password"
+smtp.server = "smtp://smtp.mail.me.com:587"
+smtp.starttls = true
+smtp.sasl.plain.username = "you@icloud.com"
+smtp.sasl.plain.password.command = "pass show icloud/app-password"
+
+mailbox.alias.sent = "Sent Messages"
 ```
 
 **Note:** Generate an app-specific password at appleid.apple.com
 
 ## Folder Aliases
 
-Map himalaya's canonical folder names (`inbox`, `sent`, `drafts`,
-`trash`) to whatever the server actually calls them. Use the
-v1.2.0 `folder.aliases.X` syntax (plural, dotted keys, directly
-under `[accounts.NAME]`):
+Map canonical folder names to server-specific names:
 
 ```toml
-[accounts.default]
-# ... other account config ...
-
-folder.aliases.inbox = "INBOX"
-folder.aliases.sent = "Sent"
-folder.aliases.drafts = "Drafts"
-folder.aliases.trash = "Trash"
+mailbox.alias.inbox = "INBOX"
+mailbox.alias.sent = "Sent"
+mailbox.alias.drafts = "Drafts"
+mailbox.alias.trash = "Trash"
+mailbox.alias.archive = "Archive"
 ```
 
-The equivalent TOML sub-section form also works in v1.2.0:
-
-```toml
-[accounts.default.folder.aliases]
-inbox = "INBOX"
-sent = "Sent"
-drafts = "Drafts"
-trash = "Trash"
-```
-
-> **Don't use the singular `alias` form.** Pre-v1.2.0 docs showed
-> `[accounts.NAME.folder.alias]` (singular). v1.2.0 silently
-> ignores that sub-section — TOML parses without error, but the
-> alias resolver never reads it. Every lookup then falls through
-> to the canonical name. On Gmail (where `sent` is actually
-> `[Gmail]/Sent Mail`) this means save-to-Sent fails *after* SMTP
-> delivery succeeds, and `himalaya message send` exits non-zero.
-> Any caller (agent, script, user) that retries on that error
-> code will re-run the send — including SMTP — producing duplicate
-> emails to recipients. Always use `folder.aliases.X` (plural).
+Always required for Gmail's `[Gmail]/` prefixed folders.
 
 ## Multiple Accounts
 
@@ -166,62 +113,72 @@ trash = "Trash"
 [accounts.personal]
 email = "personal@example.com"
 default = true
-# ... backend config ...
+imap.server = "imaps://imap.example.com"
+imap.sasl.plain.username = "personal@example.com"
+imap.sasl.plain.password.command = "pass show email/personal"
+smtp.server = "smtps://smtp.example.com"
+smtp.sasl.plain.username = "personal@example.com"
+smtp.sasl.plain.password.command = "pass show email/personal"
 
 [accounts.work]
 email = "work@company.com"
-# ... backend config ...
+imap.server = "imaps://imap.company.com"
+imap.sasl.plain.username = "work@company.com"
+imap.sasl.plain.password.command = "pass show email/work"
+smtp.server = "smtps://smtp.company.com"
+smtp.sasl.plain.username = "work@company.com"
+smtp.sasl.plain.password.command = "pass show email/work"
 ```
 
-Switch accounts with `--account`:
+Switch accounts with `--account` or `-a`:
 
 ```bash
 himalaya --account work envelope list
 ```
 
-## Notmuch Backend (local mail)
+## OAuth2 Authentication
+
+For providers supporting OAuth2 (Gmail API, Outlook, etc.), use tokens from [Ortie](https://github.com/pimalaya/ortie):
 
 ```toml
-[accounts.local]
-email = "user@example.com"
+# Gmail API (alternative to IMAP/SMTP)
+gmail.auth.token.command = ["ortie", "token", "show", "-a", "gmail"]
 
-backend.type = "notmuch"
-backend.db-path = "~/.mail/.notmuch"
+# Or for IMAP/SMTP with OAuth2:
+imap.sasl.xoauth2.username = "you@gmail.com"
+imap.sasl.xoauth2.token.command = ["ortie", "token", "show", "-a", "gmail"]
+
+smtp.sasl.xoauth2.username = "you@gmail.com"
+smtp.sasl.xoauth2.token.command = ["ortie", "token", "show", "-a", "gmail"]
 ```
 
-## OAuth2 Authentication (for providers that support it)
+## SMTP Encryption Options
 
+### Implicit TLS (recommended for port 465)
 ```toml
-backend.auth.type = "oauth2"
-backend.auth.client-id = "your-client-id"
-backend.auth.client-secret.cmd = "pass show oauth/client-secret"
-backend.auth.access-token.cmd = "pass show oauth/access-token"
-backend.auth.refresh-token.cmd = "pass show oauth/refresh-token"
-backend.auth.auth-url = "https://provider.com/oauth/authorize"
-backend.auth.token-url = "https://provider.com/oauth/token"
+smtp.server = "smtps://smtp.example.com:465"
+```
+
+### STARTTLS (for port 587)
+```toml
+smtp.server = "smtp://smtp.example.com:587"
+smtp.starttls = true
 ```
 
 ## Additional Options
 
 ### Signature
-
 ```toml
-[accounts.default]
 signature = "Best regards,\nYour Name"
 signature-delim = "-- \n"
 ```
 
 ### Downloads directory
-
 ```toml
-[accounts.default]
 downloads-dir = "~/Downloads/himalaya"
 ```
 
-### Editor for composing
-
-Set via environment variable:
-
-```bash
-export EDITOR="vim"
+### From name override
+```toml
+from-name = "Display Name"
 ```

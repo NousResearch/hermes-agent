@@ -1,7 +1,7 @@
 ---
 name: himalaya
 description: "Himalaya CLI: IMAP/SMTP email from terminal."
-version: 1.1.0
+version: 3.0.0
 author: community
 license: MIT
 platforms: [linux, macos, windows]
@@ -35,6 +35,8 @@ requires the external `himalaya` CLI.
 
 ### Installation
 
+**Version:** This skill targets Himalaya v3.0+, which introduced breaking configuration changes. The v3.0 schema uses dotted-key syntax (`imap.server = "imaps://..."`, `imap.sasl.plain.password.command = "..."`), replacing the v1.x nested tables (`backend.type = "imap"`, `backend.host = "..."`). The `install.sh` installer from the official repo installs the latest release (v3.0+). The installer puts the binary in `~/.local/bin`, which may not be on PATH — call it by full path or add the directory to PATH.
+
 ```bash
 # Pre-built binary (Linux/macOS — recommended)
 curl -sSL https://raw.githubusercontent.com/pimalaya/himalaya/master/install.sh | PREFIX=~/.local sh
@@ -48,13 +50,7 @@ cargo install himalaya --locked
 
 ## Configuration Setup
 
-Run the interactive wizard to set up an account:
-
-```bash
-himalaya account configure
-```
-
-Or create `~/.config/himalaya/config.toml` manually:
+Create `~/.config/himalaya/config.toml` with the v3.0 dotted-key syntax:
 
 ```toml
 [accounts.personal]
@@ -62,56 +58,39 @@ email = "you@example.com"
 display-name = "Your Name"
 default = true
 
-backend.type = "imap"
-backend.host = "imap.example.com"
-backend.port = 993
-backend.encryption.type = "tls"
-backend.login = "you@example.com"
-backend.auth.type = "password"
-backend.auth.cmd = "pass show email/imap"  # or use keyring
+# IMAP backend (v3.0 dotted-key syntax)
+imap.server = "imaps://imap.example.com:993"
+imap.sasl.plain.username = "you@example.com"
+imap.sasl.plain.password.command = "pass show email/password"
 
-message.send.backend.type = "smtp"
-message.send.backend.host = "smtp.example.com"
-message.send.backend.port = 587
-message.send.backend.encryption.type = "start-tls"
-message.send.backend.login = "you@example.com"
-message.send.backend.auth.type = "password"
-message.send.backend.auth.cmd = "pass show email/smtp"
+# SMTP backend
+smtp.server = "smtp://smtp.example.com:587"
+smtp.starttls = true
+smtp.sasl.plain.username = "you@example.com"
+smtp.sasl.plain.password.command = "pass show email/password"
 
-# Folder aliases (himalaya v1.2.0+ syntax). Required whenever the
-# server's folder names don't match himalaya's canonical names
-# (inbox/sent/drafts/trash). Gmail is the common case — see
+# Folder aliases (v3.0 uses mailbox.alias.NAME)
+# Required when server folder names differ from canonical names
+# (inbox/sent/drafts/trash). Gmail requires these — see
 # `references/configuration.md` for the `[Gmail]/Sent Mail` mapping.
-folder.aliases.inbox = "INBOX"
-folder.aliases.sent = "Sent"
-folder.aliases.drafts = "Drafts"
-folder.aliases.trash = "Trash"
+mailbox.alias.sent = "Sent"
+mailbox.alias.drafts = "Drafts"
+mailbox.alias.trash = "Trash"
 ```
-
-> **Heads up on the alias syntax.** Pre-v1.2.0 docs used a
-> `[accounts.NAME.folder.alias]` sub-section (singular `alias`).
-> v1.2.0 silently ignores that form — TOML parses fine, but the
-> alias resolver never reads it, so every lookup falls through to
-> the canonical name. On Gmail this means save-to-Sent fails *after*
-> SMTP delivery succeeds, and `himalaya message send` exits non-zero.
-> Any caller (agent, script, user) that retries on that exit code
-> will re-run the entire send — including SMTP — producing duplicate
-> emails to recipients. Always use `folder.aliases.X` (plural, dotted
-> keys, directly under `[accounts.NAME]`).
 
 ## Hermes Integration Notes
 
 - **Reading, listing, searching, moving, deleting** all work directly through the terminal tool
-- **Composing/replying/forwarding** — piped input (`cat << EOF | himalaya template send`) is recommended for reliability. Interactive `$EDITOR` mode works with `pty=true` + background + process tool, but requires knowing the editor and its commands
-- Use `--output json` for structured output that's easier to parse programmatically
-- The `himalaya account configure` wizard requires interactive input — use PTY mode: `terminal(command="himalaya account configure", pty=true)`
+- **Composing/replying/forwarding** — piped input (`cat << EOF | himalaya template send`) is recommended for reliability
+- Use `--json` or `--output json` for structured output that's easier to parse programmatically
+- Most commands support `--help` for detailed usage
 
 ## Common Operations
 
 ### List Folders
 
 ```bash
-himalaya folder list
+himalaya mailbox list
 ```
 
 ### List Emails
@@ -137,7 +116,9 @@ himalaya envelope list --page 1 --page-size 20
 ### Search Emails
 
 ```bash
-himalaya envelope list from john@example.com subject meeting
+himalaya envelope search from:john@example.com subject:meeting
+# Or with implicit search (v3.0+ syntax)
+himalaya envelope list from:john@example.com subject:meeting
 ```
 
 ### Read an Email
@@ -156,17 +137,10 @@ himalaya message export 42 --full
 
 ### Reply to an Email
 
-To reply non-interactively from Hermes, read the original message, compose a reply, and pipe it:
+**Method 1: Raw RFC 5322 message** (for full control):
 
 ```bash
-# Get the reply template, edit it, and send
-himalaya template reply 42 | sed 's/^$/\nYour reply text here\n/' | himalaya template send
-```
-
-Or build the reply manually:
-
-```bash
-cat << 'EOF' | himalaya template send
+cat << 'EOF' | himalaya message send
 From: you@example.com
 To: sender@example.com
 Subject: Re: Original Subject
@@ -176,40 +150,39 @@ Your reply here.
 EOF
 ```
 
-Reply-all (interactive — needs $EDITOR, use template approach above instead):
+**Method 2: Build from flags** (simpler):
 
 ```bash
-himalaya message reply 42 --all
+himalaya message reply <ID> --body "Your reply text" --send
 ```
 
 ### Forward an Email
 
 ```bash
-# Get forward template and pipe with modifications
-himalaya template forward 42 | sed 's/^To:.*/To: newrecipient@example.com/' | himalaya template send
+himalaya message forward <ID> --to newrecipient@example.com --send
 ```
 
 ### Write a New Email
 
-**Non-interactive (use this from Hermes)** — pipe the message via stdin:
+**Method 1: Raw RFC 5322 message via stdin** (use this from Hermes):
 
 ```bash
-cat << 'EOF' | himalaya template send
+cat << 'EOF' | himalaya message send
 From: you@example.com
 To: recipient@example.com
 Subject: Test Message
 
-Hello from Himalaya!
+Hello from Himalaya v3.0!
 EOF
 ```
 
-Or with headers flag:
+**Method 2: Build from flags** (simpler for basic messages):
 
 ```bash
-himalaya message write -H "To:recipient@example.com" -H "Subject:Test" "Message body here"
+himalaya message compose --to recipient@example.com --subject "Test" --body "Message body" --send
 ```
 
-Note: `himalaya message write` without piped input opens `$EDITOR`. This works with `pty=true` + background mode, but piping is simpler and more reliable.
+Note: v3.0 removed the `template` command. Use `message send` for raw messages or `message compose` with `--send` flag.
 
 ### Move/Copy Emails
 
@@ -301,4 +274,8 @@ RUST_LOG=trace RUST_BACKTRACE=1 himalaya envelope list
 - Use `himalaya --help` or `himalaya <command> --help` for detailed usage.
 - Message IDs are relative to the current folder; re-list after folder changes.
 - For composing rich emails with attachments, use MML syntax (see `references/message-composition.md`).
-- Store passwords securely using `pass`, system keyring, or a command that outputs the password.
+- Store passwords with `pass` (or the system keyring) and reference them via `imap.sasl.plain.password.command = "pass show <entry>"`; avoid `.password.raw`.
+- The user enters the secret themselves: have them run `pass insert <entry>` in their own shell. Do not ask for the App Password in chat. Afterwards verify with `himalaya envelope list --page-size 5` and report only success/failure.
+- Config parse errors name the offending line/field; the v3.0 syntax is documented at https://docs.rs/crate/himalaya/latest
+- If `pass` is not initialised yet, it needs a GPG key: run `gpg --list-keys` to find one, then `pass init <KEY_ID>`.
+- himalaya (IMAP/SMTP + app password) is independent of the `google-workspace` skill (OAuth); setting up one does not touch the other. Use himalaya for personal accounts where OAuth consent screens aren't available.

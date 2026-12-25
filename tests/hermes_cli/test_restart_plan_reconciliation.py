@@ -276,7 +276,7 @@ def test_failed_respawn_outranks_incarnation_probe():
     outcomes = match_runtime_outcomes(
         plan, restarted_services=[], relaunched_profiles=[],
         externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
-        stale_serve_pids=set(), failed_respawn_pids={901},
+        stale_serve_pids=set(), failed_respawn_pids={901}, replaced_serve_pids={900, 901},
     )
     by_pid = {o["pid"]: o["outcome"] for o in outcomes}
     assert by_pid == {900: "restarted", 901: "failed"}
@@ -284,13 +284,13 @@ def test_failed_respawn_outranks_incarnation_probe():
 
 def test_serve_outcome_follows_incarnation_probe_when_provided():
     """With the (pid, create_time) survivor probe result, liveness decides:
-    a pre-update serve that is gone was replaced (restarted); one still
+    a gone serve with a confirmed successor was restarted; one still
     alive is unaccounted — even when a hermes-serve unit was restarted."""
     plan = _plan(_serve("default", 900), _serve("default", 901, kind="dashboard"))
     outcomes = match_runtime_outcomes(
         plan, restarted_services=["hermes-serve.service"], relaunched_profiles=[],
         externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
-        stale_serve_pids={900},
+        stale_serve_pids={900}, replaced_serve_pids={901},
     )
     by_pid = {o["pid"]: o["outcome"] for o in outcomes}
     assert by_pid == {900: "unaccounted", 901: "restarted"}
@@ -329,7 +329,7 @@ def test_desktop_serve_deferral_requires_a_verified_alive_incarnation():
         externally_supervised_profiles=[], killed_pids=set(), failed_units=[],
         stale_serve_pids=set(),
     )
-    assert gone[0]["outcome"] == "restarted"
+    assert gone[0]["outcome"] == "failed"
 
 
 def test_unaccounted_serve_report_names_serve_remedy_not_gateway_restart(capsys):

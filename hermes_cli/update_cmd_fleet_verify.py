@@ -360,8 +360,15 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
     # loop already reported each failure (with its systemctl advice), and a second attempt only
     # duplicates it or, for a system unit without root, adds a polkit/tty error (#141021).
     # A dashboard it stopped and could not bring back is a promised restart that did not happen.
+    from hermes_cli import update_dashboard_successor as dashboards
+    _missing = []
+    with _best_effort('Could not identify missing dashboards: %s'):
+        _missing = dashboards.missing_before_cleanup(_pre_update_plan)
     _dashboards_down = _refresh_dashboard_after_update(
         already_restarted_units=set(restart.restarted_services) | set(restart.failed_or_stale_units))
+    _dashboards_down = set(_dashboards_down or ())
+    with _best_effort('Could not recover a missing dashboard: %s'):
+        dashboards.recover_missing(_missing, _dashboards_down)
     if _dashboards_down:
         restart.incomplete = True
     _stale_serves_owed: set = set()
@@ -449,6 +456,10 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             # alone cannot credit the planned runtime. A profile the probe produced no row for simply
             # has no evidence — that runtime stays on the name-matching path (and logs it).
             _live_gateway_pids = _live_gateway_pids_from_fleet(_fleet_snapshot)
+            stale = {row.get("pid") for row in _stale_serve_rows} if _stale_serve_rows is not None else None
+            replaced = set()
+            with _best_effort('Could not verify dashboard replacements: %s'):
+                replaced = dashboards.verified_replacements(_pre_update_plan, stale, _dashboards_down)
             _runtime_outcomes = match_runtime_outcomes(
                 _pre_update_plan,
                 restarted_services=restart.restarted_services,
@@ -458,11 +469,7 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
                 failed_units=restart.failed_or_stale_units,
                 # Serve/dashboard reconcile by incarnation liveness, not unit names.
                 # See #100479.
-                stale_serve_pids=(
-                    {row.get("pid") for row in _stale_serve_rows}
-                    if _stale_serve_rows is not None
-                    else None
-                ),
+                stale_serve_pids=stale, replaced_serve_pids=replaced,
                 failed_respawn_pids=_dashboards_down,
                 # A symlinked profile served by another install's checkout (#120240).
                 external_gateway_pids={row.get("pid") for row in _fleet_snapshot if row_is_external(row)},
@@ -473,6 +480,8 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
             from hermes_cli.update_serve_obligations import defer_manual_serve
 
             _settle_idle_on_demand_gone(restart, _pre_update_plan.runtimes, _runtime_outcomes)
+            dashboards.report_missing(_runtime_outcomes, stale, replaced, _dashboards_down)
+            restart.incomplete = restart.incomplete or bool(_dashboards_down)
             for runtime, outcome in zip(_pre_update_plan.runtimes, _runtime_outcomes):
                 if outcome["outcome"] == "unaccounted" and defer_manual_serve(asdict(runtime), require_alive=True):
                     outcome["outcome"] = "deferred"

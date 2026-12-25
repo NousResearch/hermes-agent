@@ -308,6 +308,7 @@ def _collect_ledger_runtimes(plan: UpdatePlan, seen: set[int]) -> None:
             detail = {
                 "argv": entry.get("argv") or "", "host": entry.get("host") or "",
                 "port": entry.get("port"), "create_time": entry.get("create_time"),
+                "hermes_home": entry.get("hermes_home"),
             }
             job = _launchd_owner_for_ledger_entry(entry, pid, launchd_jobs) if launchd_jobs else None
             if job:
@@ -322,6 +323,10 @@ def _collect_ledger_runtimes(plan: UpdatePlan, seen: set[int]) -> None:
                 supervisor, detail["systemd_unit"], detail["systemd_scope"] = "systemd", unit[0], unit[1]
             else:
                 supervisor = "manual-serve"
+            if purpose == "dashboard" and supervisor == "manual-serve":
+                from hermes_cli.update_dashboard_successor import capture_local_dashboard
+                if capture_local_dashboard(entry):
+                    detail["local_headless_dashboard"] = True
             plan.runtimes.append(_runtime(
                 str(purpose), str(entry.get("profile") or "default"), pid, supervisor, detail=detail,
             ))
@@ -411,6 +416,7 @@ def match_runtime_outcomes(
     plan: UpdatePlan, *, restarted_services: list, relaunched_profiles: list,
     externally_supervised_profiles: list, killed_pids: set, failed_units: list,
     stale_serve_pids: set | None = None, failed_respawn_pids: set | None = None,
+    replaced_serve_pids: set[int] | None = None,
     external_gateway_pids: set | None = None,
     live_gateway_pids: dict[str, set[int]] | None = None,
     self_restart_pending: set | None = None,
@@ -422,9 +428,9 @@ def match_runtime_outcomes(
     planned runtime; outcome is ``restarted``, ``stopped``, ``failed``, ``deferred``, ``external``,
     ``restart_pending`` or ``unaccounted`` (no bookkeeping mentions it — the blind-spot tripwire). Never raises.
     Serve/dashboard runtimes are reconciled in their OWN vocabulary and never borrow the gateway's
-    outcome: with ``stale_serve_pids`` a pre-update serve whose incarnation is gone counts as
-    ``restarted``, one still alive is ``unaccounted``; without the probe an untouched serve stays
-    ``unaccounted``. A Desktop-supervised serve is ``deferred`` only when the survivor probe RAN
+    outcome: with ``stale_serve_pids`` a pre-update serve whose incarnation is gone needs a confirmed
+    successor in ``replaced_serve_pids`` or is ``failed``. One still alive is ``unaccounted``;
+    without the probe an untouched serve stays ``unaccounted``. A Desktop-supervised serve is ``deferred`` only when the survivor probe RAN
     and still lists its pid: the restart phase is forbidden to restart it out from under the app (it
     hosts the live Desktop chats), so it is handed back to its supervisor and surfaced. Without a
     probe result it remains ``unaccounted``, rather than claiming the app owns an unknown
@@ -512,9 +518,8 @@ def match_runtime_outcomes(
                 if r.pid in failed_respawns or any(_serve_unit_matches_profile(r.profile, u) for u in failed_set):
                     return "failed"
                 if stale_serves is not None and r.pid not in stale_serves:
-                    # Incarnation-verified: the pre-update process is gone (replaced by its unit / the
-                    # dashboard cleanup respawn / the Desktop app).
-                    return "restarted"
+                    # Losing a gateway child before cleanup is not a restart (#176406).
+                    return "restarted" if r.pid in (replaced_serve_pids or ()) else "failed"
                 if r.supervisor in CLIENT_OWNED_SERVE_SUPERVISORS:
                     if stale_serves is not None:
                         # Still alive on pre-update code, but a Desktop client owns it and the restart phase

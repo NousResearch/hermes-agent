@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent import turn_context
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -864,3 +865,260 @@ def test_prologue_names_a_subagent_run_through_the_writer_handle():
     agent.persistence.sessions.set_auto_title.assert_called_once_with(
         "sess-1", "Subagent: Audit the billing module", source=TitleSource.DERIVED)
     assert not agent._session_db.set_auto_title.called
+# ── display_metadata persistence (Task C, issue #79214 sibling) ───────────────
+#
+# Upstream nested `display_metadata` inside the `display_kind` check, so a
+# normal user message (no display_kind) silently dropped its attribution.
+# The fix un-nests: every message persists derived source metadata unless the
+# caller supplied its own. Assert (1) a plain message now carries
+# display_metadata, (2) a CLI message gets minimal platform+origin only,
+# (3) a caller-supplied payload wins over the derivation.
+
+
+def test_display_metadata_derived_for_plain_message():
+    agent = _FakeAgent()
+    agent._chat_id = "100000001"
+    agent._chat_name = "Test Chat"
+    agent._user_name = "testuser"
+    agent._chat_type = "group"
+    agent.platform = "telegram"
+
+    ctx = _build(agent, user_message="hello from the group")
+    row = ctx.messages[-1]
+    assert "display_metadata" in row
+    meta = row["display_metadata"]
+    assert meta["chat_id"] == "100000001"
+    assert meta["chat_name"] == "Test Chat"
+    assert meta["user_name"] == "testuser"
+    assert meta["chat_type"] == "group"
+    assert meta["platform"] == "telegram"
+    assert meta["origin"] in ("text", "voice")
+
+
+def test_display_metadata_minimal_for_cli_without_chat_source():
+    agent = _FakeAgent()  # platform="cli", no chat_id/name/user set
+    ctx = _build(agent, user_message="hi")
+    # platform is always known → minimal annotation, no chat-specific fields.
+    meta = ctx.messages[-1].get("display_metadata", {})
+    assert meta.get("platform") == "cli"
+    assert meta.get("origin") in ("text", "voice")
+    assert "chat_id" not in meta
+    assert "user_name" not in meta
+    assert "chat_name" not in meta
+
+
+def test_display_metadata_caller_payload_wins():
+    agent = _FakeAgent()
+    agent._chat_id = "100000001"
+    custom = {"chat_id": "override", "origin": "voice"}
+    ctx = _build(
+        agent,
+        user_message="hi",
+        persist_user_display_metadata=custom,
+    )
+    # caller keys win over the derived ones...
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["chat_id"] == "override"
+    assert meta["origin"] == "voice"
+    # ...the derived attribution rides underneath them...
+    assert meta["platform"] == "cli"
+    # ...and upstream's presentation stamp rides alongside both
+    # (session_rules/display_kinds.py:58).
+    assert meta["presentation"] == "user"
+    assert meta == {
+        "platform": "cli", "chat_id": "override", "origin": "voice", "presentation": "user",
+    }
+
+
+# ── attribution under a gateway payload ──────────────────────────────────────
+#
+# The write leg's original tests only ever exercised the None-caller path, but a
+# gateway turn never takes it: the gateway always passes its own metadata
+# (gateway/run_turn.py:209-211 — gateway_input_owner + reply_expected +
+# diagnostics). Gating the derivation on "the caller sent nothing" therefore
+# left every Telegram/Discord row without attribution. The derivation now merges
+# UNDER the caller's keys.
+
+
+def _gateway_payload():
+    """The shape gateway/run_turn.py:209-211 passes on every live turn."""
+    return {"gateway_input_owner": "agent", "reply_expected": True}
+
+
+def _gateway_agent():
+    agent = _FakeAgent()
+    agent.platform = "telegram"
+    agent._chat_id = "100000001"
+    agent._chat_name = "Test Chat"
+    agent._chat_type = "group"
+    agent._user_id = "200000002"
+    agent._user_name = "testuser"
+    return agent
+
+
+def test_display_metadata_derived_under_gateway_caller_payload():
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hello from the group",
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    # the caller's own keys survive untouched...
+    assert meta["gateway_input_owner"] == "agent"
+    assert meta["reply_expected"] is True
+    # ...and the derived attribution lands beside them.
+    assert meta["platform"] == "telegram"
+    assert meta["chat_id"] == "100000001"
+    assert meta["chat_name"] == "Test Chat"
+    assert meta["chat_type"] == "group"
+    assert meta["user_id"] == "200000002"
+    assert meta["user_name"] == "testuser"
+    assert meta["origin"] == "text"
+    assert meta["presentation"] == "user"
+
+
+def test_display_metadata_gateway_caller_keys_win_over_derived():
+    payload = {**_gateway_payload(), "chat_id": "999000999", "origin": "voice"}
+    ctx = _build(
+        _gateway_agent(),
+        user_message="hello from the group",
+        persist_user_display_metadata=payload,
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    # caller values win on the keys it names...
+    assert meta["chat_id"] == "999000999"
+    assert meta["origin"] == "voice"
+    # ...and every key it left out still derives.
+    assert meta["chat_name"] == "Test Chat"
+    assert meta["chat_type"] == "group"
+    assert meta["platform"] == "telegram"
+    assert meta["gateway_input_owner"] == "agent"
+
+
+# ── voice marker shapes ──────────────────────────────────────────────────────
+#
+# Fixtures are built by the gateway's own emitters so they cannot drift from the
+# real wrappers: audio_marker (gateway/run_inbound_media.py:42-44) and
+# _prepend_media_prefix (gateway/run_inbound_transcription.py:337-340).
+# Discord voice-mode plain transcripts carry NO marker — nothing here can
+# classify them from content; that stamp belongs at ingest.
+
+_VOICE_SHAPE_NAMES = (
+    "transcribed_turn",
+    "quoted_transcript_only",
+    "untranscribed_audio",
+    "stt_unavailable",
+    "stt_off_note",
+    "inaudible_sentinel",
+)
+
+
+def _voice_shapes():
+    from gateway.run_inbound_media import audio_marker
+    from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin as mixin
+
+    path = "/sandbox/cache/audio/sample-clip.ogg"
+    return {
+        # '"<transcript>"\n[User sent audio: <path>]\n\n<user text>'
+        "transcribed_turn": mixin._prepend_media_prefix(
+            audio_marker("hello there", path), "what did I just say"),
+        "quoted_transcript_only": audio_marker("hello there", path),
+        "untranscribed_audio": audio_marker(None, path),
+        "stt_unavailable": mixin._prepend_media_prefix(
+            "[voice message could not be transcribed]", "what did I just say"),
+        "stt_off_note": mixin._prepend_media_prefix(
+            f"[The user sent a voice message: {path} (duration: 0:04)]", "what did I just say"),
+        "inaudible_sentinel": mixin._prepend_media_prefix(
+            "[The user sent a voice message but it came through empty or inaudible]", "hi"),
+    }
+
+
+@pytest.mark.parametrize("shape", _VOICE_SHAPE_NAMES)
+def test_voice_marker_shapes_classify_as_voice(shape):
+    assert turn_context._classify_origin(_voice_shapes()[shape]) == "voice"
+
+
+def test_plain_text_content_classifies_as_text():
+    assert turn_context._classify_origin("hello from the group") == "text"
+
+
+def test_display_metadata_origin_voice_for_gateway_voice_turn():
+    ctx = _build(
+        _gateway_agent(),
+        user_message=_voice_shapes()["transcribed_turn"],
+        persist_user_display_metadata=_gateway_payload(),
+    )
+    meta = ctx.messages[-1]["display_metadata"]
+    assert meta["origin"] == "voice"
+    assert meta["platform"] == "telegram"
+    assert meta["gateway_input_owner"] == "agent"
+
+
+# ── pre_llm_call source-metadata kwargs (issue #79214) ───────────────────────
+#
+# The pre_llm_call hook now forwards chat_id / chat_name / user_name /
+# chat_type alongside the long-standing platform / sender_id. Plugins that
+# inject per-channel context (public-safe mode in groups, attribution,
+# presence) depend on these reaching the hook. Assert the forward happens and
+# defaults to "" when the agent carries no source (CLI/local runs).
+
+
+def _captured_pre_llm_call(agent, **overrides):
+    calls = []
+
+    def _fake_invoke_hook(hook_name, **kwargs):
+        if hook_name == "pre_llm_call":
+            calls.append(kwargs)
+        return []
+
+    with patch(
+        "hermes_cli.lifecycle.invoke_hook", side_effect=_fake_invoke_hook
+    ):
+        _build(agent, **overrides)
+    return calls
+
+
+def test_pre_llm_call_receives_source_metadata_when_present():
+    agent = _FakeAgent()
+    agent._chat_id = "100000001"
+    agent._chat_name = "Test Chat"
+    agent._user_name = "testuser"
+    agent._chat_type = "group"
+
+    calls = _captured_pre_llm_call(agent)
+    assert calls, "pre_llm_call hook was not invoked"
+    kwargs = calls[0]
+    assert kwargs["chat_id"] == "100000001"
+    assert kwargs["chat_name"] == "Test Chat"
+    assert kwargs["user_name"] == "testuser"
+    assert kwargs["chat_type"] == "group"
+    # Existing fields still forwarded unchanged.
+    assert kwargs["sender_id"] == ""
+    assert kwargs["platform"] == "cli"
+
+
+def test_pre_llm_call_source_metadata_defaults_empty():
+    agent = _FakeAgent()
+    # No source attributes set → must not crash, must default to "".
+    calls = _captured_pre_llm_call(agent)
+    assert calls, "pre_llm_call hook was not invoked"
+    kwargs = calls[0]
+    assert kwargs["chat_id"] == ""
+    assert kwargs["chat_name"] == ""
+    assert kwargs["user_name"] == ""
+    assert kwargs["chat_type"] == ""
+
+
+def test_pre_llm_call_source_metadata_distinguishes_dm_vs_group():
+    dm_agent = _FakeAgent()
+    dm_agent._chat_id = "100000001"
+    dm_agent._chat_type = "dm"
+    dm_calls = _captured_pre_llm_call(dm_agent)
+    assert dm_calls[0]["chat_type"] == "dm"
+
+    group_agent = _FakeAgent()
+    group_agent._chat_id = "-100200300"
+    group_agent._chat_type = "group"
+    group_calls = _captured_pre_llm_call(group_agent)
+    assert group_calls[0]["chat_type"] == "group"
+    assert group_calls[0]["chat_id"] == "-100200300"

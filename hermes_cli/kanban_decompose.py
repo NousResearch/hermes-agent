@@ -300,19 +300,52 @@ def _apply_fanout(task_id: str, parsed: dict, routing: _Routing, author: str) ->
     )
 
 
+def _decompose_max_tokens(config: Optional[dict] = None) -> int:
+    """Resolve the decomposer's token cap at CALL time from ``kanban.auto_decompose_max_tokens``.
+
+    Read from config.yaml at call time (never an import-time process-global constant) so the
+    multiplexer gateway — one process serving several profiles — reads the active profile's
+    config and a config reload applies without a restart. ``config`` may be a pre-loaded mapping
+    (passed by a caller that already resolved the profile-scoped config, mirroring the
+    dispatcher's ``load_config`` seam); when ``None`` the active profile's config is loaded
+    fresh. An unreadable config falls back to the default of 6000, and the cap floors at 2000
+    because a smaller budget makes a reasoning model emit an empty reply (finish_reason='length').
+    """
+    if config is None:
+        try:
+            from hermes_cli.config import load_config
+
+            config = load_config()
+        except Exception:
+            config = None
+    kcfg = (config or {}).get("kanban") if isinstance(config, dict) else None
+    if not isinstance(kcfg, dict):
+        kcfg = {}
+    try:
+        return max(2000, int(kcfg.get("auto_decompose_max_tokens", 6000)))
+    except (TypeError, ValueError):
+        return 6000
+
+
 def decompose_task(
     task_id: str,
     *,
     author: Optional[str] = None,
     timeout: Optional[int] = None,
+    config: Optional[dict] = None,
 ) -> DecomposeOutcome:
     """Decompose a triage task into a graph of child tasks. Expected failures
     (not in triage, no aux client, API error, malformed/empty reply) surface
-    as ``ok=False``."""
+    as ``ok=False``.
+
+    ``config`` is an optional pre-resolved config mapping (profile-scoped); when
+    omitted the decomposer resolves the active profile's config itself.
+    """
     task, reason = _load_triage_task(task_id)
     if task is None:
         return DecomposeOutcome(task_id, False, reason)
 
+    max_tokens = _decompose_max_tokens(config)
     routing = _load_routing(root_assignee=task.assignee)
     raw, reason = _call_aux(
         "decompose", task_id, aux_task="kanban_decomposer", system=_SYSTEM_PROMPT,
@@ -321,7 +354,7 @@ def decompose_task(
             roster=_format_roster(routing.roster),
             default_assignee=routing.default_assignee,
         ),
-        max_tokens=4000, timeout=timeout or 180, log=logger,
+        max_tokens=max_tokens, timeout=timeout or 180, log=logger,
     )
     if raw is None:
         return DecomposeOutcome(task_id, False, reason)

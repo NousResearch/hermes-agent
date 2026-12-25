@@ -64,13 +64,14 @@ vi.mock('@/store/profile', () => ({
   setShowAllProfiles: () => {}
 }))
 
+import { $panesWithCloser, paneCloser, registerPaneCloser } from '@/components/pane-shell/tree/pane-handlers'
 import { closeRightRail } from '@/store/preview'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { promoteSessionToMain } from '../open-session'
 import { $workspaceIsPage } from '../routes'
 
-import { closeActiveTab, closeWorkspaceTab } from './close-tab'
+import { bindWorkspaceCloser, closeActiveTab, closeWorkspaceTab } from './close-tab'
 
 /** Main is holding a loaded chat and nothing else is stacked with it. */
 function loadedMainOnly() {
@@ -304,5 +305,68 @@ describe('closeWorkspaceTab', () => {
     } finally {
       $narrowOverlayPaneIds.set(new Set())
     }
+  })
+})
+
+/**
+ * The close verb's registration. The strip shows a ✕ (and honors middle-click)
+ * only for panes with a registered closer, so a blank draft must have none:
+ * there is nothing to close, and the untitled placeholder must not offer a
+ * dead ✕. Occupancy is live, not read once at mount.
+ */
+describe('bindWorkspaceCloser', () => {
+  beforeEach(() => {
+    registerPaneCloser('workspace')
+  })
+
+  afterEach(() => {
+    registerPaneCloser('workspace')
+  })
+
+  it('offers no closer while main is a blank draft', () => {
+    const unbind = bindWorkspaceCloser()
+
+    expect(paneCloser('workspace')).toBeUndefined()
+    expect($panesWithCloser.get().has('workspace')).toBe(false)
+    unbind()
+  })
+
+  it('registers a closer once a session is selected and drops it when main empties', () => {
+    const unbind = bindWorkspaceCloser()
+
+    $selectedStoredSessionId.set('stored-a')
+    expect(typeof paneCloser('workspace')).toBe('function')
+    expect($panesWithCloser.get().has('workspace')).toBe(true)
+    // The registered closer routes through the same close as ⌘W.
+    paneCloser('workspace')!()
+    expect(requestFreshSession).toHaveBeenCalledTimes(1)
+
+    $selectedStoredSessionId.set(null)
+    expect(paneCloser('workspace')).toBeUndefined()
+    expect($panesWithCloser.get().has('workspace')).toBe(false)
+    unbind()
+  })
+
+  it('also treats a runtime-only active session as occupied', () => {
+    const unbind = bindWorkspaceCloser()
+
+    $activeSessionId.set('runtime-a')
+    expect(typeof paneCloser('workspace')).toBe('function')
+
+    $activeSessionId.set(null)
+    expect(paneCloser('workspace')).toBeUndefined()
+    unbind()
+  })
+
+  it('unbinding stops syncing and clears the closer', () => {
+    const unbind = bindWorkspaceCloser()
+    $selectedStoredSessionId.set('stored-a')
+    expect(typeof paneCloser('workspace')).toBe('function')
+
+    unbind()
+    expect(paneCloser('workspace')).toBeUndefined()
+
+    $selectedStoredSessionId.set('stored-b')
+    expect(paneCloser('workspace')).toBeUndefined()
   })
 })

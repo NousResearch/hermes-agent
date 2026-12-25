@@ -19,7 +19,7 @@ import { ExternalOpenFailedDialog } from '@/components/external-open-failed-dial
 import { FindBar } from '@/components/find-bar'
 import { GatewayConnectingOverlay } from '@/components/gateway-connecting-overlay'
 import { NotificationStack } from '@/components/notifications'
-import { $newSessionTabAction, registerPaneCloser } from '@/components/pane-shell/tree/store'
+import { $newSessionTabAction } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { FloatingPet } from '@/components/pet/floating-pet'
 import { RemoteDisplayBanner } from '@/components/remote-display-banner'
@@ -85,7 +85,7 @@ import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
 
-import { closeWorkspaceTab } from '../chat/close-tab'
+import { bindWorkspaceCloser } from '../chat/close-tab'
 import { requestComposerInsert } from '../chat/composer/focus'
 import { useComposerActions } from '../chat/hooks/use-composer-actions'
 import { openNewSessionTab as openNewSessionTabAction, openNewSessionTabFor } from '../chat/new-session-tab'
@@ -1090,14 +1090,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
 
   // The MAIN tab's Close. The workspace pane can't leave the tree, so its
   // closer empties it instead: the next stacked session shifts in, else main
-  // drops to a fresh draft. Registering it here is also what gives the tab its
-  // close GESTURE (⌘-click / middle-click) — the strip reads the closer, not
-  // the `uncloseable` flag, so the pane stays undismissable either way.
-  useEffect(() => {
-    registerPaneCloser('workspace', () => void closeWorkspaceTab((id, owner) => promoteSessionToMain(id, navigate, owner)))
-
-    return () => registerPaneCloser('workspace')
-  }, [navigate])
+  // drops to a fresh draft. Registering it is also what gives the tab its
+  // close affordance (✕, ⌘-click, middle-click) — the strip reads the closer,
+  // not the `uncloseable` flag, so the pane stays undismissable either way.
+  // The closer is only held while a real chat occupies main: a blank draft has
+  // nothing to close, so its untitled tab carries no dead ✕.
+  useEffect(() => bindWorkspaceCloser((id, owner) => promoteSessionToMain(id, navigate, owner)), [navigate])
 
   const openStoredSession = (sessionId: string, session?: SessionInfo) =>
     openStoredSessionFromWiring(sessionId, session, navigate, runtimeIdByStoredSessionIdRef.current)

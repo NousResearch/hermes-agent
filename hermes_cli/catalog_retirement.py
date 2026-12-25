@@ -112,8 +112,11 @@ def tag_retiring_rows(provider_row: Any, model_ids: list, labels: list) -> list:
     slug, days = str(row.get("slug") or "").lower(), row.get("retiring")
     if not isinstance(days, dict):
         from hermes_cli.auth import DEFAULT_NOUS_INFERENCE_URL
+        from hermes_cli.models_pricing import get_cached_nous_inference_base_url
         from hermes_constants import OPENROUTER_BASE_URL
-        base_url = row.get("api_url") or {"openrouter": OPENROUTER_BASE_URL, "nous": DEFAULT_NOUS_INFERENCE_URL}.get(slug)
+        base_url = row.get("api_url") or (OPENROUTER_BASE_URL if slug == "openrouter" else "")
+        if slug == "nous":
+            base_url = base_url or get_cached_nous_inference_base_url() or DEFAULT_NOUS_INFERENCE_URL
         days = _known_days(base_url) if base_url else {}
     lines = [retirement_line(_day_for(days, mid, openrouter=slug == "openrouter")) for mid in model_ids]
     return [f"{label}  · {line}" if line else label for label, line in zip(labels, lines)]

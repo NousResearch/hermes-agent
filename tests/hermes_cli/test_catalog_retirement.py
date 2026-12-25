@@ -86,6 +86,14 @@ def test_curated_openrouter_pick_knows_its_day_even_in_a_process_that_downloads_
     assert catalog == []
 
 
+def test_unpriced_nous_row_reads_the_profiles_own_endpoint(catalog, monkeypatch):
+    cr.note_catalog("https://inference-api.nousresearch.com/v1", _CATALOG["data"])
+    row = {"slug": "nous"}
+    assert cr.tag_retiring_rows(row, ["a/leaving"], ["L"]) == ["L  · Retires Jan 8, 2099"]
+    monkeypatch.setattr(mp, "get_cached_nous_inference_base_url", lambda: "https://staging.example")
+    assert cr.tag_retiring_rows(row, ["a/leaving"], ["L"]) == ["L"]
+
+
 def test_a_withdrawn_day_is_forgotten_on_disk_too(catalog):
     url = "https://openrouter.ai/api/v1/models"
     cr.note_catalog(url, _CATALOG["data"])

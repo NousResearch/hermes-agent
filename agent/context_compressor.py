@@ -36,7 +36,7 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, _tool_calls_for_rows,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
@@ -47,7 +47,7 @@ from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIF
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
-    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
+    demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_for_rows, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
@@ -752,16 +752,16 @@ def _collect_ghosted_skill_names(turns: list[dict[str, Any]]) -> list[str]:
     """Skills about to be lost in compaction, whatever their size: marked or plain ``skill_view`` stubs, raw
     ``skill_view`` bodies, and skills a ``/skill``, bundle or auto-load turn carried inline."""
     from agent.skill_commands import skills_loaded_by_scaffold
-    call_id_to_skill = skill_view_names_by_call_id(turns)
+    skill_by_row = skill_view_names_for_rows(turns)
     names: list[str] = []
-    for msg in turns:
+    for i, msg in enumerate(turns):
         content = msg.get("content")
         text = _content_text_for_contains(content)
         names += _extract_pruned_skill_names(text)
         if msg.get("role") == "user":
             names += skills_loaded_by_scaffold(text)
         elif msg.get("role") == "tool" and not _skill_view_failed(content) and not is_demoted_stub(text):
-            names.append(call_id_to_skill.get(str(msg.get("tool_call_id") or ""), ""))
+            names.append(skill_by_row[i])
     return [name for name in dict.fromkeys(names) if name]
 
 
@@ -1004,18 +1004,6 @@ def _extract_tool_call_name_and_args(tool_call: Any) -> tuple[str, str]:
     """Return a best-effort ``(name, arguments)`` pair for dict/object tool calls."""
     fn = _tc_get(tool_call, "function") or {}
     return str(_tc_get(fn, "name") or "unknown"), str(_tc_get(fn, "arguments") or "")
-
-
-def _tool_calls_by_id(messages: list[dict[str, Any]]) -> dict[str, tuple]:
-    """Map ``tool_call_id -> (tool_name, raw_arguments)`` over every assistant tool call."""
-    out: dict[str, tuple] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            out[_tc_get(tc, "id") or ""] = (_tc_get(fn, "name", "unknown"), _tc_get(fn, "arguments"))
-    return out
 
 
 def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int = 12) -> None:
@@ -2908,7 +2896,7 @@ class ContextCompressor(
 
     @staticmethod
     def _demote_tool_result_at(
-        result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        result: list[dict[str, Any]], idx: int, calls: list[tuple],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
         """Replace the tool result at ``idx`` with a 1-line summary; True if modified.
@@ -2925,7 +2913,7 @@ class ContextCompressor(
             return new_msg is not None
         if not _is_demotable_text(content, min_prune_chars):
             return False
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        tool_name, tool_args = calls[idx]
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
         result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
@@ -2951,7 +2939,7 @@ class ContextCompressor(
         if not messages:
             return messages, 0
         result = [m.copy() for m in messages]
-        call_id_to_tool = _tool_calls_by_id(result)
+        calls = _tool_calls_for_rows(result)
         prune_boundary = self._prune_boundary(result, protect_tail_count, protect_tail_tokens)
         # The pending tool round is output the model asked for and has not read yet: a stub makes it re-run the
         # call (side effects included) or answer blind. Passes 2-4 spare it, call args included, unless it alone
@@ -2971,7 +2959,7 @@ class ContextCompressor(
         unread = _pending_tool_round(result)
         pruned += sum(
             (self._demote_unread_at if i in unread else self._demote_tool_result_at)(
-                result, i, call_id_to_tool, min_prune_chars, protected_skills)
+                result, i, calls, min_prune_chars, protected_skills)
             for i in range(max(0, prune_boundary))
         )
         # Pass 3: retire image payloads inside the protected tail; re-sent embeds otherwise make
@@ -2980,7 +2968,7 @@ class ContextCompressor(
         pruned += _retire_stale_tool_result_images(result, spared=spared)
         if protect_tail_tokens is not None and protect_tail_tokens > 0 and result:
             pruned += self._pressure_demote_tail(
-                result, prune_boundary, protect_tail_tokens, call_id_to_tool, min_prune_chars, spared,
+                result, prune_boundary, protect_tail_tokens, calls, min_prune_chars, spared,
             )
         return result, pruned
 
@@ -3119,23 +3107,19 @@ class ContextCompressor(
         relevant_files: list[str] = []
         blockers: list[str] = []
         last_dropped_turns: list[str] = []
-        call_id_to_tool: dict[str, tuple[str, str]] = {}
+        calls = _tool_calls_for_rows(turns_to_summarize)
         for msg in turns_to_summarize:
             if msg.get("role") != "assistant":
                 continue
             for tc in msg.get("tool_calls") or []:
-                name, raw_args = _extract_tool_call_name_and_args(tc)
-                args = _redact_compaction_text(raw_args)
-                call_id = str(_tc_get(tc, "id") or "")
-                if call_id:
-                    call_id_to_tool[call_id] = (name, args)
+                args = _redact_compaction_text(_extract_tool_call_name_and_args(tc)[1])
                 if args:
                     try:
                         parsed = json.loads(args)
                     except Exception:
                         parsed = args
                     _collect_paths_from_jsonish(parsed, relevant_files)
-        for msg in turns_to_summarize:
+        for idx, msg in enumerate(turns_to_summarize):
             role = msg.get("role", "unknown")
             source = _turns.user_row_provenance(msg, for_task=True) if role == "user" else None
             synthetic_user = source is not None and source.is_synthetic
@@ -3164,8 +3148,9 @@ class ContextCompressor(
                 elif text:
                     assistant_actions.append(text)
             elif role == "tool":
-                tool_name, tool_args = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))
-                tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
+                name, raw_args = calls[idx]
+                tool_actions.append(fallback_tool_action(
+                    str(name or "unknown"), _redact_compaction_text(str(raw_args or "")), msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
                     blockers.append(text[:500])
         return {

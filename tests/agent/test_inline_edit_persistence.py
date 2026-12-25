@@ -160,9 +160,9 @@ def test_edit_preview_is_durable_before_emission_and_display_only(
             path.write_text("print('unrelated later edit')\n", encoding="utf-8")
             compacted = copy.deepcopy(conversation)
             tool_index = next(i for i, m in enumerate(compacted) if m["role"] == "tool")
-            assert ContextCompressor._demote_tool_result_at(
-                compacted, tool_index, {call_id: (tool_name, json.dumps(args))}, 0,
-            )
+            calls = [("unknown", "")] * len(compacted)
+            calls[tool_index] = (tool_name, json.dumps(args))
+            assert ContextCompressor._demote_tool_result_at(compacted, tool_index, calls, 0)
             assert compacted[tool_index].get("display_metadata") == row.get("display_metadata")
             db.messages.compact(name, [NewMessage.from_live(m) for m in compacted])
             with open_persistence_reader(db_path) as cold:

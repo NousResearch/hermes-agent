@@ -301,6 +301,18 @@ def test_the_summary_window_offload_names_the_sandbox_path_on_a_publishing_backe
     assert f"{ARCHIVE_POINTER_SEP}{visible}" in projected[1]["content"]
 
 
+def test_the_window_offload_stubs_with_the_call_its_row_answers(home):
+    """#176279: the archive stub for an earlier result names its own call when a later call reuses its id."""
+    first = _round("1", "C" * 12_000)
+    later = _round("1", "done", name="terminal")
+    rows = first + later
+
+    projected, count, _written, _failed = _compressor()._offload_window_results(rows, 0, len(rows))
+
+    assert count >= 1
+    assert "[read_file]" in projected[1]["content"] and "[terminal]" not in projected[1]["content"]
+
+
 def test_compaction_window_archives_structured_tool_text_instead_of_losing_it(home):
     """A text-block tool result has no image to strip; the handoff still replaces its row."""
     body = [{"type": "text", "text": "Important result: " + "Q" * 4_000}]

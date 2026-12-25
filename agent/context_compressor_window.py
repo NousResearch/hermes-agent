@@ -34,14 +34,14 @@ def summary_view(
     are never pointers, stubs or dedup references (the summarizer's own input budget bounds them)."""
     if len(originals) != len(plan):
         return plan
-    from agent.context_compressor import _tool_calls_by_id
+    from agent.context_compressor_prune import _tool_calls_for_rows
 
-    calls = _tool_calls_by_id(originals)
+    calls = _tool_calls_for_rows(originals)
     window = [
         original if (original.get("role") == "tool"
-                     and calls.get(original.get("tool_call_id") or "", ("",))[0] not in _SUMMARY_KEEPS_PRUNED_FORM)
+                     and calls[i][0] not in _SUMMARY_KEEPS_PRUNED_FORM)
         else pruned
-        for pruned, original in zip(plan[start:end], originals[start:end])
+        for i, (pruned, original) in enumerate(zip(plan[start:end], originals[start:end]), start=start)
     ]
     return [*plan[:start], *window, *plan[end:]]
 
@@ -257,12 +257,13 @@ class CompactionWindowMixin:
         inside ``plan[start:end]`` becomes its one-line stub naming the byte-exact file, so the model can still
         open the exact output. Only where ``read_file`` opens archives (local, or a backend that publishes
         ``cache/pruned``). Returns ``(rows, stubbed, written paths, failed writes)``."""
-        from agent.context_compressor import _PRUNE_MIN_CHARS, _rewritten, _tool_calls_by_id
+        from agent.context_compressor import _PRUNE_MIN_CHARS, _rewritten
+        from agent.context_compressor_prune import _tool_calls_for_rows
         from tools.results import _archive_backend, archive_pruned_originals, has_archive_pointer
 
         if _archive_backend() is None:
             return plan, 0, [], 0
-        demoted, calls = list(plan), _tool_calls_by_id(plan)
+        demoted, calls = list(plan), _tool_calls_for_rows(plan)
         changed = 0
         for i in range(start, end):
             if self._demote_tool_result_at(demoted, i, calls, _PRUNE_MIN_CHARS):

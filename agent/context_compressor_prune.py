@@ -76,6 +76,23 @@ def _cc():
     return context_compressor
 
 
+def _tool_calls_for_rows(messages: list[dict[str, Any]]) -> list[tuple]:
+    """``(tool_name, raw_arguments)`` each row answers: the nearest earlier call with its id. A repeated
+    ``tool_call_id`` (resumed history, llama.cpp) means a whole-transcript id -> call map only keeps the last."""
+    cc = _cc()
+    by_id: dict[str, tuple] = {}
+    out: list[tuple] = []
+    for msg in messages:
+        if msg.get("role") == "assistant":
+            for tc in msg.get("tool_calls") or []:
+                if call_id := cc._tc_get(tc, "id") or "":
+                    fn = cc._tc_get(tc, "function", {})
+                    by_id[call_id] = (cc._tc_get(fn, "name", "unknown"), cc._tc_get(fn, "arguments"))
+        out.append(by_id.get(msg.get("tool_call_id", ""), ("unknown", ""))
+                   if msg.get("role") == "tool" else ("unknown", ""))
+    return out
+
+
 def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
 
@@ -90,7 +107,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     if size <= budget:
         return
     cc = _cc()
-    calls = cc._tool_calls_by_id(rows)
+    calls = _tool_calls_for_rows(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
     from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
 
@@ -101,7 +118,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     for i in tools:
         original = rows[i]
         body = original["content"]
-        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        name, args = calls[i]
         if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
             continue
         if len(body) <= share:
@@ -517,7 +534,7 @@ class ProactivePruneMixin:
 
     @classmethod
     def _demote_unread_at(
-        cls, result: list[dict[str, Any]], idx: int, call_id_to_tool: dict[str, tuple[str, str]],
+        cls, result: list[dict[str, Any]], idx: int, calls: list[tuple],
         min_prune_chars: int, protected_skills: Optional[set[str]] = None,
     ) -> bool:
         """Like ``_demote_tool_result_at`` but keeps a head/tail excerpt: the row is output the model has
@@ -529,7 +546,7 @@ class ProactivePruneMixin:
         if is_unread_excerpt(msg):
             return False
         content = msg.get("content", "")
-        tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
+        tool_name, tool_args = calls[idx]
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
@@ -538,11 +555,11 @@ class ProactivePruneMixin:
             result[idx] = {**msg, "content": excerpt}
             mark_unread_excerpt(result[idx])
             return True
-        return cls._demote_tool_result_at(result, idx, call_id_to_tool, min_prune_chars, protected_skills)
+        return cls._demote_tool_result_at(result, idx, calls, min_prune_chars, protected_skills)
 
     def _pressure_demote_tail(
         self, result: list[dict[str, Any]], prune_boundary: int, protect_tail_tokens: int,
-        call_id_to_tool: dict[str, tuple[str, str]], min_prune_chars: int, spared: range,
+        calls: list[tuple], min_prune_chars: int, spared: range,
     ) -> int:
         """Pass 4: demote tool-result bodies inside the protected tail when it alone exceeds the soft
         budget (#61932). Keeps a short recent floor and the ``spared`` pending tool round verbatim; overrides
@@ -572,7 +589,7 @@ class ProactivePruneMixin:
             # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
             original = result[i]
-            if demote(result, i, call_id_to_tool, min_prune_chars):
+            if demote(result, i, calls, min_prune_chars):
                 demoted += 1
                 region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 

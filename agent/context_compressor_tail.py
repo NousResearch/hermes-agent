@@ -59,20 +59,17 @@ def _lean_recovery_stub(tool_name: str, content_len: int, session_id: str) -> st
     )
 
 
-def skill_view_names_by_call_id(messages: list[dict[str, Any]]) -> dict[str, str]:
-    """Map each ``skill_view`` tool-call id to the skill name it loaded."""
-    from agent.context_compressor import _json_dict, _tc_get
+def skill_view_names_for_rows(messages: list[dict[str, Any]]) -> list[str]:
+    """Skill name each row's ``skill_view`` call loaded, ``""`` otherwise. Resolved per row so a repeated
+    ``tool_call_id`` names the nearest earlier call instead of the last one to reuse the id."""
+    from agent.context_compressor import _json_dict
+    from agent.context_compressor_prune import _tool_calls_for_rows
 
-    names: dict[str, str] = {}
-    for msg in messages:
-        if msg.get("role") != "assistant":
-            continue
-        for tc in msg.get("tool_calls") or []:
-            fn = _tc_get(tc, "function", {})
-            skill = _json_dict(_tc_get(fn, "arguments")).get("name") if _tc_get(fn, "name") == "skill_view" else None
-            if isinstance(skill, str) and skill:
-                names[str(_tc_get(tc, "id") or "")] = skill
-    return names
+    out: list[str] = []
+    for name, args in _tool_calls_for_rows(messages):
+        skill = _json_dict(args).get("name") if name == "skill_view" else None
+        out.append(skill if isinstance(skill, str) and skill else "")
+    return out
 
 
 def demote_stale_tail_tools(
@@ -98,7 +95,7 @@ def demote_stale_tail_tools(
         protected.add(i)
     result = list(messages)
     demoted = 0
-    skills: dict[str, str] | None = None
+    skills: list[str] | None = None
     for i in range(tail_start, len(messages)):
         msg = messages[i]
         content = msg.get("content")
@@ -107,8 +104,8 @@ def demote_stale_tail_tools(
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
-        skills = skill_view_names_by_call_id(messages) if skills is None else skills
-        if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
+        skills = skill_view_names_for_rows(messages) if skills is None else skills
+        if (skill := skills[i]) and not _result_failure_suffix(content):
             stub += " " + _skill_pruned_marker(skill)
         result[i] = _rewritten(msg, stub)
         demoted += 1

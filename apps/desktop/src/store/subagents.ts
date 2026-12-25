@@ -399,7 +399,7 @@ function progressUsage(payload: SubagentPayload, prev: SubagentProgress | undefi
   }
 }
 
-/** A child's clock starts when it leaves the queue: time spent waiting for a slot is not time it ran. */
+/** A child's clock starts when it leaves the queue: time spent waiting to start is not time it ran. */
 function progressStartedAt(prev: SubagentProgress | undefined, status: SubagentStatus, at: number): number {
   return prev && !(prev.status === 'queued' && status !== 'queued') ? prev.startedAt : at
 }

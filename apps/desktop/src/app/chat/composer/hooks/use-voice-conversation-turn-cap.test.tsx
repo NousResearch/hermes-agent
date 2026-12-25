@@ -1,0 +1,137 @@
+import { act, cleanup, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { $autoSpeakReplies } from '@/store/voice-prefs'
+
+import { useVoiceConversation, voiceTurnCapMs } from './use-voice-conversation'
+
+// A hands-free turn that never goes quiet ends only at the turn ceiling. These
+// tests pin that ceiling to voice.max_recording_seconds, so continuous speech
+// past a minute is no longer cut and submitted mid-sentence (#140482).
+
+const mocks = vi.hoisted(() => ({
+  capSeconds: { value: 120 },
+  mic: {
+    cancel: vi.fn(),
+    // Never calls onSilence: the speaker keeps talking for the whole test.
+    start: vi.fn(async (_options?: unknown): Promise<void> => undefined),
+    stop: vi.fn(async () => ({
+      audio: new Blob(['fixture']),
+      heardSpeech: true,
+      durationMs: 900
+    }))
+  }
+}))
+
+vi.mock('@/store/voice-prefs', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  knownVoiceMaxRecordingSeconds: () => mocks.capSeconds.value
+}))
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
+  useMicRecorder: () => ({
+    handle: mocks.mic,
+    levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+    recording: false
+  })
+}))
+vi.mock('@/lib/stt-lease', () => ({ syncSttLease: vi.fn(async () => undefined), VOICE_INPUT_LEASE: 'voice-input' }))
+vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => () => undefined }))
+vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinkingSound: vi.fn() }))
+vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/i18n', () => ({ useI18n: () => ({ t: { notifications: { voice: {} } } }) }))
+vi.mock('../scope', () => ({ useComposerScope: () => ({ connectionId: undefined, profile: undefined }) }))
+vi.mock('@/hermes', () => ({ resolveOwnerNow: () => ({ connectionId: 'local', profile: 'default' }) }))
+
+beforeEach(() => {
+  $autoSpeakReplies.set(false)
+  vi.useFakeTimers()
+})
+
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+  vi.clearAllMocks()
+})
+
+async function listen(capSeconds: number) {
+  mocks.capSeconds.value = capSeconds
+  const onSubmit = vi.fn(async () => undefined)
+
+  const hook = renderHook(() =>
+    useVoiceConversation({
+      busy: false,
+      enabled: true,
+      consumePendingResponse: vi.fn(),
+      onSubmit,
+      onTranscribeAudio: async () => 'a long thought that keeps going',
+      pendingResponse: () => null
+    })
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+
+  await advance(0)
+  expect(mocks.mic.start).toHaveBeenCalledTimes(1)
+
+  return { advance, onSubmit }
+}
+
+describe('voiceTurnCapMs', () => {
+  it('follows the configured seconds', () => {
+    expect(voiceTurnCapMs(120)).toBe(120_000)
+    expect(voiceTurnCapMs(600)).toBe(600_000)
+    expect(voiceTurnCapMs(0.5)).toBe(1_000)
+    expect(voiceTurnCapMs(90.9)).toBe(90_000)
+  })
+
+  it('treats 0 or less as no ceiling, like dictation, and a bad value as the old 60 s', () => {
+    expect(voiceTurnCapMs(0)).toBe(0)
+    expect(voiceTurnCapMs(-5)).toBe(0)
+    expect(voiceTurnCapMs(Number.NaN)).toBe(60_000)
+  })
+})
+
+describe('hands-free turn ceiling', () => {
+  it('keeps listening past a minute when the setting allows it', async () => {
+    const { advance, onSubmit } = await listen(300)
+
+    await advance(61_000)
+    expect(mocks.mic.stop).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await advance(299_000 - 61_000)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await advance(2_000)
+    expect(mocks.mic.stop).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledWith('a long thought that keeps going')
+  })
+
+  it('still ends a turn that never goes quiet when the setting is short', async () => {
+    const { advance, onSubmit } = await listen(45)
+
+    await advance(44_000)
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    await advance(2_000)
+    expect(mocks.mic.stop).toHaveBeenCalledTimes(1)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('arms no ceiling when the setting is 0', async () => {
+    const { advance, onSubmit } = await listen(0)
+
+    await advance(900_000)
+    expect(mocks.mic.stop).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})

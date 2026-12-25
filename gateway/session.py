@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Any
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
 from gateway.session_detached import detached_route_of
-from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, transport_profile_of
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home, replace_source, transport_profile_of
 from gateway.session_persistence import SessionPersistenceMixin, _DB_UNPINNED
 from gateway.session_prompt_pin import SessionPromptPinMixin, sanitize_prompt_pin
 from gateway.session_recovery import SessionRecoveryMixin
@@ -1217,6 +1217,13 @@ class SessionStore(
                 # inbound turn on this very route fills it.
                 if touch_activity and entry.origin is None:
                     entry.origin = source
+                # A "dm" key says nothing about how many people share the chat: only the adapter's flag
+                # does, and it can arrive after the route was saved (an adapter that starts to set it,
+                # a direct room that grew). Turns rebuilt from the origin must see it too. A new object,
+                # or the comparison below misses the change and the route is not saved.
+                elif (touch_activity and (origin := entry.origin) is not None and source.chat_type == "dm"
+                      and source.shared_session and not origin.shared_session):
+                    entry.origin = replace_source(origin, shared_session=True)
                 decision.entry = entry
                 decision.needs_save = touch_activity or healed
                 decision.metadata_only_save = touch_activity and not healed

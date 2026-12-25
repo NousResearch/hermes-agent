@@ -812,7 +812,13 @@ def _build_result_entry(
         # assistant row); the completion must carry what the child actually had so far — its last real assistant
         # text — and keep the placeholder as the error.
         from session_rules.turns import flatten_message_text
-        placeholders = {"", summary.strip(), "Operation interrupted."}
+        from agent.agent_runtime_helpers_placeholders import (
+            _INTERRUPTED_PLACEHOLDER,
+            _LEGACY_INTERRUPTED_PLACEHOLDER,
+        )
+        interrupt_note = summary.strip()
+        placeholders = {"", interrupt_note, "Operation interrupted.",
+                        _INTERRUPTED_PLACEHOLDER, _LEGACY_INTERRUPTED_PLACEHOLDER}
         # Compaction can rewrite a continue's saved prefix. Never borrow the earlier run's answer.
         messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
         if prior:
@@ -823,7 +829,12 @@ def _build_result_entry(
         partial = next((t for m in reversed(messages) if m.get("role") == "assistant"
                         and (t := flatten_message_text(m.get("content")).strip()) not in placeholders), "")
         if partial:
-            interrupt_note, summary = summary.strip(), partial
+            summary = partial
+        elif interrupt_note in {_INTERRUPTED_PLACEHOLDER, _LEGACY_INTERRUPTED_PLACEHOLDER}:
+            # The loop's banner itself is a healed interrupt placeholder: it must not become the summary the
+            # completion notice delivers into the parent (and the chat verbatim). There is no partial output;
+            # keep the error human-readable instead of the bracketed sentinel.
+            interrupt_note, summary = "Operation interrupted.", ""
         if (stale_after := result.get("_stale_stop_seconds")) is not None:
             # The heartbeat's stale verdict stopped it (``await_child``): a timeout, as when it never unwinds.
             status = exit_reason = "timeout"

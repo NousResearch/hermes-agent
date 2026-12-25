@@ -109,4 +109,7 @@ class FilesStore:
                 (root / file_id).unlink()
             except FileNotFoundError:
                 pass
+            except OSError:
+                _write_index(root, records)
+                raise
             return True

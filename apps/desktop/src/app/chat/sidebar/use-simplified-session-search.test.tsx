@@ -10,6 +10,7 @@ import {
 } from '@/store/connection-sockets'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
+import { setConnection, setGatewayState } from '@/store/session'
 
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -20,6 +21,8 @@ afterEach(() => {
   $fleetRoster.set(null)
   $profiles.set([])
   _resetConnectionSocketsForTests()
+  setConnection(null)
+  setGatewayState('idle')
 })
 
 it('searches the ambient local backend once, even when the roster spells the same owner `local`', async () => {
@@ -297,6 +300,24 @@ it('searches a deferred SSH source this window holds an open socket to', async (
     agents: []
   })
   reportConnectionSocket({}, 'ssh-box', 'open')
+  const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
+  renderHook(() => useSimplifiedSessionSearch('found'))
+
+  await waitFor(() =>
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'ssh-box', profile: 'default' }))
+  )
+})
+
+it('searches the SSH machine this window is connected to, with no pooled socket', async () => {
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  setConnection({ connectionId: 'ssh-box', mode: 'remote' } as never)
+  setGatewayState('open')
+  $profiles.set([{ name: 'default', is_default: true }] as typeof $profiles.value)
+  $fleetRoster.set({
+    primaryConnectionId: 'ssh-box',
+    sources: [{ connectionId: 'ssh-box', kind: 'remote', label: 'SSH Box', reachable: true, error: 'connect-on-demand' }],
+    agents: []
+  })
   const search = vi.spyOn(api, 'hermesApi').mockResolvedValue({ results: [] })
   renderHook(() => useSimplifiedSessionSearch('found'))
 

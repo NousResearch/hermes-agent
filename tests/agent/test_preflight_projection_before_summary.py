@@ -45,7 +45,14 @@ def _stored(db, sid):
     return rows
 
 
-def _run_gate(ask: str, guard: TurnCompactionGuard | None = None):
+def _run_gate(
+    ask: str,
+    guard: TurnCompactionGuard | None = None,
+    *,
+    last_prompt_tokens: int = 0,
+    prefill_messages: list[dict] | None = None,
+    moa_prepared_request: dict | None = None,
+):
     guard = guard or TurnCompactionGuard()
     home = Path(os.environ["HERMES_HOME"])
     db = open_persistence(profile_scope(home=home), eager=True)
@@ -58,6 +65,8 @@ def _run_gate(ask: str, guard: TurnCompactionGuard | None = None):
             comp = ContextCompressor(model="test", quiet_mode=True, protect_first_n=1, protect_last_n=4)
         comp.bind_session_state(session_db=db, session_id="s", persistence=db)
         comp._threshold_tokens = 20_000
+        if last_prompt_tokens:
+            comp.update_from_response({"prompt_tokens": last_prompt_tokens, "completion_tokens": 100, "total_tokens": last_prompt_tokens + 100})
 
         def _summary(messages, _system, **_kw):
             summaries.append(messages)
@@ -69,6 +78,7 @@ def _run_gate(ask: str, guard: TurnCompactionGuard | None = None):
             _emit_status=lambda _m: None, _compress_context=_summary, session_id="s",
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
+            prefill_messages=prefill_messages or [],
         )
         v = PreflightGateVerdict(
             action="fallthrough", pending_moa_prepared_request=None, messages=before, active_system_prompt="sys",
@@ -77,11 +87,13 @@ def _run_gate(ask: str, guard: TurnCompactionGuard | None = None):
             _provider_overflow_recovery_pending=False, _last_preflight_pressure=None,
         )
         tokens = tc._preflight_request_tokens(agent, before, "sys")
+        if last_prompt_tokens:
+            tokens = max(tokens, last_prompt_tokens)
         assert tokens >= comp.threshold_tokens
         guard_skips = guard.admits_skip(agent, tokens)
         v = run_preflight_compression(
             agent, v, compressor=comp, request_pressure_tokens=tokens, provider_overflow_preflight=False,
-            defer_preflight=lambda _t: False, moa_prepared_request=None, system_message="sys",
+            defer_preflight=lambda _t: False, moa_prepared_request=moa_prepared_request, system_message="sys",
             user_message=ask, max_compression_attempts=3, effective_task_id="t", turn_start=len(before) - 1,
             turn_compaction_guard=guard,
         )
@@ -146,3 +158,46 @@ def test_paused_turn_that_fits_the_window_sends_as_is_before_any_projection():
         assert [m.get("content") for m in _stored(db, "s")] == [m.get("content") for m in before]
     finally:
         db.close()
+
+
+def test_projection_rejected_when_last_real_prompt_tokens_above_threshold():
+    before, v, summaries, _comp, _agent, _skips = _run_gate("continue", last_prompt_tokens=22_000)
+
+    assert v.action == "continue" and len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    pruned = Path(os.environ["HERMES_HOME"]) / "cache" / "pruned"
+    assert not pruned.exists() or not any(pruned.iterdir())
+
+
+def test_projection_rejected_when_request_only_prefill_exceeds_threshold():
+    prefill = [{"role": "user", "content": "P" * 90_000}]
+    before, v, summaries, _comp, _agent, _skips = _run_gate("continue", prefill_messages=prefill)
+
+    assert v.action == "continue" and len(summaries) == 1
+    assert [m.get("content") for m in summaries[0]] == [m.get("content") for m in before]
+    pruned = Path(os.environ["HERMES_HOME"]) / "cache" / "pruned"
+    assert not pruned.exists() or not any(pruned.iterdir())
+
+
+def test_projection_preserves_moa_prepared_request_on_continue():
+    moa_req = {"messages": [{"role": "user", "content": "moa"}]}
+    _before, v, summaries, _comp, _agent, _skips = _run_gate("continue", moa_prepared_request=moa_req)
+
+    assert v.action == "continue" and summaries == []
+    assert v.pending_moa_prepared_request is moa_req
+
+
+def test_projection_skips_kwargs_only_plugin_engine():
+    from agent.turn_preflight import _proactive_tool_result_prune
+
+    called = []
+
+    class _KwargsEngine:
+        def prune_tool_results_only(self, messages, current_tokens=None, **kw):
+            called.append(kw)
+            return list(messages), 1
+
+    msgs = [{"role": "user", "content": "hi"}]
+    agent = SimpleNamespace(compression_checkpoint_required=False)
+    out = _proactive_tool_result_prune(agent, _KwargsEngine(), msgs, 0, accept=lambda _m: True)
+    assert out is msgs and called == []

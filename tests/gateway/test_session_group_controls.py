@@ -124,6 +124,26 @@ def test_group_management_on_ordinary_authenticated_socket(tmp_path):
         asyncio.run(probe(desc))
 
 
+def test_unticketed_dashboard_socket_refused_cold(tmp_path):
+    """Cold refusal: the first request the daemon serves is an unticketed /api/ws dial. No HTTP
+    route is called first, so the lazy dashboard mount is never warmed; the handshake is refused
+    while the ticketed native socket still attaches afterwards."""
+    root, home, env = _ordinary_authenticated_home(tmp_path)
+
+    async def probe(desc):
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws',
+                               open_timeout=60):
+                pass
+        assert refused.value.response.status_code == 403
+        async with websocket(home, desc, open_timeout=60) as ws:
+            capabilities = await rpc(ws, 'groups.capabilities')
+            assert 'result' in capabilities, capabilities
+
+    with daemon(root, home, env, barrier=False) as (_, desc):
+        asyncio.run(probe(desc))
+
+
 def test_unticketed_dashboard_socket_refused_after_http_mount(tmp_path):
     """Separate warmed scenario: READY precedes the lazy dashboard mount, so the first HTTP
     request mounts it; afterwards an unticketed /api/ws dial is refused at the handshake while

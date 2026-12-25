@@ -1443,14 +1443,12 @@ class _CodexCompletionsAdapter:
         # conversation (rotation-stable logical scope, else the physical session id). Skip the
         # key where the main transport does: xAI takes it in extra_body, ``prompt_cache_key=False`` endpoints opt out.
         try:
-            # Reuse the Responses transport's single authoritative hash algorithm and session-scope
-            # normalization so equivalent static prefixes route to the same cache bucket across modes,
-            # without concentrating unrelated sessions into one shared bucket (see #78941).
             from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
             from agent.transports.codex import _default_prompt_cache_retention_for_request
             if not is_xai and route.endpoint.prompt_cache_key and "prompt_cache_key" not in resp_kwargs:
                 scope = _cache_scope_from_session_id(
                     _runtime_main_value("cache_scope") or _runtime_main_value("session_id")
+                    or (_runtime_main_value("codex_session_id") if route.is_codex_backend else "")
                 )
                 cache_key = _content_cache_key(resp_kwargs["instructions"], resp_kwargs.get("tools"), scope)
                 if cache_key:
@@ -1461,9 +1459,11 @@ class _CodexCompletionsAdapter:
                     resp_kwargs["prompt_cache_retention"] = cache_retention
         except Exception:
             logger.debug("Codex auxiliary: prompt_cache_key derivation skipped", exc_info=True)
-        from agent.transports.codex import _sanitize_astra_request_kwargs
+        from agent.transports.codex import _sanitize_astra_request_kwargs, add_codex_aux_headers
         apply_developer_instructions_if_needed(resp_kwargs, wire_model, is_xai_responses=is_xai)
         _sanitize_astra_request_kwargs(resp_kwargs, model, host)
+        if route.is_codex_backend:
+            add_codex_aux_headers(resp_kwargs, _RUNTIME_MAIN_CONTEXT.get() or {})
         return resp_kwargs, model, timeout
 
     def create(self, **kwargs) -> Any:
@@ -3018,7 +3018,7 @@ def _try_anthropic(explicit_api_key: Optional[str | Callable[[], str]] = None,
 
 _MAIN_RUNTIME_FIELDS = ("provider", "model", "base_url", "api_key", "api_mode", "auth_mode")
 _MAIN_RUNTIME_CONTEXT_FIELDS = _MAIN_RUNTIME_FIELDS + (
-    "requested_provider", "session_id", "cache_scope",
+    "requested_provider", "session_id", "cache_scope", "codex_session_id",
 )
 
 

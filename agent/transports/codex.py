@@ -78,6 +78,32 @@ def _merge_extra_headers(kwargs: dict[str, Any], **headers: str) -> None:
     kwargs["extra_headers"] = merged
 
 
+def add_codex_aux_headers(kwargs: dict[str, Any], runtime: dict[str, Any]) -> None:
+    """Route a single auxiliary request, never the shared client. Caller headers win."""
+    from agent.header_merge import merge_headers_ci
+    session_id = runtime.get("session_id") or runtime.get("codex_session_id")
+    if session_id:
+        scope = _cache_scope_from_session_id(runtime.get("cache_scope") or session_id)
+        defaults = codex_session_headers(session_id, scope, kwargs.get("prompt_cache_key"))
+        kwargs["extra_headers"] = merge_headers_ci(defaults, kwargs.get("extra_headers"))
+
+
+def codex_session_headers(session_id: Any, cache_scope: str, cache_key: Optional[str]) -> dict[str, str]:
+    """Cache-routing headers of one ChatGPT Codex backend request, for the main and the auxiliary builder.
+
+    ``session_id`` = raw physical id (transcript identity); ``x-client-request-id`` mirrors the body cache key so
+    both agree. The backend only matches its prompt cache inside one ``session_id``, so sibling subagents send the
+    scope they share instead of their own id.
+    """
+    from agent.prompt_cache_scope import is_sibling_cache_scope
+    header_session_id = cache_scope if is_sibling_cache_scope(cache_scope) else session_id
+    headers = {
+        "session_id": str(header_session_id) if header_session_id else None,
+        "x-client-request-id": cache_key or _bounded_prompt_cache_key(cache_scope),
+    }
+    return {k: v for k, v in headers.items() if v}
+
+
 # Client-side ``web_search`` on xAI Responses collides with Grok's native tool
 # (incomplete hang / HTTP 400); it goes on the wire under this alias.
 _XAI_CLIENT_WEB_SEARCH_ALIAS = "hermes_web_search"
@@ -1068,17 +1094,7 @@ class ResponsesApiTransport(ProviderTransport):
             kwargs.pop("timeout", None)
 
         if is_codex_backend:
-            # SDK kwarg -> HTTP headers. ``session_id`` = raw physical id (transcript
-            # identity); ``x-client-request-id`` mirrors the body cache key so both agree.
-            # The backend only matches its prompt cache inside one ``session_id``, so sibling
-            # subagents send the scope they share instead of their own id.
-            from agent.prompt_cache_scope import is_sibling_cache_scope
-            header_session_id = _cache_scope if is_sibling_cache_scope(_cache_scope) else session_id
-            headers = {
-                "session_id": str(header_session_id) if header_session_id else None,
-                "x-client-request-id": kwargs.get("prompt_cache_key") or _bounded_prompt_cache_key(_cache_scope),
-            }
-            headers = {k: v for k, v in headers.items() if v}
+            headers = codex_session_headers(session_id, _cache_scope, kwargs.get("prompt_cache_key"))
             if headers:
                 _merge_extra_headers(kwargs, **headers)
         elif params.get("max_tokens") is not None:

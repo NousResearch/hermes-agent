@@ -150,6 +150,7 @@ class MicroCompactionMixin:
             call_kwargs.setdefault("main_runtime", {
                 "model": self.model, "provider": self.provider or "", "base_url": self.base_url or "",
                 "api_key": self.api_key or "", "api_mode": getattr(self, "api_mode", "") or "",
+                "codex_session_id": getattr(self, "_session_id", "") or "",
             })
 
         try:

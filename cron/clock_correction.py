@@ -83,7 +83,7 @@ def reanchor(job: dict[str, Any], scan: Any, next_run: Optional[str]) -> Optiona
         return next_run
     fresh = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))
     fresh_ahead = _seconds_ahead(fresh, now)
-    if fresh_ahead is None or fresh_ahead >= ahead:
+    if fresh is None or fresh_ahead is None or ahead is None or fresh_ahead >= ahead:
         return next_run
     _release_ledgers(job["id"], fresh, now)
     logger.warning(

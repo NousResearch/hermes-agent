@@ -10,12 +10,15 @@ nothing else marks where the block ends (#137652).
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.turns import HOOK_WAKE_PREFIX, user_row_provenance
+from session_rules.turns import (
+    _MERGED_SUMMARY_DELIMITER, HOOK_WAKE_PREFIX, _is_context_summary_message, _strip_context_summary_handoff_message,
+    user_row_provenance,
+)
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -159,3 +162,15 @@ def _todo_snapshot_is_only_content(content: Any, stripped: Any) -> bool:
     if isinstance(content, list) and isinstance(stripped, list):
         return not stripped
     return False
+
+
+def request_behind_summary(message: Any) -> Optional[dict[str, Any]]:
+    """The human's row, without the summary a compaction put in front of it (summary, end marker, request); else None.
+
+    With nothing kept ahead of it, the summary shares one user row with the first kept request. A summary put BEHIND
+    a row's old text does not count: that text is history."""
+    if not _is_context_summary_message(message) or _MERGED_SUMMARY_DELIMITER in _message_text(message):
+        return None
+    from agent.conversation_compression import _is_real_user_message
+    row = _strip_context_summary_handoff_message(message)
+    return row if _is_real_user_message(row) else None

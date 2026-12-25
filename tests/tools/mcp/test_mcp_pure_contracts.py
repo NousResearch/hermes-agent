@@ -331,3 +331,30 @@ def test_proxy_mount_decides_proxy_or_direct_per_request_url(monkeypatch: pytest
     assert routed("https://mcp.internal.example/mcp", "https://auth.vendor.example/token") == "proxied"
     assert routed("https://mcp.vendor.example/mcp", "https://mcp.vendor.example/mcp") == "proxied"
     assert routed("https://mcp.vendor.example/mcp", "https://sso.internal.example/token") == "direct"
+
+
+def test_unbuildable_proxy_fails_only_requests_that_need_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proxy URL httpx refuses must not break a loopback or NO_PROXY MCP server, which never
+    used the proxy before per-request routing; only requests that need the proxy fail."""
+    import asyncio
+    import urllib.request
+
+    from tools.mcp.transport import _mcp_proxy_mounts
+
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
+    monkeypatch.setenv("HTTPS_PROXY", "socks4://127.0.0.1:1080")
+    monkeypatch.setenv("NO_PROXY", ".internal.example")
+
+    router = _mcp_proxy_mounts(httpx, "http://127.0.0.1:8765/mcp", True, None)["https://"]
+
+    class _Leg(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):  # type: ignore[override]
+            return "direct"
+
+    router.direct = _Leg()
+    assert asyncio.run(router.handle_async_request(httpx.Request("GET", "https://mcp.internal.example/mcp"))) == "direct"
+    with pytest.raises(ValueError, match="Unknown scheme"):
+        asyncio.run(router.handle_async_request(httpx.Request("GET", "https://auth.vendor.example/token")))

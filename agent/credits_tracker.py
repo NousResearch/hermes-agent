@@ -861,6 +861,12 @@ def remember_shown_notices(session_id, shown_keys, cleared_keys) -> None:
             _shown_route_notices.pop(next(iter(_shown_route_notices)))
 
 
+def restore_depleted_notice(session_id, latch: dict) -> None:
+    """A rebuilt agent must still clear the grant warning its session showed before a top-up."""
+    if session_id and CREDITS_DEPLETED_KEY in _shown_route_notices.get(_route_notice_slot(session_id), ()):
+        latch["active"].add(CREDITS_DEPLETED_KEY)
+
+
 def forget_session_notices(session_id) -> set:
     """The session left the Nous route: drop every line it remembers showing, so a rebuilt agent restores none.
     Returns the keys its viewer was last sent."""

@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.credits_tracker import CreditsState
+from agent.usage_gauges import SCOPE_ALL, WindowGauge
 from tests.agent.test_primary_runtime_restore import _make_agent
 
 NOUS_URL = "https://inference-api.nousresearch.com/v1"
@@ -98,6 +99,30 @@ def test_a_line_survives_a_rebuilt_nous_agent_that_does_not_reshow_it():
     off.notice_callback, off.notice_clear_callback = (lambda _n: None), cleared.append
     seed_credits_at_session_start(off)
     assert cleared == ["credits.depleted"]
+
+
+@pytest.mark.parametrize("usage_window", [False, True])
+def test_rebuilt_grant_agent_clears_depleted_once_after_top_up(depleted_nous_agent, usage_window):
+    """The viewer outlives the agent. A top-up on the same session ends the account-wide warning."""
+    retired, _, _ = depleted_nous_agent
+    agent = _make_agent(provider="nous", base_url=NOUS_URL)
+    agent._credits_notices_enabled_cache = True
+    now = time.time()
+    agent._credits_state = CreditsState(
+        version=1, paid_access=True, captured_at=now, from_header=True,
+        denominator_kind="usage_window" if usage_window else "subscription_cap",
+        gauges=(WindowGauge("day", SCOPE_ALL, "Today", 1200, int(now * 1000) + 3600000),) if usage_window else (),
+    )
+    shown, cleared = _recording(agent)
+    agent.session_id = retired.session_id + "-other"
+    agent._emit_credits_notices()
+    assert not shown and not cleared
+
+    agent.session_id = retired.session_id
+    agent._emit_credits_notices()
+    agent._emit_credits_notices()
+    assert cleared == [("credits.depleted", "account")]
+    assert [n.key for n in shown] == ["credits.restored"]
 
 
 def test_a_replaced_line_is_still_remembered_as_shown():

@@ -93,7 +93,7 @@ import {
   setTurnStartedAt
 } from './session'
 import { $sessionsWaitingOnCard, sessionNeedsInput } from './session-card-wait'
-import { $focusedStoredSessionId, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
+import { $focusedStoredSessionId, focusMainChatTab, frontMainIfSelected, portalMainCopyIsOpen, TILE_PANE_PREFIX } from './session-focus'
 import { turnHasReply, withNoReplyNotice } from './session-no-reply'
 import { assertSessionOwnerResolved } from './session-owner-resolution'
 import {
@@ -2849,8 +2849,7 @@ $selectedStoredSessionId.listen(selected => {
     return
   }
 
-  noteActiveTreeGroup(null)
-  revealTreePane('workspace')
+  focusMainChatTab()
 })
 
 // Dev hook for automation (mirrors __HERMES_LAYOUT_TREE__).

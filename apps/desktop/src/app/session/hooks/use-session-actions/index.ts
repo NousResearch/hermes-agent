@@ -89,7 +89,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedStoredSessionId, lastChatTabSessionId } from '@/store/session-focus'
 import { isSessionOwnerResolutionError } from '@/store/session-owner-resolution'
 import { endSessionMutation, isSessionRemovalPending } from '@/store/session-removal'
 import {
@@ -821,6 +821,17 @@ export function useSessionActions({
 
       if (item.route) {
         navigateToWorkspacePage(navigate, item.route)
+
+        // The Chats destination returns to the chat tab the user was last in. A
+        // workspace page fronts the workspace pane, so the tree's active tab is
+        // the main chat by now; the remembered tab is what the user actually left.
+        if (item.id === 'chat') {
+          const lastTab = lastChatTabSessionId()
+
+          if (lastTab) {
+            focusOpenSession(lastTab)
+          }
+        }
       }
     },
     [navigate, startFreshSessionDraft]

@@ -22,6 +22,13 @@ const isChatPane = (paneId?: string): boolean => paneId === 'workspace' || Boole
 const $lastContentPane = atom<null | string>(null)
 export const $lastApprovalContentPane = atom<null | string>(null)
 
+// The chat tab the user was last actually in: the workspace chat or a session
+// tile. A workspace page (Library, Hermes Market, …) fronts the workspace pane,
+// which replaces the tree's active tab and leaves no trace of the tab the user
+// left — the Chats destination reads this to return there instead of to the
+// main chat.
+export const $lastChatTabPane = atom<null | string>(null)
+
 export const isApprovalContentPane = (paneId?: string): paneId is string =>
   isChatPane(paneId) || Boolean(paneId?.startsWith(PLUGIN_PANE_PREFIX) && !isRegisteredToolPanelPane(paneId))
 
@@ -48,6 +55,13 @@ const remember = (
   }
 }
 
+/** The session tile a group fronts as its active tab, if any. */
+function tileActiveIn(tree: NonNullable<ReturnType<typeof $layoutTree.get>>): string | undefined {
+  const active = findGroupOfPane(tree, 'workspace')?.active
+
+  return active?.startsWith(TILE_PANE_PREFIX) ? active : undefined
+}
+
 const rememberContentPane = () => {
   const groupId = $activeTreeGroup.get()
   const tree = $layoutTree.get()
@@ -56,10 +70,36 @@ const rememberContentPane = () => {
   remember($lastContentPane, isChatPane, tree, groupId, active)
   // `$lastContentPane` keeps chats only; approval scope also remembers plugin workspaces.
   remember($lastApprovalContentPane, isApprovalContentPane, tree, groupId, active)
+
+  // A focused zone names the tab the user is in. With no zone focused (cold
+  // start, or a page fronting the workspace pane) only a session tile in the
+  // main group counts — the page's own 'workspace' front is the main chat, not a
+  // tab the user picked.
+  const chatTab = isChatPane(active) ? active : groupId || !tree ? undefined : tileActiveIn(tree)
+
+  if (chatTab && chatTab !== $lastChatTabPane.get()) {
+    $lastChatTabPane.set(chatTab)
+  }
 }
 
 $activeTreeGroup.subscribe(rememberContentPane)
 $layoutTree.listen(rememberContentPane)
+
+/** The user moved into the main chat — a selection change, a sidebar pick of the
+ *  session main already holds, a fresh draft. The workspace tab is the tab they are
+ *  in now, so the Chats destination must not send them back to a tile they left.
+ *  A page front (`revealWorkspacePane`) shows a page, not a chat the user picked,
+ *  and must NOT call this or a remembered tile is lost. */
+export function focusMainChatTab(): void {
+  noteActiveTreeGroup(null)
+  revealTreePane('workspace')
+
+  // After the tree ops: fronting while a tile zone is still the focused zone
+  // re-records that tile in rememberContentPane.
+  if ($lastChatTabPane.get() !== 'workspace') {
+    $lastChatTabPane.set('workspace')
+  }
+}
 
 export const $focusedTreePaneId = computed(
   [$activeTreeGroup, $layoutTree, $workspaceMode, $lastContentPane],
@@ -109,6 +149,25 @@ export const $focusedStoredSessionId = computed([$focusedTreePaneId, $selectedSt
   active?.startsWith(TILE_PANE_PREFIX) ? active.slice(TILE_PANE_PREFIX.length) : selected
 )
 
+/** The stored session of the chat tab the user was last in — the workspace chat
+ *  or a session tile — or null when no chat tab has been focused, or the
+ *  remembered tile is no longer open. */
+export function lastChatTabSessionId(): null | string {
+  const pane = $lastChatTabPane.get()
+
+  if (!pane) {
+    return null
+  }
+
+  if (!pane.startsWith(TILE_PANE_PREFIX)) {
+    return $selectedStoredSessionId.get()
+  }
+
+  const tree = $layoutTree.get()
+
+  return tree && !findGroupOfPane(tree, pane) ? null : pane.slice(TILE_PANE_PREFIX.length)
+}
+
 /** Front the workspace pane when `storedSessionId` names the chat MAIN already
  *  holds (through any compression-lineage alias). False when main holds
  *  another chat or nothing — the caller then owns the open.
@@ -130,8 +189,7 @@ export function frontMainIfSelected(storedSessionId: string): boolean {
     return false
   }
 
-  revealTreePane('workspace')
-  noteActiveTreeGroup(null)
+  focusMainChatTab()
 
   return true
 }

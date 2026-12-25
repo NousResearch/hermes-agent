@@ -35,7 +35,7 @@ import {
   $sessions,
   $unlistedSessionOwnerRows
 } from '@/store/session'
-import { TILE_PANE_PREFIX } from '@/store/session-focus'
+import { focusMainChatTab, TILE_PANE_PREFIX } from '@/store/session-focus'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionStates, $sessionTiles, type SessionTile } from '@/store/session-states'
 
@@ -349,8 +349,7 @@ export function deleteProvisionalChat(
  *  workspace for the fresh draft that has no session yet. */
 export function openProvisionalChat(id: string): void {
   if (id === NEW_SESSION_DRAFT_ID) {
-    revealTreePane('workspace')
-    noteActiveTreeGroup(null)
+    focusMainChatTab()
     return
   }
 

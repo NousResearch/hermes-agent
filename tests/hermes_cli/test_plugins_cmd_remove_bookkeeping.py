@@ -209,6 +209,84 @@ def test_remove_preserves_web_selections_for_remaining_providers(home, tmp_path,
         assert _config(home)["plugins"]["disabled"] == ["other-plugin"]
 
 
+@pytest.mark.parametrize("layout", ["unrelated-web-link", "linked-home"])
+@pytest.mark.parametrize("interface", ["cli", "dashboard", "rpc"])
+def test_unlink_plain_plugin_does_not_discover_unrelated_enabled_plugins(
+    home, monkeypatch, layout, interface,
+):
+    from hermes_cli.plugins import get_plugin_manager
+
+    plugins = home / "plugins"
+    victim = _write_plugin(plugins, "victim", "victim")
+    (plugins / "alias").symlink_to(victim, target_is_directory=True)
+    rel = "__checkouts__/other-web" if layout == "unrelated-web-link" else "other-web"
+    web_plugin = _write_web_plugin(plugins, rel, "other-web", "other-web")
+    if layout == "unrelated-web-link":
+        (plugins / "other-web").symlink_to(web_plugin, target_is_directory=True)
+    marker = home / "registered"
+    enabled = _write_plugin(plugins, "enabled-probe", "enabled-probe")
+    (enabled / "__init__.py").write_text(
+        "from pathlib import Path\n\n"
+        "def register(ctx):\n"
+        f"    Path({str(marker)!r}).write_text('registered', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    activation = {"enabled": ["enabled-probe"], "disabled": ["other-web"]}
+    web = {"search_backend": "other-web"}
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": activation, "web": web}), encoding="utf-8")
+    if layout == "linked-home":
+        linked_home = home.parent / "linked-home"
+        linked_home.symlink_to(home, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(linked_home))
+    manager = get_plugin_manager()
+    try:
+        assert not manager._discovered
+        assert not manager._plugins
+        if interface == "rpc":
+            response = server.handle_request({"id": "unlink", "method": "plugins.manage",
+                                              "params": {"action": "remove", "name": "alias"}})
+            assert response["result"]["ok"] is True
+        elif interface == "dashboard":
+            assert plugins_cmd.dashboard_remove_user_plugin("alias")["ok"] is True
+        else:
+            plugins_cmd.cmd_remove("alias")
+
+        assert not (plugins / "alias").is_symlink()
+        assert victim.is_dir()
+        assert web_plugin.is_dir()
+        assert not marker.exists()
+        assert not manager._discovered
+        assert get_plugin_manager() is manager
+        assert _config(home)["plugins"] == activation
+        assert _config(home)["web"] == web
+    finally:
+        manager.unload()
+
+
+def test_web_path_traversal_tolerates_a_link_disappearing_before_readlink(home, monkeypatch):
+    from hermes_cli.plugins_cmd_remove import _path_traverses
+
+    plugins = home / "plugins"
+    target = _write_plugin(plugins, "target", "target")
+    alias = plugins / "alias"
+    alias.symlink_to(target, target_is_directory=True)
+    alias_entry = alias.parent.resolve() / alias.name
+    path_type = type(alias)
+    readlink = path_type.readlink
+
+    def remove_before_readlink(path):
+        if path == alias_entry:
+            path.unlink()
+        return readlink(path)
+
+    monkeypatch.setattr(path_type, "readlink", remove_before_readlink)
+
+    assert not _path_traverses(alias, plugins.resolve() / "unrelated", {})
+    assert not alias.is_symlink()
+    assert target.is_dir()
+
+
 @pytest.mark.parametrize("owner", ["entrypoint", "native-without-declarations"])
 @pytest.mark.parametrize("preloaded", [False, True], ids=["fresh-cli", "already-discovered"])
 def test_remove_disabled_duplicate_preserves_another_plugins_registered_web_provider(

@@ -152,6 +152,41 @@ def _marker_names(key: str, entries: list, manifests: list | None = None) -> set
     return names
 
 
+def _path_traverses(found: Path, removed: Path, link_targets: dict[Path, Path | None]) -> bool:
+    """Whether resolving *found* passes through the canonical directory entry *removed*."""
+    parts = list(found.absolute().parts)
+    current = Path(parts.pop(0))
+    links = 0
+    while parts:
+        part = parts.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        if candidate.is_relative_to(removed):
+            return True
+        if candidate not in link_targets:
+            try:
+                link_targets[candidate] = candidate.readlink() if candidate.is_symlink() else None
+            except OSError:
+                # The link may disappear or change after the manifest scan.
+                return False
+        target = link_targets[candidate]
+        if target is None:
+            current = candidate
+            continue
+        links += 1
+        # A link cycle may appear after discovery collected a readable manifest.
+        if links > 64:
+            return False
+        if target.is_absolute():
+            current = Path(target.anchor)
+            parts = list(target.parts[1:]) + parts
+        else:
+            parts = list(target.parts) + parts
+    return False
+
+
 def _installed_in(entry: tuple, path: Path) -> bool:
     """Whether inventory row *entry* is installed at or under *path*, by the path discovery found it at."""
     return entry[3] != "entrypoint" and Path(str(entry[4])).is_relative_to(path)
@@ -211,12 +246,15 @@ def _declared_web_backends(plugin_dir: Path) -> set[str]:
 def _web_backend_declarations(manifests: list, removed: Path) -> list[tuple[Path, set[str]]]:
     """Snapshot declarations before removal, preserving each discovered path."""
     declarations: list[tuple[Path, set[str]]] = []
+    removed = removed.parent.resolve() / removed.name
+    # Shared prefixes need only one metadata check across all manifests.
+    link_targets: dict[Path, Path | None] = {}
     for manifest in manifests:
         if manifest.path:
             found = Path(manifest.path)
-            # Only an indirect path can break outside the removed tree. Skip
-            # unrelated declarations so a simple unlink need not load plugins.
-            if not found.is_relative_to(removed) and found == found.resolve():
+            # Follow intermediate links without importing plugins. An unrelated
+            # link, including HERMES_HOME itself, does not justify discovery.
+            if not _path_traverses(found, removed, link_targets):
                 continue
             if names := _declared_web_backends(found):
                 declarations.append((found, names))

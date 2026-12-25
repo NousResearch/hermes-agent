@@ -196,6 +196,73 @@ describe('FallbackModelsField', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'or-proxy', model: 'proxy-fixture' }])
   })
 
+  it('keeps routing when a row saved under an unlisted name is given the provider of its own endpoint', async () => {
+    // `hermes fallback add` saves a keyless endpoint as bare `custom` plus `base_url`, and a
+    // provider grouped into another's catalog row has no name of its own there. The endpoint
+    // on the row identifies the provider: picking the row that serves it is not a switch.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Custom', slug: 'custom', api_url: 'https://main-fixture.invalid/v1', models: ['main-fixture'] },
+        { name: 'Box', slug: 'custom:box', api_url: 'https://box-fixture.invalid/v1/', models: ['box-fixture'] },
+        { name: 'Other', slug: 'other', api_url: 'https://other-fixture.invalid/v1', models: ['other-fixture'] }
+      ]
+    })
+
+    const bare = { base_url: 'https://Box-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY', api_mode: 'chat' }
+    const grouped = { base_url: 'https://box-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+
+    const onChange = renderField([
+      { provider: 'custom', model: 'box-fixture', ...bare },
+      { provider: 'custom:box_b', model: 'box-fixture', ...grouped },
+      { provider: 'custom', model: 'box-fixture', ...bare },
+      { provider: 'custom:box_b', model: 'box-fixture', ...grouped }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const [row, providerName, modelName] of [
+      [1, 'Box', 'box-fixture'],
+      [2, 'Box', 'box-fixture'],
+      [3, 'Other', 'other-fixture'],
+      [4, 'Other', 'other-fixture']
+    ] as const) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: providerName }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: modelName }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'custom:box', model: 'box-fixture', ...bare },
+      { provider: 'custom:box', model: 'box-fixture', ...grouped },
+      { provider: 'other', model: 'other-fixture' },
+      { provider: 'other', model: 'other-fixture' }
+    ])
+  })
+
+  it('resets a row moved between two catalog providers that share one endpoint', async () => {
+    // Both names are listed, so this is a pick of another provider: its key and protocol
+    // overrides were written for the first one.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Box A', slug: 'box-a', api_url: 'https://box-fixture.invalid/v1', models: ['a-fixture'] },
+        { name: 'Box B', slug: 'box-b', api_url: 'https://box-fixture.invalid/v1', models: ['b-fixture'] }
+      ]
+    })
+
+    const onChange = renderField([
+      { provider: 'box-a', model: 'a-fixture', base_url: 'https://box-fixture.invalid/v1', key_env: 'BOX_A_KEY' }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Box B' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'b-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'box-b', model: 'b-fixture' }])
+  })
+
   it('adding a blank row does not persist a partial entry', async () => {
     const onChange = await renderField(CHAIN)
 

@@ -60,6 +60,11 @@ function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]))
 }
 
+// One endpoint in the form the catalog compares it by: trimmed, no trailing slash, lower case.
+function endpointKey(url: unknown): string {
+  return typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : ''
+}
+
 /**
  * Structured editor for the top-level `fallback_providers` config list — a
  * chain of `{provider, model}` pairs tried in order when the default model
@@ -153,7 +158,16 @@ export function FallbackModelsField({
             provider => catalogProviderMatches(provider, previous) || catalogProviderMatches(provider, lowered)
           )
 
-        const sameProvider = entry.provider === previous || current?.slug === entry.provider
+        // Bare `custom`, and a name the catalog does not list, are identified by the endpoint on
+        // the row: the provider that serves that endpoint is the one the row already calls.
+        const endpoint = endpointKey(item.entry.base_url)
+
+        const servesEndpoint =
+          (!current || lowered === 'custom') &&
+          !!endpoint &&
+          endpointKey(providers.find(provider => provider.slug === entry.provider)?.api_url) === endpoint
+
+        const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
 
         if (previous && !sameProvider) {
           // These overrides belong to the outgoing endpoint, not the new provider. A row that had

@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { afterEach, expect, test } from 'vitest';
-import * as React from 'react';
-import { createRoot } from 'react-dom/client';
+
+// The root test package has no React of its own; use the dashboard's pinned pair.
+const webRequire = createRequire(join(import.meta.dirname, '../web/package.json'));
+const React = webRequire('react');
+const { createRoot } = webRequire('react-dom/client');
 
 const { document, window, Event, MouseEvent, KeyboardEvent, HTMLInputElement, HTMLTextAreaElement } = globalThis;
 let root;

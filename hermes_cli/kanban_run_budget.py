@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from typing import Any
 
 
 def validate_max_worker_runs(value):
@@ -96,7 +97,7 @@ def assert_budget_edit_allowed():
         raise ValueError("max_worker_runs is owner-managed; workers cannot edit run budgets")
 
 
-def budget_edit_value(value, clear: bool, unset) -> tuple[bool, int | None]:
+def budget_edit_value(value, clear: bool, unset) -> tuple[bool, Any]:
     """``edit_task``'s budget arguments -> (is a budget edit, validated cap or None)."""
     if value is unset and not clear:
         return False, None

@@ -1117,9 +1117,13 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
-    gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
+    foreground_sleep_seconds, gateway_lifecycle_block, locked_skill_block, self_repo_block,
+    trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_background import (
+    _YIELDED_NOTE, _with_promoted_note, _with_promoted_sleep_note, spawn_background_process,
+    yield_to_background_handler,
+)
 from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
 
 
@@ -1356,17 +1360,12 @@ class _ExecPlan:
     # Set when a foreground call asked for more than FOREGROUND_MAX_TIMEOUT and was promoted to a
     # tracked background process instead of being refused (the requested seconds, for the note).
     promoted_from_foreground_timeout: Optional[int] = None
+    # Set when a long leading `sleep N` foreground command was promoted to a tracked background
+    # process (the sleep seconds, for the note).
+    promoted_from_foreground_sleep: Optional[int] = None
     # Set when a foreground `cmd &` (the trailing `&` its only backgrounding) is run as
     # terminal(command="cmd", background=true) instead of being refused: the command to run.
     auto_background_command: Optional[str] = None
-
-
-_PROMOTED_NOTE = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
-    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
-)
 
 
 def _plan_execution(
@@ -1433,6 +1432,7 @@ def _plan_execution(
     if timeout is not None and timeout <= 0:
         raise _Rejected(tool_error(f"timeout must be a positive number of seconds (got {timeout})."))
     promoted = None
+    promoted_sleep = None
     if not background:
         # An over-cap foreground timeout is a bounded job the caller wants to wait for (test suites,
         # builds). Refusing it only bought a mechanical retry: 454 refusals in one run, every one
@@ -1450,6 +1450,10 @@ def _plan_execution(
                 raise _Rejected(_error_json(guidance, status="error"))
             if timeout and timeout > FOREGROUND_MAX_TIMEOUT:
                 promoted = timeout
+            else:
+                sleep_seconds = foreground_sleep_seconds(command)
+                if sleep_seconds is not None and sleep_seconds <= (timeout or config["timeout"]):
+                    promoted_sleep = sleep_seconds
     else:
         auto_bg = None
 
@@ -1457,31 +1461,9 @@ def _plan_execution(
         config=config, env_type=env_type, effective_task_id=effective_task_id,
         image=image, cwd=cwd, host_cwd=host_cwd, effective_timeout=timeout or config["timeout"],
         backends=frozenset({env_type}) if _host_local else _task_backends(env_type, overrides),
-        promoted_from_foreground_timeout=promoted, auto_background_command=auto_bg,
+        promoted_from_foreground_timeout=promoted, promoted_from_foreground_sleep=promoted_sleep,
+        auto_background_command=auto_bg,
     )
-
-
-_PROMOTED_NOTE_WAIT_ONLY = (
-    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
-    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
-    "repeating the wait while it runs, and never spin on action=\"poll\"."
-)
-
-
-def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
-    """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
-    note only promises a notification when the spawn actually kept notify_on_complete (finite sessions
-    such as one-shot runners cannot route one back; the spawn already said so and cleared the flag)."""
-    try:
-        data = json.loads(result_json)
-    except (TypeError, ValueError):
-        return result_json
-    if not isinstance(data, dict) or data.get("error"):
-        return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
-    data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
-    return json.dumps(data, ensure_ascii=False)
 
 
 def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
@@ -1762,6 +1744,8 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
+        if plan.promoted_from_foreground_sleep is not None:
+            background = True
         env = _env_before_consent(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
@@ -1781,7 +1765,7 @@ def terminal_tool(
                 _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
-            if plan.promoted_from_foreground_timeout is not None:
+            if plan.promoted_from_foreground_timeout is not None or plan.promoted_from_foreground_sleep is not None:
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
@@ -1799,7 +1783,9 @@ def terminal_tool(
                     auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
                 )
                 if plan.promoted_from_foreground_timeout is not None:
-                    result = _with_promoted_note(result, plan.promoted_from_foreground_timeout)
+                    result = _with_promoted_note(result, plan.promoted_from_foreground_timeout, FOREGROUND_MAX_TIMEOUT)
+                elif plan.promoted_from_foreground_sleep is not None:
+                    result = _with_promoted_sleep_note(result, plan.promoted_from_foreground_sleep)
                 return _metered(None if _host_local else plan, result)
             return _metered(None if _host_local else plan, _run_foreground(
                 command, env, plan,

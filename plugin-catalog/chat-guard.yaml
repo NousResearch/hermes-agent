@@ -1,11 +1,11 @@
 name: chat-guard
 repo: https://github.com/jimbo34/chat-guard
-sha: 64b1a596bec5c9b4c93395b8b841b02c6847d20c
-description: "PIN-lock sensitive chats in the UI and vault them at rest (AES-256-GCM) with plaintext scrubbing."
+sha: 8b6365207b840d1c190b3e4f88fa53f7fa535a56
+description: "PIN-lock sensitive chats in the UI (on-screen cover only; saved history is not encrypted)."
 maintainer: jimbo34
 tier: community
 category: desktop
-version: "0.4.1"
+version: "0.5.0"
 capabilities:
   provides_tools: []
   provides_hooks: []

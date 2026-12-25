@@ -474,6 +474,9 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
     that ended less than ``TERMINAL_WORKER_REAP_GRACE_SECONDS`` ago is left
     alone so a worker still finalising after its own transition is not killed.
     One row's failure (signal, /proc probe) is logged and skips only that row.
+    The run's bound interpreter (``worker_bound`` event, a separate process session from the
+    launcher) is signalled too, and the row's pid evidence is cleared only once both are gone —
+    clearing beside a live bound worker would disarm ``_watch_submitter`` and strand the attempt.
     Returns the task ids whose worker was terminated."""
     rows = conn.execute(
         "SELECT id, task_id, worker_pid, worker_started_at, claim_lock FROM task_runs "
@@ -494,6 +497,21 @@ def reap_terminal_workers(conn: sqlite3.Connection, *, signal_fn=None) -> list[s
     return reaped
 
 
+def _bound_interpreter(conn, task_id, run_id) -> tuple[Optional[int], Optional[Any]]:
+    """The interpreter recorded by ``worker_bound`` for this run, or ``(None, None)``
+    when absent, unreadable, or missing a spawn fingerprint."""
+    row = _kb._latest_event(conn, task_id, "worker_bound", run_id)
+    payload = _kb._json_dict(_kb._row_get(row, "payload"))
+    try:
+        pid = int(payload["pid"])
+    except (TypeError, ValueError, KeyError):
+        return None, None
+    started_at = payload.get("started_at")
+    if not started_at:
+        return None, None
+    return pid, started_at
+
+
 def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: list[str]) -> None:
     pid, fingerprint = int(row["worker_pid"]), row["worker_started_at"]
     if pid == os.getpid() or not str(row["claim_lock"] or "").startswith(host_prefix):
@@ -507,18 +525,32 @@ def _reap_terminal_worker_row(conn, row, host_prefix: str, signal_fn, reaped: li
             pid, row["claim_lock"], signal_fn=signal_fn, started_at=fingerprint)
         if not termination["terminated"]:
             return  # still alive: try again next tick
+    bound_pid, bound_fingerprint = _bound_interpreter(conn, row["task_id"], row["id"])
+    bound_termination = None
+    if bound_pid is not None and bound_pid != pid:
+        if bound_pid == os.getpid():
+            return  # never signal the reaper's own process; hold evidence
+        if _worker_alive(bound_pid, bound_fingerprint):
+            bound_termination = _terminate_reclaimed_worker(
+                bound_pid, row["claim_lock"], signal_fn=signal_fn, started_at=bound_fingerprint)
+            if not bound_termination["terminated"]:
+                return  # bound interpreter outlived its launcher: retry next tick
     with _kb.write_txn(conn):
         conn.execute(
             "UPDATE task_runs SET worker_pid = NULL, worker_started_at = NULL "
             "WHERE id = ? AND worker_pid = ? AND worker_started_at = ?",
             (row["id"], pid, fingerprint),
         )
-        if alive:
+        if alive or bound_termination is not None:
+            event: dict[str, Any] = {"pid": pid, "worker_started_at": fingerprint}
+            if termination is not None:
+                event.update(termination)
+            if bound_termination is not None:
+                event["bound_pid"] = bound_pid
+                event["bound"] = bound_termination
             _kb._append_event(
-                conn, row["task_id"], "terminal_worker_reaped",
-                {"pid": pid, "worker_started_at": fingerprint, **termination}, run_id=row["id"],
-            )
-    if alive:
+                conn, row["task_id"], "terminal_worker_reaped", event, run_id=row["id"])
+    if alive or bound_termination is not None:
         reaped.append(row["task_id"])
 
 

@@ -10,7 +10,7 @@ from agent.agent_init import _load_tools
 from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from gateway import run as gateway_run
 from gateway.run_bootstrap import _start_gateway_run_runner
-from gateway.run_mcp_startup import queue_mcp_discovery, start_mcp_discovery
+from gateway.run_mcp_startup import _run_queued, queue_mcp_discovery, start_mcp_discovery
 from gateway.session_execution import wait_for_mcp_servers
 from hermes_cli import mcp_startup
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -183,3 +183,66 @@ async def test_hot_add_keeps_early_agent_waiting_on_the_same_shutdown_signal(pro
     finally:
         release.set()
         await asyncio.gather(builder, *getattr(runner, "_background_tasks", ()), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_old_batch_cannot_start_a_readded_profile(profile_homes, monkeypatch):
+    seen = []
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", lambda: seen.append(get_hermes_home()))
+    home = profile_homes[0][1]
+    stale = queue_mcp_discovery(profile_homes[:1])
+    mcp_startup.stop_boot_mcp_discovery(hermes_home_key(home))
+    replacement = queue_mcp_discovery(profile_homes[:1])
+    await _run_queued(stale)
+    before = list(seen)
+    await _run_queued(replacement)
+    assert before == [] and seen == [home]
+
+
+@pytest.mark.asyncio
+async def test_slow_sibling_finishing_preserves_readded_profiles_wait_and_shutdown(profile_homes, monkeypatch):
+    home = profile_homes[0][1]
+    key = hermes_home_key(home)
+    sibling, release, started = threading.Event(), threading.Event(), threading.Event()
+    first = threading.Event()
+    stopped = []
+
+    def discover():
+        if get_hermes_home() != home:
+            sibling.wait(30)
+        elif not first.is_set():
+            first.set()
+        else:
+            started.set()
+            release.wait(30)
+            stopped.append(mcp_startup.discovery_stopped())
+
+    def wait():
+        with gateway_run._profile_runtime_scope(home):
+            return mcp_startup.wait_for_boot_mcp_discovery(lambda _: None, stopped=lambda: True)
+
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", discover)
+    monkeypatch.setattr("tools.mcp.manager.get_mcp_status", list)
+    monkeypatch.setattr(mcp_startup, "_WAIT_NOTICE_AFTER_S", 0)
+    batch = asyncio.create_task(_run_queued(queue_mcp_discovery(profile_homes[:2])))
+    try:
+        assert await asyncio.to_thread(first.wait, 10)
+        thread = mcp_startup._mcp_discovery_thread.get(key)
+        if thread is not None:
+            await asyncio.to_thread(thread.join, 10)
+            assert not thread.is_alive()
+        mcp_startup.stop_boot_mcp_discovery(key)
+        replacement = asyncio.create_task(_run_queued(queue_mcp_discovery(profile_homes[:1])))
+        try:
+            assert await asyncio.to_thread(started.wait, 10)
+            sibling.set()
+            await asyncio.wait_for(batch, 10)
+            allowed = await asyncio.to_thread(wait)
+            mcp_startup.interrupt_boot_mcp_discovery()
+        finally:
+            release.set()
+            await replacement
+        assert (allowed, stopped) == (False, [True])
+    finally:
+        sibling.set()
+        await batch

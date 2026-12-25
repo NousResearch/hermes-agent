@@ -6,10 +6,11 @@ import asyncio
 import sys
 import threading
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, copy_context
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, Iterator, Optional, Set
 
 from hermes_constants import hermes_home_key
@@ -31,16 +32,17 @@ _mcp_server_filter: Optional[list[str]] = None
 
 
 @dataclass
-class _BootDiscovery:
+class BootDiscovery:
     """A served profile's first discovery, owed since the gateway started serving it. ``run`` binds the
     profile itself and ``context`` is the gateway's, so a turn that starts it lends it nothing."""
 
     run: Callable[[], None]
+    home: Optional[Path] = None
     context: Context = field(default_factory=copy_context)
     interrupted: bool = False  # the gateway is stopping: what waited for this must not start work
 
 
-_boot_discoveries: dict[str, _BootDiscovery] = {}
+_boot_discoveries: dict[str, BootDiscovery] = {}
 _WAIT_NOTICE_AFTER_S = 2.0
 # Told to end. The interrupt bit alone is not enough: a discovery pass clears it just before it connects.
 _stopped_discoveries: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
@@ -344,28 +346,27 @@ def join_mcp_discovery(timeout: float | None = None) -> bool:
     return not thread.is_alive()
 
 
-def queue_boot_mcp_discovery(runs: dict[str, Callable[[], None]]) -> None:
-    """Owe each profile home key its first discovery; ``start_boot_mcp_discovery`` runs it."""
+def queue_boot_mcp_discovery(runs: dict[str, BootDiscovery]) -> dict[str, BootDiscovery]:
+    """Return the pending discovery for each home, shared by early waiters and adapter startup."""
     with _mcp_discovery_lock:
-        # Hot-add queues before publication and again after adapter startup. Early waiters
-        # keep this object as their shutdown signal until the discovery finishes.
-        for key, run in runs.items():
-            if key not in _boot_discoveries:
-                _boot_discoveries[key] = _BootDiscovery(run)
+        return {key: _boot_discoveries.setdefault(key, boot) for key, boot in runs.items()}
 
 
-def drop_boot_mcp_discovery(home_keys: Iterable[str]) -> None:
-    """Forget the discoveries that have not started. Agent builds stop looking for the rest."""
+def drop_boot_mcp_discovery(queued: Mapping[str, BootDiscovery]) -> None:
+    """A slow sibling can keep this batch alive past removal and re-addition of a home."""
     with _mcp_discovery_lock:
-        for key in home_keys:
-            _boot_discoveries.pop(key, None)
+        for key, boot in queued.items():
+            if _boot_discoveries.get(key) is boot:
+                del _boot_discoveries[key]
 
 
-def start_boot_mcp_discovery(home_key: str) -> Optional[threading.Thread]:
-    """The home's running discovery thread, started now if it is still owed; None when it is done."""
+def start_boot_mcp_discovery(home_key: str, boot: BootDiscovery) -> Optional[threading.Thread]:
+    """Start or join only the discovery this caller queued or observed."""
     with _mcp_discovery_lock:
-        thread, boot = _mcp_discovery_thread.get(home_key), _boot_discoveries.get(home_key)
-        if thread is not None or boot is None:
+        if _boot_discoveries.get(home_key) is not boot:
+            return None
+        thread = _mcp_discovery_thread.get(home_key)
+        if thread is not None:
             return thread
         return _spawn_discovery(home_key, boot.run, boot.context, "gateway-mcp-discovery")
 
@@ -419,7 +420,7 @@ def wait_for_boot_mcp_discovery(on_status: Callable[[str], None], stopped: Calla
     boot = _boot_discoveries.get(home_key)
     if boot is None or asyncio._get_running_loop() is not None:
         return True
-    thread = start_boot_mcp_discovery(home_key)
+    thread = start_boot_mcp_discovery(home_key, boot)
     if thread is None:
         return not boot.interrupted
     thread.join(_WAIT_NOTICE_AFTER_S)

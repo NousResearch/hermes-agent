@@ -90,6 +90,7 @@ def _turn_start(ask: str, *, gap: int = 0, provider: str = "openrouter", memory_
             compression_idle_compact_after_seconds=0, max_compression_attempts=3, _current_turn_message_uid=None,
             _memory_manager=memory_manager,
             _usage_anchor=capture_usage_anchor(provider_prefix, 0, before[:idx]),
+            _turn_base_usage_anchor=None, _turn_preflight_display_snapshot=None,
         )
         assert comp.should_compress(tc._preflight_request_tokens(agent, before, "sys")), "precondition: over threshold"
         out = run_turn_start_compaction(

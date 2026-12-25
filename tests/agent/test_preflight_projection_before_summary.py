@@ -19,7 +19,7 @@ import pytest
 
 from agent import turn_context as tc
 from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
 from persistence.conversation.messages import ConversationRequest, NewMessage
 from persistence.conversation.sessions import NewSession
@@ -118,7 +118,7 @@ def _run_gate(
             iteration_budget=SimpleNamespace(refund=lambda: None), _interrupt_requested=False,
             compression_checkpoint_required=False, _emit_warning=lambda _m: None, max_tokens=4096,
             prefill_messages=prefill_messages or [], ephemeral_system_prompt=None, _session_db=db, persistence=db,
-            _usage_anchor=None,
+            _usage_anchor=None, _turn_base_usage_anchor=None, _turn_preflight_display_snapshot=None,
         )
         if anchor_prefix:
             from agent.usage_anchor import capture_usage_anchor
@@ -426,7 +426,8 @@ def _run_post_tool(*, provider: str = "openrouter", plugin_user_context: str = "
             max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None, _session_db=db, persistence=db,
             _safe_print=lambda *_a: None,
             _warn_context_overflow_blocked=lambda *_a, **_k: None, api_mode="chat_completions",
-            _current_turn_message_uid=None, _usage_anchor=None,
+            _current_turn_message_uid=None, _usage_anchor=None, _turn_base_usage_anchor=None,
+            _turn_preflight_display_snapshot=None,
         )
         extra = {"plugin_user_context": plugin_user_context} if plugin_user_context else {}
         out = compress_after_tool_results(

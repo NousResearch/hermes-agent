@@ -432,6 +432,7 @@ def _run_preflight_passes(
     if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
         return  # a deferral, like a held compression lock: later passes this turn stay available
     if _project_before_summary(agent, out, _compressor, _preflight_tokens, effective_task_id, plugin_user_context):
+        _clear_overflow_warn(agent)
         return
     out.compressed = True
     # Compression is actually running — reset the dedup so a future blocked turn can

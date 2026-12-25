@@ -22,7 +22,7 @@ from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
 from agent.conversation_loop import _pressure_with_real_floor
 from agent.interrupt_control import _STEER_STAGE_KEY
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.turn_context_compaction import run_turn_start_compaction
 from agent.turn_finalizer import _rollback_interrupted_preflight_display
 from agent.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
@@ -87,6 +87,7 @@ def _session(rows: list[dict], *, threshold: int = THRESHOLD):
             _safe_print=lambda *_a: None, max_tokens=4096, prefill_messages=[], ephemeral_system_prompt=None,
             _session_db=db, persistence=db, compression_idle_compact_after_seconds=0, max_compression_attempts=3,
             _current_turn_message_uid=None, _memory_manager=None, _usage_anchor=None, _turn_base_usage_anchor=None,
+            _turn_preflight_display_snapshot=None,
             iteration_budget=SimpleNamespace(refund=lambda: None),
         )
         yield db, comp, agent, summaries

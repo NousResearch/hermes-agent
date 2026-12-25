@@ -978,17 +978,13 @@ class GatewayBusySessionMixin:
             )
         return False
 
-    async def _resolve_busy_steer_or_redirect(
-        self, event: MessageEvent, session_key: str, effective_mode: str, running_agent: Any
-    ) -> GatewayRunner._BusySteerOutcome:
+    async def _resolve_busy_steer_or_redirect(self, event: MessageEvent, session_key: str, effective_mode: str, running_agent: Any) -> GatewayRunner._BusySteerOutcome:
         """Apply interrupt->queue demotions, then attempt steer (steer mode) or redirect (interrupt mode)."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         # Steer injects mid-run via running_agent.steer(), falling back to queue (nothing lost) when
         # the agent isn't running yet, lacks steer(), or the payload is empty. Interrupt is demoted
         # to queue while subagents run (interrupt() would abort them); /stop and /new still cancel all.
-        demoted_for_subagents = (
-            effective_mode == "interrupt" and self._agent_has_active_subagents(running_agent)
-        )
+        demoted_for_subagents = effective_mode == "interrupt" and self._agent_has_active_subagents(running_agent)
         if demoted_for_subagents:
             effective_mode = self._demote_interrupt(session_key, "the running agent has active subagents (#30170)")
         compression = effective_mode == "interrupt" and await compression_active_for_decision(self, session_key)

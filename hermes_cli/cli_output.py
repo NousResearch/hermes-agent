@@ -2,6 +2,8 @@
 
 import sys
 
+from wcwidth import wcwidth
+
 from agent.i18n import t
 from hermes_cli.colors import Colors, color
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -37,6 +39,24 @@ def print_truncated(more: int | None, hint: str = "") -> None:
     count = t("cli.shared.n_more", count=str(more)) if more is not None else t("cli.shared.more_not_shown")
     suffix = f" ({hint})" if hint else ""
     print(color(f"  … {count}{suffix}", Colors.DIM))
+
+
+def fit_cells(text: str, limit: int, width: int = 0, marker: str = "") -> str:
+    """One table cell: ``text`` cut to ``limit`` terminal cells, then padded to ``width``.
+
+    ``str`` slicing and ``f"{text:<n}"`` count characters, but a CJK character takes two cells, so
+    the columns after it drift. ``marker`` ends a cut text and counts toward ``limit``.
+    """
+    sizes = [max(wcwidth(ch), 0) for ch in text]
+    used = sum(sizes)
+    if used > limit:
+        budget = limit - len(marker)
+        end = used = 0
+        while end < len(text) and used + sizes[end] <= budget:
+            used += sizes[end]
+            end += 1
+        text, used = text[:end] + marker, used + len(marker)
+    return text + " " * (width - used)
 
 
 def line_input(prompt_text: str) -> str:

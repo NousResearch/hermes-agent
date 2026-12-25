@@ -570,6 +570,7 @@ class TestValidateConfigKey:
         "discord.gateway_restart_notification",
         "mcp_servers.foo.command",
         "providers.openrouter.api_key",
+        "credential_pool_usage_caps.anthropic.accounts.backup.seven_day",
         "gateway.platforms.my_platform.extra.token",
         # _EXTRA_KNOWN_ROOT_KEYS: read by the runtime (setup wizard / tools_config save flow)
         # but absent from DEFAULT_CONFIG; they used to trip the false "not a recognized config

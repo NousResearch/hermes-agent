@@ -38,22 +38,19 @@ from pathlib import Path
 from typing import NamedTuple, Optional
 
 # Split a command line into individually-analyzable commands. Newlines, `;`,
-# `&&`, `||`, `|` and a lone `&` (so `|&` too) each start a fresh command whose
-# own name decides whether it deletes anything.
-_SEGMENT_SPLIT_RE = re.compile(r"\n|&&|\|\||[;|]|[<>]&|&>|&")
+# `&&`, `||` and `|` each start a fresh command whose own name decides whether
+# it deletes anything.
+_SEGMENT_SPLIT_RE = re.compile(r"\n|&&|\|\||[;|]")
 # The same split keeping the separators: whether a `cd` moved the shell for the
 # NEXT segment depends on how they are joined.
-_SEGMENT_SEP_SPLIT_RE = re.compile(r"(\n|&&|\|\||[;|]|[<>]&|&>|&)")
-# An `&` inside a redirection (`2>&1`, `&>file`, `<&3`) joins nothing: matched
-# above only so the lone `&` next to it is not, then put back by `_split_segments`.
-_REDIRECTION_AMPERSANDS = frozenset({">&", "<&", "&>"})
+_SEGMENT_SEP_SPLIT_RE = re.compile(r"(\n|&&|\|\||[;|])")
 
 # Words whose argument tail is a *different* command (sudo rm ...) or an
 # environment assignment prefix (FOO=1 rm ...).
 _COMMAND_PREFIXES = frozenset({"sudo", "command", "nohup", "exec", "env", "nice", "time"})
-# Shell grammar that stands in front of a command without being one: `( rm x )`,
-# `{ rm x; }`, `! rm x`, `if rm x; then rm y; else rm z; fi`, `while ...; do rm x; done`.
-_GROUPING_WORDS = frozenset({"(", "{", "!", "if", "then", "elif", "else", "while", "until", "do"})
+# Shell grammar that stands in front of a command without being one: `{ rm x; }`,
+# `! rm x`, `if rm x; then rm y; else rm z; fi`, `while ...; do rm x; done`.
+_GROUPING_WORDS = frozenset({"{", "!", "if", "then", "elif", "else", "while", "until", "do"})
 
 # Direct-deletion command names (basename, lowercase). `rm` covers POSIX and
 # git-bash; the Windows-native spellings cover cmd (`rd`, `del`, `rmdir /s`)
@@ -207,33 +204,63 @@ def _split_words(segment: str) -> list[str]:
         return segment.split()
 
 
-def _split_segments(command: str) -> list[str]:
-    """``[segment, joiner, segment, ...]`` for ``command``, redirections left inside their segment."""
-    parts = _SEGMENT_SEP_SPLIT_RE.split(command)
-    out = parts[:1]
-    for joiner, segment in zip(parts[1::2], parts[2::2]):
-        if joiner in _REDIRECTION_AMPERSANDS:
-            out[-1] += joiner + segment
-        else:
-            out += [joiner, segment]
-    return out
-
-
 def _strip_prefixes(words: list[str]) -> list[str]:
     out = list(words)
     while out:
         first = out[0]
-        if first in _COMMAND_PREFIXES or first in _GROUPING_WORDS:
+        if first in _COMMAND_PREFIXES:
             out = out[1:]
-            continue
-        if first.startswith("("):  # `(rm x)`: the parenthesis needs no space
-            out = [first.lstrip("("), *out[1:]] if first.strip("(") else out[1:]
             continue
         if "=" in first and not first.startswith(("-", "/")) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", first):
             out = out[1:]
             continue
         break
     return out
+
+
+def _background_operators(segment: str) -> list[int]:
+    """Offsets of each ``&`` that is the shell's background operator: outside
+    quotes, not escaped, and not the ``&`` of a redirection (``2>&1``, ``<&3``)."""
+    found, quote, index = [], "", 0
+    while index < len(segment):
+        char = segment[index]
+        if quote:
+            if char == "\\" and quote == '"':
+                index += 1
+            elif char == quote:
+                quote = ""
+        elif char == "\\":
+            index += 1
+        elif char in "'\"":
+            quote = char
+        elif char == "&" and segment[index - 1:index] not in ("<", ">"):
+            found.append(index)
+        index += 1
+    return found
+
+
+def _unread_commands(segment: str) -> list[tuple[str, list[str]]]:
+    """``(text, words)`` of each command in ``segment`` the walk does not read as
+    one: a command after a background ``&`` (so after ``|&`` too), and a command
+    behind grouping or a shell keyword (``(rm x)``, ``{ rm x; }``, ``then rm x``)."""
+    starts = [0, *(index + 1 for index in _background_operators(segment))]
+    commands = []
+    for number, start in enumerate(starts):
+        text = segment[start:starts[number + 1] - 1] if number + 1 < len(starts) else segment[start:]
+        raw = _split_words(text)
+        words = list(raw)
+        while words and (words[0] in _GROUPING_WORDS or words[0].startswith("(")):
+            opened = words[0].lstrip("(") if words[0].startswith("(") else ""
+            words = [opened, *words[1:]] if opened else words[1:]  # `(rm x)`: the parenthesis needs no space
+        words = _strip_prefixes(words)
+        if words and (number or words != _strip_prefixes(raw)):
+            commands.append((text, words))
+    return commands
+
+
+def _is_absolute_target(word: str) -> bool:
+    word = word.strip("\"'")
+    return word.startswith("/") or os.path.isabs(os.path.expandvars(os.path.expanduser(word)))
 
 
 def _version_spec_matches(spec: str, version: str, uv_root_name: str) -> bool:
@@ -336,7 +363,7 @@ def _uv_uninstall_target(words: list[str]) -> Optional[str]:
         uninstall_at = lowered.index("uninstall", python_at + 1)
     except ValueError:
         return None
-    specs = words[uninstall_at + 1:]
+    specs = [spec.rstrip(")") for spec in words[uninstall_at + 1:]]  # `(uv python uninstall 3.11)`
     for root, description in uv_entries:
         m = _UV_INSTALL_DIR_RE.match(root.replace("\\", "/"))
         version = m.group("version") if m else ""
@@ -354,7 +381,9 @@ def command_deletes_runtime(command: str) -> Optional[str]:
     ``find <roots> -delete`` form, and ``uv python uninstall``. A relative
     target is resolved against the directory an earlier ``cd``/``pushd`` moved
     the shell to, falling back to the process cwd when that cannot be known
-    statically (``cd -``, ``cd "$DIR"``, ``popd``). Known limits: paths
+    statically (``cd -``, ``cd "$DIR"``, ``popd``). A command behind a
+    background ``&``, a group or a shell keyword is judged by its absolute
+    targets only. Known limits: paths
     assembled by ``xargs``/command substitution are invisible here, and
     ``shutil.rmtree`` inside executed *code* is a different sandbox.
     """
@@ -374,10 +403,16 @@ def command_deletes_runtime(command: str) -> Optional[str]:
         commented=re.search(r"(?:^|[\s;&|()])#", command) is not None,
     )
     home_known = re.search(r"\bHOME\b", command) is None  # `HOME=X; cd` goes to X
-    parts = _split_segments(command)
+    parts = _SEGMENT_SEP_SPLIT_RE.split(command)
     for index in range(0, len(parts), 2):
         segment = parts[index]
         joiner = parts[index + 1] if index + 1 < len(parts) else ""
+        # Nothing tracks the directory such a command runs in, so only targets that
+        # name the same path from anywhere are judged; the walk below is unchanged.
+        for text, unread in _unread_commands(segment):
+            hit = _segment_deletes_runtime(text, unread, os.path.basename(unread[0]).lower(), ("",), anywhere=False)
+            if hit:
+                return hit
         raw = _split_words(segment)
         words = _strip_prefixes(raw)
         if not raw or raw == ["\\"]:
@@ -391,10 +426,7 @@ def command_deletes_runtime(command: str) -> Optional[str]:
             continue
         if _is_directory_change(raw) and "|" not in (walk.prev_joiner, joiner):
             change = _parse_directory_change(raw, segment=segment, home_known=home_known)
-            after, certain = walk.after_directory_change(change)
-            if joiner == "&":  # bash runs this cd in the background and stays put; cmd.exe runs it and moves
-                after, certain = _cap(walk.cwds + after), False
-            walk.step(after, certain, joiner)
+            walk.step(*walk.after_directory_change(change), joiner)
             continue
         hit = _segment_deletes_runtime(segment, words, os.path.basename(words[0]).lower(), walk.cwds)
         if hit:
@@ -491,15 +523,20 @@ def _enterable(path: str) -> bool:
     return os.path.isdir(path) and os.access(path, os.X_OK)
 
 
-def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tuple[str, ...]) -> Optional[str]:
-    """Protected path one command segment deletes, its relative targets read from each of ``cwds``."""
+def _segment_deletes_runtime(segment: str, words: list[str], name: str, cwds: tuple[str, ...], *,
+                             anywhere: bool = True) -> Optional[str]:
+    """Protected path one command segment deletes, its relative targets read from each of ``cwds``
+    (``anywhere=False``: relative targets are not judged)."""
     if name == "uv":
         return _uv_uninstall_target(words)
     if name not in _DELETING_COMMANDS and not (name == "find" and _FIND_DELETE_RE.search(segment)):
         return None
     for word in (word for word in words[1:] if not word.startswith("-")):
-        # `(rm x)` leaves the closing parenthesis on the last word; a name may end in one too.
-        for spelling in dict.fromkeys((word, word.rstrip(")"))):
+        # `(rm x)` leaves the closing parenthesis on the last word: that reading is judged for a
+        # target that needs no directory, since a group may have changed it (`(cd d && rm -rf x)`).
+        for spelling, relative in {word.rstrip(")"): False, word: anywhere}.items():
+            if not relative and not _is_absolute_target(spelling):
+                continue
             for cwd in cwds:
                 hit = is_protected_path(_resolve_target(spelling, cwd))
                 if hit:

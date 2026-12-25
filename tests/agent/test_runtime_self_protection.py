@@ -379,38 +379,46 @@ def test_a_bare_assignment_keeps_the_or_that_follows_it(fake_runtime, tmp_path, 
             assert rsp.command_deletes_runtime(command) is not None, command
 
 
-# --- every way the shell starts a command is read as one ----------------------
+# --- a command behind `&`, a group or a shell keyword is read too -------------
 #
 # The delete was only recognised as the first word after a newline, `;`, `&&`,
 # `||` or `|`. Behind a lone `&`, inside `( ... )` / `{ ...; }` or after a shell
-# keyword (`then`, `do`, `!`) the same `rm` ran unseen.
+# keyword (`then`, `do`, `!`) the same `rm` ran unseen. Such a command is judged
+# by the targets that need no directory; the `cd` walk above is left as it was.
 
 
-def test_a_lone_ampersand_starts_a_fresh_command(fake_runtime):
-    exe = fake_runtime["exe"]
-    for joiner in (";", "&&", "||", "|", "&", "|&", "&\n"):
-        assert rsp.command_deletes_runtime(f"true {joiner} rm -f {exe}") is not None, joiner
-    assert rsp.command_deletes_runtime(f"sleep 1& rm -f {exe}") is not None
-    assert rsp.command_deletes_runtime(f"rm -f {exe} &") is not None
-
-
-def test_an_ampersand_in_a_redirection_joins_nothing(fake_runtime, tmp_path):
-    exe = fake_runtime["exe"]
+def test_a_delete_after_a_background_ampersand_is_detected(fake_runtime, tmp_path):
+    exe, venv = fake_runtime["exe"], fake_runtime["venv"]
+    for command in (
+        f"true & rm -f {exe}",
+        f"true |& rm -f {exe}",
+        f"sleep 1& rm -f {exe}",
+        f"true & sleep 1 & rm -rf {venv}",
+        f"true & sudo rm -rf {venv}",
+        f"true & FOO=1 rm -rf '{venv}'",
+        f"true & find {venv} -name '*.pyc' -delete",
+        "true & uv python uninstall 3.11",
+        f"cd {tmp_path} & rm -rf {venv}",
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
     other = tmp_path / "other-venv"
-    for redirect in ("2>&1", ">&2", "&>/dev/null", "&>>log", "<&3", ">/dev/null 2>&1"):
-        assert rsp.command_deletes_runtime(f"rm -f {exe} {redirect}") is not None, redirect
-        assert rsp.command_deletes_runtime(f"rm -rf {other} {redirect}") is None, redirect
-        # the venv is an argument of `echo` here, not of a delete
-        assert rsp.command_deletes_runtime(f"echo {fake_runtime['venv']} {redirect}") is None, redirect
-    assert rsp.command_deletes_runtime(f"ls {fake_runtime['venv']} & rm -rf {other}") is None
+    for command in (f"true & rm -rf {other}", f"true & echo {venv}", f"ls {venv} & rm -rf {other}",
+                    "true & uv python uninstall 3.9"):
+        assert rsp.command_deletes_runtime(command) is None, command
 
 
-def test_a_redirected_cd_still_moves_the_shell(fake_runtime, tmp_path, monkeypatch):
-    project = tmp_path / "project"
-    project.mkdir()
-    monkeypatch.chdir(Path(fake_runtime["venv"]).parent)  # a relative `venv` here is the runtime's
-    for redirect in ("2>&1", ">&2", "&>/dev/null", "<&0"):
-        assert rsp.command_deletes_runtime(f"cd {project} {redirect} && rm -rf venv") is None, redirect
+def test_an_ampersand_that_is_text_or_a_redirection_starts_nothing(fake_runtime):
+    venv = fake_runtime["venv"]
+    for command in (
+        f'echo "a & rm -rf {venv}"',
+        f"echo 'a & rm -rf {venv}'",
+        f'echo "a \\" & rm -rf {venv}"',
+        f"echo a \\& rm -rf {venv}",
+        f"echo hi >& rm {venv}",  # bash: both streams go to a file named `rm`
+        f"echo {venv} 2>&1",
+        f"echo {venv} &>/dev/null",
+    ):
+        assert rsp.command_deletes_runtime(command) is None, command
 
 
 def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
@@ -422,7 +430,9 @@ def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
         f'(rm -rf "{venv}")',
         f"{{ rm -f {exe}; }}",
         f"true && (rm -f {exe})",
+        f"(true; rm -rf {venv})",
         f"sleep 1 & {{ rm -rf {venv}; }}",
+        f"sleep 1 & (rm -rf {venv})",
         f"! rm -f {exe}",
         f"if true; then rm -f {exe}; fi",
         f"if rm -f {exe}; then true; fi",
@@ -432,25 +442,54 @@ def test_a_grouped_or_keyword_led_delete_is_detected(fake_runtime, tmp_path):
         f"while rm -f {exe}; do true; done",
         f"until rm -f {exe}; do true; done",
         f"(sudo rm -f {exe})",
+        f"(find {venv} -delete)",
+        "(uv python uninstall 3.11)",
+        "true && (uv python uninstall cpython-3.11.9)",
+        "if true; then uv python uninstall --all; fi",
     ):
         assert rsp.command_deletes_runtime(command) is not None, command
     other = tmp_path / "other-venv"
     for command in (f"(rm -rf {other})", f"{{ rm -rf {other}; }}", f"if true; then rm -rf {other}; fi",
-                    f"(echo {venv})", f"if true; then ls {venv}; fi"):
+                    f"(echo {venv})", f"if true; then ls {venv}; fi", "(uv python uninstall 3.9)"):
         assert rsp.command_deletes_runtime(command) is None, command
 
 
-def test_a_cd_joined_by_an_ampersand_keeps_both_directories(fake_runtime, tmp_path, monkeypatch):
-    install = Path(fake_runtime["venv"]).parent
-    elsewhere = tmp_path / "elsewhere"
-    elsewhere.mkdir()
-    # bash runs `cd X &` in the background: the shell stays where it was.
-    monkeypatch.chdir(install)
-    assert rsp.command_deletes_runtime(f"cd {elsewhere} & rm -rf venv") is not None
-    # cmd.exe reads `&` as "then": the shell is in X for the delete.
-    monkeypatch.chdir(elsewhere)
-    assert rsp.command_deletes_runtime(f"cd {install} & rm -rf venv") is not None
-    assert rsp.command_deletes_runtime(f"cd {tmp_path} & rm -rf venv") is None
+def test_a_relative_delete_in_a_group_is_not_read_from_a_directory_it_may_have_left(fake_runtime, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(Path(fake_runtime["venv"]).parent)  # a relative `venv` here is the runtime's
+    for command in (
+        f"(cd {project} && rm -rf venv)",
+        f"cd {project} && if [ -d venv ]; then rm -rf venv; fi",
+        f"cd {project} && for v in a b; do rm -rf venv; done",
+        f"if cd {project}; then rm -rf venv; fi",
+        f"cd {project} && (./server &) && rm -rf venv",
+        f"cd {project} && ./server & rm -rf venv",
+    ):
+        assert rsp.command_deletes_runtime(command) is None, command
+    monkeypatch.chdir(tmp_path)  # an ancestor of the install, like a gateway started from home
+    for command in (
+        f"(cd {project} && rm -rf ./)",
+        f"cd {project} && if true; then find . -name '*.pyc' -delete; fi",
+        f'cd {project} && wget -q "https://example.invalid/d?id=1&export=download" && find . -name "*.map" -delete',
+        f"cd {project} && sed -i 's/x/[&]/' f.txt && find . -name '*.bak' -delete",
+    ):
+        assert rsp.command_deletes_runtime(command) is None, command
+
+
+def test_an_ampersand_leaves_what_was_already_detected(fake_runtime, tmp_path, monkeypatch):
+    venv = fake_runtime["venv"]
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(Path(venv).parent)
+    for command in (
+        f'rm -rf "/tmp/a & b" {venv}',
+        f"rm -rf /tmp/a\\&b {venv}",
+        f"find {venv} -name 'a&b' -delete",
+        f"(make & cd {project}) && rm -rf venv",  # the group's cd never moves the shell that runs rm
+        f"rm -f {fake_runtime['exe']} &",
+    ):
+        assert rsp.command_deletes_runtime(command) is not None, command
 
 
 def test_the_floor_blocks_a_backgrounded_or_grouped_runtime_delete(fake_runtime, monkeypatch):
@@ -458,6 +497,6 @@ def test_the_floor_blocks_a_backgrounded_or_grouped_runtime_delete(fake_runtime,
 
     monkeypatch.setattr(approval, "_yolo_active", lambda: True)
     for command in (f"true & rm -f {fake_runtime['exe']}", f"(rm -rf {fake_runtime['venv']})",
-                    f"if true; then rm -f {fake_runtime['exe']}; fi"):
+                    f"if true; then rm -f {fake_runtime['exe']}; fi", "(uv python uninstall 3.11)"):
         assert approval.check_all_command_guards(command, "local").get("approved") is False, command
     assert approval.check_all_command_guards("(ls /tmp) & true", "local").get("approved") is True

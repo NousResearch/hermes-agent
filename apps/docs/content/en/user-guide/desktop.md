@@ -501,6 +501,8 @@ desktop:
 
 `renderer_max_old_space_mb` is applied as `--js-flags=--max-old-space-size=N` and merged with any `--js-flags` you already pass, so neither overwrites the other. Set it when a very long, tool-heavy session drives the renderer past what the machine can spare: the renderer then hits its own limit and reloads (bounded to three reloads per minute) instead of freezing the whole machine.
 
+Hermes also starts every window with `--heap-growing-percent=50`, which makes the window clean up unused memory sooner. In our Linux benchmark that nearly halved the window's memory, for about 17% more processor time while a reply streams. To go back to Chromium's own behaviour, add `"--js-flags=--heap-growing-percent=0"` to `electron_flags`.
+
 Both keys must be written exactly as shown — two spaces of indentation under a top-level `desktop:` key, and four spaces before the `-` of a block list:
 
 ```yaml

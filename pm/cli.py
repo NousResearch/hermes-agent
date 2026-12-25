@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -583,6 +584,84 @@ def _live_pin(store, lockfile):
     return live
 
 
+def _pyvenv_home(cfg: Path) -> Path | None:
+    """The ``home =`` directory from a ``pyvenv.cfg``, or ``None`` when absent or unreadable."""
+    try:
+        lines = cfg.read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, ValueError):
+        return None
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip().lower() == "home" and (home := value.strip()):
+            return Path(home)
+    return None
+
+
+def _store_entry_named_by_home(store_root: Path, home: Path) -> str | None:
+    """The store entry directory ``home`` names, if it resolves under ``store_root``.
+
+    On Windows a venv's ``home`` is the entry itself; on POSIX it is usually ``<entry>/bin``.
+    Either spelling must keep the shared base interpreter (#169174). Compare in ordinary
+    (non-``\\\\?\\``) spelling: ``Store.root`` is long-form on Windows while ``pyvenv.cfg``
+    records the native path uv wrote.
+    """
+    from pm.filesystem import native
+
+    try:
+        root = Path(native(store_root)).resolve()
+        spelled = Path(native(home))
+        path = spelled.resolve() if spelled.exists() else Path(os.path.abspath(os.fspath(spelled)))
+        if not path.is_absolute() or not path.is_relative_to(root):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    for candidate in (path, *path.parents):
+        if candidate.parent == root:
+            return candidate.name
+    return None
+
+
+def _iter_managed_pyvenv_cfgs(installs: Path):
+    """``pyvenv.cfg`` files under dependency generations and PM runtime generations."""
+    if not installs.is_dir():
+        return
+    for state in installs.iterdir():
+        if not state.is_dir() or state.is_symlink():
+            continue
+        environments = state / "environments"
+        if environments.is_dir():
+            for generation in environments.iterdir():
+                cfg = generation / "venv" / "pyvenv.cfg"
+                if cfg.is_file():
+                    yield cfg
+        runtime = state / "pm-runtime" / "generations"
+        if runtime.is_dir():
+            for generation in runtime.iterdir():
+                cfg = generation / "pyvenv.cfg"
+                if cfg.is_file():
+                    yield cfg
+
+
+def _entries_referenced_by_pyvenv_homes(store_root: Path) -> set[str]:
+    """Store entry names still named as a live venv's base interpreter via ``pyvenv.cfg`` ``home``.
+
+    Facts alone miss this reference class: an upgraded or ownerless Python pin can leave every
+    PM-built venv pointing at a store entry gc would otherwise treat as garbage (#169174).
+    """
+    from pm.environments import installs_root
+
+    keep: set[str] = set()
+    for installs in {installs_root(), store_root.parent / "installs"}:
+        for cfg in _iter_managed_pyvenv_cfgs(installs):
+            home = _pyvenv_home(cfg)
+            if home is None:
+                continue
+            entry = _store_entry_named_by_home(store_root, home)
+            if entry is not None:
+                keep.add(entry)
+    return keep
+
+
 def _gc_store(store, facts) -> tuple[int, int]:
     """The sweep core shared by `pm gc` and `pm bundle`.
 
@@ -590,8 +669,8 @@ def _gc_store(store, facts) -> tuple[int, int]:
     dirs (the raw archives — needed only at install time, dead weight in a
     staged payload or a CI cache), orphaned package versions from an older
     lock, and expired partials. Keeps live package entries (recorded in
-    facts) and partials an in-flight download still owns. Returns
-    (removed, kept).
+    facts), store entries a managed venv's ``pyvenv.cfg`` ``home`` still names,
+    and partials an in-flight download still owns. Returns (removed, kept).
     """
     from pm.download_state import collect_partials
     from pm import paths
@@ -605,7 +684,7 @@ def _gc_store(store, facts) -> tuple[int, int]:
 
         facts.forget(RETIRED_DEFAULTS)
         facts.drop_dead_pins(_live_pin(store, _lockfile()))
-        keep = facts.entries_in_use()
+        keep = facts.entries_in_use() | _entries_referenced_by_pyvenv_homes(store.root)
         collect_partials(partials_dir)
         removed += _reclaim_set_aside(store)
         for item in sorted(store.root.iterdir()):

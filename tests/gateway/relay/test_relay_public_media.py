@@ -16,6 +16,7 @@ import pytest
 from gateway.platforms.event import MessageEvent
 from gateway.relay.adapter_inbound_media import localize_inbound_media
 from gateway.relay.media import RelayMediaClient
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from utils import url_safety
 
 PNG = b"\x89PNG-body"
@@ -73,6 +74,21 @@ def _client() -> RelayMediaClient:
 async def test_an_internal_address_is_never_asked(internal):
     assert await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png") is None
     assert internal.seen == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_the_opt_out_is_the_callers_own_profile(internal, tmp_path, allowed):
+    """``security.allow_private_urls`` is read on the download's worker thread, in the caller's scope."""
+    (tmp_path / "config.yaml").write_text(f"security:\n  allow_private_urls: {str(allowed).lower()}\n")
+    token = set_hermes_home_override(str(tmp_path))
+    try:
+        path = await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png")
+    finally:
+        reset_hermes_home_override(token)
+    assert bool(path) is allowed and len(internal.seen) == int(allowed)
+    if path:
+        Path(path).unlink()
 
 
 @pytest.mark.asyncio

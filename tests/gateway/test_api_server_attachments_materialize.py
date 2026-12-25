@@ -108,7 +108,7 @@ class _FakeAioSession:
     async def __aexit__(self, *exc):
         return False
 
-    def get(self, url, allow_redirects=False):
+    def get(self, url, allow_redirects=True):
         type(self).last_allow_redirects = allow_redirects
         return _FakeAioResponse(type(self).chunks)
 
@@ -214,12 +214,32 @@ async def test_url_fetch_url_error_propagates():
 
 
 @pytest.mark.asyncio
-async def test_url_http_rejected_as_ssrf():
-    with pytest.raises(ValueError, match="ssrf_blocked"):
+async def test_url_http_rejected_as_ssrf(monkeypatch):
+    dns_calls = []
+    transport_calls = []
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        dns_calls.append(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
+    class _RecordingSession:
+        def __init__(self, *args, **kwargs):
+            transport_calls.append("session")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(
+        mod, "aiohttp",
+        SimpleNamespace(ClientSession=_RecordingSession,
+                        ClientTimeout=lambda total: ("timeout", total)))
+    # The scheme guard must reject http:// itself (ssrf_blocked:<full url>), not
+    # fall through to a DNS failure (which reports only the hostname).
+    with pytest.raises(ValueError, match=r"^ssrf_blocked:http://example\.com/a\.pdf$"):
         await materialize_attachment(
             AttachmentRef(kind_hint=None, source="url", url="http://example.com/a.pdf",
                           filename="a.pdf"),
             cache_fn=FakeCache(), max_bytes=1000)
+    assert dns_calls == []
+    assert transport_calls == []
 
 
 @pytest.mark.asyncio
@@ -234,8 +254,9 @@ async def test_url_private_ip_rejected_as_ssrf(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_url_streaming_cap_via_default_fetch(monkeypatch):
-    # 6 + 6 bytes across chunks, cap 5: the cumulative streaming read must
-    # reject it (not just a Content-Length check), remapped to file_too_large.
+    # 6 + 6 bytes across chunks, cap 10: each chunk passes on its own, so only
+    # the cumulative total exceeds the cap. The streaming read must reject it
+    # (not just a Content-Length check), remapped to file_too_large.
     _patch_dns(monkeypatch, "93.184.216.34")
     monkeypatch.setattr(_FakeAioSession, "chunks", [b"hello ", b"world!"])
     monkeypatch.setattr(
@@ -246,7 +267,7 @@ async def test_url_streaming_cap_via_default_fetch(monkeypatch):
         await materialize_attachment(
             AttachmentRef(kind_hint=None, source="url",
                           url="https://93.184.216.34/a.txt", filename="a.txt"),
-            cache_fn=FakeCache(), max_bytes=5)
+            cache_fn=FakeCache(), max_bytes=10)
     assert _FakeAioSession.last_allow_redirects is False
 
 

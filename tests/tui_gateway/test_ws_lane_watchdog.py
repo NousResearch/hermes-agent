@@ -541,6 +541,43 @@ async def test_continuous_buffered_frames_yield_within_eight_frames(rig, monkeyp
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_yields_within_eight_queued_frames(monkeypatch):
+    """Regression: a queued FIFO burst whose handlers never suspend must not monopolise the loop;
+    the serial dispatcher yields after 8 frames (like the reader) and keeps FIFO order."""
+    lane = ws_mod._WSDispatchLanes("peer-test")
+    total = 200
+    dispatched: list[int] = []
+    first = asyncio.Event()
+    done = asyncio.Event()
+
+    async def dispatch(req):
+        dispatched.append(req["id"])
+        first.set()
+        if len(dispatched) == total:
+            done.set()
+
+    monkeypatch.setattr(lane, "dispatch_one", dispatch)
+    for index in range(total):
+        lane.pending.put_nowait(rpc(index, "session.info"))
+
+    observed: list[int] = []
+
+    async def competitor():
+        await first.wait()
+        observed.append(len(dispatched))
+
+    lane.start()
+    rival = asyncio.create_task(competitor())
+    try:
+        await asyncio.wait_for(rival, 2.0)
+        assert observed == [8], (observed, len(dispatched))
+        await asyncio.wait_for(done.wait(), 5.0)
+        assert dispatched == list(range(total))
+    finally:
+        await lane.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_buffered_frames_reuse_one_reader_task_not_one_per_receive(rig, monkeypatch):
     """G3: the reader consumes a buffered burst in one task; no task is wrapped around each receive."""
     sock, _gates, _started, _log = rig

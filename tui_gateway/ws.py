@@ -813,7 +813,16 @@ class _WSDispatchLanes:
 
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
+        burst = 0
         while (req := await self._next_request()) is not self.stop:
+            # Yield periodically even when queued frames never suspend: a full FIFO drained
+            # through get_nowait must not monopolise the loop (the reader bounds its burst too).
+            if burst == 8:
+                burst = 0
+                await asyncio.sleep(0)
+                if self.send_failed.done():
+                    return
+            burst += 1
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
             if self._concurrent_read(req, req_method) and self._runs_beside(req, req_method):

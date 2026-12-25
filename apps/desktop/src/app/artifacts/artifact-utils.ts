@@ -13,9 +13,9 @@ import {
 import { notifyError } from '@/store/notifications'
 import type { SessionInfo, SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
-export type ArtifactKind = 'image' | 'file' | 'link'
+export type ArtifactKind = 'image' | 'audio' | 'file' | 'link'
 export type ArtifactFilter = 'all' | ArtifactKind
-export const ARTIFACT_FILTERS: readonly ArtifactFilter[] = ['all', 'image', 'file', 'link']
+export const ARTIFACT_FILTERS: readonly ArtifactFilter[] = ['all', 'image', 'audio', 'file', 'link']
 
 export interface ArtifactRecord {
   id: string
@@ -48,9 +48,10 @@ const URL_RE = /https?:\/\/[^\s<>"')`]+/g
 const PATH_RE = /(^|[\s("'`])((?:\/|~[\\/]|\.\.?[\\/]|\\\\)[^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const WINDOWS_PATH_RE = /(^|[\s("'`])([A-Za-z]:[\\/][^\s"'`<>]+(?:\.[a-z0-9]{1,8})?)/gi
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp)(?:\?.*)?$/i
+const AUDIO_EXT_RE = /\.(?:mp3|wav|ogg|opus|m4a|flac|aac|wma|aiff?)(?:\?.*)?$/i
 
 const FILE_EXT_RE =
-  /\.(?:png|jpe?g|gif|webp|svg|bmp|pdf|txt|json|md|csv|xlsx?|docx?|pptx?|html|zip|tar|gz|avi|flac|m4a|mkv|mp3|ogg|opus|wav|webm|mp4|mov)(?:\?.*)?$/i
+  /\.(?:png|jpe?g|gif|webp|svg|bmp|pdf|txt|json|md|csv|xlsx?|docx?|pptx?|html|zip|tar|gz|avi|flac|m4a|mkv|mp3|ogg|opus|wav|webm|mp4|mov|aac|wma|aiff?)(?:\?.*)?$/i
 
 const MAX_UNIX_SECONDS = 10_000_000_000
 
@@ -242,6 +243,10 @@ function looksLikePathOrUrl(value: string): boolean {
 function artifactKind(value: string): ArtifactKind {
   if (value.startsWith('data:image/') || IMAGE_EXT_RE.test(value)) {
     return 'image'
+  }
+
+  if (AUDIO_EXT_RE.test(value)) {
+    return 'audio'
   }
 
   if (isArtifactFilePath(value)) {

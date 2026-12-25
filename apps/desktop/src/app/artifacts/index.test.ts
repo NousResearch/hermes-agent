@@ -615,7 +615,7 @@ ${payload}
 
     expect(artifacts).toHaveLength(1)
     expect(artifacts[0]).toMatchObject({
-      kind: 'file',
+      kind: 'audio',
       value: '/tmp/generated/my clip.mp3'
     })
   })

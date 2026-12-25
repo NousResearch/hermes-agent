@@ -128,7 +128,11 @@ function LinkName({ item }: { item: ArtifactRecord }) {
 }
 
 const locationHeader = (filter: ArtifactFilter, copy: LibraryCopy) =>
-  filter === 'file' ? copy.columns.path : filter === 'link' ? copy.columns.url : copy.columns.location
+  filter === 'file' || filter === 'audio'
+    ? copy.columns.path
+    : filter === 'link'
+      ? copy.columns.url
+      : copy.columns.location
 
 interface ItemTableProps {
   items: readonly ArtifactRecord[]

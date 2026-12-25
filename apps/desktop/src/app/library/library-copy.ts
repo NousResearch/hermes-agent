@@ -47,14 +47,20 @@ export interface LibraryCopy {
 
 const en: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'item' : 'items'}${time ? ` · Updated ${time}` : ''}`,
-  tabs: { all: 'All', image: 'Images', file: 'Files', link: 'Links' },
-  search: { all: 'Search library', image: 'Search images', file: 'Search files', link: 'Search links' },
+  tabs: { all: 'All', image: 'Images', audio: 'Audio', file: 'Files', link: 'Links' },
+  search: {
+    all: 'Search library',
+    image: 'Search images',
+    audio: 'Search audio',
+    file: 'Search files',
+    link: 'Search links'
+  },
   refresh: 'Refresh',
   refreshing: 'Refreshing',
   viewAll: 'View all',
   columns: { name: 'Name', location: 'Location', path: 'Path', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} of ${total} ${{ all: 'items', image: 'images', file: 'files', link: 'links' }[tab]}`,
+    `${start}–${end} of ${total} ${{ all: 'items', image: 'images', audio: 'audio files', file: 'files', link: 'links' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Previous page',
@@ -86,10 +92,11 @@ const en: LibraryCopy = {
 
 const fr: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'élément' : 'éléments'}${time ? ` · Mis à jour à ${time}` : ''}`,
-  tabs: { all: 'Tout', image: 'Images', file: 'Fichiers', link: 'Liens' },
+  tabs: { all: 'Tout', image: 'Images', audio: 'Audio', file: 'Fichiers', link: 'Liens' },
   search: {
     all: 'Rechercher dans la bibliothèque',
     image: 'Rechercher des images',
+    audio: 'Rechercher des fichiers audio',
     file: 'Rechercher des fichiers',
     link: 'Rechercher des liens'
   },
@@ -98,7 +105,7 @@ const fr: LibraryCopy = {
   viewAll: 'Tout voir',
   columns: { name: 'Nom', location: 'Emplacement', path: 'Chemin', url: 'URL', chat: 'Discussion' },
   range: (start, end, total, tab) =>
-    `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', file: 'fichiers', link: 'liens' }[tab]}`,
+    `${start}–${end} sur ${total} ${{ all: 'éléments', image: 'images', audio: 'fichiers audio', file: 'fichiers', link: 'liens' }[tab]}`,
   pages: 'Pages',
   page: page => `Page ${page}`,
   previousPage: 'Page précédente',
@@ -130,10 +137,11 @@ const fr: LibraryCopy = {
 
 const de: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'Eintrag' : 'Einträge'}${time ? ` · Aktualisiert ${time}` : ''}`,
-  tabs: { all: 'Alle', image: 'Bilder', file: 'Dateien', link: 'Links' },
+  tabs: { all: 'Alle', image: 'Bilder', audio: 'Audio', file: 'Dateien', link: 'Links' },
   search: {
     all: 'Bibliothek durchsuchen',
     image: 'Bilder durchsuchen',
+    audio: 'Audio durchsuchen',
     file: 'Dateien durchsuchen',
     link: 'Links durchsuchen'
   },
@@ -142,7 +150,7 @@ const de: LibraryCopy = {
   viewAll: 'Alle anzeigen',
   columns: { name: 'Name', location: 'Ort', path: 'Pfad', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', file: 'Dateien', link: 'Links' }[tab]}`,
+    `${start}–${end} von ${total} ${{ all: 'Einträgen', image: 'Bildern', audio: 'Audiodateien', file: 'Dateien', link: 'Links' }[tab]}`,
   pages: 'Seiten',
   page: page => `Seite ${page}`,
   previousPage: 'Vorherige Seite',
@@ -174,10 +182,11 @@ const de: LibraryCopy = {
 
 const es: LibraryCopy = {
   summary: (items, time) => `${items} ${items === 1 ? 'elemento' : 'elementos'}${time ? ` · Actualizado ${time}` : ''}`,
-  tabs: { all: 'Todo', image: 'Imágenes', file: 'Archivos', link: 'Enlaces' },
+  tabs: { all: 'Todo', image: 'Imágenes', audio: 'Audio', file: 'Archivos', link: 'Enlaces' },
   search: {
     all: 'Buscar en la biblioteca',
     image: 'Buscar imágenes',
+    audio: 'Buscar audio',
     file: 'Buscar archivos',
     link: 'Buscar enlaces'
   },
@@ -186,7 +195,7 @@ const es: LibraryCopy = {
   viewAll: 'Ver todo',
   columns: { name: 'Nombre', location: 'Ubicación', path: 'Ruta', url: 'URL', chat: 'Chat' },
   range: (start, end, total, tab) =>
-    `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', file: 'archivos', link: 'enlaces' }[tab]}`,
+    `${start}–${end} de ${total} ${{ all: 'elementos', image: 'imágenes', audio: 'archivos de audio', file: 'archivos', link: 'enlaces' }[tab]}`,
   pages: 'Páginas',
   page: page => `Página ${page}`,
   previousPage: 'Página anterior',
@@ -218,8 +227,8 @@ const es: LibraryCopy = {
 
 const ja: LibraryCopy = {
   summary: (items, time) => `${items} 件${time ? ` · ${time} に更新` : ''}`,
-  tabs: { all: 'すべて', image: '画像', file: 'ファイル', link: 'リンク' },
-  search: { all: 'ライブラリを検索', image: '画像を検索', file: 'ファイルを検索', link: 'リンクを検索' },
+  tabs: { all: 'すべて', image: '画像', audio: '音声', file: 'ファイル', link: 'リンク' },
+  search: { all: 'ライブラリを検索', image: '画像を検索', audio: '音声を検索', file: 'ファイルを検索', link: 'リンクを検索' },
   refresh: '更新',
   refreshing: '更新中',
   viewAll: 'すべて表示',
@@ -256,8 +265,8 @@ const ja: LibraryCopy = {
 
 const zh: LibraryCopy = {
   summary: (items, time) => `${items} 项${time ? ` · 更新于 ${time}` : ''}`,
-  tabs: { all: '全部', image: '图片', file: '文件', link: '链接' },
-  search: { all: '搜索资料库', image: '搜索图片', file: '搜索文件', link: '搜索链接' },
+  tabs: { all: '全部', image: '图片', audio: '音频', file: '文件', link: '链接' },
+  search: { all: '搜索资料库', image: '搜索图片', audio: '搜索音频', file: '搜索文件', link: '搜索链接' },
   refresh: '刷新',
   refreshing: '正在刷新',
   viewAll: '查看全部',
@@ -294,8 +303,8 @@ const zh: LibraryCopy = {
 
 const zhHant: LibraryCopy = {
   summary: (items, time) => `${items} 項${time ? ` · 更新於 ${time}` : ''}`,
-  tabs: { all: '全部', image: '圖片', file: '檔案', link: '連結' },
-  search: { all: '搜尋資料庫', image: '搜尋圖片', file: '搜尋檔案', link: '搜尋連結' },
+  tabs: { all: '全部', image: '圖片', audio: '音訊', file: '檔案', link: '連結' },
+  search: { all: '搜尋資料庫', image: '搜尋圖片', audio: '搜尋音訊', file: '搜尋檔案', link: '搜尋連結' },
   refresh: '重新整理',
   refreshing: '正在重新整理',
   viewAll: '查看全部',
@@ -332,10 +341,11 @@ const zhHant: LibraryCopy = {
 
 const ru: LibraryCopy = {
   summary: (items, time) => `Элементов: ${items}${time ? ` · Обновлено в ${time}` : ''}`,
-  tabs: { all: 'Все', image: 'Изображения', file: 'Файлы', link: 'Ссылки' },
+  tabs: { all: 'Все', image: 'Изображения', audio: 'Аудио', file: 'Файлы', link: 'Ссылки' },
   search: {
     all: 'Поиск в библиотеке',
     image: 'Поиск изображений',
+    audio: 'Поиск аудио',
     file: 'Поиск файлов',
     link: 'Поиск ссылок'
   },
@@ -375,8 +385,14 @@ const ru: LibraryCopy = {
 
 const ar: LibraryCopy = {
   summary: (items, time) => `العناصر: ${items}${time ? ` · آخر تحديث ${time}` : ''}`,
-  tabs: { all: 'الكل', image: 'الصور', file: 'الملفات', link: 'الروابط' },
-  search: { all: 'البحث في المكتبة', image: 'البحث في الصور', file: 'البحث في الملفات', link: 'البحث في الروابط' },
+  tabs: { all: 'الكل', image: 'الصور', audio: 'الصوت', file: 'الملفات', link: 'الروابط' },
+  search: {
+    all: 'البحث في المكتبة',
+    image: 'البحث في الصور',
+    audio: 'البحث في الصوتيات',
+    file: 'البحث في الملفات',
+    link: 'البحث في الروابط'
+  },
   refresh: 'تحديث',
   refreshing: 'جارٍ التحديث',
   viewAll: 'عرض الكل',

@@ -78,7 +78,7 @@ export const chatKey = (connectionId: string, profile: string, sessionId: string
 export const sessionMarker = (row: { last_active?: number; message_count?: number }) =>
   `${row.last_active ?? 0}:${row.message_count ?? 0}`
 
-const KINDS: readonly ArtifactKind[] = ['image', 'file', 'link']
+const KINDS: readonly ArtifactKind[] = ['image', 'audio', 'file', 'link']
 
 interface StoredItem {
   h: string

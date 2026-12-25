@@ -524,13 +524,38 @@ class TestClassifyApiError:
         assert result.retryable is True
         assert result.should_fallback is False
 
-    # ── 5xx that are actually context overflow ──
+    # ── Distinguishing context overflow from other 5xx failures ──
     # Some local inference servers (llama.cpp / llama-server, and vLLM/Ollama
     # behind a Cloudflare/Tailscale hop) report context overflow with a 5xx
     # status instead of the standard 400/413. These must route into the
     # compression-and-retry path, not the blind server_error/overloaded retry
     # that exhausts and drops the turn.
 
+    @pytest.mark.parametrize("status,message,reason", [
+        (503, "No auth available. Last upstream error: 402 This request requires more credits, "
+              "or fewer max_tokens. You requested up to 8192 tokens, but can only afford 512.",
+         FailoverReason.overloaded),
+        (529, "Last refusal: request requires more credits or fewer max_tokens", FailoverReason.overloaded),
+        (502, "Upstream rejected max_tokens: can only afford 512 tokens", FailoverReason.server_error),
+        (500, "Previous request requires more credits, or fewer max_tokens", FailoverReason.server_error),
+    ])
+    def test_5xx_quoting_credit_limited_output_keeps_server_recovery(self, status, message, reason):
+        body = {"error": {"code": "auth_unavailable", "message": message}}
+        result = classify_api_error(MockAPIError("Relay unavailable", status_code=status, body=body))
+
+        assert result.reason == reason
+        assert result.retryable and not result.should_compress
+        assert not result.should_rotate_credential and not result.should_fallback
+
+    @pytest.mark.parametrize("message", [
+        "Prompt is too long. Last upstream error: requires more credits, or fewer max_tokens.",
+        "Range of max_tokens should be [1, 4096]. Last refusal: requires more credits or fewer max_tokens.",
+        "max_completion_tokens is limited to 16384. Last refusal: requires more credits, or fewer max_tokens.",
+    ])
+    def test_5xx_context_and_output_limits_still_reach_overflow_recovery(self, message):
+        result = classify_api_error(MockAPIError(message, status_code=503))
+        assert result.reason == FailoverReason.context_overflow
+        assert result.should_compress
 
     # ── Model not found ──
 

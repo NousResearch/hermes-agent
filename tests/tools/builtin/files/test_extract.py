@@ -358,3 +358,36 @@ def test_scanned_pdf_retries_with_hosted_ocr_only_when_it_is_on(tmp_path, monkey
         out = read_extract._extract_anydoc(str(scan))
     assert "[NEEDS OCR: pages 2, 3" in out and "Hosted OCR was attempted" not in out
     assert calls == [{}]
+
+
+@pytest.mark.skipif(not Path("/usr/bin/head").is_file() or not os.sys.platform.startswith("linux"), reason="Linux head")
+def test_capped_document_read_skips_shell_and_keeps_aliased_locks(tmp_path, monkeypatch):
+    import base64
+    import subprocess
+    import sys
+
+    from terminal_backends.local import LocalEnvironment
+    from tools.builtin.files.operations import ShellFileOperations
+
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "1")
+    db = tmp_path / "catalog.db"
+    alias = tmp_path / "a b.xlsx"
+    env = LocalEnvironment(cwd=str(tmp_path))
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("CREATE TABLE records (n INTEGER)")
+        alias.hardlink_to(db)
+        expected = db.read_bytes()
+        conn.execute("BEGIN IMMEDIATE")
+        ops = ShellFileOperations(env, cwd=str(tmp_path))
+        monkeypatch.setattr(env, "execute", lambda *a, **kw: pytest.fail("started a backend shell"))
+        result = ops.read_file_bytes(str(alias), max_bytes=len(expected))
+        assert base64.b64decode(result.base64_content) == expected
+        probe = subprocess.run(
+            [sys.executable, "-c", "import sqlite3, sys; sqlite3.connect(sys.argv[1], timeout=0).execute('BEGIN IMMEDIATE')", str(db)],
+            capture_output=True, check=False,
+        )
+        assert b"database is locked" in probe.stderr
+    finally:
+        conn.close()
+        env.cleanup()

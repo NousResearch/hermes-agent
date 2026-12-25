@@ -12,6 +12,7 @@ import hashlib
 import os
 import secrets
 import stat
+import subprocess
 from typing import Optional
 
 _UTF8_BOM = b"\xef\xbb\xbf"
@@ -46,6 +47,24 @@ def probe(path: str, want_text: bool) -> Optional[tuple[bool, Optional[bytes]]]:
     except OSError:
         return None
     return data.startswith(_UTF8_BOM), data
+
+
+def read_capped(path: str, limit: int) -> Optional[bytes]:
+    """Read in a child: closing even a hard link here could release our SQLite locks."""
+    if not os.path.isabs(path):
+        return None
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= limit:
+            return None
+        # One extra byte detects growth. Fall back to the backend on any size change.
+        data = subprocess.check_output(
+            ["/usr/bin/head", "-c", str(st.st_size + 1), "--", path],
+            stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, env={"LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return data if len(data) == st.st_size else None
 
 
 def atomic_write(path: str, data: bytes) -> Optional[str]:
@@ -103,4 +122,4 @@ def sha256_of(path: str) -> Optional[str]:
     return digest.hexdigest()
 
 
-__all__ = ["atomic_write", "probe", "sha256_of"]
+__all__ = ["atomic_write", "probe", "read_capped", "sha256_of"]

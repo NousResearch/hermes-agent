@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextvars
 import importlib
 import importlib.util
@@ -13,12 +14,14 @@ import threading
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 from uuid import uuid4
 
 import psutil
 
 from agent.secret_scope import reset_secret_scope
+from gateway import systemd_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
@@ -89,6 +92,19 @@ _store = get_runtime_store()
 
 
 _KEEPALIVE_RPC_TIMEOUT = 30.0
+_stdio_exiting = threading.Event()
+
+
+def _shutdown_stdio_scope(unit: str) -> None:
+    """A short-lived worker can exit without shutting down its MCP loop."""
+    try:
+        # Drain the SDK once. The executor is already closed at interpreter exit,
+        # so the exit hooks must stop their scopes synchronously.
+        if not _stdio_exiting.is_set():
+            _stdio_exiting.set()
+            _lifecycle.shutdown_mcp_servers()
+    finally:
+        systemd_scope._stop_systemd_unit(unit, no_block=True)
 
 
 def _ping_error_rules_out_fallback(exc: BaseException, ping_statuses: dict) -> bool:
@@ -1250,6 +1266,11 @@ class MCPServerTask:
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
         spawn_id = uuid4().hex
+        unit = None
+        if _transport._should_scope_stdio(systemd_scope._IS_LINUX, os.environ):
+            argv, safe_env, unit = await asyncio.to_thread(
+                _transport._scope_stdio_argv, [command, *args], safe_env, spawn_id)
+            command, args = argv[0], argv[1:]
         server_params = StdioServerParameters(
             command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
             cwd=stdio_cwd, encoding_error_handler="replace",
@@ -1263,6 +1284,8 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        if unit:
+            on_exit = atexit.register(partial(_shutdown_stdio_scope, unit))
         try:
             async with AsyncExitStack() as transport:
                 pids_before = _lifecycle._snapshot_child_pids()
@@ -1276,6 +1299,8 @@ class MCPServerTask:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:
+            if unit and self.session is None:
+                await asyncio.to_thread(systemd_scope.scoped_spawn_lost_user_bus, safe_env)
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
             if abi_error is not None:
                 raise abi_error from exc
@@ -1284,6 +1309,10 @@ class MCPServerTask:
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
+            # After SDK teardown, reap descendants that left the process group via setsid().
+            if unit and not _stdio_exiting.is_set():
+                if await asyncio.to_thread(systemd_scope._stop_systemd_unit, unit, no_block=True):
+                    atexit.unregister(on_exit)
 
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():

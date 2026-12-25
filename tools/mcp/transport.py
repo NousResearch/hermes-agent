@@ -3,6 +3,7 @@ ledger + death-supervisor registration), Streamable HTTP / SSE connect (prefligh
 protocol negotiation and initial tool discovery. Split from tools/mcp/client.py."""
 
 import codecs
+from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import shutil
@@ -28,6 +29,7 @@ from agent.deadline import clamp_timeout
 from agent.redaction.cut import hidden_tail
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
+from gateway import systemd_scope
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     NonMcpEndpointError,
@@ -228,6 +230,41 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
         configured_header_names = {key.lower() for key in headers}
         return [url, _apply_identity_header(server_name, config, headers)], configured_header_names
     return list(_stdio_launch(config)), set()
+
+
+def _should_scope_stdio(is_linux: bool, environ: Mapping[str, str]) -> bool:
+    """Gateway workers inherit the launch markers but do not own the gateway PID file.
+    Desktop terminals can also have INVOCATION_ID, so systemd alone is insufficient."""
+    return bool(
+        is_linux and environ.get("INVOCATION_ID") and environ.get("HERMES_INTERACTIVE") != "1"
+        and (environ.get("_HERMES_GATEWAY") == "1" or environ.get("HERMES_SUPERVISED_CHILD"))
+    )
+
+
+def _scope_stdio_argv(argv: list[str], safe_env: dict, spawn_id: str) -> tuple[list[str], dict, str | None]:
+    """Use the same memory limit and OOM preference as background workers (#159117)."""
+    if systemd_scope._systemd_run_user_scope_available():
+        suffix = f"{os.getpid()}-{spawn_id}"
+        scoped = systemd_scope._build_systemd_scope_argv(argv, suffix, prefix="hermes-mcp")
+        if scoped != argv:
+            # systemd-run otherwise publishes the server's arguments in the journal.
+            scoped.insert(1, "--description=Hermes MCP server")
+            # The wrapper needs the same bus as the probe. Restore a server's
+            # private session inside the scope without inheriting other gateway env.
+            env = safe_env.copy()
+            bus_env = systemd_scope.systemd_user_bus_env()
+            for key in ("XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"):
+                value = env.pop(key, None)
+                if key in bus_env:
+                    env[key] = bus_env[key]
+                if value is not None and value != env.get(key):
+                    scoped.insert(1, f"--setenv={key}={value}")
+            return scoped, env, f"hermes-mcp-{suffix}.scope"
+    systemd_scope._warn_scope_degraded_once(
+        "systemd-run --user --scope is unavailable",
+        consequence="stdio MCP servers share their parent's memory budget. Check the gateway user's systemd session.",
+    )
+    return argv, safe_env, None
 
 
 def _track_spawned_children(server_name: str, new_pids: set[int]) -> None:

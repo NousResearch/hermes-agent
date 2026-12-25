@@ -1461,16 +1461,16 @@ def _foreground_scope_argv(args: list[str], run_env: dict) -> "tuple[list[str], 
 
 
 def foreground_scope_pid(unit_name: str) -> int | None:
-    """The gateway PID encoded in a foreground scope's name, or ``None`` if it is not one."""
-    prefix = f"{_FOREGROUND_SCOPE_PREFIX}-"
-    if not unit_name.startswith(prefix) or not unit_name.endswith(".scope"):
-        return None
-    head = unit_name[len(prefix) : -len(".scope")].split("-", 1)[0]
-    return int(head) if head.isdigit() else None
+    """The owning PID for a foreground command or stdio MCP scope. Workers may outlive it."""
+    for prefix in (f"{_FOREGROUND_SCOPE_PREFIX}-", "hermes-mcp-"):
+        if unit_name.startswith(prefix) and unit_name.endswith(".scope"):
+            head = unit_name[len(prefix) : -len(".scope")].split("-", 1)[0]
+            return int(head) if head.isdigit() else None
+    return None
 
 
 def sweep_dead_foreground_scopes() -> int:
-    """Stop every loaded foreground scope whose gateway PID is gone; returns how many.
+    """Stop foreground and MCP scopes whose owning gateway or worker PID is gone; return how many.
 
     The ExecStopPost half of #70716. It enumerates the units instead of deriving the PID
     from the gateway's record: a record is not proof of a crash (a concurrent status read
@@ -1481,7 +1481,7 @@ def sweep_dead_foreground_scopes() -> int:
     stop is not proof the scope is gone.
     """
     swept = 0
-    for unit in systemd_scope.list_systemd_user_scope_units(f"{_FOREGROUND_SCOPE_PREFIX}-*.scope"):
+    for unit in systemd_scope.list_systemd_user_scope_units("hermes-*.scope"):
         pid = foreground_scope_pid(unit)
         if pid is None or _pid_exists(pid):
             continue

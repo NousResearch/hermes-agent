@@ -58,10 +58,13 @@ def test_calendar_resumes_its_pages_and_ignores_a_mere_answer_to_an_invitation()
     event = {"id": "e", "sequence": 1, "status": "confirmed", "start": {"dateTime": start}, "summary": "Review",
              "organizer": {"email": "dana@acme.example"}}
     asked = []
+    expired = None
 
     def answer(_tool, args):
         asked.append(args)
         number = int(args.get("pageToken") or 0)
+        if number == expired:
+            raise ConnectorReadError("PROVIDER_ERROR", "400 Invalid page token value.")
         rows = [{**event, "updated": f"2026-01-01T00:00:0{number % 10}Z"}, {**event, "id": f"own{number}", "organizer": {"self": True}}]
         return {"items": rows, **({"nextPageToken": str(number + 1)} if number < 6 else {})}
 
@@ -70,6 +73,8 @@ def test_calendar_resumes_its_pages_and_ignores_a_mere_answer_to_an_invitation()
     second = feeds.googlecalendar(_reader(answer), first.cursor, 0.0)
     assert "page" not in json.loads(second.cursor)
     assert asked[-1]["updatedMin"] == asked[1]["updatedMin"] and int(asked[-1]["pageToken"]) == 6
+    expired = 5  # the page kept in the first cursor: the same question starts over instead of failing for good
+    assert _kept(feeds.googlecalendar(_reader(answer), first.cursor, 0.0)) and asked[-1]["pageToken"] == "4"
 
 
 def test_slack_rereads_a_little_for_late_messages_but_never_before_the_start():

@@ -62,7 +62,7 @@ def _parse(entry: Any) -> Optional[Account]:
     text = str(entry or "").strip()
     if text.startswith(MCP_PREFIX):
         return Account(text, text, mcp_server=text.removeprefix(MCP_PREFIX))
-    label, _, connection = text.partition("@")
+    label, _, connection = text.rpartition("@")  # an account can be named by its email address
     app = label.partition("/")[0].lower()
     return Account(f"{app}@{connection}", label, app=app, connection_id=connection) if app and connection else None
 
@@ -97,8 +97,11 @@ def _mcp_account(server: str) -> Account:
 
 def _hosted_account(text: str) -> Account:
     """The one connected account *text* names: ``<app>``, ``<app>/<name>`` or ``<app>@<connection id>``."""
-    label, _, connection = text.partition("@")
-    app, _, name = label.partition("/")
+    app, name, connection = text.lower(), "", ""
+    if "/" in text:
+        app, _, name = text.partition("/")
+    elif "@" in text:
+        app, _, connection = text.partition("@")
     app = app.strip().lower()
     if app not in FEEDS:
         raise WatchRefused(f"Hermes cannot watch {app or 'that'} yet. It can watch: {', '.join(FEEDS)}.")
@@ -120,8 +123,7 @@ def _hosted_account(text: str) -> Account:
     warning = None if row.get("status") == "active" else (
         f"This account needs signing in again before Hermes can check it: "
         f"`hermes connectors connect {app} --reconnect`.")
-    # A name can hold "@" (an email address), which separates the id in a stored entry.
-    shown = names[connection].replace("@", " at ") if len(rows) > 1 or row.get("alias") else ""
+    shown = names[connection] if len(rows) > 1 or row.get("alias") else ""
     return Account(f"{app}@{connection}", f"{app}/{shown}" if shown else app, app=app, connection_id=connection,
                    warning=warning)
 

@@ -45,9 +45,10 @@ def test_a_hosted_account_is_stored_by_its_connection_id(monkeypatch):
     with pytest.raises(consent.WatchRefused, match="called old"):  # replaced by another account
         consent.set_watching("gmail/old", True)
     account, _ = consent.set_watching("gmail@ca_2", True)
+    assert consent.set_watching("gmail/me@home.example", True) == (account, False)
     assert account.key == "gmail@ca_2" and "--reconnect" in account.warning
     consent.set_watching("gmail/work", True)
-    assert load_config_readonly()["tools"]["connectors"]["watch"] == ["gmail/me at home.example@ca_2", "gmail/work@ca_1"]
+    assert load_config_readonly()["tools"]["connectors"]["watch"] == ["gmail/me@home.example@ca_2", "gmail/work@ca_1"]
 
     def signed_out(self):
         raise GatewayAuthError("no", code="NO_TOKEN", status=401)

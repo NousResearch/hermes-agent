@@ -147,7 +147,7 @@ async def test_wedged_concurrent_reads_trigger_reader_park_watchdog(rig, monkeyp
         sock.inbound.put_nowait(rpc("read-0", "session.transcript"))
         await asyncio.wait_for(read_started.wait(), timeout=2.0)
 
-        # Exceed running + waiting admission (1 + 1) so the reader parks on read_admission.acquire().
+        # Exceed running + waiting admission (1 + 1) so the dispatcher parks on read_admission.acquire().
         for idx in range(1, 5):
             sock.inbound.put_nowait(rpc(f"read-{idx}", "session.transcript"))
 
@@ -332,3 +332,392 @@ async def test_reply_failing_during_stalled_close_keeps_the_stall_teardown(rig, 
         if not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+async def _settle(predicate, timeout=5.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() > deadline:
+            return False
+        await asyncio.sleep(0.01)
+    return True
+
+
+@pytest.fixture
+def lanes(monkeypatch):
+    built = []
+
+    class Recorded(ws_mod._WSDispatchLanes):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            built.append(self)
+
+    monkeypatch.setattr(ws_mod, "_WSDispatchLanes", Recorded)
+    return built
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head", ["projects.list", "pet.info", "session.transcript"])
+async def test_read_burst_does_not_park_ping_or_stop(rig, monkeypatch, head):
+    """Reproduce the Desktop burst behind a slow serial handler or occupied read slots."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_CONCURRENT_READ_LIMIT", 1)
+    monkeypatch.setattr(ws_mod, "_WS_WAITING_READ_LIMIT", 1)
+    gates[head] = release = asyncio.Event()
+    started[head] = busy = asyncio.Event()
+    started["session.interrupt"] = stopped = asyncio.Event()
+    all_read = asyncio.Event()
+    send = sock.send_text
+
+    async def record(line):
+        await send(line)
+        if sock.sent[-1].get("id") == 19:
+            all_read.set()
+
+    monkeypatch.setattr(sock, "send_text", record)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("first", head))
+        await asyncio.wait_for(busy.wait(), 5)
+        for index in range(20):
+            sock.inbound.put_nowait(rpc(index, "session.transcript"))
+        sock.inbound.put_nowait(rpc("ping", "gateway.ping"))
+        sock.inbound.put_nowait(rpc("stop", "session.interrupt"))
+        await asyncio.wait_for(stopped.wait(), 3)
+        assert "done:first" not in log
+        assert any(row.get("id") == "ping" and row["result"]["ok"] for row in sock.sent)
+        finished = started["session.mutate"] = asyncio.Event()
+        sock.inbound.put_nowait(rpc("barrier", "session.mutate"))
+        release.set()
+        await asyncio.wait_for(finished.wait(), 5)
+        await asyncio.wait_for(all_read.wait(), 5)
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 5)
+        assert sock.close_codes == [1000]
+        assert log.count("start:barrier") == 1
+        assert [v for v in log if v.startswith("start:") and v[6:].isdigit()] == [
+            f"start:{n}" for n in range(20)
+        ]
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_disconnect_drops_waiting_projections_but_drains_received_input(rig, monkeypatch):
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_CONCURRENT_READ_LIMIT", 1)
+    monkeypatch.setattr(ws_mod, "_WS_WAITING_READ_LIMIT", 1)
+    gates["session.transcript"] = release = asyncio.Event()
+    started["session.transcript"] = busy = asyncio.Event()
+    started["prompt.submit"] = submitted = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("first", "session.transcript"))
+        await asyncio.wait_for(busy.wait(), 5)
+        for index in range(12):
+            sock.inbound.put_nowait(rpc(index, "session.transcript"))
+        sock.inbound.put_nowait(rpc("input", "prompt.submit"))
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(submitted.wait(), 3)
+        release.set()
+        await asyncio.wait_for(task, 5)
+        assert log.count("done:input") == 1
+        assert "done:first" in log
+        assert not any(line.startswith("start:") and line[6:].isdigit() for line in log)
+    finally:
+        release.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_read_admission_watchdog_close_is_single_and_bounded_while_close_hangs(rig, monkeypatch, caplog):
+    """A1: the watchdog sets send_failed and starts close(1011), then teardown cancels the parked
+    dispatcher while the peer socket holds close(1011) suspended. The close must stay one attempt,
+    not be cancelled with the dispatcher, and teardown must finish within its bounded wait."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_CONCURRENT_READ_LIMIT", 1)
+    monkeypatch.setattr(ws_mod, "_WS_WAITING_READ_LIMIT", 1)
+    monkeypatch.setattr(ws_mod, "_WS_READER_PARK_DEADLINE_S", 0.1, raising=False)
+    monkeypatch.setattr(ws_mod, "_WS_CLOSE_WAIT_S", 0.1, raising=False)
+
+    gates["session.transcript"] = release = asyncio.Event()
+    started["session.transcript"] = read_started = asyncio.Event()
+    started["session.interrupt"] = stop_started = asyncio.Event()
+    close_entered = asyncio.Event()
+    close_release = asyncio.Event()
+    close_finished = asyncio.Event()
+    close_calls = []
+
+    async def hanging_close(code=1000):
+        close_calls.append(code)
+        close_entered.set()
+        await close_release.wait()  # barrier: the peer never lets close(1011) finish
+        close_finished.set()
+
+    monkeypatch.setattr(sock, "close", hanging_close)
+    caplog.set_level(logging.INFO, logger=ws_mod.__name__)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("read-0", "session.transcript"))
+        await asyncio.wait_for(read_started.wait(), 2.0)
+        # Behind the blocked head, ping and Stop are answered before anything is released.
+        sock.inbound.put_nowait(rpc("ping", "gateway.ping"))
+        sock.inbound.put_nowait(rpc("stop", "session.interrupt"))
+        await asyncio.wait_for(stop_started.wait(), 2.0)
+        assert any(row.get("id") == "ping" and row["result"]["ok"] for row in sock.sent)
+        assert "done:read-0" not in log
+
+        # Exhaust running + waiting admission: the dispatcher parks on read_admission and the
+        # watchdog trips while the socket close below stays suspended.
+        for idx in range(1, 5):
+            sock.inbound.put_nowait(rpc(f"read-{idx}", "session.transcript"))
+        await asyncio.wait_for(close_entered.wait(), 2.0)
+        assert close_calls == [1011], close_calls
+
+        await asyncio.wait_for(task, 2.0)
+        assert not close_release.is_set()
+        assert not close_finished.is_set()
+        assert close_calls == [1011], close_calls
+        assert "teardown" in log, log
+        assert any("reason=dispatch_lane_stalled" in r.getMessage()
+                   for r in caplog.records if r.levelno == logging.INFO)
+
+        close_release.set()
+        await asyncio.wait_for(close_finished.wait(), 2.0)
+        assert close_calls == [1011], "teardown started a second close"
+    finally:
+        release.set()
+        close_release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_continuous_buffered_frames_yield_within_eight_frames(rig, monkeypatch):
+    """G3: a socket with every frame already buffered must not monopolise the loop; the reader
+    yields after at most 8 frames so another ready task runs before the burst continues."""
+    sock, _gates, _started, _log = rig
+    first_frame = asyncio.Event()
+    stop = asyncio.Event()
+    received = 0
+    observed = []
+
+    async def continuous_receive():
+        nonlocal received
+        if stop.is_set():
+            raise ws_mod._WebSocketDisconnect()
+        received += 1
+        if received > 64:
+            raise ws_mod._WebSocketDisconnect()
+        first_frame.set()
+        return json.dumps(rpc(received, "session.info"))
+
+    monkeypatch.setattr(sock, "receive_text", continuous_receive)
+
+    async def other():
+        await first_frame.wait()
+        observed.append(received)
+        stop.set()
+
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    competitor = asyncio.create_task(other())
+    try:
+        await asyncio.wait_for(task, 5.0)
+        await asyncio.wait_for(competitor, 5.0)
+    finally:
+        stop.set()
+        if not task.done():
+            task.cancel()
+        if not competitor.done():
+            competitor.cancel()
+        await asyncio.gather(task, competitor, return_exceptions=True)
+    assert observed == [8], (observed, received)
+    assert received == 8
+    assert 1011 not in sock.close_codes
+
+
+@pytest.mark.asyncio
+async def test_dispatcher_yields_within_eight_queued_frames(monkeypatch):
+    """Regression: a queued FIFO burst whose handlers never suspend must not monopolise the loop;
+    the serial dispatcher yields after 8 frames (like the reader) and keeps FIFO order."""
+    lane = ws_mod._WSDispatchLanes("peer-test")
+    total = 200
+    dispatched: list[int] = []
+    first = asyncio.Event()
+    done = asyncio.Event()
+
+    async def dispatch(req):
+        dispatched.append(req["id"])
+        first.set()
+        if len(dispatched) == total:
+            done.set()
+
+    monkeypatch.setattr(lane, "dispatch_one", dispatch)
+    for index in range(total):
+        lane.pending.put_nowait(rpc(index, "session.info"))
+
+    observed: list[int] = []
+
+    async def competitor():
+        await first.wait()
+        observed.append(len(dispatched))
+
+    lane.start()
+    rival = asyncio.create_task(competitor())
+    try:
+        await asyncio.wait_for(rival, 2.0)
+        assert observed == [8], (observed, len(dispatched))
+        await asyncio.wait_for(done.wait(), 5.0)
+        assert dispatched == list(range(total))
+    finally:
+        await lane.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_buffered_frames_reuse_one_reader_task_not_one_per_receive(rig, monkeypatch):
+    """G3: the reader consumes a buffered burst in one task; no task is wrapped around each receive."""
+    sock, _gates, _started, _log = rig
+    frame_count = 24
+    seen = 0
+    receive_tasks = []
+
+    async def buffered_receive():
+        nonlocal seen
+        receive_tasks.append(asyncio.current_task())
+        if seen >= frame_count:
+            raise ws_mod._WebSocketDisconnect()
+        seen += 1
+        return json.dumps(rpc(f"p{seen}", "gateway.ping"))
+
+    monkeypatch.setattr(sock, "receive_text", buffered_receive)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    await asyncio.wait_for(task, 5.0)
+    assert seen == frame_count
+    assert len(receive_tasks) == frame_count + 1
+    assert len(set(receive_tasks)) == 1, "a fresh task was created per receive"
+    assert {row.get("id") for row in sock.sent if "id" in row} == {f"p{n}" for n in range(1, frame_count + 1)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("head", ["projects.list", "pet.info", "session.transcript"])
+async def test_ping_behind_read_burst_is_answered_before_head_releases(rig, monkeypatch, head):
+    """G3: a ping behind a buffered read burst is answered while the head is still blocked."""
+    sock, gates, started, log = rig
+    monkeypatch.setattr(ws_mod, "_WS_CONCURRENT_READ_LIMIT", 1)
+    monkeypatch.setattr(ws_mod, "_WS_WAITING_READ_LIMIT", 1)
+    gates[head] = release = asyncio.Event()
+    started[head] = busy = asyncio.Event()
+    pong = asyncio.Event()
+    send = sock.send_text
+
+    async def record(line):
+        await send(line)
+        if sock.sent[-1].get("id") == "ping":
+            pong.set()
+
+    monkeypatch.setattr(sock, "send_text", record)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("head", head))
+        await asyncio.wait_for(busy.wait(), 2.0)
+        for index in range(40):
+            sock.inbound.put_nowait(rpc(index, "session.transcript"))
+        sock.inbound.put_nowait(rpc("ping", "gateway.ping"))
+        await asyncio.wait_for(pong.wait(), 2.0)
+        assert not release.is_set()
+        assert "done:head" not in log
+        assert 1011 not in sock.close_codes
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 10.0)
+
+
+@pytest.mark.asyncio
+async def test_full_dispatch_fifo_is_the_remaining_reader_limit(rig, monkeypatch, lanes):
+    """G3 limit, separate from read admission: once the bounded dispatch FIFO is full, the next
+    serial write parks the reader and a ping behind that frame waits until the head releases.
+    Limit: 1 active serial + _WS_DISPATCH_QUEUE_MAX queued + 1 parked write."""
+    sock, gates, started, log = rig
+    gates["session.resume"] = release = asyncio.Event()
+    started["session.resume"] = head_started = asyncio.Event()
+    pong = asyncio.Event()
+    send = sock.send_text
+
+    async def record(line):
+        await send(line)
+        if sock.sent[-1].get("id") == "ping":
+            pong.set()
+
+    monkeypatch.setattr(sock, "send_text", record)
+    capacity = ws_mod._WS_DISPATCH_QUEUE_MAX
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    try:
+        sock.inbound.put_nowait(rpc("head", "session.resume"))
+        await asyncio.wait_for(head_started.wait(), 2.0)
+        assert await _settle(lambda: bool(lanes) and lanes[0].active_serial_req == ("head", "session.resume"))
+        for index in range(capacity):
+            sock.inbound.put_nowait(rpc(f"w{index}", "session.info"))
+        assert await _settle(lambda: lanes[0].pending.full())
+        # The frame that discovers the full FIFO parks in the reader's pending.put, so the ping
+        # behind it stays unread in the socket buffer until the head releases.
+        sock.inbound.put_nowait(rpc("parked", "session.info"))
+        assert await _settle(lambda: sock.inbound.empty(), timeout=2.0)
+        sock.inbound.put_nowait(rpc("ping", "gateway.ping"))
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert not pong.is_set()
+        assert not sock.inbound.empty()
+        assert lanes[0].pending.full()
+        assert "done:head" not in log
+    finally:
+        release.set()
+        sock.inbound.put_nowait(None)
+        await asyncio.wait_for(task, 10.0)
+    await asyncio.wait_for(pong.wait(), 2.0)
+
+
+@pytest.mark.asyncio
+async def test_server_shutdown_joins_an_idle_reader(rig, monkeypatch):
+    sock, _, _, log = rig
+    receiving = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def idle():
+        receiving.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(sock, "receive_text", idle)
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    await asyncio.wait_for(receiving.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    assert stopped.is_set()
+    assert log.count("teardown") == 1
+
+
+@pytest.mark.asyncio
+async def test_parse_error_does_not_echo_frame_or_block_heartbeat(rig, monkeypatch, caplog):
+    sock, _, _, _ = rig
+    frames = iter(['{"privateText":"frame-content-marker"', json.dumps(rpc("ping", "gateway.ping"))])
+
+    async def receive():
+        raw = next(frames, None)
+        if raw is None:
+            raise ws_mod._WebSocketDisconnect()
+        return raw
+
+    monkeypatch.setattr(sock, "receive_text", receive)
+    await asyncio.wait_for(ws_mod.handle_ws(sock), 5)
+    assert sock.sent[1]["error"]["code"] == -32700
+    assert sock.sent[2]["id"] == "ping" and sock.sent[2]["result"]["ok"]
+    assert "ws parse error" in caplog.text
+    assert "frame-content-marker" not in caplog.text + json.dumps(sock.sent)

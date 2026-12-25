@@ -93,7 +93,6 @@ _WS_WRITE_TIMEOUT_S = 10.0
 # cannot drain ~48 KiB in 30s is gone, and closing here starts its reconnect instead of leaving every
 # later frame and RPC reply parked behind the writer lock (#106369).
 _WS_SEND_DEADLINE_S = 30.0
-_WS_LOG_PAYLOAD_PREVIEW = 240
 # Frames read ahead of a busy dispatcher. RPCs still dispatch one at a time in arrival order, but on a
 # per-connection task so the read loop keeps answering gateway.ping while a handler blocks (a lock held
 # by a long compaction, a GIL-heavy turn): the client's heartbeat deadline measures the transport, not
@@ -128,9 +127,9 @@ _WS_OWNER_READ_METHODS = frozenset({
 })
 # Running reads per socket (each holds at most one worker thread). Waiting ones sit on a semaphore.
 _WS_CONCURRENT_READ_LIMIT = 2
-# Reads admitted beyond the running ones; one more parks the reader (as the serial lane did). Sized so
-# Desktop's whole post-create burst plus its per-session polls fits: a parked reader would leave the
-# ``prompt.submit`` behind that burst unread, which is the wait this lane exists to remove.
+# Reads admitted beyond the running ones. Further requests remain in the bounded FIFO.
+# Only the dispatcher waits on read slots. The reader can still answer a ping, Stop or
+# a clarification behind a burst of Desktop projections.
 _WS_WAITING_READ_LIMIT = 16
 # The verbs a person reaches for WHILE a turn runs: Stop, and a mid-thinking correction plus its
 # queue edits. They must never wait behind a slow handler on the same socket — a `shell.exec` that
@@ -162,6 +161,10 @@ _WS_CONTROL_DRAIN_WAIT_S = 5.0
 _WS_READER_PARK_DEADLINE_S = 60.0
 # Max seconds teardown waits after cancelling a stalled lane task.
 _WS_STALLED_DRAIN_WAIT_S = 1.0
+# Max seconds teardown (or the watchdog) waits for the transport's single socket close. The close
+# itself runs in its own task and is never cancelled by a caller: a watchdog close(1011) must
+# complete exactly once, and only the wait for it is bounded.
+_WS_CLOSE_WAIT_S = 1.0
 # A shared socket's frame naming a profile hot-serve is still starting (a chat opened on a profile
 # created a moment ago) waits for that start in a lane of its own: on the serial lane every later
 # control on the socket, other profiles' prompts and interrupts included, would queue behind it.
@@ -236,7 +239,10 @@ class WSTransport:
         self._abort_requested = False
         # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
         # and under load both fire — latched on the loop thread so the peer gets a single close frame.
+        # The close runs in its own task so cancelling the lane that noticed the failure (a stalled
+        # watchdog cancelled by teardown) cannot cancel the single close halfway.
         self._close_scheduled = False
+        self._close_task: asyncio.Task | None = None
 
     def _on_loop(self) -> bool:
         try:
@@ -410,14 +416,40 @@ class WSTransport:
         the write buffer to drain); the listener's drain guard aborts that transport instead
         (``hermes_cli.web_server_keepalive.WS_WRITE_STALL_ABORT_S``). One-shot: the
         send-deadline path and ``abort()`` can both schedule this; the first to run on the loop closes,
-        the rest return, so the peer never gets a second 1011."""
+        the rest return, so the peer never gets a second 1011. The close itself runs in its own task:
+        cancelling this caller (a stalled watchdog cancelled by teardown) must not cancel the one
+        close halfway; waiters join it with a bound instead."""
         if self._close_scheduled:
             return
-        self._close_scheduled = True
+        await asyncio.shield(self.start_close(code, reason))
+
+    def start_close(self, code: int | None, reason: str) -> asyncio.Task:
+        """Begin this transport's single close (loop thread) and return its shared task. Idempotent:
+        the first caller's code decides it and no later caller can start a second close."""
+        if self._close_task is None:
+            self._close_scheduled = True
+            self._close_task = asyncio.get_running_loop().create_task(self._run_close(code, reason))
+        return self._close_task
+
+    async def _run_close(self, code: int | None, reason: str) -> None:
         try:
-            await self._ws.close(code=code)
-        except Exception as exc:
-            _log.debug("ws close after %s failed peer=%s error=%s", reason, self._peer, exc)
+            if code is None:
+                await self._ws.close()
+            else:
+                await self._ws.close(code=code)
+        except Exception:
+            logging.getLogger(__name__).debug("WebSocket close failed after %s", reason, exc_info=True)
+
+    async def join_close(self, timeout: float) -> bool:
+        """Join this transport's single close, bounded by *timeout*; start the normal close if none
+        ran yet. A timeout does not cancel the close task. Only one close is attempted;
+        delivery to a stalled peer is not guaranteed."""
+        if self._close_task is None and not self._close_scheduled:
+            self.start_close(None, "teardown")
+        if self._close_task is None:
+            return False
+        done, _ = await asyncio.wait({self._close_task}, timeout=timeout)
+        return bool(done)
 
 
 def _ws_peer_label(ws: Any) -> str:
@@ -570,6 +602,8 @@ class _WSDispatchLanes:
         self.disconnect_reason = "not_connected"
         self.lane_stalled = False
         self.dispatch_crashes = self.send_failures = 0
+        self.messages = self.parse_errors = 0
+        self._waiting_for_frame = False
         self.pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_DISPATCH_QUEUE_MAX)
         self.control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
         self.dispatcher: asyncio.Task | None = None
@@ -579,7 +613,7 @@ class _WSDispatchLanes:
         self.concurrent_reads: set[asyncio.Task] = set()
         self.started_reads: set[asyncio.Task] = set()
         self.concurrent_read_slots = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT)
-        # Running + waiting reads: taken by the reader before a read is queued, so a flood parks it.
+        # Bound concurrent tasks separately from frames in the existing bounded FIFO.
         self.read_admission = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT + _WS_WAITING_READ_LIMIT)
         # Set when a lane could not send a reply (or the watchdog tripped): ends the reader without
         # cancelling the handler the serial lane is running.
@@ -656,6 +690,8 @@ class _WSDispatchLanes:
 
     async def _dispatch_concurrent_read(self, req: Any) -> None:
         async with self.concurrent_read_slots:
+            if self.client_gone.is_set():
+                return
             self.started_reads.add(asyncio.current_task())
             try:
                 await self.dispatch_one(req)
@@ -729,6 +765,10 @@ class _WSDispatchLanes:
 
     async def _next_request(self) -> Any:
         """The next queued frame, or ``stop`` once a lane failed to send a reply."""
+        if self.send_failed.done():
+            return self.stop
+        if not self.pending.empty():
+            return self.pending.get_nowait()
         step = asyncio.ensure_future(self.pending.get())
         await asyncio.wait({step, self.send_failed}, return_when=asyncio.FIRST_COMPLETED)
         if step.done():
@@ -747,7 +787,7 @@ class _WSDispatchLanes:
         return method in _WS_CONCURRENT_READ_METHODS or (method == "model.options" and params.get("picker_usage") is True)
 
     def _concurrent_read(self, req, method) -> bool:
-        """May this frame take a read slot? Fixed per frame, so admission is taken and released once."""
+        """May this frame take a read slot when it reaches the FIFO head?"""
         params = self._params(req)
         if self._any_socket_read(method, params):
             return True
@@ -773,18 +813,35 @@ class _WSDispatchLanes:
 
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded read-only projections run alongside them."""
+        burst = 0
         while (req := await self._next_request()) is not self.stop:
+            # Yield periodically even when queued frames never suspend: a full FIFO drained
+            # through get_nowait must not monopolise the loop (the reader bounds its burst too).
+            if burst == 8:
+                burst = 0
+                await asyncio.sleep(0)
+                if self.send_failed.done():
+                    return
+            burst += 1
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
-            if self._concurrent_read(req, req_method):
-                if self._runs_beside(req, req_method):
-                    task = asyncio.create_task(self._dispatch_concurrent_read(req))
-                    self.concurrent_reads.add(task)
-                    task.add_done_callback(self._finish_concurrent_read)
+            if self._concurrent_read(req, req_method) and self._runs_beside(req, req_method):
+                # Do not reserve permits for reads behind a slow serial handler
+                # (or a cold restore, which actually runs in order). Otherwise a
+                # full set of *unstarted* reads stops the socket receiving pings.
+                if self.client_gone.is_set():
                     continue
-                # In order instead: a read for a profile still starting waits in that start's held
-                # lane like every frame naming it; a cold session's first read adopts in order.
-                self.read_admission.release()
+                if self.read_admission.locked():
+                    await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
+                else:
+                    await self.read_admission.acquire()
+                if self.client_gone.is_set():
+                    self.read_admission.release()
+                    continue
+                task = asyncio.create_task(self._dispatch_concurrent_read(req))
+                self.concurrent_reads.add(task)
+                task.add_done_callback(self._finish_concurrent_read)
+                continue
             if await self._hold_for_profile_start(req):
                 continue
             self.active_serial_req = (req_id, req_method)
@@ -832,17 +889,95 @@ class _WSDispatchLanes:
                 # caller's request deadline kills. Past the control bound the reader parks on
                 # ``control_pending.put`` (bounded by the stalled-lane watchdog), keeping arrival
                 # order among control verbs instead of spilling ahead onto the serial lane.
-                await self.bounded_park(self.control_pending.put(req), "control_pending.put")
-                return
-            if self._concurrent_read(req, method):
-                # A read past the waiting cap parks the reader, as the serial lane did; released
-                # when its task ends (a read cancelled before it ran releases it too).
-                await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
-            await self.bounded_park(self.pending.put(req), "pending.put")
+                target, stage = self.control_pending, "control_pending.put"
+            else:
+                target, stage = self.pending, "pending.put"
+            # Only an actual wait needs a timeout task. No await between
+            # checking capacity and admitting this frame on the owner loop.
+            if target.full():
+                await self.bounded_park(target.put(req), stage)
+            else:
+                target.put_nowait(req)
         except BaseException:
             if recorded_at:
                 received.pop(id(req), None)
             raise
+
+    async def read_frames(self, ws: Any) -> None:
+        """Watch one reader for the connection, not a new task per receive.
+
+        Wake an idle socket on a failed reply. Never cancel a handler, a
+        watchdog closing the socket, or teardown to do it. The parent task
+        still receives cancellation during server shutdown.
+        """
+        assert self.dispatcher is not None
+        reader = asyncio.create_task(self._receive_loop(ws))
+
+        def wake(_done: asyncio.Future) -> None:
+            if self._waiting_for_frame:
+                reader.cancel()
+
+        self.send_failed.add_done_callback(wake)
+        self.dispatcher.add_done_callback(wake)
+        try:
+            await reader
+        except asyncio.CancelledError:
+            if _cancelling() or not (self.send_failed.done() or self.dispatcher.done()):
+                raise
+            raise _SendFailed from None
+        finally:
+            self.send_failed.remove_done_callback(wake)
+            self.dispatcher.remove_done_callback(wake)
+
+    async def _receive_loop(self, ws: Any) -> None:
+        assert self.dispatcher is not None
+        peer = self.peer
+        # A buffered startup burst needs no extra task or wait per frame.
+        # Yield periodically even if the socket never runs out of data.
+        burst = 0
+        while not self.send_failed.done() and not self.dispatcher.done():
+            if burst == 8:
+                burst = 0
+                await asyncio.sleep(0)
+                if self.send_failed.done() or self.dispatcher.done():
+                    return
+            try:
+                self._waiting_for_frame = True
+                try:
+                    raw = await ws.receive_text()
+                finally:
+                    self._waiting_for_frame = False
+                burst += 1
+                received_at = time.monotonic()
+                _note_dashboard_client_activity()
+            except _SendFailed:
+                raise
+            except _WebSocketDisconnect as exc:
+                self.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
+                break
+            # health: allow BLE001 -- ASGI receive boundary: log the adapter traceback, then drain accepted input.
+            except Exception:
+                self.disconnect_reason = "receive_failed"
+                _log.exception("ws receive failed peer=%s", peer)
+                break
+            line = raw.strip()
+            if not line:
+                continue
+            self.messages += 1
+            try:
+                req = json.loads(line)
+            except json.JSONDecodeError as exc:
+                self.parse_errors += 1
+                _log.warning("ws parse error peer=%s index=%d error=%s chars=%d", peer, self.messages, exc, len(line))
+                await self.reply(self.error(-32700, "parse error", None), "send_failed_after_parse_error",
+                                 "ws parse-error reply send failed peer=%s", peer)
+                continue
+            if isinstance(req, dict) and req.get("method") == "gateway.ping":
+                req_id = req.get("id")
+                await self.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
+                                 "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
+                continue
+            await self.queue_request(req, received_at=received_at)
 
     # -- waits -------------------------------------------------------------------------------------
 
@@ -883,7 +1018,7 @@ class _WSDispatchLanes:
         self._fail()
         if self.transport is not None:
             self.transport.close()
-            await self.transport._close_socket(1011, "dispatch lane stalled")
+            self.transport.start_close(1011, "dispatch lane stalled")
 
     async def unless_failed(self, aw: Any) -> Any:
         """Await *aw*, or raise _SendFailed once a reply could not be sent (the dispatcher ended on one,
@@ -904,6 +1039,10 @@ class _WSDispatchLanes:
         """At the disconnect, with no yield: drop every held lane whose start has not ended yet. A lane
         that already dispatches keeps going (a viewer leaving never stops a turn)."""
         self.client_gone.set()
+        # Unstarted projections have no recipient. Free admission immediately
+        # so draining an already received input does not wait for a read slot.
+        for task in self.concurrent_reads - self.started_reads:
+            task.cancel()
         self.held_dropped.update(key for key, started in self.held_waiting.items() if not started.is_set())
 
     async def shutdown(self) -> None:
@@ -971,7 +1110,6 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     Dispatch lanes and their teardown live in ``_WSDispatchLanes``; this owns the handshake, the reads and the close."""
     peer, transport = _ws_peer_label(ws), None
     lanes = _WSDispatchLanes(peer)
-    messages = parse_errors = 0
     try:
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
         lanes.disconnect_reason = "connected"
@@ -1032,38 +1170,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             return
 
         lanes.start()
-        while True:
-            try:
-                raw = await lanes.unless_failed(ws.receive_text())
-                received_at = time.monotonic()
-                _note_dashboard_client_activity()
-            except _SendFailed:
-                raise
-            except _WebSocketDisconnect as exc:
-                lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
-                break
-            except Exception:
-                lanes.disconnect_reason = "receive_failed"
-                _log.exception("ws receive failed peer=%s", peer)
-                break
-            line = raw.strip()
-            if not line:
-                continue
-            messages += 1
-            try:
-                req = json.loads(line)
-            except json.JSONDecodeError as exc:
-                parse_errors += 1
-                _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])
-                await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error",
-                                  "ws parse-error reply send failed peer=%s", peer)
-                continue
-            if isinstance(req, dict) and req.get("method") == "gateway.ping":
-                req_id = req.get("id")
-                await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
-                                  "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
-                continue
-            await lanes.queue_request(req, received_at=received_at)
+        await lanes.read_frames(ws)
     except (_SendFailed, _LaneStalled):
         pass
     finally:
@@ -1089,14 +1196,18 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 )
             except Exception:
                 _log.exception("ws transport teardown failed peer=%s", peer)
-        if transport is None or not transport._close_scheduled:
+        if transport is None:
             try:
-                await ws.close()
+                await asyncio.wait_for(ws.close(), timeout=_WS_CLOSE_WAIT_S)
+            except TimeoutError:
+                _log.debug("ws close timed out peer=%s", peer)
             except Exception as exc:
                 _log.debug("ws close failed peer=%s error=%s", peer, exc)
+        elif not await transport.join_close(_WS_CLOSE_WAIT_S):
+            _log.debug("ws close still pending after %.2fs peer=%s", _WS_CLOSE_WAIT_S, peer)
         _log.info(
             "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
             "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
-            peer, lanes.disconnect_reason, messages, parse_errors, lanes.dispatch_crashes, lanes.send_failures,
+            peer, lanes.disconnect_reason, lanes.messages, lanes.parse_errors, lanes.dispatch_crashes, lanes.send_failures,
             reaped_sessions, detached_sessions,
         )

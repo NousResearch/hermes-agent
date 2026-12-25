@@ -207,7 +207,11 @@ function samePatchedSlice(prev: SessionInfo[], next: SessionInfo[]): boolean {
     const a = prev[idx]
     const b = next[idx]
 
-    if (Boolean(a.unread) !== Boolean(b.unread) || Boolean(a.is_active) !== Boolean(b.is_active)) {
+    if (
+      Boolean(a.unread) !== Boolean(b.unread) ||
+      Boolean(a.is_active) !== Boolean(b.is_active) ||
+      Boolean(a.is_running) !== Boolean(b.is_running)
+    ) {
       return false
     }
   }
@@ -324,6 +328,12 @@ function normalizePatchedRow(
     fetched.is_active !== undefined
       ? Boolean(fetched.is_active)
       : fetched.ended_at == null && Date.now() / 1000 - fallbackLastActive < 300
+  const isRunning =
+    fetched.is_running !== undefined
+      ? Boolean(fetched.is_running)
+      : fetched.ended_at != null && existing?.is_running
+        ? false
+        : undefined
   const unread = derivePatchedUnread(raw, existing, fallbackLastActive)
   const stampedConnectionId = resolvePatchedConnectionId(fetched, owner, activeConnectionId)
 
@@ -334,6 +344,7 @@ function normalizePatchedRow(
     archived: Boolean(fetched.archived),
     is_active: isActive,
     is_default_profile: profile === 'default',
+    ...(isRunning !== undefined ? { is_running: isRunning } : {}),
     last_active: fallbackLastActive,
     pinned: Boolean(fetched.pinned),
     preview: fetched.preview || existing?.preview || null,

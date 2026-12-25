@@ -804,6 +804,14 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)
         session["is_default_profile"] = session["profile"] == "default"
+        # Single-row delta refreshes need the same live-turn signal as projects.tree
+        # so mid-turn deltas keep a separate-process turn in Working and end-of-turn
+        # deltas clear it immediately instead of falling back to the 300s is_active window.
+        from tui_gateway.project_tree_paging import session_is_running_for_home
+
+        session["is_running"] = session_is_running_for_home(
+            session, str(_history_profile_home(profile)), persistence=store
+        )
         # A cron run's liveness is scheduler ownership, not the 300s activity
         # window (#88443): a run inside a long tool call is still owned. A
         # unified-runtime run's local id names no job, so stamp its identity first.

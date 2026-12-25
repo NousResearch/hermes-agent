@@ -14,8 +14,10 @@ dedicated secondary bot into another profile (#104933).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional
+
+from gateway.telegram_identity import known_chat_ids
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +103,7 @@ class ProfileRoute:
         if (
             self.chat_id
             and self.chat_id not in (chat_id, parent_chat_id)
+            and self.chat_id not in known_chat_ids(platform, chat_id)
             and not _whatsapp_user_chat_ids_match(platform, self.chat_id, chat_id)
             and not _whatsapp_user_chat_ids_match(platform, self.chat_id, parent_chat_id)
         ):
@@ -178,13 +181,27 @@ def parse_profile_routes(raw: Optional[list[dict[str, Any]]]) -> list[ProfileRou
     return routes
 
 
+def current_routes(routes: list[ProfileRoute], platform: str, chat_id: Optional[str]) -> list[ProfileRoute]:
+    """*routes* without those a Telegram group left behind under its old id: the same route written
+    again under the new id replaces them, where both would otherwise match and tie."""
+    current, *old = known_chat_ids(platform, chat_id)
+    if not old:
+        return routes
+
+    def scope(route: ProfileRoute) -> ProfileRoute:
+        return replace(route, name="", profile="", chat_id=None)
+
+    renewed = {scope(route) for route in routes if route.chat_id == current}
+    return [route for route in routes if route.chat_id not in old or scope(route) not in renewed]
+
+
 def match_profile_route(
     routes: list[ProfileRoute], platform: str, guild_id: Optional[str] = None, chat_id: Optional[str] = None,
     thread_id: Optional[str] = None, parent_chat_id: Optional[str] = None,
     adapter_profile: Optional[str] = None, user_id: Optional[str] = None,
 ) -> Optional[ProfileRoute]:
     """Return the first (most specific) matching route, or None."""
-    for route in routes:
+    for route in current_routes(routes, platform, chat_id):
         if route.matches(platform, guild_id=guild_id, chat_id=chat_id, thread_id=thread_id,
                          parent_chat_id=parent_chat_id, adapter_profile=adapter_profile,
                          user_id=user_id):

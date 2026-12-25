@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pytest
 
+import hermes_yaml as yaml
 from tests.e2e.core.platforms import _contract as C
 from tests.e2e.core.platforms._drv_telegram import TelegramDriver
 from tests.e2e.core.platforms._helpers import Director, GatewayUnderTest
@@ -80,6 +81,58 @@ def test_group_upgraded_to_supergroup_keeps_replies_rights_and_conversation(tmp_
         assert "heron" in str(director.requests["restarted"][0]["messages"])
         assert len(refused()) == learned, refused()
         assert not director.turns.get("claim")
+    finally:
+        gw.stop()
+        llm.stop()
+        drv.stop()
+
+
+def test_settings_added_under_the_new_id_apply_to_the_same_group(tmp_path) -> None:
+    """The user keeps the allowlist (old id), then configures the ids Telegram shows now."""
+    drv = TelegramDriver()
+    drv.start()
+    director = Director()
+    llm = FakeLLMServer(director)
+    llm.start()
+    routed_old, routed_new, topics_old, topics_new = OLD - 1, NEW - 1, OLD - 2, NEW - 2
+    listed = [str(OLD), str(routed_old), str(topics_old)]
+    cfg = C.merge(drv.gateway_config(), {
+        "gateway": {"multiplex_profiles": True, "profile_routes": [
+            {"name": "team", "platform": "telegram", "profile": "work", "chat_id": str(routed_new)}]},
+        "platforms": {"telegram": {
+            "channel_overrides": {str(NEW): {"model": "override-model"}},
+            "extra": {"require_mention": False, "allowed_chats": listed, "group_allowed_chats": listed,
+                      "free_response_topics": [f"{topics_new}:12"]}}}})
+    gw = GatewayUnderTest(tmp_path / "rig", llm_base_url=llm.base_url, config=cfg,
+                          env=drv.gateway_env(), ready=drv.connected)
+    work = yaml.safe_load((gw.hermes_home / "config.yaml").read_text(encoding="utf-8"))
+    work.pop("platforms"), work.pop("gateway")
+    work["model"]["default"] = "work-model"
+    profile = gw.hermes_home / "profiles" / "work"
+    profile.mkdir(parents=True)
+    (profile / "config.yaml").write_text(yaml.safe_dump(work), encoding="utf-8")
+    st, writer = drv.standin, int(drv.other_user_id)
+
+    def ask(chat_id, token, **chat):
+        st._inbound({**SUPERGROUP, "id": chat_id, **chat}, writer, text=f"hello [in:{token}]")
+
+    def model_for(chat_id, token):
+        wait_until(lambda: any(f"reply to {token}" in v.text for v in st.visible(chat_id)),
+                   f"the reply to {token} in {chat_id}", on_timeout=lambda: st.describe() + gw.tail())
+        return director.requests[token][0]["model"]
+
+    try:
+        gw.start()
+        for old, new in ((OLD, NEW), (routed_old, routed_new), (topics_old, topics_new)):
+            st._inbound({**GROUP, "id": old}, writer, migrate_to_chat_id=new)
+        ask(CLAIMANT, "unlisted")
+        ask(NEW, "override")
+        ask(routed_new, "route")
+        ask(topics_new, "general", is_forum=True)
+        assert model_for(NEW, "override") == "override-model"
+        assert model_for(routed_new, "route") == "work-model"
+        assert model_for(topics_new, "general")
+        assert not director.turns.get("unlisted")
     finally:
         gw.stop()
         llm.stop()

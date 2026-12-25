@@ -47,6 +47,20 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         help="Install disabled (skip confirmation prompt); enable later with `hermes plugins enable <name>`",
     )
 
+    plugins_import = plugins_subparsers.add_parser(
+        "import", help="Install a portable plugin package from a .zip archive, with a compatibility report")
+    plugins_import.add_argument("archive", help="Path to a .zip holding an Agent Plugins v1 package")
+    plugins_import.add_argument(
+        "--dry-run", action="store_true", help="Print the compatibility report and digest; install nothing")
+    plugins_import.add_argument(
+        "--accept-partial", action="store_true",
+        help="Install only the supported components when the report skips some (required without a terminal)")
+    plugins_import.add_argument(
+        "--digest", metavar="SHA256",
+        help="Refuse unless the staged package matches this digest from an earlier --dry-run")
+    plugins_import.add_argument(
+        "--yes-deps", action="store_true", help="Answer the Python dependency consent question yourself")
+
     plugins_search = plugins_subparsers.add_parser(
         "search", help="Search the curated Hermes plugin catalog")
     plugins_search.add_argument(

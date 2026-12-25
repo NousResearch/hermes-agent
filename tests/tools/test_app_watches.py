@@ -30,10 +30,11 @@ class Reply:
 
 
 class Nous:
-    """Both services. *allowed*: whether the person let this agent watch the account."""
+    """Both services. *allowed*: whether the person let this agent watch the account. *refuses*: how the events service
+    answers a subscription."""
 
-    def __init__(self, *, allowed=True, subscribes=True):
-        self.allowed, self.subscribes = allowed, subscribes
+    def __init__(self, *, allowed=True, refuses=None):
+        self.allowed, self.refuses = allowed, refuses
         self.watches, self.subscriptions = {}, {}
 
     def watched_by(self, agent, *, is_you=False, profile="default"):
@@ -72,10 +73,12 @@ class Nous:
             case "GET", "/api/v1/grants/requests/gr_1/":
                 return Reply(200, {"status": "approved" if self.allowed else "pending"})
             case "PUT", "/v1/events/subscriptions/":
-                if not self.subscribes:
-                    return Reply(400, {"error": "invalid_request", "detail": "rule: unknown op"})
+                if self.refuses:
+                    return Reply(*self.refuses)
                 self.subscriptions[name] = json
                 return Reply(201, {})
+            case "GET", "/v1/events/":
+                return Reply(200, {"subscriptions": []})
             case "DELETE", "/v1/events/subscriptions/":
                 return Reply(204) if self.subscriptions.pop(name, None) else Reply(404, {"error": "not_found"})
         raise AssertionError(f"no {method} {path}")
@@ -105,13 +108,13 @@ class Person:
 def ask(tmp_path):
     inbox = EventInbox(tmp_path / "event_inbox.db")
 
-    def run(nous, person, **change):
+    def run(nous, person, where="agent:main:local:dm:s1", **change):
         using = Services(
             PortalConnectorClient(transport=nous, endpoint_resolver=lambda: "https://nous.test",
                                   header_provider=lambda _url: {"Authorization": f"Bearer {TOKEN}"}),
             EventsPlaneClient(transport=nous, origin=lambda: "https://nous.test", read_token=lambda: TOKEN), lambda: inbox)
         run.using = using
-        return json.loads(start_watch(HostedTarget("github"), {**ASK, **change}, session_key="agent:main:local:dm:s1",
+        return json.loads(start_watch(HostedTarget("github"), {**ASK, **change}, session_key=where,
                                       card_channel=lambda: person, using=using))
 
     run.inbox = inbox
@@ -163,10 +166,35 @@ def test_a_watch_without_access_asks_for_it_on_the_agent_grant_card_and_then_sta
     assert [view["title"] for view in person.cards] == ["Let this agent watch your GitHub?", "GitHub access"]
 
 
-def test_a_rule_the_events_service_refuses_leaves_no_watch_behind(ask):
-    nous = Nous(subscribes=False)
-    assert "rule: unknown op" in ask(nous, Person(nous, "start"), rule={"field": "x", "op": "?"})["error"]
+BAD_RULE = (400, {"error": "invalid_request", "detail": "rule: unknown op"})
+
+
+@pytest.mark.parametrize("refuses, says", [
+    (BAD_RULE, "rule: unknown op"),
+    ((409, {"error": "changed"}), "Try once more"),  # and then the service does not list the subscription
+], ids=["a bad rule", "an answer that makes no sense"])
+def test_a_subscription_that_fails_leaves_everything_as_it_was(ask, refuses, says):
+    nous = Nous(refuses=refuses)
+    assert says in ask(nous, Person(nous, "start"))["error"]
     assert (nous.watches, ask.inbox.watches()) == ({}, [])
+
+    nous.refuses = None
+    ask(nous, Person(nous, "start"))
+    before = ask.inbox.watches()
+    nous.refuses = refuses
+    assert says in ask(nous, Person(nous), where="agent:main:local:dm:s2", what="something else", rule={"all": []})["error"]
+    assert (len(nous.watches), ask.inbox.watches()) == (1, before)
+
+
+def test_what_an_event_says_cannot_end_a_watch_or_drop_its_rule(ask, monkeypatch):
+    nous = Nous()
+    ask(nous, Person(nous, "start"))
+    [watch_id], subscriptions = nous.watches, dict(nous.subscriptions)
+    monkeypatch.setattr("approval.context.bound_turn_origin", lambda: "app_event")
+    for answer in (json.loads(stop_watch(watch_id, using=ask.using)), ask(nous, Person(nous))):
+        assert "only when the user asks" in answer["error"]
+    assert (list(nous.watches), nous.subscriptions) == ([watch_id], subscriptions)
+    assert ask(nous, Person(nous), rule={"all": []})["status"] == "watching", "it may still tune the rule"
 
 
 def test_the_agent_changes_its_rule_and_ends_its_watch_without_a_card(ask):

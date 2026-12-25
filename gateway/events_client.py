@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import sqlite3
@@ -170,24 +171,21 @@ def _profile_scope(home: Path | None):
 
 async def app_events_watcher(runner: GatewayRunner, *, wake: WakeHandler = wake_conversation) -> None:
     """Keep one link per agent that watches something, and hand saved events over."""
-    links: dict[str, asyncio.Task[None]] = {}
     saved = asyncio.Event()
+    links = _Links(saved.set)
     try:
         while runner._running:
             path = inbox_path()
             if path.exists():
                 inbox = await asyncio.to_thread(event_inbox, path)
                 homes = await _served_homes(runner)
-                await _keep_links(links, inbox, homes, saved.set)
+                await links.keep(inbox, homes)
                 await _hand_over(runner, inbox, homes, wake)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(saved.wait(), _TICK_SECONDS)
             saved.clear()
     finally:
-        for link in links.values():
-            link.cancel()
-        await asyncio.gather(*links.values(), return_exceptions=True)
-        await asyncio.to_thread(_release, list(links))
+        await links.close()
 
 
 async def _served_homes(runner: GatewayRunner) -> dict[str, Path | None]:
@@ -196,49 +194,62 @@ async def _served_homes(runner: GatewayRunner) -> dict[str, Path | None]:
     return {name or calling_profile(): home for name, home in await _resolve_handoff_watch_scopes(runner)}
 
 
-async def _keep_links(links: dict[str, asyncio.Task[None]], inbox: EventInbox, homes: dict[str, Path | None],
-                      on_saved: Callable[[], None]) -> None:
-    from gateway.status import acquire_scoped_lock
-    from tools.connectors.events_plane import connect_url
-
-    watches = await asyncio.to_thread(inbox.watches)
-    wanted = {watch.agent_id: watch.profile for watch in watches if watch.profile in homes}
-    for agent_id in links.keys() - wanted.keys():
-        links.pop(agent_id).cancel()
-        await asyncio.to_thread(_release, [agent_id])
-    for agent_id, profile in wanted.items():
-        if (link := links.get(agent_id)) is not None and not link.done():
-            continue
-        if link is not None:
-            logger.error("events link stopped; starting it again", exc_info=link.exception())
-        # Another gateway of this machine may serve the same agent, and two connections replace each other for ever.
-        held, _owner = await asyncio.to_thread(acquire_scoped_lock, _LOCK_SCOPE, agent_id)
-        if held:
-            read_token = _token_reader(agent_id, homes[profile])
-            links[agent_id] = asyncio.create_task(
-                EventsLink(agent_id, connect_url(), inbox, read_token, on_saved).run(), name="events-link")
-
-
 _LOCK_SCOPE = "events-plane"
+
+
+class _Links:
+    """The running links by agent, and the homes of the profiles that watch through each: any of their logins will do."""
+
+    def __init__(self, on_saved: Callable[[], None]):
+        self._on_saved = on_saved
+        self._running: dict[str, asyncio.Task[None]] = {}
+        self._homes: dict[str, list[Path | None]] = {}
+
+    async def keep(self, inbox: EventInbox, homes: dict[str, Path | None]) -> None:
+        from gateway.status import acquire_scoped_lock
+        from tools.connectors.events_plane import connect_url
+
+        watches = await asyncio.to_thread(inbox.watches)
+        served = dict.fromkeys((watch.agent_id, watch.profile) for watch in watches if watch.profile in homes)
+        self._homes = {agent_id: [homes[profile] for agent, profile in served if agent == agent_id]
+                       for agent_id, _profile in served}
+        for agent_id in self._running.keys() - self._homes.keys():
+            self._running.pop(agent_id).cancel()
+            await asyncio.to_thread(_release, [agent_id])
+        for agent_id in self._homes:
+            if (link := self._running.get(agent_id)) is not None and not link.done():
+                continue
+            if link is not None:
+                logger.error("events link stopped; starting it again", exc_info=link.exception())
+            # Another gateway of this machine may serve the same agent, and two connections replace each other for ever.
+            held, _owner = await asyncio.to_thread(acquire_scoped_lock, _LOCK_SCOPE, agent_id)
+            if held:
+                read_token = functools.partial(self.token_of, agent_id)
+                self._running[agent_id] = asyncio.create_task(
+                    EventsLink(agent_id, connect_url(), inbox, read_token, self._on_saved).run(), name="events-link")
+
+    async def token_of(self, agent_id: str) -> str | None:
+        from tools.connectors.events_plane import agent_id_of
+        from tools.managed_tool_gateway import read_nous_access_token
+        for home in self._homes.get(agent_id, ()):
+            async with _profile_scope(home):
+                token = await asyncio.to_thread(read_nous_access_token)
+            if token is not None and agent_id_of(token) == agent_id:
+                return token
+        logger.info("no Nous Portal login of the agent these app events are for")
+        return None
+
+    async def close(self) -> None:
+        for link in self._running.values():
+            link.cancel()
+        await asyncio.gather(*self._running.values(), return_exceptions=True)
+        await asyncio.to_thread(_release, list(self._running))
 
 
 def _release(agent_ids: list[str]) -> None:
     from gateway.status_scoped_locks import release_scoped_lock
     for agent_id in agent_ids:
         release_scoped_lock(_LOCK_SCOPE, agent_id)
-
-
-def _token_reader(agent_id: str, home: Path | None) -> Callable[[], Awaitable[str | None]]:
-    async def read() -> str | None:
-        from tools.connectors.events_plane import agent_id_of
-        from tools.managed_tool_gateway import read_nous_access_token
-        async with _profile_scope(home):
-            token = await asyncio.to_thread(read_nous_access_token)
-        if token is None or agent_id_of(token) != agent_id:
-            logger.info("no Nous Portal login of the agent these app events are for")
-            return None
-        return token
-    return read
 
 
 async def _hand_over(runner: GatewayRunner, inbox: EventInbox, homes: dict[str, Path | None], wake: WakeHandler) -> None:

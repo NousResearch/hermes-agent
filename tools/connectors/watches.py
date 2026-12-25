@@ -17,6 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from approval.context import _is_unattended_turn_approval_context, _no_user_can_answer
 from tools.cards.model import CardAnswer, CardState
 from tools.cards.run import Card, CardChannel, channel_for, run_card
 from tools.cards.watch import WATCH, WatchData, WatchedElsewhere
@@ -38,6 +39,8 @@ _NOBODY_TO_ASK = ("Nobody can press a card here, and a watch starts only from a 
                   "Desktop, in a terminal chat or in a messaging app.")
 _NO_CONVERSATION = "There is no conversation here that an event could wake."
 _SIGN_IN_AGAIN = "This Nous Portal login does not name an agent yet. Ask the user to sign in to Nous Portal again."
+_NOT_WITHOUT_A_PERSON = ("No person started this turn. A watch can be ended, or left without a rule, only when the user asks "
+                         "for it. Tell them, or give a rule.")
 _DO_NOT_ASK_AGAIN = "Do not ask again unless the user brings it up."
 
 _ENDINGS = {
@@ -152,8 +155,11 @@ class _Start:
         mine = next((watch for watch in same if watch.agent.is_you and watch.profile == self._profile), None)
         if mine is not None:
             # The person agreed to this watch before. Its rule and its conversation can change without a new press.
+            if self._ask.rule is None and _nobody_present():
+                raise _Refused(tool_error(_NOT_WITHOUT_A_PERSON))
             return self._create(is_new=False)
-        return self._ask_person(next(iter(same), None))
+        # One of this Hermes's own profiles first: that watch can move.
+        return self._ask_person(min(same, key=lambda watch: not watch.agent.is_you, default=None))
 
     def _is_same(self, watch: Watch) -> bool:
         return (watch.connection_id, watch.trigger_slug, watch.trigger_config) == (
@@ -235,7 +241,8 @@ class _Start:
             raise _Refused(tool_error(f"{self._app} refused the trigger: {watch.detail or 'no reason given'}. "
                                       "Correct 'trigger' or 'config' before asking again."))
         ask, subscription_id, inbox = self._ask, subscription_id_of(watch.watch_id), self._using.inbox()
-        # First, so that an event can never arrive for a watch this computer does not know.
+        before = next((known for known in inbox.watches() if known.subscription_id == subscription_id), None)
+        # Before the service knows it, so that an event can never arrive for a watch this computer does not know.
         inbox.add_watch(LocalWatch(subscription_id, watch.watch_id, self._agent_id, self._profile, self._session_key,
                                    self._app, ask.line))
         try:
@@ -246,6 +253,8 @@ class _Start:
             if is_new:
                 inbox.end_watch(subscription_id)
                 self._using.portal.delete_watch(watch.watch_id)
+            elif before is not None:
+                inbox.add_watch(before)
             raise
         return {"status": "watching", **_row(watch), "note": _note(watch)}
 
@@ -289,7 +298,15 @@ def _list(using: Services) -> dict[str, Any]:
         for watch in using.portal.watches(calling_profile())]}
 
 
+def _nobody_present() -> bool:
+    """An event's text comes from outside and starts turns by itself. Such a turn may still change a rule, which is how
+    an agent tunes its watch, but not end the watch or drop the rule."""
+    return _is_unattended_turn_approval_context() or _no_user_can_answer()
+
+
 def _stop(using: Services, watch_id: Any) -> dict[str, Any]:
+    if _nobody_present():
+        raise _Refused(tool_error(_NOT_WITHOUT_A_PERSON))
     if not isinstance(watch_id, str) or not any(
             watch.watch_id == watch_id and watch.agent.is_you for watch in using.portal.watches(calling_profile())):
         raise _Refused(tool_error("'watch_id' is not one of this agent's watches. Action watches lists them. Another agent's "

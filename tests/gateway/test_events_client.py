@@ -3,6 +3,7 @@ event is acknowledged, believes ``savedThrough`` only with the incarnation it ga
 """
 
 import asyncio
+import dataclasses
 import json
 import os
 import signal
@@ -16,13 +17,14 @@ import websockets
 
 from approval.context import _UNATTENDED_TURN_STARTERS
 from gateway.config import GatewayConfig
-from gateway.events_client import EventsLink, wake_conversation
+from gateway.events_client import EventsLink, _Links, wake_conversation
 from gateway.platforms.event import MessageEvent
 from gateway.relay.redial_backoff import RedialBackoff
 from gateway.run import GatewayRunner
 from gateway.session_authority import initialize_session_authority
 from gateway.session_contract import SessionActor
 from gateway.session_local import create_local_session
+from hermes_constants import get_hermes_home
 from tests.gateway.test_automation_compression_media import _admit_human, _discord_owner
 from tests.waiting import async_wait_until
 from tools.connectors.event_inbox import AppEvent, EventInbox, LocalWatch
@@ -164,6 +166,30 @@ async def test_an_agent_that_is_switched_off_stops_dialling(tmp_path):
     async with websockets.serve(switched_off, "127.0.0.1", 0) as server:
         link = _link(f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}", EventInbox(tmp_path / "event_inbox.db"))
         assert await link._connection() == 3600, "an ordinary redial waits at most 0.01 seconds here"
+
+
+@pytest.mark.asyncio
+async def test_a_profile_that_signs_out_does_not_stop_the_events_of_another_with_the_same_agent(tmp_path, monkeypatch):
+    signed_in = {"work": "h.eyJhZ2VudF9pZCI6Imluc3RfMSJ9.work", "home": "h.eyJhZ2VudF9pZCI6Imluc3RfMSJ9.home"}
+    homes = {name: tmp_path / name for name in signed_in}
+    for home in homes.values():
+        home.mkdir()
+    monkeypatch.setattr("tools.managed_tool_gateway.read_nous_access_token", lambda: signed_in.get(get_hermes_home().name))
+    monkeypatch.setattr("gateway.events_client.EventsLink.run", lambda _self: asyncio.Event().wait())
+    monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+    inbox = EventInbox(tmp_path / "event_inbox.db")
+    for name in homes:
+        inbox.add_watch(dataclasses.replace(_watch(), subscription_id=name, profile=name))
+    links = _Links(lambda: None)
+    try:
+        await links.keep(inbox, homes)
+        assert await links.token_of("inst_1") == signed_in.pop("work")
+        assert await links.token_of("inst_1") == signed_in["home"]
+        inbox.end_watch("home")
+        await links.keep(inbox, homes)
+        assert await links.token_of("inst_1") is None, "a profile that watches nothing lends no login"
+    finally:
+        await links.close()
 
 
 @pytest.mark.asyncio

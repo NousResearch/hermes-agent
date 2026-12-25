@@ -57,9 +57,16 @@ class EventsPlaneClient:
             if exc.code != "changed":
                 raise
             # It exists, perhaps stopped. An edit has to name the revision it replaces.
-            known = self._request("GET", f"/v1/events/subscriptions?profile={wanted['profile']}").json()["subscriptions"]
-            revision = next(s["revision"] for s in known if s["subscriptionId"] == subscription_id)
-            self._request("PUT", path, {**wanted, "revision": revision})
+            self._request("PUT", path, {**wanted, "revision": self._revision_of(subscription_id, wanted["profile"])})
+
+    def _revision_of(self, subscription_id: str, profile: str) -> int:
+        response = self._request("GET", f"/v1/events/subscriptions?profile={profile}")
+        try:
+            return next(int(known["revision"]) for known in response.json()["subscriptions"]
+                        if known["subscriptionId"] == subscription_id)
+        except (KeyError, StopIteration, TypeError, ValueError) as exc:
+            raise ToolGatewayError("events service did not list the subscription", code="INVALID_RESPONSE",
+                                   status=response.status_code, retryable=True) from exc
 
     def unsubscribe(self, subscription_id: str) -> None:
         try:

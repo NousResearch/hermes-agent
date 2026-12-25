@@ -97,6 +97,25 @@ def test_aged_unadmitted_capture_is_swept_unless_a_transcript_names_it(home):
         db.close()
 
 
+def test_the_sweep_collects_an_encode_whose_clip_is_gone(home):
+    """One finished after its clip was released, and one an earlier version left inside the clip's folder."""
+    db = storage_handle(home)
+    try:
+        seed_session(db, 's', 'telegram')
+        clip, gone = (Path(capture_native_media([_staged(data)])[0]['path']) for data in (b'clip', b'gone'))
+        seed_messages(db, 's', {'role': 'user', 'content': f'It is saved at: {clip}.'})
+        kept, late = media_module.kept_encode_path(clip), media_module.kept_encode_path(gone)
+        media_module.release_unheld_media(db, [{'path': str(gone), 'sha256': gone.parent.name}])
+        earlier = clip.with_name('.sent.mp4')
+        for encode in (kept, late, earlier):
+            encode.parent.mkdir(exist_ok=True)
+            encode.write_bytes(b'encode')
+        media_module._sweep_unadmitted_media(db, time.time() + 60, settled=set())
+        assert (clip.exists(), kept.exists(), late.exists(), earlier.exists()) == (True, True, False, False)
+    finally:
+        db.close()
+
+
 @pytest.mark.platforms('linux')
 def test_orphan_sweep_never_follows_a_redirected_media_root(home):
     db = storage_handle(home)

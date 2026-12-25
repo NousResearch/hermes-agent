@@ -82,6 +82,11 @@ class LeakedToolCall:
         return f"`{self.name}` tool call" if self.name else "cut-off tool call"
 
 
+def _match_end(pattern: re.Pattern, text: str, pos: int) -> int:
+    found = pattern.match(text, pos)
+    return found.end() if found else pos
+
+
 def _blank(match: re.Match) -> str:
     # Same length, so offsets in the masked text index the original.
     return " " * len(match.group(0))
@@ -149,13 +154,13 @@ def _hermes_json(text: str, known: _Known) -> Iterator[_Match]:
         if stripped.startswith("{"):
             obj, obj_end = _decode_object(text, m.end() + len(body) - len(stripped))
             if obj is not None and isinstance(obj.get("name"), str):
-                if known(obj["name"]):
-                    yield (m.start(), known(obj["name"]), "hermes_json", close >= 0 and _arguments_ok(obj),
+                if offered := known(obj["name"]):
+                    yield (m.start(), offered, "hermes_json", close >= 0 and _arguments_ok(obj),
                            end if close >= 0 else obj_end)
                 continue
         name = _JSON_NAME_RE.search(body)
-        if name and known(name.group(1)):
-            yield m.start(), known(name.group(1)), "hermes_json", False, end
+        if name and (offered := known(name.group(1))):
+            yield m.start(), offered, "hermes_json", False, end
 
 
 def _xml_function(text: str, known: _Known) -> Iterator[_Match]:
@@ -169,7 +174,7 @@ def _xml_function(text: str, known: _Known) -> Iterator[_Match]:
         body = text[m.end():close if close >= 0 else len(text)]
         balanced = body.count("<parameter=") == body.count("</parameter>")
         if close >= 0:
-            end = _XML_WRAPPER_CLOSE_RE.match(text, close + len("</function>")).end()
+            end = _match_end(_XML_WRAPPER_CLOSE_RE, text, close + len("</function>"))
         else:
             end = nxt.start() if nxt else len(text)
         yield m.start(), name, "xml_function", close >= 0 and balanced, end
@@ -196,7 +201,7 @@ def _harmony(text: str, known: _Known) -> Iterator[_Match]:
         lead = _HARMONY_ARGS_RE.match(text, m.end())
         obj, end = _decode_object(text, lead.end()) if lead else (None, len(text))
         if obj is not None:
-            end = _HARMONY_CALL_END_RE.match(text, end).end()
+            end = _match_end(_HARMONY_CALL_END_RE, text, end)
         yield m.start(), name, "harmony", obj is not None, end
 
 
@@ -266,7 +271,7 @@ def find_trailing_leaked_tool_call(text: Any, tool_names: Collection[str]) -> Op
         return _xml_fragment(text, masked)  # a fragment ends the text by construction
     markers: deque[re.Match] = deque(maxlen=_TRAILING_MARKERS)
     for m in _CALL_MARKER_RE.finditer(masked):
-        if _known(m.group(m.lastindex), tool_names):
+        if _known(m.group(m.lastindex or 0), tool_names):
             markers.append(m)
     tried: set[int] = set()
     for m in reversed(markers):

@@ -142,16 +142,18 @@ def test_host_terminal_shell_is_not_the_terminal_the_server_started_in(tmp_path,
     from hermes_cli import web_host_terminal
     from hermes_constants import get_hermes_home
 
-    leaked = {"KITTY_WINDOW_ID", "TMUX", "TMUX_PANE", "WEZTERM_PANE", "WT_SESSION"}
+    leaked = {"KITTY_WINDOW_ID", "TMUX", "TMUX_PANE", "WEZTERM_PANE", "WT_SESSION", "XTERM_VERSION"}
     for name in leaked:
         monkeypatch.setenv(name, "1")
-    monkeypatch.setenv("VSCODE_GIT_IPC_HANDLE", "kept")
+    kept = {"VSCODE_GIT_IPC_HANDLE": "git.sock", "ZELLIJ_CONFIG_DIR": "zellij"}  # GIT_ASKPASS; a user setting
+    for name, value in kept.items():
+        monkeypatch.setenv(name, value)
 
     _argv, _cwd, env, _shell_name = web_host_terminal.resolve_argv(home=get_hermes_home(), requested_cwd=str(tmp_path))
 
     assert not leaked & set(env)
     assert env["TERM_PROGRAM"] == "Hermes"
-    assert env["VSCODE_GIT_IPC_HANDLE"] == "kept"
+    assert kept.items() <= env.items()
     monkeypatch.setattr(os, "environ", env)
     assert detect_terminal_graphics() == "unicode"
 

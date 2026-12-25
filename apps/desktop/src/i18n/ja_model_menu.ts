@@ -3,7 +3,7 @@ export const jaModelMenu = {
   search: 'モデルを検索',
   noModels: 'モデルが見つかりません',
   editModels: 'モデルを編集…',
-  followDefault: '設定のデフォルトを使用',
+  useDefault: (model: string) => (model ? `デフォルトを使用 (${model})` : 'デフォルトを使用'),
   refreshModels: 'モデルを更新',
   favorites: 'お気に入り',
   addFavorite: 'お気に入りに追加',

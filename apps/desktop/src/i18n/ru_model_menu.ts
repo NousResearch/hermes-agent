@@ -3,7 +3,7 @@ export const ruModelMenu = {
   search: 'Поиск моделей',
   noModels: 'Модели не найдены',
   editModels: 'Изменить модели…',
-  followDefault: 'Использовать модель по умолчанию из настроек',
+  useDefault: (model: string) => (model ? `По умолчанию (${model})` : 'По умолчанию'),
   refreshModels: 'Обновить модели',
   favorites: 'Избранное',
   addFavorite: 'Добавить в избранное',

@@ -22,7 +22,7 @@ export const zhModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaReferenceTitle: index => `参考 ${index}`,
   moaAddReference: '添加参考模型',
   loading: '正在加载模型配置...',
-  appliesDesc: '应用于新会话。可在输入框的模型选择器中临时切换当前对话。',
+  appliesDesc: '应用于新会话及设为“使用默认模型”的对话。可在输入框的模型选择器中临时切换当前对话。',
   provider: '提供方',
   model: '模型',
   applying: '应用中...',

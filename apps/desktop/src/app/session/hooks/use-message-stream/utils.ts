@@ -13,6 +13,7 @@ export type SessionRuntimeStatePatch = Partial<
     | 'cwd'
     | 'fast'
     | 'model'
+    | 'modelFollowsDefault'
     | 'modelRevision'
     | 'personality'
     | 'provider'
@@ -36,6 +37,7 @@ export function monotonicRevision(current: number | undefined, next: number | un
 /** Model, policy and revision fields a frame older than the cached revision must not write. */
 export const STALE_REVISION_PATCH_KEYS: readonly (keyof SessionRuntimeStatePatch)[] = [
   'model',
+  'modelFollowsDefault',
   'provider',
   'modelRevision',
   'revision',
@@ -100,6 +102,10 @@ export function sessionInfoStatePatch(payload: GatewayEventPayload | undefined):
 
   if (typeof payload?.provider === 'string') {
     patch.provider = payload.provider || ''
+  }
+
+  if (typeof payload?.model_follows_default === 'boolean') {
+    patch.modelFollowsDefault = payload.model_follows_default
   }
 
   if (typeof payload?.revision === 'number') {

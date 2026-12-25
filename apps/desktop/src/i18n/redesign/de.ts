@@ -353,8 +353,8 @@ export const deRedesign: RedesignOverlay = {
         }
       },
       appliesDesc:
-        'Gilt für neue Chats. Verwenden Sie die Modellauswahl im Composer, um im aktiven Chat schnell zu wechseln.',
-      mainAppliedMessage: model => `Neue Chats verwenden ${model}.`
+        'Gilt für neue Chats und Chats auf „Standard verwenden“. Verwenden Sie die Modellauswahl im Composer, um im aktiven Chat schnell zu wechseln.',
+      mainAppliedMessage: model => `Neue Chats und Chats auf „Standard verwenden“ verwenden ${model}.`
     },
     billing: {
       errors: {

@@ -12,6 +12,7 @@ import { completeFlow } from '@/store/desktop-metrics'
 import {
   $activeSessionId,
   $currentModel,
+  $currentModelSource,
   $currentProvider,
   $gatewayState,
   $modelPickerOpen,
@@ -20,10 +21,11 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { requestForSessionProfile } from '@/store/session-request-router'
-import { $focusedRuntimeId, $focusedSessionState, $sessionTiles } from '@/store/session-states'
+import { $focusedRuntimeId, $focusedSessionState, $sessionStates, $sessionTiles } from '@/store/session-states'
 
 interface ModelPickerOverlayProps {
   gateway?: HermesGateway
+  onFollowDefault?: (sessionId?: null | string) => Promise<boolean> | void
   onSelect: (selection: ModelSelection) => void
   ownerConnectionId?: string
   profile: string
@@ -32,6 +34,7 @@ interface ModelPickerOverlayProps {
 
 export function ModelPickerOverlay({
   gateway,
+  onFollowDefault,
   onSelect,
   ownerConnectionId,
   profile,
@@ -42,6 +45,7 @@ export function ModelPickerOverlay({
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const primaryModel = useStore($currentModel)
   const primaryProvider = useStore($currentProvider)
+  const primaryModelSource = useStore($currentModelSource)
   const focusedRuntimeId = useStore($focusedRuntimeId)
   const focusedStoredSessionId = useStore($focusedStoredSessionId)
   const sessionTiles = useStore($sessionTiles)
@@ -70,7 +74,7 @@ export function ModelPickerOverlay({
     [pickerOwner.route, requestGateway]
   )
 
-  const { selectModel: selectFocusedModel } = useModelControls({
+  const { followDefaultModel: followFocusedDefaultModel, selectModel: selectFocusedModel } = useModelControls({
     cacheOwnerConnectionId: pickerOwner.connectionId,
     setupProfile: pickerOwner.route?.profile,
     cacheProfile: pickerOwner.profile,
@@ -81,8 +85,12 @@ export function ModelPickerOverlay({
   // Prefer the focused tile's runtime when the overlay opens from a tile that
   // lacked a live menu (gateway closed → fallback path).
   const sessionId = focusedRuntimeId ?? primarySessionId
+  const sessionFollowsDefault = useStoreSelector($sessionStates, states =>
+    sessionId ? Boolean(states[sessionId]?.modelFollowsDefault) : false
+  )
   const currentModel = focusedRuntimeId && focusedModel !== null ? focusedModel : primaryModel
   const currentProvider = focusedRuntimeId && focusedProvider !== null ? focusedProvider : primaryProvider
+  const followingDefault = sessionId ? sessionFollowsDefault : primaryModelSource !== 'manual'
 
   if (!gatewayOpen) {
     return null
@@ -92,7 +100,12 @@ export function ModelPickerOverlay({
     <ModelPickerDialog
       currentModel={currentModel}
       currentProvider={currentProvider}
+      followingDefault={followingDefault}
       gw={gateway}
+      onFollowDefault={() => {
+        completeFlow('model_picker')
+        void (pickerOwner.route || !onFollowDefault ? followFocusedDefaultModel : onFollowDefault)(sessionId)
+      }}
       onOpenChange={setModelPickerOpen}
       onSelect={selection => {
         completeFlow('model_picker')

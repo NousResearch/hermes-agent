@@ -273,7 +273,7 @@ def service_tier_options(connection, ref, policy, *, include_ultrafast=True):
         config, model = policy.effective(connection.authority, secrets=False) if policy else ({}, None)
         route = config.get('model') or {}
         provider, base_url = route.get('provider'), route.get('base_url')
-        if policy is not None and policy.follows_profile:
+        if policy is not None and policy.follows_model:
             from gateway.session_policy import route_launch_key
             access_token = route_launch_key(connection.authority, policy, config) or route.get('api_key')
         else:

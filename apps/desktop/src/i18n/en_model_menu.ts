@@ -5,7 +5,7 @@ export const enModelMenu: Translations['shell']['modelMenu'] = {
   search: 'Search models',
   noModels: 'No models found',
   editModels: 'Edit models…',
-  followDefault: 'Use Settings default',
+  useDefault: (model: string) => (model ? `Use default (${model})` : 'Use default'),
   refreshModels: 'Refresh models',
   favorites: 'Favorites',
   addFavorite: 'Add to favorites',

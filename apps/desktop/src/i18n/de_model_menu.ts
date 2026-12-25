@@ -3,7 +3,7 @@ export const deModelMenu = {
   search: 'Modelle durchsuchen',
   noModels: 'Keine Modelle gefunden',
   editModels: 'Modelle bearbeiten…',
-  followDefault: 'Standard aus den Einstellungen verwenden',
+  useDefault: (model: string) => (model ? `Standard verwenden (${model})` : 'Standard verwenden'),
   refreshModels: 'Modelle aktualisieren',
   favorites: 'Favoriten',
   addFavorite: 'Zu Favoriten hinzufügen',

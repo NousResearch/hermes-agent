@@ -9,12 +9,12 @@ import { normalize } from '@/lib/text'
 import { noteLiveGrantConfig } from '@/lib/voice-live-grant'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
+import { getDraftOptionEditGeneration, shouldSeedDraftOptions } from '@/store/draft-option-edits'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $connection } from '@/store/session'
 import {
   getComposerSelectionGeneration,
-  getCurrentModelSource,
   setAvailablePersonalities,
   setCurrentFastMode,
   setCurrentPersonality,
@@ -70,6 +70,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
 
       const profileRefreshEpoch = profileRefreshEpochRef.current
       const selectionGeneration = getComposerSelectionGeneration()
+      const draftOptionGeneration = getDraftOptionEditGeneration()
       const connection = $connection.get()
       const profile = $activeGatewayProfile.get()
 
@@ -125,7 +126,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         const shouldSeedComposer =
           !activeSessionIdRef.current &&
           getComposerSelectionGeneration() === selectionGeneration &&
-          (force || getCurrentModelSource() !== 'manual')
+          shouldSeedDraftOptions(draftOptionGeneration, force)
 
         if (shouldSeedComposer) {
           if (!canPublish()) {

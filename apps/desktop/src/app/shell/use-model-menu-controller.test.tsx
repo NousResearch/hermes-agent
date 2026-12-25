@@ -5,9 +5,24 @@ import { expect, it, vi } from 'vitest'
 
 import { clearReconciledPickRoute, modelPickKey, noteReconciledPickRoute } from '@/app/session/hooks/model-pick-ledger'
 import type { HermesGateway } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $daybreakByProfile, daybreakKey } from '@/store/daybreak'
+import { $modelPresets } from '@/store/model-presets'
 import { $notifications } from '@/store/notifications'
-import { $activeSessionId, $currentModel, $currentProvider } from '@/store/session'
+import {
+  $activeSessionId,
+  $currentFastMode,
+  $currentModel,
+  $currentProvider,
+  $currentReasoningEffort,
+  $currentServiceTier,
+  getCurrentModelSource,
+  setCurrentFastMode,
+  setCurrentModelSource,
+  setCurrentReasoningEffort,
+  setCurrentServiceTier
+} from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { useModelMenuController } from './use-model-menu-controller'
 
@@ -141,4 +156,206 @@ it('a queued Daybreak flip goes to the connection that was clicked, not the one 
   expect(remote.request).not.toHaveBeenCalledWith('config.set', expect.anything())
   expect(focusedRequest).not.toHaveBeenCalledWith('config.set', expect.anything())
   await waitFor(() => expect($daybreakByProfile.get()[daybreakKey('default', 'local')]).toBe(false))
+})
+
+it('effort and speed edits keep a Use default draft following the default', () => {
+  $activeSessionId.set(null)
+  $currentModel.set('model-alpha')
+  $currentProvider.set('custom')
+  setCurrentModelSource('default')
+  setCurrentReasoningEffort('medium')
+  setCurrentFastMode(false)
+  setCurrentServiceTier('normal')
+  $modelPresets.set({})
+
+  const requestGateway = vi.fn(async () => ({
+    default_model: 'model-alpha',
+    default_provider: 'custom',
+    model: 'model-alpha',
+    provider: 'custom',
+    providers: []
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { result, unmount } = renderHook(
+    () =>
+      useModelMenuController({
+        onFollowDefaultModel: vi.fn(),
+        onSelectModel: vi.fn(),
+        requestGateway: requestGateway as never
+      }),
+    { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+  )
+
+  try {
+    expect(result.current.controller.defaultOption?.active).toBe(true)
+
+    act(() => {
+      result.current.controller.setOptions({ effort: 'low' }, { isActive: true, model: 'model-alpha', provider: 'custom' })
+    })
+
+    expect($currentReasoningEffort.get()).toBe('low')
+    expect(getCurrentModelSource()).toBe('default')
+    expect(result.current.controller.defaultOption?.active).toBe(true)
+
+    act(() => {
+      result.current.controller.setOptions(
+        { fast: true, serviceTier: 'priority' },
+        { isActive: true, model: 'model-alpha', provider: 'custom' }
+      )
+    })
+
+    expect($currentFastMode.get()).toBe(true)
+    expect($currentServiceTier.get()).toBe('priority')
+    expect(getCurrentModelSource()).toBe('default')
+    expect(result.current.controller.defaultOption?.active).toBe(true)
+  } finally {
+    unmount()
+    client.clear()
+    $modelPresets.set({})
+    setCurrentModelSource('')
+    setCurrentReasoningEffort('')
+    setCurrentFastMode(false)
+    setCurrentServiceTier('')
+  }
+})
+
+it('effort and speed edits on an open Use default chat do not flip composer source to manual', async () => {
+  const sessionId = 'runtime-follow'
+  $activeSessionId.set(sessionId)
+  $currentModel.set('model-alpha')
+  $currentProvider.set('custom')
+  setCurrentModelSource('default')
+  $sessionStates.set({
+    ...$sessionStates.get(),
+    [sessionId]: {
+      ...createClientSessionState(sessionId),
+      model: 'model-alpha',
+      modelFollowsDefault: true,
+      provider: 'custom',
+      reasoningEffort: 'medium',
+      serviceTier: 'normal'
+    }
+  })
+  $modelPresets.set({})
+
+  const requestGateway = vi.fn(async () => ({
+    default_model: 'model-alpha',
+    default_provider: 'custom',
+    model: 'model-alpha',
+    provider: 'custom',
+    providers: []
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { result, unmount } = renderHook(
+    () =>
+      useModelMenuController({
+        onFollowDefaultModel: vi.fn(),
+        onSelectModel: vi.fn(),
+        requestGateway: requestGateway as never
+      }),
+    { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+  )
+
+  try {
+    expect(result.current.controller.defaultOption?.active).toBe(true)
+
+    act(() => {
+      result.current.controller.setOptions({ effort: 'low' }, { isActive: true, model: 'model-alpha', provider: 'custom' })
+      result.current.controller.setOptions(
+        { fast: true, serviceTier: 'priority' },
+        { isActive: true, model: 'model-alpha', provider: 'custom' }
+      )
+    })
+
+    await waitFor(() => {
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        key: 'reasoning',
+        session_id: sessionId,
+        value: 'low'
+      })
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        key: 'fast',
+        session_id: sessionId,
+        value: 'fast'
+      })
+    })
+    expect(getCurrentModelSource()).toBe('default')
+    expect(result.current.controller.defaultOption?.active).toBe(true)
+  } finally {
+    unmount()
+    client.clear()
+    $activeSessionId.set(null)
+    const { [sessionId]: _removed, ...rest } = $sessionStates.get()
+    $sessionStates.set(rest)
+    $modelPresets.set({})
+    setCurrentModelSource('')
+    setCurrentReasoningEffort('')
+    setCurrentFastMode(false)
+    setCurrentServiceTier('')
+  }
+})
+
+it('effort edits keep a manually picked chat pinned', async () => {
+  const sessionId = 'runtime-pinned'
+  $activeSessionId.set(sessionId)
+  $currentModel.set('model-beta')
+  $currentProvider.set('custom')
+  setCurrentModelSource('manual')
+  $sessionStates.set({
+    ...$sessionStates.get(),
+    [sessionId]: {
+      ...createClientSessionState(sessionId),
+      model: 'model-beta',
+      modelFollowsDefault: false,
+      provider: 'custom',
+      reasoningEffort: 'medium',
+      serviceTier: 'normal'
+    }
+  })
+  $modelPresets.set({})
+
+  const requestGateway = vi.fn(async () => ({
+    default_model: 'model-alpha',
+    default_provider: 'custom',
+    model: 'model-beta',
+    provider: 'custom',
+    providers: []
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const { result, unmount } = renderHook(
+    () =>
+      useModelMenuController({
+        onFollowDefaultModel: vi.fn(),
+        onSelectModel: vi.fn(),
+        requestGateway: requestGateway as never
+      }),
+    { wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider> }
+  )
+
+  try {
+    expect(result.current.controller.defaultOption?.active).toBe(false)
+
+    act(() => {
+      result.current.controller.setOptions({ effort: 'high' }, { isActive: true, model: 'model-beta', provider: 'custom' })
+    })
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        key: 'reasoning',
+        session_id: sessionId,
+        value: 'high'
+      })
+    )
+    expect(getCurrentModelSource()).toBe('manual')
+    expect(result.current.controller.defaultOption?.active).toBe(false)
+  } finally {
+    unmount()
+    client.clear()
+    $activeSessionId.set(null)
+    const { [sessionId]: _removed, ...rest } = $sessionStates.get()
+    $sessionStates.set(rest)
+    $modelPresets.set({})
+    setCurrentModelSource('')
+    setCurrentReasoningEffort('')
+  }
 })

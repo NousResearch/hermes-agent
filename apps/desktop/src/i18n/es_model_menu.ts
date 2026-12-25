@@ -3,7 +3,7 @@ export const esModelMenu = {
   search: 'Buscar modelos',
   noModels: 'No se encontraron modelos',
   editModels: 'Editar modelos…',
-  followDefault: 'Usar el predeterminado de Ajustes',
+  useDefault: (model: string) => (model ? `Usar predeterminado (${model})` : 'Usar predeterminado'),
   refreshModels: 'Actualizar modelos',
   favorites: 'Favoritos',
   addFavorite: 'Añadir a favoritos',

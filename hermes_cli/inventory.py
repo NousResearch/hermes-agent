@@ -28,6 +28,8 @@ class ConfigContext:
     custom_providers: list = field(repr=False)
     excluded_providers: Optional[list] = None
     session_route: Optional[SessionUsageRoute] = field(default=None, repr=False)
+    default_provider: str = ""
+    default_model: str = ""
 
     def allow_nous_plan(self) -> bool:
         route = self.session_route
@@ -67,6 +69,7 @@ def load_picker_context(*, config: dict | None = None) -> ConfigContext:
         user_providers=stringify_provider_map(cfg.get("providers")),
         custom_providers=get_compatible_custom_providers(cfg),
         excluded_providers=excluded if isinstance(excluded, list) else [],
+        default_provider=current_provider, default_model=current_model,
     )
 
 
@@ -190,7 +193,12 @@ def build_models_payload(
 
     drop_unofferable_model_ids(rows)
 
-    return {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+    result = {"providers": rows, "model": ctx.current_model, "provider": ctx.current_provider}
+    if ctx.default_model:
+        result["default_model"] = ctx.default_model
+    if ctx.default_provider:
+        result["default_provider"] = ctx.default_provider
+    return result
 
 
 def _strip_aggregator_overlaps(rows: list[dict]) -> None:

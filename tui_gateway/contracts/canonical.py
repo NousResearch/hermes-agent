@@ -242,6 +242,7 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
 
     source: str
     model: str | None = None
+    model_follows_default: bool | None = None
     lazy: bool
     profile_id: str
     desktop_protocol: str

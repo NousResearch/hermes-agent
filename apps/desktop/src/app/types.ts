@@ -162,6 +162,8 @@ export interface ClientSessionState {
   cwd: string
   model: string
   provider: string
+  /** True while this session follows the owning profile's default model (no per-chat model pin). */
+  modelFollowsDefault?: boolean
   revision?: number
   modelRevision?: number
   reasoningEffort: string

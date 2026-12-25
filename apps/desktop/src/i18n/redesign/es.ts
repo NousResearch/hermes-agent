@@ -335,8 +335,9 @@ export const esRedesign: RedesignOverlay = {
             'Las rutas de agente eligen qué agente ejecuta cada subagente. Los subagentes que no eligen ninguno usan el modelo del agente principal.'
         }
       },
-      appliesDesc: 'Se aplica a chats nuevos. Usa el selector de modelo en el compositor para cambiar el chat activo.',
-      mainAppliedMessage: model => `Los chats nuevos usarán ${model}.`
+      appliesDesc:
+        'Se aplica a chats nuevos y a los que usan «Usar predeterminado». Usa el selector de modelo en el compositor para cambiar el chat activo.',
+      mainAppliedMessage: model => `Los chats nuevos y los que usan «Usar predeterminado» usarán ${model}.`
     },
     billing: {
       errors: {

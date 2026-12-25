@@ -16,6 +16,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
+                           'follow_model',
                            'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
                            'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
@@ -28,6 +29,10 @@ FOLLOW_SECTIONS = (*FOLLOW_MODEL_SECTIONS, 'platform_toolsets')
 # A chat created on the welcome trial's model carries it too (``stage_local_session``), so a provider the user
 # connects later replaces that model.
 FOLLOW_ADOPTED = 'follow_adopted'
+# A session following only its owning profile's model settings (``FOLLOW_MODEL_SECTIONS``) without
+# adopting profile-wide toolsets, MCP servers or agent defaults. Set by ``/model reset`` or a
+# ``follow_model: true`` launch; cleared when the user commits an explicit model pick.
+FOLLOW_MODEL = 'follow_model'
 # A Desktop chat its creator's connection declared local (``process_identity.local_desktop_client``): its
 # turns run as work for the local Desktop (``local_desktop_turn``). Owner-set in the policy's own config, so
 # an exact create retry from a socket whose declaration has not landed carries the same creation request,
@@ -88,7 +93,9 @@ def secret_skip(policy, live):
     ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
     if live is not None:
         return policy.followed_sections
-    return FOLLOW_SECTIONS if policy.follows_profile else ()
+    if policy.follows_profile:
+        return FOLLOW_SECTIONS
+    return FOLLOW_MODEL_SECTIONS if policy.follows_model else ()
 
 
 def unpin_reasoning(config, profile):
@@ -280,6 +287,28 @@ class LocalSessionPolicy:
                                                 or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
+    def follows_model(self):
+        """Whether this session re-reads the owning profile's live model settings each turn."""
+        return not self.ignore_user_config and (
+            self.follows_profile or json.loads(self.config_json).get(FOLLOW_MODEL) is True
+        )
+
+    def follows_model_default(self, authority=None):
+        """Whether this session currently follows the owning profile's default model (no active pick)."""
+        if not self.follows_model:
+            return False
+        frozen = present_sections(json.loads(self.config_json)).get('model') or {}
+        pick = frozen.get('selection_profile')
+        if pick is None:
+            return True
+        if authority is None:
+            return False
+        live = self.read_profile(authority)
+        if live is None:
+            return False
+        return not (pick == list(profile_target(live)) and entry_serves(frozen, live))
+
+    @cached_property
     def follows_mcp(self):
         """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
         a following local-surface session without editor MCP servers or an explicit toolset pick."""
@@ -292,9 +321,11 @@ class LocalSessionPolicy:
         # rooms created before route following. Keep its tool and approval policy frozen.
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
-        if not self.follows_profile:
-            return ()
-        return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
+        if self.follows_profile:
+            return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
+        if self.follows_model:
+            return FOLLOW_MODEL_SECTIONS
+        return ()
 
     def read_profile(self, authority, *, for_turn=False):
         """The owning profile's current config for a following session, else None; inside this policy's
@@ -326,7 +357,7 @@ class LocalSessionPolicy:
         state = peek(session_key) if session_key and peek is not None else None
         if state is not None and state.conversation.reasoning_override is not None:
             return dict(state.conversation.reasoning_override)
-        if not self.follows_profile:
+        if not self.follows_model:
             return self.reasoning_config
         from gateway.session_authorities import active_authority
         from hermes_constants import resolve_reasoning_config
@@ -528,6 +559,8 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # launch route folds in: it holds while the profile still targets this, and a later profile edit
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
+    if params.get('follow_model') is True and not ignore_user_config and not picked_route:
+        config[FOLLOW_MODEL] = True
     # Freeze an inferred provider only in the route. Exact retries compare the original request,
     # even when the catalog has since warmed, changed, or lost the match entirely.
     _apply_launch_overrides(dict(params, provider=inferred_provider) if inferred_provider else params, config)
@@ -711,7 +744,7 @@ def _apply_launch_overrides(params, config):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
             config.setdefault('model', {})[key] = value
     bad_flag = next((flag for flag in ('ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
-                                      'follow_profile_config', 'cwd_explicit', 'verbose')
+                                      'follow_profile_config', 'follow_model', 'cwd_explicit', 'verbose')
                      if flag in params and type(params[flag]) is not bool), None)
     if bad_flag:
         _refuse(bad_flag, 'must be a boolean')

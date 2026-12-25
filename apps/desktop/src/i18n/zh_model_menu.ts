@@ -3,7 +3,7 @@ export const zhModelMenu = {
   search: '搜索模型',
   noModels: '未找到模型',
   editModels: '编辑模型…',
-  followDefault: '使用设置中的默认模型',
+  useDefault: (model: string) => (model ? `使用默认模型 (${model})` : '使用默认模型'),
   refreshModels: '刷新模型',
   favorites: '收藏',
   addFavorite: '添加到收藏',

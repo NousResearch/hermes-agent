@@ -199,6 +199,7 @@ export type GatewayEventPayload = {
   todos?: unknown
   revision?: number
   model?: string
+  model_follows_default?: boolean
   provider?: string
   reasoning_effort?: string
   reasoning_effort_wire?: string

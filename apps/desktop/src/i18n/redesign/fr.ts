@@ -386,8 +386,8 @@ export const frRedesign: RedesignOverlay = {
         }
       },
       appliesDesc:
-        'S’applique aux nouvelles discussions. Utilisez le sélecteur de modèle dans le compositeur pour changer à chaud la discussion active.',
-      mainAppliedMessage: model => `Les nouvelles discussions utiliseront ${model}.`
+        'S’applique aux nouvelles discussions et à celles sur « Utiliser par défaut ». Utilisez le sélecteur de modèle dans le compositeur pour changer à chaud la discussion active.',
+      mainAppliedMessage: model => `Les nouvelles discussions et celles sur « Utiliser par défaut » utiliseront ${model}.`
     },
     billing: {
       errors: {

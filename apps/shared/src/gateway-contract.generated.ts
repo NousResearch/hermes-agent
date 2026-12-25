@@ -544,6 +544,7 @@ export interface ConfigSetResult {
 export interface SessionLiveInfo {
   model?: string
   provider?: string
+  model_follows_default?: boolean | null
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string
@@ -930,6 +931,8 @@ export interface ModelOptionsResult {
   providers: ModelOptionProvider[]
   model?: string
   provider?: string
+  default_model?: string | null
+  default_provider?: string | null
 }
 /** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path, ``usage_pending`` a single login whose usage is still being read in the background). */
 export interface ModelOptionProvider {
@@ -3922,6 +3925,7 @@ export interface SessionCwdSetParams {
 export interface SessionCwdSetResult {
   model?: string
   provider?: string
+  model_follows_default?: boolean | null
   reasoning_effort?: string
   reasoning_effort_wire?: string
   service_tier?: string
@@ -5420,6 +5424,7 @@ export interface CanonicalSessionInfo {
   usage?: Usage | null
   source: string
   model?: string | null
+  model_follows_default?: boolean | null
   lazy: boolean
   profile_id: string
   desktop_protocol: string
@@ -5794,6 +5799,7 @@ export interface CanonicalCreateParams {
   title?: string | null
   hidden?: boolean
   follow_profile_config?: boolean | null
+  follow_model?: boolean | null
   service_tier?: string | null
   cwd_explicit?: boolean | null
   run_budget?: number | null
@@ -5891,6 +5897,7 @@ export interface CanonicalSnapshotInfo {
   desktop_protocol: 'hermes-gateway-v1'
   source?: string | null
   model?: string | null
+  model_follows_default?: boolean | null
   lazy?: boolean | null
   profile_id?: string | null
   profile_name?: string | null

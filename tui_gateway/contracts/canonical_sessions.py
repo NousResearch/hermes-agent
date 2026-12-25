@@ -47,6 +47,7 @@ class CanonicalCreateParams(ProfileParams):
     title: str | None = None
     hidden: bool = False
     follow_profile_config: bool | None = None
+    follow_model: bool | None = None
     service_tier: str | None = None
     cwd_explicit: bool | None = None
     # Wall-clock budget per run in seconds (the classic CLI's `--run-budget`).
@@ -162,6 +163,7 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     desktop_protocol: Literal['hermes-gateway-v1']
     source: str | None = None
     model: str | None = None
+    model_follows_default: bool | None = None
     lazy: bool | None = None
     profile_id: str | None = None
     profile_name: str | None = None

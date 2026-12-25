@@ -81,7 +81,9 @@ def resolve_model_pick(**kwargs):
 
 
 async def prepare_model(authority, live, payload, prepared):
-    from gateway.session_policy import restore_policy, bind_launch_key, bound_route_holds, route_launch_key
+    from gateway.session_policy import (
+        FOLLOW_MODEL, FOLLOW_MODEL_SECTIONS, restore_policy, bind_launch_key, bound_route_holds, route_launch_key,
+    )
     from gateway.session_policy_credentials import recover_config_secrets
     from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
@@ -93,9 +95,10 @@ async def prepare_model(authority, live, payload, prepared):
         if 'status' in payload:
             return payload
     # A pick is an explicit user action: it resolves against the owning profile's CURRENT named
-    # providers, as CLI/TUI ``/model`` do (#139740). A following session's ``config`` already is
+    # providers, as CLI/TUI ``/model`` do (#139740). A model-following session's ``config`` already is
     # the profile's current read; every other session keeps ``config`` for its own route below.
-    resolution = config if old.follows_profile else await asyncio.to_thread(
+    follows_model = getattr(old, 'follows_model', old.follows_profile)
+    resolution = config if follows_model else await asyncio.to_thread(
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
@@ -117,9 +120,10 @@ async def prepare_model(authority, live, payload, prepared):
         return refusal
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
-    provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
+    # A reset follows the profile's live model settings, so no provider declaration is frozen.
+    provider_secrets, retired, moved = ({}, (), {}) if (old.follows_profile or reset) else _freeze_selected_provider(
         resolution, frozen, result.target_provider)
-    if old.follows_profile:
+    if follows_model:
         # A following session switches FROM the profile's current route: measured from its creation
         # endpoint, a pick on the current one read as a route change and dropped its key_env pointer.
         followed = config.get('model') or {}
@@ -142,7 +146,13 @@ async def prepare_model(authority, live, payload, prepared):
         # The level picked with the model lands in the same commit (as prepare_reasoning writes it).
         from gateway.session_policy import pin_reasoning_effort
         pin_reasoning_effort(frozen, payload['reasoning'], session=True)
-    if old.follows_profile:
+    if reset:
+        # ``/model reset`` returns the session to following the owning profile's live model settings
+        # (``FOLLOW_MODEL_SECTIONS``) without changing toolsets, MCP servers or agent defaults.
+        frozen['model'].pop('selection_profile', None)
+        if not old.follows_profile:
+            frozen[FOLLOW_MODEL] = True
+    elif old.follows_profile:
         # A committed /model holds while the profile still targets what it targets now (main's
         # composer_override_profile); a later profile edit supersedes it.
         from gateway.run import _load_gateway_config
@@ -151,12 +161,17 @@ async def prepare_model(authority, live, payload, prepared):
         home = authority_persistence(authority).scope.profile_dir
         live = await asyncio.to_thread(lambda: _load_gateway_config(home / 'config.yaml'))
         frozen['model']['selection_profile'] = list(profile_target(present_sections(live)))
+    else:
+        # An explicit model pick pins this session's model until the user runs ``/model reset``.
+        frozen.pop(FOLLOW_MODEL, None)
+        frozen['model'].pop('selection_profile', None)
     # A direct alias's own credential is part of the selection (never ``result.api_key``, which the
     # switch resolved for its probe): its env pointer is committed and re-read every turn; a literal
     # key is a private config secret at the alias entry's own path (what a restarted owner re-reads)
     # and the receipt keeps only a pointer to it, which config() projects into ``model.api_key``.
-    key_env, source, alias_key = alias_credential
-    key_env = key_env or _selected_provider_key_env(resolution, result.target_provider)
+    key_env, source, alias_key = (None, None, None) if reset else alias_credential
+    if not reset:
+        key_env = key_env or _selected_provider_key_env(resolution, result.target_provider)
     if key_env:
         frozen['model']['key_env'] = key_env
     if source:
@@ -165,7 +180,8 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].pop('api_key_from', None)
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
-    secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
+    skip_secrets = tuple(dict.fromkeys((*old.followed_sections, *FOLLOW_MODEL_SECTIONS))) if reset else None
+    secrets = recover_config_secrets(authority, old, skip=skip_secrets) if old.config_secret_ref else {}
     # The picked entry's private subtree is replaced whole: a key or header its current declaration
     # withdrew must not follow it to the new endpoint.
     # An unrelated entry the pick displaced carries its own secrets to its new index.
@@ -175,6 +191,14 @@ async def prepare_model(authority, live, payload, prepared):
     # A cleared field's private value must not be re-hydrated into the new route by config().
     secrets = {path: value for path, value in secrets.items()
                if not (len(path) == 2 and path[0] == 'model' and path[1] not in frozen['model'])}
+    if (follows_model and not old.follows_profile and not reset and not source
+            and isinstance(config.get('model'), dict) and config['model'].get('api_key')
+            and bound_route_holds(config['model'], config, frozen['model'], resolution)):
+        # Pinning a model-following chat on the profile's own endpoint freezes the current inline key
+        # from the profile (the old frozen key was skipped because the chat followed live settings).
+        frozen['model']['api_key'] = None
+        secrets[('model', 'api_key')] = config['model']['api_key']
+        policy = replace(policy, config_json=json.dumps(frozen))
     if source:
         secrets.pop(('model', 'api_key'), None)
         secrets[source] = alias_key
@@ -184,7 +208,7 @@ async def prepare_model(authority, live, payload, prepared):
     # Measured on resolved routes (a respelled provider on one endpoint is one route; a named entry
     # whose base_url moved is another): the key survives only while it still authenticates the route
     # the session runs now and the pick stays on that route.
-    key = route_launch_key(authority, old, config)
+    key = None if reset else route_launch_key(authority, old, config)
     if key is None or not bound_route_holds(config.get('model'), config, frozen['model'], config):
         policy = replace(policy, credential_ref=None)
         key = None
@@ -219,15 +243,15 @@ def configured_default(authority):
 
 
 def _reset_payload(authority, old, current):
-    """``/model reset``: the pick becomes the owning profile's configured model, read fresh, so the
-    session runs (and, when following, keeps following) its profile again; history is kept. Returns a
-    ``noop`` report when the session already runs that model. A safe-mode session never read the
-    profile, so it has no configured default to return to."""
+    """``/model reset``: return the session to following the owning profile's configured model
+    settings, read fresh, keeping history. Returns ``noop`` only when the session already follows
+    the profile default on that model. A safe-mode session never read the profile, so it has no
+    configured default to return to."""
     from agent.i18n import t
     model, provider = ('', '') if old.ignore_user_config else configured_default(authority)
     if not model:
         raise AuthorityRefusal('invalid_params', field='payload.model', detail=t('cli.model.reset_no_default'))
-    if model == current.model and provider in ('', current.provider):
+    if old.follows_model_default(authority) and model == current.model and provider in ('', current.provider):
         return {'status': 'noop', 'model': model, 'note': t('cli.model.reset_none', model=model)}
     return {'model': model, **({'provider': provider} if provider else {})}
 

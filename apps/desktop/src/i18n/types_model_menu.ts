@@ -4,7 +4,7 @@ export interface ModelMenuTranslations {
   search: string
   noModels: string
   editModels: string
-  followDefault: string
+  useDefault: (model: string) => string
   refreshModels: string
   favorites: string
   addFavorite: string

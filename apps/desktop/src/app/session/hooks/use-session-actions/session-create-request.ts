@@ -32,7 +32,7 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Matched on the stable prefix, not `isOutOfSyncRpcParams`: v0.21.3 already
  *  rejects but predates the "out of sync" suffix.
  *  Delete a field once no supported backend predates it. */
-const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
+const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id', 'follow_model'] as const
 
 export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number] | 'reasoning_effort'
 
@@ -227,7 +227,7 @@ export async function desktopSessionCreateParams(
       ? {
           ...(selection.model
             ? { model: selection.model, ...(selection.provider ? { provider: selection.provider } : {}) }
-            : {}),
+            : { follow_model: true }),
           ...(selection.effort ? { reasoning_effort: selection.effort } : {}),
           fast: selection.fast,
           // Only Ultrafast needs the tier: `fast` already pins Priority/normal, and a

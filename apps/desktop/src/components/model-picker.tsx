@@ -28,7 +28,7 @@ import {
   modelSetupOwner,
   requestModelOptions
 } from '@/lib/model-options'
-import { currentPickerSelection } from '@/lib/model-status-label'
+import { currentPickerSelection, displayModelName } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { foldIncludes, normalize } from '@/lib/text'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
@@ -53,6 +53,7 @@ import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
+import { Codicon } from './ui/codicon'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
@@ -67,6 +68,8 @@ interface ModelPickerDialogProps {
   sessionId?: string | null
   currentModel: string
   currentProvider: string
+  followingDefault?: boolean
+  onFollowDefault?: () => void
   onSelect: (selection: { provider: string; model: string }) => void
   ownerConnectionId?: null | string
   profile?: string
@@ -82,13 +85,100 @@ interface ModelPickerDialogProps {
   contentClassName?: string
 }
 
+const DEFAULT_MODEL_VALUE = 'use-default'
+type DefaultOption = { active: boolean; label: string; model: string; onSelect: () => void }
+
+function useDialogDefaultOption(opts: {
+  fallbackModel: string
+  followingDefault: boolean
+  gw?: HermesGateway
+  onFollowDefault?: () => void
+  onOpenChange: (open: boolean) => void
+  open: boolean
+  ownerConnectionId?: null | string
+  profile: string
+  request?: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+  sessionDefaultModel?: null | string
+  sessionId?: null | string
+}): DefaultOption | null {
+  const { t } = useI18n()
+  const { followingDefault, gw, onFollowDefault, onOpenChange, open, ownerConnectionId, profile, request, sessionId } = opts
+  const globalModelOptions = useQuery({
+    queryKey: modelOptionsQueryKey(profile, null, ownerConnectionId),
+    queryFn: catalog => requestModelOptions({ catalog, gateway: gw, profile, request, sessionId: null }),
+    enabled: Boolean(open && onFollowDefault && sessionId && !opts.sessionDefaultModel)
+  })
+
+  if (!onFollowDefault) {
+    return null
+  }
+
+  const model =
+    opts.sessionDefaultModel ||
+    globalModelOptions.data?.default_model ||
+    globalModelOptions.data?.model ||
+    (!sessionId && followingDefault ? opts.fallbackModel : '')
+
+  return {
+    active: followingDefault,
+    label: t.shell.modelMenu.useDefault(model ? displayModelName(model) : ''),
+    model,
+    onSelect: () => {
+      if (!followingDefault || !sessionId) {
+        onFollowDefault()
+      }
+      onOpenChange(false)
+    }
+  }
+}
+
+function defaultOptionMatches(option: DefaultOption | null, q: string): boolean {
+  return Boolean(option && (!q || foldIncludes(`${option.label} ${option.model} default`, q)))
+}
+
+function DefaultOptionSection({
+  hasFollowingRows,
+  option,
+  search,
+  show
+}: {
+  hasFollowingRows: boolean
+  option: DefaultOption | null
+  search: string
+  show: boolean
+}): ReactElement | null {
+  if (!show || !option) {
+    return null
+  }
+
+  return (
+    <>
+      <CommandGroup key={DEFAULT_MODEL_VALUE}>
+        <CommandItem
+          className="flex items-center gap-2 pl-6"
+          data-model-default-option="true"
+          onSelect={option.onSelect}
+          value={DEFAULT_MODEL_VALUE}
+        >
+          <span className="min-w-0 flex-1 truncate">
+            <HighlightMatches foldSeparators query={search} text={option.label} />
+          </span>
+          {option.active ? <Codicon className="shrink-0" name="check" size="0.75rem" /> : null}
+        </CommandItem>
+      </CommandGroup>
+      {hasFollowingRows && <CommandSeparator alwaysRender className="mx-0 my-1" />}
+    </>
+  )
+}
+
 /** Enter with no query keeps the current model. Rows sort Nous-first, then by name, so the top
  *  row is often not the current one: the highlight starts on the current row and follows the
  *  user (or a search) once they move it. Resets when the dialog closes. */
 function useCurrentRowHighlight(
   open: boolean,
   providers: readonly ModelOptionProvider[],
-  current: { model: string; provider: string }
+  current: { model: string; provider: string },
+  followingDefault = false
 ): [string, (value: string) => void] {
   const [moved, setMoved] = useState<null | string>(null)
 
@@ -98,7 +188,7 @@ function useCurrentRowHighlight(
 
   const row = findCatalogProvider(providers, current.provider)
 
-  return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
+  return [moved ?? (followingDefault ? DEFAULT_MODEL_VALUE : row ? `${row.slug}:${current.model}` : ''), setMoved]
 }
 
 export function ModelPickerDialog({
@@ -109,6 +199,8 @@ export function ModelPickerDialog({
   sessionId,
   currentModel,
   currentProvider,
+  followingDefault = false,
+  onFollowDefault,
   onSelect,
   ownerConnectionId,
   profile = 'default',
@@ -198,11 +290,28 @@ export function ModelPickerDialog({
   )
 
   const loading = modelOptions.isPending && !modelOptions.data
-
-  const [highlight, setHighlight] = useCurrentRowHighlight(open, providers, {
-    model: optionsModel || currentModel,
-    provider: optionsProvider || currentProvider
+  const activeModel = optionsModel || currentModel
+  const activeProvider = optionsProvider || currentProvider
+  const defaultOption = useDialogDefaultOption({
+    fallbackModel: activeModel,
+    followingDefault,
+    gw,
+    onFollowDefault,
+    onOpenChange,
+    open,
+    ownerConnectionId,
+    profile,
+    request,
+    sessionDefaultModel: modelOptions.data?.default_model,
+    sessionId
   })
+
+  const [highlight, setHighlight] = useCurrentRowHighlight(
+    open,
+    providers,
+    { model: activeModel, provider: activeProvider },
+    Boolean(defaultOption?.active)
+  )
 
   const error = modelOptions.error
     ? modelOptions.error instanceof Error
@@ -252,8 +361,8 @@ export function ModelPickerDialog({
         <DialogHeader className="border-b border-border px-4 py-3">
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="font-mono text-xs leading-relaxed">
-            {copy.current} {optionsModel || currentModel || copy.unknown}
-            {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
+            {copy.current} {activeModel || copy.unknown}
+            {activeProvider ? ` · ${activeProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
 
@@ -273,8 +382,9 @@ export function ModelPickerDialog({
           <CommandList className="max-h-96">
             {!loading && !error && <CommandEmpty>{copy.noModels}</CommandEmpty>}
             <ModelResults
-              currentModel={optionsModel || currentModel}
-              currentProvider={optionsProvider || currentProvider}
+              currentModel={activeModel}
+              currentProvider={activeProvider}
+              defaultOption={defaultOption}
               downloads={downloads}
               error={error}
               loading={loading}
@@ -313,6 +423,7 @@ function ModelResults({
   providers,
   currentModel,
   currentProvider,
+  defaultOption,
   downloads,
   loadingModels,
   onReauth,
@@ -327,6 +438,7 @@ function ModelResults({
   providers: readonly ModelOptionProvider[]
   currentModel: string
   currentProvider: string
+  defaultOption: DefaultOption | null
   downloads: { jobId: string; target: string }[]
   loadingModels: Record<string, LocalModelLoadProgress>
   onReauth: (provider: string) => void
@@ -407,7 +519,8 @@ function ModelResults({
   }))
 
   const hasGroups = groups.some(g => g.models.length > 0 || g.downloads.length > 0)
-  const hasMatches = expired.length > 0 || hasGroups
+  const showDefault = defaultOptionMatches(defaultOption, q)
+  const hasMatches = expired.length > 0 || showDefault || hasGroups
 
   // A typed id nothing lists: one row per configured provider, current
   // provider first, so the slug is one Enter away and remembered afterwards.
@@ -429,7 +542,15 @@ function ModelResults({
           <ExpiredProviderLabel provider={provider} />
         </CommandItem>
       ))}
-      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
+      {expired.length > 0 && (showDefault || hasGroups || customProviders.length > 0) && (
+        <CommandSeparator alwaysRender className="mx-0 my-1" />
+      )}
+      <DefaultOptionSection
+        hasFollowingRows={hasGroups || customProviders.length > 0}
+        option={defaultOption}
+        search={search}
+        show={showDefault}
+      />
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null
@@ -441,7 +562,7 @@ function ModelResults({
         const basis = usageBasis(provider, models)
 
         const renderModel = (model: string) => {
-          const isCurrent = model === currentModel && catalogProviderMatches(provider, currentProvider)
+          const isCurrent = !defaultOption?.active && model === currentModel && catalogProviderMatches(provider, currentProvider)
           const price = provider.pricing?.[model]
           const locked = unavailable.has(model)
           const resetMs = modelResetMs(provider, model)
@@ -455,12 +576,7 @@ function ModelResults({
 
           return (
             <CommandItem
-              className={cn(
-                'flex items-center gap-2 pl-6 font-mono',
-                isCurrent &&
-                  'bg-primary text-primary-foreground data-[selected=true]:bg-primary data-[selected=true]:text-primary-foreground',
-                locked && 'cursor-not-allowed opacity-45'
-              )}
+              className={cn('flex items-center gap-2 pl-6 font-mono', locked && 'cursor-not-allowed opacity-45')}
               disabled={locked}
               key={`${provider.slug}:${model}`}
               onSelect={() => {
@@ -496,15 +612,12 @@ function ModelResults({
                 </Badge>
               )}
               {showPricing && !(provider.plan_usage?.kind === 'usage_window' && price?.free) ? (
-                <ModelPrice isCurrent={isCurrent} price={price} />
+                <ModelPrice price={price} />
               ) : null}
               {provider.plan_usage?.kind === 'usage_window' ? (
-                <UsageMultiplierChip
-                  basis={providerUsageBasis(provider)}
-                  chip={usageChip(provider, model)}
-                  isCurrent={isCurrent}
-                />
+                <UsageMultiplierChip basis={providerUsageBasis(provider)} chip={usageChip(provider, model)} />
               ) : null}
+              {isCurrent ? <Codicon className="shrink-0" name="check" size="0.75rem" /> : null}
             </CommandItem>
           )
         }
@@ -646,17 +759,7 @@ function gaugeLabel(gauge: PlanUsageGauge, copy: { today: string; week: string; 
 
 /** Bracketed `[||||      ]` allowance meter (fills as it is USED); a sliver always shows one
  * cell, not-quite-full never shows all ten. */
-function AsciiBar({
-  fill,
-  isCurrent,
-  percentLabel,
-  style
-}: {
-  fill: number
-  isCurrent?: boolean
-  percentLabel?: string
-  style: string
-}) {
+function AsciiBar({ fill, percentLabel, style }: { fill: number; percentLabel?: string; style: string }) {
   const cells = 10
   const value = Math.min(1, Math.max(0, fill))
   let filled = Math.round(value * cells)
@@ -674,42 +777,22 @@ function AsciiBar({
 
   return (
     <span className="inline-flex items-center gap-1 font-mono" title={percentLabel}>
-      <span
-        aria-hidden
-        className={cn(
-          'whitespace-pre text-[0.62rem] leading-none tracking-[-0.08em]',
-          isCurrent ? 'text-primary-foreground/85' : color
-        )}
-      >
+      <span aria-hidden className={cn('whitespace-pre text-[0.62rem] leading-none tracking-[-0.08em]', color)}>
         [{'|'.repeat(filled)}
         {' '.repeat(cells - filled)}]
       </span>
-      {percentLabel ? (
-        <span
-          className={cn(
-            'text-[0.62rem] tabular-nums',
-            isCurrent ? 'text-primary-foreground/70' : 'text-muted-foreground'
-          )}
-        >
-          {percentLabel}
-        </span>
-      ) : null}
+      {percentLabel ? <span className="text-[0.62rem] tabular-nums text-muted-foreground">{percentLabel}</span> : null}
     </span>
   )
 }
 
 /** Allowance gauge: fills as it is used, `NN% used` (same rule as the portal and CLI). */
-function UsageBar({ gauge, isCurrent }: { gauge: PlanUsageGauge; isCurrent?: boolean }) {
+function UsageBar({ gauge }: { gauge: PlanUsageGauge }) {
   const { t } = useI18n()
   const used = 1 - Math.min(1, Math.max(0, gauge.left_fraction))
 
   return (
-    <AsciiBar
-      fill={used}
-      isCurrent={isCurrent}
-      percentLabel={t.modelPicker.percentUsed(formatPercentUsed(used))}
-      style={gauge.style}
-    />
+    <AsciiBar fill={used} percentLabel={t.modelPicker.percentUsed(formatPercentUsed(used))} style={gauge.style} />
   )
 }
 
@@ -724,18 +807,9 @@ function ModelSectionLabel({ children }: { children: string }) {
 
 /**
  * Window plans: the gateway's cost multiplier against one base model (`3×`, `0.4×`, `<0.1×`) or Free (never runs
- * out); rows with neither carry no chip. Pricier multipliers are amber, then red (`usageTone`); the selected row
- * keeps its inverted style.
+ * out); rows with neither carry no chip. Pricier multipliers are amber, then red (`usageTone`).
  */
-export function UsageMultiplierChip({
-  basis,
-  chip,
-  isCurrent = false
-}: {
-  basis?: null | UsageBasis
-  chip: UsageChip | null
-  isCurrent?: boolean
-}) {
+export function UsageMultiplierChip({ basis, chip }: { basis?: null | UsageBasis; chip: UsageChip | null }) {
   const { t } = useI18n()
   const copy = t.modelPicker
 
@@ -758,15 +832,13 @@ export function UsageMultiplierChip({
     <span
       className={cn(
         'shrink-0 rounded-sm px-1 py-0.5 font-sans text-[0.62rem] font-medium tabular-nums',
-        isCurrent
-          ? 'bg-primary-foreground/20 text-primary-foreground'
-          : chip.kind === 'free'
-            ? 'bg-ds-success/15 text-ds-success'
-            : tone === 'high'
-              ? 'bg-ds-danger/15 text-ds-danger'
-              : tone === 'mid'
-                ? 'bg-ds-warning/15 text-ds-warning'
-                : 'bg-muted text-muted-foreground'
+        chip.kind === 'free'
+          ? 'bg-ds-success/15 text-ds-success'
+          : tone === 'high'
+            ? 'bg-ds-danger/15 text-ds-danger'
+            : tone === 'mid'
+              ? 'bg-ds-warning/15 text-ds-warning'
+              : 'bg-muted text-muted-foreground'
       )}
       data-usage-tone={tone ?? undefined}
       title={title}
@@ -870,7 +942,7 @@ function PlanUsageSummary({ provider, usage }: { provider: ModelOptionProvider; 
 
 // Compact In/Out $/Mtok price tag, mirroring the CLI picker's price columns.
 // Renders nothing when pricing is unavailable for the model.
-function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boolean }) {
+function ModelPrice({ price }: { price?: ModelPricing }) {
   const { t } = useI18n()
   const copy = t.modelPicker
 
@@ -882,21 +954,11 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
     return (
       <span className="shrink-0 inline-flex items-center gap-1.5">
         {typeof price.discount_percent === 'number' ? (
-          <span
-            className={cn(
-              'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-              isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
-            )}
-          >
+          <span className="rounded-sm bg-ds-warning/15 px-1 py-0.5 text-[0.62rem] font-semibold text-ds-warning">
             -{price.discount_percent}%
           </span>
         ) : null}
-        <span
-          className={cn(
-            'shrink-0 rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-success/15 text-ds-success'
-          )}
-        >
+        <span className="shrink-0 rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide text-ds-success">
           {copy.free}
         </span>
       </span>
@@ -907,19 +969,11 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
 
   return (
     <span
-      className={cn(
-        'shrink-0 inline-flex items-center gap-1.5 text-[0.66rem] tabular-nums',
-        isCurrent ? 'text-primary-foreground/80' : 'text-muted-foreground'
-      )}
+      className="shrink-0 inline-flex items-center gap-1.5 text-[0.66rem] tabular-nums text-muted-foreground"
       title={copy.priceTitle}
     >
       {onSale ? (
-        <span
-          className={cn(
-            'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
-          )}
-        >
+        <span className="rounded-sm bg-ds-warning/15 px-1 py-0.5 text-[0.62rem] font-semibold text-ds-warning">
           -{price.discount_percent}%
         </span>
       ) : null}
@@ -927,12 +981,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         {price.input || '?'} / {price.output || '?'}
       </span>
       {onSale ? (
-        <span
-          className={cn(
-            'line-through decoration-from-font opacity-70',
-            isCurrent ? 'text-primary-foreground/60' : 'text-muted-foreground/80'
-          )}
-        >
+        <span className="line-through decoration-from-font text-muted-foreground/80 opacity-70">
           {copy.wasPrice} {price.was_input || '?'} / {price.was_output || '?'}
         </span>
       ) : null}

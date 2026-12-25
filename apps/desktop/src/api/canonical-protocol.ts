@@ -94,10 +94,14 @@ export function slashMutation(command: string): { operation: string; payload: Re
 // canonical model mutation is always session-scoped policy (the authority never rewrites
 // config.yaml from it), so `--session` carries no extra meaning; any other flag has no canonical
 // field and stays on config.set for the authority to refuse explicitly.
-export function pickerModelMutation(value: unknown): { model: string; provider: string } | null {
+export function pickerModelMutation(value: unknown): { model: string; provider?: string } | null {
   const [model, ...flags] = String(value ?? '').trim().split(/\s+/)
   const sessionOnly = flags.at(-1) === '--session'
   const rest = sessionOnly ? flags.slice(0, -1) : flags
+
+  if (model.toLowerCase() === 'reset' && rest.length === 0) {
+    return { model: 'reset' }
+  }
 
   if (!model || model.startsWith('-') || rest.length !== 2 || rest[0] !== '--provider' || !rest[1] || rest[1].startsWith('-')) {
     return null
@@ -610,7 +614,7 @@ export class CanonicalDesktopProtocol {
 
     if (typeof params.project_id !== 'string' || !params.project_id.trim()) { delete params.project_id }
 
-    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'])
+    const allowed = new Set(['request_id', 'source', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'profile', 'cols', 'title', 'hidden', 'follow_profile_config', 'follow_model', 'service_tier', 'cwd_explicit', 'project_id'])
     const unsupported = Object.keys(params).filter(key => !allowed.has(key))
 
     if (unsupported.length) { throw new Error(`Canonical gateway does not support explicit session options: ${unsupported.join(', ')}`) }
@@ -618,7 +622,7 @@ export class CanonicalDesktopProtocol {
     // RT-26: the picked profile always rides, `default` included: a socket launched as a named
     // profile (active-profile.json) reads an omitted profile as its own launch profile.
     const result = Object.fromEntries(Object.entries(params).filter(([key, value]) =>
-      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'service_tier', 'cwd_explicit', 'project_id'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
+      ['request_id', 'cwd', 'model', 'provider', 'toolsets', 'reasoning', 'title', 'hidden', 'follow_profile_config', 'follow_model', 'service_tier', 'cwd_explicit', 'project_id'].includes(key) || (key === 'profile' && typeof value === 'string' && value !== '')))
 
     const key = JSON.stringify(result)
     const requestId = params.request_id ?? this.creates.get(key) ?? randomUuid()

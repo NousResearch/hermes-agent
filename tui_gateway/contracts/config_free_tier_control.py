@@ -739,6 +739,8 @@ class ModelOptionsResult(Result):
     providers: list[ModelOptionProvider]
     model: str = ""
     provider: str = ""
+    default_model: str | None = None
+    default_provider: str | None = None
 
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,

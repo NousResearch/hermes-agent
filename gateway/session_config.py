@@ -233,6 +233,11 @@ async def model_options(connection, ref, params):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.inventory import build_model_options_payload, session_picker_context
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
-            ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
+            follows_default = policy is not None and policy.follows_model_default(connection.authority)
+            ctx = session_picker_context(
+                None if follows_default else agent,
+                policy=None if follows_default else policy,
+                session_requested=bool(ref.session_id),
+            )
             return build_model_options_payload(ctx, **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)

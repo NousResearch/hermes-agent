@@ -603,11 +603,207 @@ describe('useModelControls', () => {
 
     const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway: vi.fn() }))
 
-    result.current.followDefaultModel()
+    await result.current.followDefaultModel()
 
     await waitFor(() => expect($currentModel.get()).toBe('deepseek-v4-flash'))
     expect($currentProvider.get()).toBe('custom:relay')
     expect(getCurrentModelSource()).toBe('default')
+  })
+
+  it('sends /model reset for an open session and updates following chats when Settings default changes', async () => {
+    const queryClient = new QueryClient()
+    queryClient.setQueryData(modelOptionsQueryKey('default', 'runtime-1'), {
+      default_model: 'gemini-3.1-pro',
+      default_provider: 'google',
+      model: 'claude-opus-5-6',
+      provider: 'anthropic',
+      providers: []
+    })
+
+    const requestGateway = vi.fn(async () => ({
+      model: 'gemini-3.1-pro',
+      provider: 'google',
+      revision: 4
+    }))
+
+    SessionStates.$sessionStates.set({
+      'runtime-1': {
+        fast: false,
+        model: 'claude-opus-5-6',
+        modelFollowsDefault: false,
+        provider: 'anthropic',
+        reasoningEffort: '',
+        revision: 3,
+        serviceTier: ''
+      } as never
+    })
+    const prevDelegate = tile.delegate
+    tile.delegate = {
+      updateSession: (sid: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+        const cur = SessionStates.$sessionStates.get()[sid]
+        if (!cur) {
+          return
+        }
+        SessionStates.$sessionStates.set({ ...SessionStates.$sessionStates.get(), [sid]: updater(cur) })
+      }
+    }
+
+    $activeSessionId.set('runtime-1')
+    try {
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway: requestGateway as never }))
+
+      await expect(result.current.followDefaultModel('runtime-1')).resolves.toBe(true)
+      expect(requestGateway).toHaveBeenCalledWith('config.set', {
+        key: 'model',
+        session_id: 'runtime-1',
+        value: 'reset'
+      })
+      expect(SessionStates.$sessionStates.get()['runtime-1']).toMatchObject({
+        model: 'gemini-3.1-pro',
+        modelFollowsDefault: true,
+        provider: 'google'
+      })
+
+      // Changing Settings → Model while the chat is open immediately updates a following chat.
+      result.current.applySavedMainModel('deepseek', 'deepseek-v4-pro')
+      expect(SessionStates.$sessionStates.get()['runtime-1']).toMatchObject({
+        model: 'deepseek-v4-pro',
+        modelFollowsDefault: true,
+        provider: 'deepseek'
+      })
+      expect($currentModel.get()).toBe('deepseek-v4-pro')
+
+      // Picking a model explicitly pins the chat so a later Settings default change leaves it alone.
+      requestGateway.mockResolvedValueOnce({ model: 'claude-opus-5-6', provider: 'anthropic', revision: 5 })
+      await expect(result.current.selectModel({ model: 'claude-opus-5-6', provider: 'anthropic' })).resolves.toBe(true)
+      result.current.applySavedMainModel('google', 'gemini-3.1-pro')
+      expect(SessionStates.$sessionStates.get()['runtime-1']).toMatchObject({
+        model: 'claude-opus-5-6',
+        modelFollowsDefault: false,
+        provider: 'anthropic'
+      })
+      expect(queryClient.getQueryData(modelOptionsQueryKey('default', 'runtime-1'))).toMatchObject({
+        default_model: 'gemini-3.1-pro',
+        default_provider: 'google'
+      })
+    } finally {
+      tile.delegate = prevDelegate
+      $activeSessionId.set(null)
+      SessionStates.$sessionStates.set({})
+    }
+  })
+
+  it('does not repaint default-following chats of other profiles when Settings saves a main model', () => {
+    const queryClient = new QueryClient()
+    const prevDelegate = tile.delegate
+    sliceBackedTileDelegate()
+
+    SessionStates.$sessionStates.set({
+      'runtime-default': {
+        fast: false,
+        model: 'old-default',
+        modelFollowsDefault: true,
+        owner: 'default',
+        provider: 'prov-a',
+        reasoningEffort: '',
+        revision: 1,
+        serviceTier: ''
+      } as never,
+      'runtime-remote': {
+        fast: false,
+        model: 'remote-model',
+        modelFollowsDefault: true,
+        owner: { connectionId: 'remote-box', profile: 'default' },
+        provider: 'remote-prov',
+        reasoningEffort: '',
+        revision: 1,
+        serviceTier: ''
+      } as never,
+      'runtime-work': {
+        fast: false,
+        model: 'work-model',
+        modelFollowsDefault: true,
+        owner: 'work',
+        provider: 'work-prov',
+        reasoningEffort: '',
+        revision: 1,
+        serviceTier: ''
+      } as never
+    })
+
+    try {
+      const { result } = renderHook(() =>
+        useModelControls({
+          cacheOwnerConnectionId: 'local',
+          cacheProfile: 'default',
+          queryClient,
+          requestGateway: vi.fn()
+        })
+      )
+
+      result.current.applySavedMainModel('new-prov', 'new-default')
+
+      expect(SessionStates.$sessionStates.get()['runtime-default']).toMatchObject({
+        model: 'new-default',
+        modelFollowsDefault: true,
+        provider: 'new-prov'
+      })
+      expect(SessionStates.$sessionStates.get()['runtime-work']).toMatchObject({
+        model: 'work-model',
+        modelFollowsDefault: true,
+        provider: 'work-prov'
+      })
+      expect(SessionStates.$sessionStates.get()['runtime-remote']).toMatchObject({
+        model: 'remote-model',
+        modelFollowsDefault: true,
+        provider: 'remote-prov'
+      })
+    } finally {
+      tile.delegate = prevDelegate
+      SessionStates.$sessionStates.set({})
+    }
+  })
+
+  it('restores modelFollowsDefault when an explicit model pick is rejected', async () => {
+    const queryClient = new QueryClient()
+    const prevDelegate = tile.delegate
+    sliceBackedTileDelegate()
+
+    SessionStates.$sessionStates.set({
+      'runtime-1': {
+        fast: false,
+        model: 'default-model',
+        modelFollowsDefault: true,
+        provider: 'anthropic',
+        reasoningEffort: '',
+        revision: 3,
+        serviceTier: ''
+      } as never
+    })
+    $activeSessionId.set('runtime-1')
+    setCurrentModel('default-model')
+    setCurrentProvider('anthropic')
+    setCurrentModelSource('default')
+
+    const requestGateway = vi.fn(async () => {
+      throw new Error('switch failed')
+    })
+
+    try {
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway: requestGateway as never }))
+
+      await expect(result.current.selectModel({ model: 'other-model', provider: 'xai' })).resolves.toBe(false)
+
+      expect(SessionStates.$sessionStates.get()['runtime-1']).toMatchObject({
+        model: 'default-model',
+        modelFollowsDefault: true,
+        provider: 'anthropic'
+      })
+    } finally {
+      tile.delegate = prevDelegate
+      $activeSessionId.set(null)
+      SessionStates.$sessionStates.set({})
+    }
   })
 
   it('keeps a sticky manual pick even when its provider row does not list the model', async () => {

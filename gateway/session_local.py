@@ -559,7 +559,7 @@ def _resolve_session_effort_fields(
             return {}
         from gateway.session_messaging_picks import messaging_route_info
         return messaging_route_info(authority.runner, live)
-    use_agent = agent is not None and not (tier_override is not None and policy is not None and policy.follows_profile)
+    use_agent = agent is not None and not (tier_override is not None and policy is not None and policy.follows_model)
     if use_agent:
         from agent.voice_turn_route import session_runtime_view
         view = session_runtime_view(agent)
@@ -620,6 +620,24 @@ def service_tier_fast(authority, ref, tier: str) -> bool:
     return bool(_resolve_session_effort_fields(authority, live, agent, policy, tier_override=tier).get('fast'))
 
 
+def _stale_following_agent(agent, effective_model):
+    """True when *agent* is a cached agent built for an older profile default than *effective_model*.
+
+    An agent currently running on a provider, init-time, or pre-agent fallback still serves the
+    primary it was built for, so it is stale only once the profile default moves off that primary.
+    """
+    if agent is None or effective_model is None:
+        return False
+    pre = getattr(agent, '_pre_agent_fallback', False) is True
+    fallback = (pre or getattr(agent, '_provider_fallback_active', False) is True
+                or getattr(agent, '_fallback_activated', False) is True)
+    if fallback:
+        primary = getattr(agent, '_pre_agent_primary_route' if pre else '_primary_runtime', None)
+        primary_model = primary.get('model') if isinstance(primary, dict) else None
+        return bool(primary_model) and primary_model != effective_model
+    return getattr(agent, 'model', None) != effective_model
+
+
 def local_session_info(authority, ref):
     live = authority.sessions[ref.session_id]
     agent = authority.agent(ref)
@@ -630,10 +648,17 @@ def local_session_info(authority, ref):
         source = authority_persistence(authority).sessions.get(ref.session_id).source
     else:
         source = policy.source if policy else live.source.platform.value
+    # When a model-following session's profile default moved while its cached agent is idle, report
+    # the effective next-turn route so open UIs reflect the new default before a message is sent.
+    effective_model = policy.current_model(authority) if policy is not None and policy.follows_model else None
+    stale_agent = _stale_following_agent(agent, effective_model)
+    route_agent = None if stale_agent else agent
     info = {'source': source,
-            'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
+            'model': (effective_model if stale_agent
+                      else getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
-            'provider': _session_provider(authority, agent, policy),
+            'provider': _session_provider(authority, route_agent, policy),
+            **({'model_follows_default': policy.follows_model_default(authority)} if policy else {}),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
@@ -649,7 +674,7 @@ def local_session_info(authority, ref):
     state = peek(live.route) if peek is not None else None
     override = state.conversation.reasoning_override if state is not None else None  # a typed /reasoning
     info.update(_resolve_session_effort_fields(
-        authority, live, agent, policy, model=info['model'], reasoning_override=override,
+        authority, live, route_agent, policy, model=info['model'], reasoning_override=override,
     ))
     from gateway.session_state import SERVICE_TIER_UNSET
     pin = state.conversation.service_tier_override if state is not None else SERVICE_TIER_UNSET

@@ -1287,7 +1287,7 @@ export const zhHantSettings = {
       moaReferenceTitle: index => `參考 ${index}`,
       moaAddReference: '新增參考模型',
       loading: '正在載入模型設定...',
-      appliesDesc: '套用至新工作階段。可在輸入框的模型選擇器中臨時切換目前對話。',
+      appliesDesc: '套用至新工作階段及設為「使用預設模型」的對話。可在輸入框的模型選擇器中臨時切換目前對話。',
       provider: '提供方',
       model: '模型',
       applying: '套用中...',

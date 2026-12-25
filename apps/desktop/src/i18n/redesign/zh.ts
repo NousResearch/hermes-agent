@@ -335,7 +335,7 @@ export const zhRedesign: RedesignOverlay = {
           inactiveProfilesNoDefault: '智能体路由决定使用哪个已有智能体。未指定时，子智能体使用主智能体的模型。'
         }
       },
-      appliesDesc: '应用于新对话。可在输入框的模型选择器中临时切换当前对话。'
+      appliesDesc: '应用于新对话及设为“使用默认模型”的对话。可在输入框的模型选择器中临时切换当前对话。'
     },
     billing: {
       errors: {

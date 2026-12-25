@@ -14478,6 +14478,19 @@
             ],
             "default": null
           },
+          "connector_return_to": {
+            "anyOf": [
+              {
+                "const": "portal",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connector Return To"
+          },
           "device": {
             "anyOf": [
               {
@@ -18136,6 +18149,26 @@
         "title": "ConnectorToolsSource",
         "type": "string"
       },
+      "ConnectorsAgent": {
+        "additionalProperties": false,
+        "description": "The agent this gateway's own Portal login speaks for.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "access_page": {
+            "title": "Access Page",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "access_page"
+        ],
+        "title": "ConnectorsAgent",
+        "type": "object"
+      },
       "ConnectorsCatalogResult": {
         "additionalProperties": false,
         "properties": {
@@ -18376,6 +18409,17 @@
             },
             "title": "Connectors",
             "type": "array"
+          },
+          "agent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConnectorsAgent"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

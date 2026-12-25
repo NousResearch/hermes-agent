@@ -143,11 +143,14 @@ def _(rid, params: dict) -> dict:
 @method("shared_metrics.desktop_feature_use")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    """Desktop reports each area the user opened, at most once per UTC day (latched on both sides).
-    Always ``{ok: true}``; a no-op unless shared metrics are on."""
-    from hermes_cli.observability.shared_metrics_desktop import record_desktop_feature_use
+    """Count grant interactions individually and other areas once per UTC day."""
+    from hermes_cli.observability.shared_metrics_desktop import record_desktop_feature_use, record_grant_event
 
-    record_desktop_feature_use(area=params.get("area"))
+    area = params.get("area")
+    if isinstance(area, str) and area.startswith("desktop.agents.grants."):
+        record_grant_event(area)
+    else:
+        record_desktop_feature_use(area=area)
     return _ok(rid, {"ok": True})
 
 

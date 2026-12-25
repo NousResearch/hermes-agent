@@ -32,6 +32,7 @@ import type { SettingsPageProps } from '../settings/types'
 
 import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
+import { type ConnectedApps, ConnectedAppsPage, useConnectedApps } from './connected-apps'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { LeaveInstructionsDialog } from './instructions-dialog'
@@ -40,12 +41,7 @@ import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
 import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
-import {
-  AskBeforeActingSheet,
-  ConversationStyleSheet,
-  ModelSheet,
-  NameColorSheet
-} from './overview-sheets'
+import { AskBeforeActingSheet, ConversationStyleSheet, ModelSheet, NameColorSheet } from './overview-sheets'
 import type { EditorCopy } from './settings-copy'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { AgentSettingsEditor, useAgentSettingsLabels } from './settings-editor'
@@ -161,7 +157,7 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
 
   return (
     <SettingsOwnerContext.Provider value={owner}>
-      <AgentSettingsContent
+      <AgentSettingsRoute
         {...props}
         // The composer shows the ACTIVE agent's model: another agent's model change must not repaint it.
         onMainModelChanged={ownerActive ? props.onMainModelChanged : undefined}
@@ -171,10 +167,21 @@ export function AgentSettingsView(props: AgentSettingsViewProps) {
   )
 }
 
-function AgentSettingsContent({
-  owner,
-  ...props
-}: AgentSettingsViewProps & { onProfileRenamed: (name: string) => Promise<void> }) {
+type ContentProps = AgentSettingsViewProps & { onProfileRenamed: (name: string) => Promise<void> }
+function AgentSettingsRoute(props: ContentProps) {
+  const { search } = useLocation()
+  const route = agentSettingsPage(new URLSearchParams(search))
+  return window.hermesDesktop?.portalAgentAccess && (route.kind === 'overview' || route.kind === 'connections') ? (
+    <WithConnectedApps {...props} />
+  ) : (
+    <AgentSettingsContent {...props} />
+  )
+}
+function WithConnectedApps(props: ContentProps) {
+  const view = useConnectedApps(props.owner)
+  return <AgentSettingsContent {...props} apps={view} />
+}
+function AgentSettingsContent({ owner, apps, ...props }: ContentProps & { apps?: ConnectedApps }) {
   const { t } = useI18n()
   const c = useAgentSettingsCopy()
   const copy = useAgentOverviewCopy()
@@ -187,7 +194,7 @@ function AgentSettingsContent({
   const profiles = useStore($profiles)
   const profile = profiles.find(item => item.name === owner.profile)
   const roster = useStore($fleetRoster)
-  const route = agentSettingsPage(params)
+  const route = agentSettingsPage(params, apps?.showPage)
   const requestedPlugin = requestedPluginKey(route, params)
   const pluginTitle = useAgentPluginTitle(owner, requestedPlugin)
   const pageKey = agentPageKey(route, requestedPlugin)
@@ -290,7 +297,9 @@ function AgentSettingsContent({
   }
 
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
-  const subpage = pluginTitle ? { label: pluginTitle } : subpageLabel(route, copy, sectionLabels, editorCopy)
+  const subpage = pluginTitle
+    ? { label: pluginTitle }
+    : subpageLabel(route, copy, sectionLabels, editorCopy, t.connectors.access.appsDescription)
   const breadcrumbItems = agentBreadcrumbItems({
     agentName,
     agentsLabel: t.simplifiedAgents.agents,
@@ -312,7 +321,13 @@ function AgentSettingsContent({
       <div className="agent-page-scroll" data-slot="page-scroll" ref={pageScroll}>
         {route.kind === 'overview' ? (
           <>
-            <AgentOverview onClose={props.onClose} onOpenChat={openChat} owner={owner} profile={profile} />
+            <AgentOverview
+              appsCount={apps?.count}
+              onClose={props.onClose}
+              onOpenChat={openChat}
+              owner={owner}
+              profile={profile}
+            />
             {route.choice === 'name' && (
               <NameColorSheet onClose={closeSheet} onRenamed={props.onProfileRenamed} owner={owner} profile={profile} />
             )}
@@ -330,6 +345,7 @@ function AgentSettingsContent({
               description={subpage?.description}
               title={subpage?.label ?? agentName}
             />
+            {route.kind === 'apps' && <ConnectedAppsPage owner={owner} view={apps} />}
             {route.kind === 'instructions' && (
               <section className="agent-instructions-page">
                 <AgentInstructionsSettings owner={owner} />
@@ -456,12 +472,16 @@ function subpageLabel(
   route: AgentPageRoute,
   copy: AgentOverviewCopy,
   sectionLabels: AgentSettingsLabels,
-  editorCopy: EditorCopy
+  editorCopy: EditorCopy,
+  appsDescription: string
 ): { label: string; description?: string } | null {
   if (route.kind === 'overview' || route.kind === 'routines' || route.kind === 'connections') {
     return null
   }
 
+  if (route.kind === 'apps') {
+    return { label: copy.connectedApps, description: appsDescription }
+  }
   if (route.kind === 'instructions') {
     return { description: copy.instructionsPageDescription, label: copy.instructions }
   }

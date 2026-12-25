@@ -19,8 +19,8 @@ from argparse import Namespace
 import pytest
 
 import tui_gateway.server as srv
-from hermes_cli import free_tier_offer
-from tests.hermes_cli.anon_portal import install_portal
+from hermes_cli import auth, free_tier_offer
+from tests.hermes_cli.anon_portal import install_portal, make_jwt
 from tests.waiting import wait_until
 from tools.connectors import live
 
@@ -95,13 +95,56 @@ def _result(method: str, params: dict | None = None) -> dict:
 
 
 def test_opening_the_page_creates_no_identity_and_reads_the_public_catalog(portal, connector_portal, gateway):
-    assert _result("connectors.list", ACCOUNT) == {"available": True, "connectors": []}
+    assert _result("connectors.list", ACCOUNT) == {"available": True, "connectors": [], "agent": None}
     assert [row["slug"] for row in _result("connectors.catalog")["connectors"]] == ["notion"]
     assert _result("connectors.accounts") == {"accounts": []}
     assert _call("connectors.policy.get")["error"]["code"] == 4032
 
     assert connector_portal == [("/api/v1/connectors/catalog/public", False)]
     assert portal.creates() == 0 and gateway == []
+
+
+def test_page_connector_return_stays_with_the_calling_window(portal, monkeypatch):
+    from tests.tui_gateway.test_connector_accounts_rpc import _rpc, _Transport
+
+    bodies = []
+
+    class Transport:
+        def request(self, method, url, *, json, **_):
+            bodies.append(json)
+            return _Response({"results": [{"connector": json["connectors"][0], "status": "active"}]})
+
+    monkeypatch.setattr("tools.connectors.gateway.client._default_transport", Transport)
+    monkeypatch.delenv("HERMES_DESKTOP_DEV_SERVER", raising=False)
+    browser, native = _Transport(), _Transport()
+    assert "result" in _rpc("client.capabilities", browser, connector_return_to="portal")
+    for window, name, target in [(browser, "notion", "portal"), (native, "gmail", "hermes-desktop")]:
+        reply = _rpc("connectors.connect", window, **ACCOUNT, connectors=[name])
+        assert "result" in reply, reply
+        assert [(body.get("returnTo"), body.get("op")) for body in bodies] == [(target, reply["result"]["op_id"])]
+        bodies.clear()
+
+
+def test_page_names_only_the_agent_on_the_connector_login(portal, monkeypatch):
+    sent = []
+
+    class Transport:
+        def request(self, method, url, *, headers, **_):
+            sent.append(headers["Authorization"])
+            return _Response({"items": []})
+
+    monkeypatch.setattr("tools.connectors.gateway.client._default_transport", Transport)
+    for claims, expected in [
+        ({"agent_id": "inst_1"}, {"id": "inst_1", "access_page": "https://portal.example.test/agent-access/inst_1"}),
+        ({}, None),
+        ({"agent_id": "../other"}, None),
+    ]:
+        token = make_jwt(client_id="hermes-cli", managed_tools=True, **claims)
+        auth._save_active_provider_state("nous", {"access_token": token})
+        assert _result("connectors.list", ACCOUNT) == {"available": True, "connectors": [], "agent": expected}
+        assert sent == [f"Bearer {token}"]
+        sent.clear()
+    assert not portal.calls
 
 
 @pytest.mark.parametrize("entry", ["cli", "agent"])

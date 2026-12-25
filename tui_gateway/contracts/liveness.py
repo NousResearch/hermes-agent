@@ -116,6 +116,8 @@ class ClientCapabilitiesParams(Params):
     #: already had: an unknown key in it answers ``4000`` (the generic unknown-key check), any other
     #: problem ``4001``.
     client: CanonicalClientIdentity | None = None
+    #: Browser sign-ins finish in Nous Portal rather than launching the native app.
+    connector_return_to: Literal["portal"] | None = None
     #: The user's own computer this connection can act on (``UserDeviceDescriptor``); ``null`` withdraws
     #: it (the setting went Off). Sent as its own call, and only to a backend whose answer said
     #: ``device_bridge``: an older one refuses the unknown key.

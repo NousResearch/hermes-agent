@@ -1,7 +1,9 @@
+import { externalUrlTarget } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { notifyError } from '@/store/notifications'
 
 import type { AccountRow, ConnectorCardModel } from '../types'
@@ -18,7 +20,7 @@ import {
   useDisconnectAccount,
   type WriteOutcome
 } from './mutations'
-import type { ConnectAddress } from './rpc'
+import { type ConnectAddress, ConnectorRpcError } from './rpc'
 
 export interface HostedActions {
   busySlug: null | string
@@ -62,15 +64,37 @@ export function useHostedActions(
     }
   }
 
-  const connectAccount = async (card: ConnectorCardModel, reconnect: boolean, address: ConnectAddress = {}) => {
+  const connectAccount: HostedActions['connectAccount'] = async (card, reconnect, address = {}) => {
+    const browser = isBrowserHostedDesktop()
+    const tab = browser ? window.open('', '_blank') : null
+
+    if (browser && !tab) {
+      return { error: new ConnectorRpcError(t.connectors.signInTabBlocked), ok: false }
+    }
+
+    if (tab) {
+      tab.opener = null
+    }
+
     const outcome = await connector.connect(card.slug, { ...address, reconnect, returnRoute })
+    const url = outcome.ok && outcome.operation.targets.find(target => target.connectUrl)?.connectUrl
 
-    if (outcome.ok) {
-      const url = outcome.operation.targets.find(target => target.connectUrl)?.connectUrl
+    if (!url) {
+      tab?.close()
+    } else if (!tab) {
+      void window.hermesDesktop?.openExternal?.(url)
+    } else {
+      const target = externalUrlTarget(url)
 
-      if (url) {
-        void window.hermesDesktop?.openExternal?.(url)
+      // Without a page to sign in on, or a tab to do it in, nobody is left to finish it.
+      if (tab.closed || target?.kind !== 'web' || !/^https?:/.test(target.url)) {
+        tab.close()
+        void connector.giveUp(outcome.operation.opId)
+
+        return { error: new ConnectorRpcError(t.connectors.connectError), ok: false }
       }
+
+      tab.location.href = target.url
     }
 
     return outcome

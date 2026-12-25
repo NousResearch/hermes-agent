@@ -10,6 +10,7 @@ import { useRootAttribute } from '@/lib/root-attribute'
 import { notify, readableError } from '@/store/notifications'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import { AccountAccess } from '../access/account-access'
 import { $accountOperations, type AccountOperation, accountOperationFor, retryable } from '../data/account-operations'
 import { memberRevision } from '../data/join'
 import type { WriteOutcome } from '../data/mutations'
@@ -34,6 +35,12 @@ import { useRemovalIntents } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 
 const NO_ACCOUNTS: readonly AccountRow[] = []
+
+function SheetAccountAccess({ card, localMode }: { card: ConnectorCardModel; localMode: boolean }) {
+  return window.hermesDesktop?.portalAgentAccess && card.ways.hosted && !localMode ? (
+    <AccountAccess connector={card.slug} />
+  ) : null
+}
 
 function canEditSheetTools(
   localMode: boolean,
@@ -291,6 +298,7 @@ export function ConnectionSheet({
             {shownBanner ? <SheetBanner banner={shownBanner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
             <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
+              <SheetAccountAccess card={card} localMode={localMode} />
               <AvailabilitySection
                 agentControls={agentControls}
                 hostedWay={hostedWay}

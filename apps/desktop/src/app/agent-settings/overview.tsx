@@ -62,10 +62,19 @@ import { type AgentOverviewCopy, useAgentOverviewCopy } from './overview-copy'
 import { agentOverviewQueries } from './overview-queries'
 import { useAgentSettingsEditorCopy } from './settings-copy'
 import { agentCapabilityCounts } from './settings-counts'
-import { agentConnectionsHref, agentSettingsFullHref } from './settings-routes'
+import { agentSettingsFullHref } from './settings-routes'
 import { useAgentUserDevice, UserDeviceSwitch } from './user-device-setting'
 
+function useAppCount(owner: AgentRouteOwner, count?: number) {
+  const directory = useConnectorsCount(owner, count === undefined, true)
+
+  return count === undefined
+    ? { ...directory, href: agentPageHref(owner, { kind: 'connections' }) }
+    : { value: count, failed: false, retry: directory.retry, href: agentPageHref(owner, { kind: 'apps' }) }
+}
+
 interface AgentOverviewProps {
+  appsCount?: number
   onClose: () => void
   onOpenChat: () => void
   owner: AgentRouteOwner
@@ -76,7 +85,7 @@ interface AgentOverviewProps {
  *  agent: attention first when something is wrong, then the four sections that answer
  *  who it is, how it thinks, what it can use and how it works on its own. */
 // health: allow CC -- HADESK-380: one Overview gathers five row groups whose bodies are already separate components (rows, sheets, collections); the remaining branches are the section list itself
-export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOverviewProps) {
+export function AgentOverview({ appsCount, onClose, onOpenChat, owner, profile }: AgentOverviewProps) {
   const { t } = useI18n()
   const c = useAgentSettingsCopy()
   const editor = useAgentSettingsEditorCopy()
@@ -94,8 +103,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
   const config = useHermesConfigRecord(owner)
   const skills = useSkillsQuery(owner)
   const tools = useToolsetsQuery(owner)
-  // Its row opens the Connections page, which lists a signed-in ChatGPT: the count includes it too.
-  const connectors = useConnectorsCount(owner, true, true)
+  const connectors = useAppCount(owner, appsCount)
   const plugins = usePluginsCount(owner)
   const jobs = useQuery(agentOverviewQueries.routines(owner))
   const messaging = useQuery(agentOverviewQueries.messaging(owner))
@@ -351,7 +359,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
         <Section title={copy.whatItCanUse}>
           {row(copy.connectedApps, {
             description: copy.connectedAppsDescription,
-            onClick: () => navigate(agentConnectionsHref(owner)),
+            onClick: () => navigate(connectors.href),
             onRetry: connectors.failed ? connectors.retry : undefined,
             value: connectors.value === undefined ? undefined : String(connectors.value)
           })}

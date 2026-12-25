@@ -56,9 +56,18 @@ class ConnectorRow(Result):
     gateway_disabled_tools: list[str]
 
 
+class ConnectorsAgent(Result):
+    """The agent this gateway's own Portal login speaks for."""
+
+    id: str
+    access_page: str
+
+
 class ConnectorsListResult(Result):
     available: bool
     connectors: list[ConnectorRow]
+    # Null while the Portal has no agent access for this person.
+    agent: ConnectorsAgent | None = None
 
 
 method(

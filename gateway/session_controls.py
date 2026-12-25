@@ -1215,6 +1215,8 @@ class AuthorityConnection:
         if self.client is not None:
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
+        if getattr(self.transport, 'connector_return_to', None) == 'portal':
+            payload['connector_return_to'] = 'portal'
         return Submission(request_id, ref, payload, 'queue')
 
     async def mutate(self, ref, params):

@@ -17,6 +17,7 @@ from gateway.session_client import client_problem, normalized_client
 from persistence.authority.vocabulary import REPLY_SURFACES
 from persistence.core.errors import AuthorityRefusal
 from session_rules.voice_transcripts import VOICE_CONTEXT_LIMIT as _VOICE_CONTEXT_LIMIT
+from tui_gateway.transport import current_transport
 
 SURFACES = REPLY_SURFACES | {'hud', 'voice-live'}
 _SUBMIT_FIELDS = ('surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside')
@@ -30,7 +31,7 @@ def submit_surface_fields(params):
 
 def admit_surface(params):
     """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` and the owner-stamped
-    ``client`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
+    ``client`` and ``connector_return_to`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
     turn: it runs on ``auxiliary.voice_chat``."""
     surface, context, interrupted, voice_turn, voice_aside = (params.get(key) for key in _SUBMIT_FIELDS)
     client = params.get('client')
@@ -61,6 +62,8 @@ def admit_surface(params):
     if aside_mode:
         # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
         committed['voice_aside'] = {'spoken': True, 'mode': aside_mode}
+    if params.get('connector_return_to') == 'portal':
+        committed['connector_return_to'] = 'portal'
     if client is not None:
         committed['client'] = normalized_client(client)
     return {'surface_v1': committed} if committed else {}
@@ -69,7 +72,7 @@ def admit_surface(params):
 def restore_surface(committed):
     """A committed ``surface_v1`` arriving across a process boundary (managed worker), re-checked by
     the admission validator: only an object admission itself could have committed is accepted."""
-    if (not isinstance(committed, dict) or not committed or set(committed) - {*_SUBMIT_FIELDS, 'client'}
+    if (not isinstance(committed, dict) or not committed or set(committed) - {*_SUBMIT_FIELDS, 'client', 'connector_return_to'}
             or admit_surface(committed).get('surface_v1', {}) != committed):
         raise AuthorityRefusal('invalid_params')
     return committed
@@ -124,6 +127,14 @@ def surface_turn_scope(committed):
         yield
     finally:
         _surface_turn.reset(token)
+
+
+def connector_return_to():
+    """The submitting window owns a queued turn's return. A page request has its own transport."""
+    surface = _surface_turn.get()
+    if surface is not None:
+        return surface.get('connector_return_to')
+    return getattr(current_transport(), 'connector_return_to', None)
 
 
 def surface_voice_turn():

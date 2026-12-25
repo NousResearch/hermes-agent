@@ -1,5 +1,6 @@
 import contextlib
 import contextvars
+import re
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -120,7 +121,7 @@ def _session_connector_gate(rid, session, action, *, require_hosted: bool = True
     disabled = agent.disabled_toolsets if agent is not None else None
     if "manage_connections" not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
         if action == "status":
-            return enabled, disabled, _ok(rid, {"available": False, "connectors": []})
+            return enabled, disabled, _ok(rid, {"available": False, "connectors": [], "agent": None})
         return enabled, disabled, _connector_rpc_error(
             rid, *_refusals().CONNECTORS_UNAVAILABLE
         )
@@ -134,6 +135,7 @@ def _session_connector_rpc(rid, request, session, action):
 
     from tools.connectors import live
     from tools.connectors.ui_payload import connector_ui_payload
+    from tools.managed_tool_gateway import peek_nous_access_token
     from tui_gateway.contracts.connectors import ConnectorErrorReason
 
     sid = request.owner.session_id
@@ -179,10 +181,21 @@ def _session_connector_rpc(rid, request, session, action):
     if action == "status":
         if not isinstance(data.get("connectors"), list) or any(not isinstance(row, dict) for row in data["connectors"]):
             return _connector_rpc_error(rid, 5034, ConnectorErrorReason.invalid_connector_response, "Connector service returned an invalid response.")
-        return _ok(rid, {"available": True, "connectors": _connector_rows(data["connectors"])})
+        return _ok(rid, {"available": True, "connectors": _connector_rows(data["connectors"]),
+                         "agent": _connector_agent(peek_nous_access_token())})
     if not isinstance(data.get("targets"), list):
         return _connector_rpc_error(rid, 5034, ConnectorErrorReason.invalid_connector_response, "Connector service returned no authorization results.")
     return _ok(rid, connector_ui_payload(data))
+
+
+def _connector_agent(token: str | None) -> dict[str, str] | None:
+    from hermes_cli.auth_constants import _decode_jwt_claims
+    from hermes_cli.nous_account import resolve_nous_portal_base_url
+
+    agent_id = _decode_jwt_claims(token).get("agent_id")
+    if not isinstance(agent_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", agent_id):
+        return None
+    return {"id": agent_id, "access_page": f"{resolve_nous_portal_base_url()}/agent-access/{agent_id}"}
 
 
 def _connector_rows(rows):
@@ -204,9 +217,10 @@ def _account_connector_list(rid):
     from tools.connectors.managed import managed_client
     from tools.managed_tool_gateway import read_nous_access_token
 
-    rows = managed_client(creates_guest=False).list_connectors() if read_nous_access_token() else []
+    token = read_nous_access_token()
+    rows = managed_client(creates_guest=False).list_connectors() if token else []
     note_connected_apps_seen(rows)
-    return _ok(rid, {"available": True, "connectors": _connector_rows(rows)})
+    return _ok(rid, {"available": True, "connectors": _connector_rows(rows), "agent": _connector_agent(token)})
 
 
 def _account_connector_connect(rid, request):
@@ -244,7 +258,7 @@ def _connector_rpc(rid, params, action):
     if request.owner.type == "account":
         with _account_scope(request):
             if closed := _account_gate_closed(rid):
-                return _ok(rid, {"available": False, "connectors": []}) if action == "status" else closed
+                return _ok(rid, {"available": False, "connectors": [], "agent": None}) if action == "status" else closed
             if _ACCOUNT_CREATES_GUEST[action] and (setup_error := _account_identity_error(rid)):
                 return setup_error
             return _account_connector_list(rid) if action == "status" else _account_connector_connect(rid, request)

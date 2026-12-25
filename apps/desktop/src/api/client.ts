@@ -1329,6 +1329,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
       })
     )
     super.onState(state => {
+      // A separate declaration lets older gateways reject just this field, not the capability handshake.
+      if (state === 'open' && isBrowserHostedDesktop()) {
+        void super.request('client.capabilities', { connector_return_to: 'portal' }).catch(() => undefined)
+      }
+
       const close = state === 'closed' ? this.lastSocketClose : null
       const detail =
         close && isRelayGatewayCloseCode(close.code)

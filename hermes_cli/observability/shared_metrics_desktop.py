@@ -365,6 +365,15 @@ def record_desktop_connections(*, day: Any, inventory: Any, used_kinds: Any, use
     ])
 
 
+def record_grant_event(area: str) -> None:
+    event, _, details = area.partition(":")
+    surface, _, level = details.partition(":")
+    metric = f"hermes.{event}"
+    dimensions = {"surface": surface, "level": level}
+    if metric in contract.DESKTOP_GRANT_METRICS and contract.counter_dimensions_are_valid(metric, dimensions):
+        _emit(metric, lambda: dimensions)
+
+
 def record_desktop_feature_use(*, area: Any) -> None:
     """Once per (profile, UTC day, area), latched in the store with the row (never raises)."""
     try:

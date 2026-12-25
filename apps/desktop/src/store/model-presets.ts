@@ -7,9 +7,11 @@ import {
   $activeSessionId,
   $currentFastMode,
   $currentReasoningEffort,
+  $currentReasoningEffortWire,
   $currentServiceTier,
   setCurrentFastMode,
   setCurrentReasoningEffort,
+  setCurrentReasoningEffortWire,
   setCurrentServiceTier
 } from './session'
 import { $sessionStates, sessionTileDelegate } from './session-states'
@@ -105,6 +107,64 @@ function rollbackPresetDimension(
   }
 }
 
+/** Paint a picked model's remembered effort together with the model, while its
+ *  switch is still in flight, so the effort pill never pairs the new model with
+ *  the old model's level. Returns the level it replaced, which is still the
+ *  session's confirmed effort, and an undo for a pick that does not apply. The
+ *  undo leaves a newer effort edit, or another chat, alone. */
+export function paintPresetEffort(
+  effort: string,
+  scope: { primary: boolean; sessionId: null | string }
+): { previous: string; undo: () => void } {
+  const owner = $activeSessionId.get()
+  const slice = $sessionStates.get()[scope.sessionId ?? '']
+  const previous = (scope.primary && !slice ? $currentReasoningEffort.get() : slice?.reasoningEffort) ?? ''
+
+  if (scope.primary) {
+    setCurrentReasoningEffort(effort)
+  }
+
+  if (scope.sessionId) {
+    sessionTileDelegate()?.updateSession(scope.sessionId, state => ({
+      ...state,
+      reasoningEffort: effort,
+      reasoningEffortWire: ''
+    }))
+  }
+
+  const undo = () => {
+    const stillOwner = !scope.primary || $activeSessionId.get() === owner
+
+    if (scope.primary && stillOwner && $currentReasoningEffort.get() === effort) {
+      // The model rollback has already restored the old route's wire stamp; keep it.
+      const wire = $currentReasoningEffortWire.get()
+      setCurrentReasoningEffort(previous)
+      setCurrentReasoningEffortWire(wire)
+    }
+
+    if (scope.sessionId && stillOwner) {
+      sessionTileDelegate()?.updateSession(scope.sessionId, state =>
+        state.reasoningEffort === effort ? { ...state, reasoningEffort: previous } : state
+      )
+    }
+  }
+
+  return { previous, undo }
+}
+
+/** The levels a failed preset write falls back to: what the surface shows now,
+ *  except an effort a pick already painted early, which `previousEffort` replaces. */
+function presetBaseline(primary: boolean, sessionId: null | string, previousEffort?: string): ModelPreset {
+  const slice = $sessionStates.get()[sessionId ?? '']
+
+  const shown =
+    primary && !slice
+      ? { effort: $currentReasoningEffort.get(), fast: $currentFastMode.get(), serviceTier: $currentServiceTier.get() }
+      : { effort: slice?.reasoningEffort, fast: slice?.fast, serviceTier: slice?.serviceTier }
+
+  return previousEffort === undefined ? shown : { ...shown, effort: previousEffort }
+}
+
 /** Apply a model's preset to the composer, then push it to a live session.
  *  `undefined` skips that dimension; values are capability-gated upstream.
  *  Without a session the local draft still needs the preset, but must not call
@@ -123,6 +183,8 @@ export async function applyModelPreset(
     isCurrent?: (dimension: 'effort' | 'speed') => boolean
     scope?: string
     onFailure?: (dimension: 'effort' | 'speed', confirmed: ModelPreset) => void
+    /** The session's confirmed effort when `paintPresetEffort` already painted this preset's level. */
+    previousEffort?: string
   }
 ): Promise<void> {
   const { effort } = preset
@@ -130,16 +192,7 @@ export async function applyModelPreset(
   const fast = tier === undefined ? undefined : tier !== 'normal'
   const primary = ctx.primary ?? true
   const oldOwner = $activeSessionId.get()
-  const slice = $sessionStates.get()[ctx.sessionId ?? '']
-
-  const previous =
-    primary && !slice
-      ? { effort: $currentReasoningEffort.get(), fast: $currentFastMode.get(), serviceTier: $currentServiceTier.get() }
-      : {
-          effort: $sessionStates.get()[ctx.sessionId ?? '']?.reasoningEffort,
-          fast: $sessionStates.get()[ctx.sessionId ?? '']?.fast,
-          serviceTier: $sessionStates.get()[ctx.sessionId ?? '']?.serviceTier
-        }
+  const previous = presetBaseline(primary, ctx.sessionId, ctx.previousEffort)
 
   const writeKey = (dimension: string) => `${ctx.scope ?? ''}::${ctx.sessionId}::${dimension}`
   const applyEffort = effort !== undefined && ctx.isCurrent?.('effort') !== false

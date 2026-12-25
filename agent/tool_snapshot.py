@@ -586,7 +586,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
     # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
-    merged = apply_device_parameter(agent, merged)
+    merged = apply_device_parameter(agent, merged, fresh=fresh)
     merged, merged_names, reconciled_mem, saved_mem = _reconcile_restored_memory_ownership(
         agent, saved, same_code=same_code, merged=merged, pinned_names=pinned_names,
         fresh=fresh, registered_names=registered_names,

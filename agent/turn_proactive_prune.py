@@ -11,8 +11,34 @@ from typing import Any
 
 from agent.context_compressor import _DB_PERSISTED_MARKER
 from agent.prompt_cache_clock import cache_window, prompt_cache_is_cold
+from agent.session_persistence import _PERSIST_AFTER_ADMISSION_INTERRUPT
 
 logger = logging.getLogger("agent.conversation_loop")
+
+
+def _mark_durable_turn_start_history(
+    agent: Any, out: Any, prefix: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mark already-durable ``conversation_history`` rows in *prefix* before turn-start pruning.
+
+    ``turn_start_cold_prune`` runs before ``_persist_turn_start`` stamps ``_DB_PERSISTED_MARKER``.
+    Marking durable history rows lets the in-place rewrite update only the pruned tool rows while
+    leaving every untouched row's id, uid, and timestamp intact. Returns newly marked dicts so
+    uncommitted or discarded caller dicts are restored.
+    """
+    if (getattr(agent, "_persist_disabled", False)
+            or getattr(agent, "_session_row_replay_pending", None) == getattr(agent, "session_id", None)
+            or not isinstance(out.conversation_history, list)):
+        return []
+    history_ids = {id(item) for item in out.conversation_history if isinstance(item, dict)}
+    newly_marked: list[dict[str, Any]] = []
+    for msg in prefix:
+        if (isinstance(msg, dict) and id(msg) in history_ids
+                and not msg.get(_DB_PERSISTED_MARKER)
+                and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)):
+            msg[_DB_PERSISTED_MARKER] = True
+            newly_marked.append(msg)
+    return newly_marked
 
 
 def run_proactive_prune(
@@ -46,9 +72,21 @@ def turn_start_cold_prune(agent: Any, out: Any, effective_task_id: Any) -> None:
 
     prefix = out.messages[:idx]
     tokens = _tc._preflight_request_tokens(agent, out.messages, out.active_system_prompt or "")
-    pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
-    if pruned is not prefix and len(pruned) == len(prefix):
-        out.messages = pruned + out.messages[idx:]
+    newly_marked = _mark_durable_turn_start_history(agent, out, prefix)
+    committed = False
+    try:
+        pruned = run_proactive_prune(agent, prefix, tokens, effective_task_id)
+        if pruned is not prefix and len(pruned) == len(prefix):
+            committed = True
+            out.messages = pruned + out.messages[idx:]
+            if isinstance(out.conversation_history, list):
+                replaced = {id(orig): new for orig, new in zip(prefix, pruned)}
+                out.conversation_history = [replaced.get(id(item), item) for item in out.conversation_history]
+    finally:
+        kept_ids = {id(msg) for msg in out.messages[:idx]} if committed else set()
+        for msg in newly_marked:
+            if id(msg) not in kept_ids:
+                msg.pop(_DB_PERSISTED_MARKER, None)
 
 
 @dataclass

@@ -15,7 +15,7 @@ from acp.schema import (
     SessionResumeCapabilities,
 )
 
-from hermes_cli.gateway_client import GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
 from hermes_constants import get_hermes_home
 # Loaded with the client, not at first use: an editor's process outlives ``hermes update``, and a later import
 # would read the new release's module into the old one.
@@ -343,10 +343,20 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         flags = env_launch_flags()
         if flags.get("safe_mode") or flags.get("ignore_user_config"):
             flags.update(_bypass_route())
-        snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
-            source="acp", cwd=_translate_acp_cwd(cwd),
-            editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
-                    "edit_approval_policy": "ask"}, **flags)
+        try:
+            snapshot = await client.rpc("session.create", request_id=uuid.uuid4().hex,
+                source="acp", cwd=_translate_acp_cwd(cwd),
+                editor={"mcp_servers": [s.model_dump(by_alias=True) for s in mcp_servers or []],
+                        "edit_approval_policy": "ask"}, **flags)
+        except GatewayRPCError as exc:
+            if str(exc) == "invalid_params":
+                data = {"details": str(exc)}
+                for key in ("field", "detail"):
+                    value = exc.data.get(key)
+                    if value:
+                        data[key] = value
+                raise acp.RequestError.invalid_params(data) from exc
+            raise
         session_id = snapshot["session_id"]
         await self._adopt(session_id, snapshot, allow_open=True)
         if mcp_servers:

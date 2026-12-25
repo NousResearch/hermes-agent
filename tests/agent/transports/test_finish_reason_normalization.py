@@ -86,20 +86,21 @@ _CUT_OFF_CALL = [SimpleNamespace(index=0, id="c1", type="function",
                                  function=SimpleNamespace(name="read_file", arguments='{"path": "a'))]
 
 
-@pytest.mark.parametrize("raw,tool_calls", [("network_error", None), ("error", None), ("sensitive", _CUT_OFF_CALL)])
+@pytest.mark.parametrize("raw,tool_calls", [
+    ("network_error", None), ("error", None), ("network_error", _CUT_OFF_CALL), ("sensitive", _CUT_OFF_CALL)])
 @patch("run_agent.AIAgent._create_request_openai_client")
 @patch("run_agent.AIAgent._close_request_openai_client")
 def test_failed_finish_reason_is_never_kept_as_the_answer(_mock_close, mock_create, monkeypatch, raw, tool_calls):
     """Z.AI ends a broken stream with ``network_error`` and no error body: the partial
-    text must raise for retry (stream) and fail validation (non-stream), not be the reply. A safety
-    stop that cut a tool call off stays a refusal, not an output-length cutoff that is re-sent."""
+    text must raise for retry (stream) and fail validation (non-stream), not be the reply. When either
+    ending cuts a tool call off, it is not taken for an output-length cutoff, which is only re-sent."""
     from agent.chat_completion_helpers import ProviderStreamError
     from run_agent import AIAgent
 
     assert ChatCompletionsTransport().validate_response(_fake_response(raw)) is (raw == "sensitive")
 
     def _stream():
-        yield _make_stream_chunk(content="Half an ans", tool_calls=tool_calls)
+        yield _make_stream_chunk(content=None if tool_calls else "Half an ans", tool_calls=tool_calls)
         yield _make_stream_chunk(finish_reason=raw)
 
     mock_client = MagicMock()

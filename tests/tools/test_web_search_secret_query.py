@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from agent import web_search_registry
+from agent import redact, web_search_registry
 from agent.web_search_provider import WebSearchProvider
 from tools import web_tools
 from tools.registry import registry
@@ -89,10 +89,52 @@ def test_names_that_start_like_a_key_are_searched(provider, query):
     assert provider.queries == [query]
 
 
+_OPENAI = "sk-" + "proj-" + "aB3dE5fG7h" * 4
+_UUID_BODY = "sk-" + "lf-4e9f1c2a-77b0-4d1e-9a53-0c6d2e8f1b7a"
+
+
 def _assert_refused(provider, query):
     result = json.loads(registry.dispatch("web_search", {"query": query}))
     assert provider.queries == []
     assert "API key or token" in result["error"]
+
+
+@pytest.mark.parametrize("query", [
+    "401 from https://api.example/v1?auth=Bearer%20" + _OPENAI,
+    "login failed token%3D" + _UUID_BODY,
+    "token_" + _OPENAI,
+    "backup-" + _OPENAI,
+    "-" + _OPENAI,
+    "x-sk-" + "learn-config." + _UUID_BODY,
+], ids=["pct-space", "pct-equals", "underscore", "dash", "leading-dash", "after-a-glued-name"])
+def test_a_key_attached_to_other_text_is_refused(provider, query):
+    _assert_refused(provider, query)
+
+
+def test_a_held_key_glued_to_a_name_is_refused(provider, monkeypatch):
+    key = "sk-" + "correct-horse-battery-staple"
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    _assert_refused(provider, f"backup-{key}")
+
+
+@pytest.mark.parametrize("query", [
+    "GOCSPX-" + "aB3-dE5_fG7-hJ9_kL1-mN3_pQ5",
+    "old-ya29." + "aB3-dE5_fG7-hJ9_kL1-mN3_pQ5",
+], ids=["client-secret", "glued-access-token"])
+def test_a_google_oauth_credential_broken_up_by_separators_is_refused(provider, query):
+    _assert_refused(provider, query)
+
+
+@pytest.mark.parametrize("query", [
+    "acme_" + "12345678901234567890",
+    "sk-" + "acme-1234-5678-9012",
+], ids=["digits", "overlaps-a-built-in"])
+def test_a_plugin_registered_key_format_is_refused(provider, query):
+    redact.register_redaction_patterns(["acme_[0-9]{20}", "sk-acme-[0-9-]{10,}"], source="secret-query-test")
+    try:
+        _assert_refused(provider, query)
+    finally:
+        redact._reset_plugin_redaction_patterns()
 
 
 @pytest.mark.parametrize("query", [

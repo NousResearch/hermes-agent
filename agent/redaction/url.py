@@ -42,6 +42,8 @@ _MIXED_RUN_RE = re.compile(r"(?<![A-Za-z0-9])(?=[A-Za-z]*[0-9])(?=[0-9]*[A-Za-z]
 # A letters-only run spelled as camelCase words (``setSocketDescription``): each word after the first is
 # a capital plus lowercase letters with a vowel among them, which random mixed-case letters rarely are.
 _CAMEL_WORDS_RE = re.compile(r"(?:[a-z]{2,})?(?:(?:[AEIOUY]|[A-Z](?=[a-z]*[aeiouy]))[a-z]+)+")
+# Distinctive on the prefix alone, as in ``redact._is_glued_identifier``.
+_GOOGLE_OAUTH_PREFIXES = ("GOCSPX-", "ya29.", "1//0")
 
 
 def _reads_as_words(token: str) -> bool:
@@ -183,13 +185,28 @@ def _has_random_run(token: str) -> bool:
                for run in redact._LONG_ALNUM_RUN_RE.findall(token))
 
 
+def _query_form_carries_secret(query: str, held: _HeldSecrets) -> bool:
+    # Matchers are read at call time: plugins extend the set.
+    plugins = redact._plugin_patterns()
+    if plugins and redact._compile_prefix_matcher(plugins).search(query):
+        return True
+    alone = [m.group(1) for m in redact._PREFIX_RE.finditer(query)]
+    # Also keys glued to a name by ``-``/``_``. A short mixed run is no evidence there: product and
+    # package names (``linux-sk-hynix-m15x-abc12345``) carry one. Scanned on top of ``alone``, since a
+    # glued name can swallow a key that starts after a ``.`` inside it.
+    glued = [m.group(1) for m in redact._PREFIX_SUB_RE.finditer(query)]
+    return (any(_MIXED_RUN_RE.search(t) for t in alone)
+            or any(t.startswith(_GOOGLE_OAUTH_PREFIXES) or _has_random_run(t) or held.found_in(t)
+                   for t in (*alone, *glued)))
+
+
 def query_carries_secret(query: str) -> bool:
     """True when a web search query embeds an API key or token.
 
     A query is free text, where kernel symbols (``sk_stream_alloc_skb``), package names
     (``pypi-attestation-models``) and product names (``sk-hynix-m15x``) also start like a key. So
-    a prefix match counts only when its body looks random (the redactor's own test for a key glued
-    to an identifier, camelCase words aside, or a shorter mixed run) or it carries a value the active profile holds."""
+    a prefix match counts only when its body looks random, it carries a value the active profile
+    holds, or its format is distinctive by itself (Google OAuth, plugin-registered). The
+    percent-decoded query is checked too, for text copied from a URL (``Bearer%20<key>``)."""
     held = _HeldSecrets()
-    tokens = [m.group(1) for m in redact._PREFIX_RE.finditer(query)]  # read at call time, as above
-    return any(_has_random_run(t) or _MIXED_RUN_RE.search(t) or held.found_in(t) for t in tokens)
+    return any(_query_form_carries_secret(form, held) for form in (query, unquote(query)))

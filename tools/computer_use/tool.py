@@ -1495,8 +1495,6 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
     has_image = bool(cap.png_b64) and cap.mode != "ax" and not too_small
-    lost_detail = lost_detail or (has_image and (len(visible) > _PREVIEW_MAX_ROWS or any(
-        len(e.label) > _PREVIEW_LABEL_CHARS for e in visible)))
     # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
     # NOT the full tree, and the hint must not promise one.
     ax_capped = len(cap.elements) >= cap.ax_max_elements > 0
@@ -1568,10 +1566,15 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
                      + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
+        native = not _should_route_through_aux_vision()
+        # Only the native result lists controls without the `elements` array, so only there does the preview lose any.
+        if native and not v.elements_file and (len(v.visible) > _PREVIEW_MAX_ROWS or any(
+                len(e.label) > _PREVIEW_LABEL_CHARS for e in v.visible)):
+            v.elements_file = _spill_elements_to_file(cap)
         summary = "\n".join(_capture_summary_lines(v))
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
-        if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+        if native:  # envelope carrying the screenshot (not the elements array, so no truncation note)
             if dedup:
                 _screenshot_dedup_record(*dedup)
             return {

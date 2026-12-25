@@ -97,7 +97,7 @@ class TestIRCAdapterSend:
         assert b"hello" in sent and b"world" in sent
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("target", ["#test\rNOTICE #test :x", "#test\nNOTICE #test :x", "#te\x00st", "#test #other"])
+    @pytest.mark.parametrize("target", ["#te\rst", "#te\nst", "#te\x00st", "#test #other"])
     async def test_send_refuses_a_target_that_is_not_one_word(self, adapter, monkeypatch, target):
         monkeypatch.setattr(_irc_mod.asyncio, "sleep", AsyncMock())
         conn = _FakeIRCConnection([])
@@ -106,6 +106,7 @@ class TestIRCAdapterSend:
         result = await adapter.send(target, "hello")
 
         assert result.success is False
+        assert result.error == "chat_id contains illegal IRC characters"
         assert conn.writes == []
 
 

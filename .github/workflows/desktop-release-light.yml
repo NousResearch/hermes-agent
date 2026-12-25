@@ -27,8 +27,8 @@ on:
         type: boolean
     outputs:
       macos-ready:
-        description: 'true when the macOS package staged and passed its install smoke.'
-        value: ${{ jobs.smoke-darwin-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
+        description: 'true when the macOS DMG and ZIP staged and each passed its install smoke.'
+        value: ${{ jobs.smoke-darwin-arm64-dmg.outputs.smoke-passed == 'true' && jobs.smoke-darwin-arm64-zip.outputs.smoke-passed == 'true' && 'true' || 'false' }}
       windows-ready:
         description: 'true when the Windows bundle staged and passed its install smoke on x64 and ARM64.'
         value: ${{ jobs.smoke-win32-x64.outputs.smoke-passed == 'true' && jobs.smoke-win32-arm64.outputs.smoke-passed == 'true' && 'true' || 'false' }}
@@ -463,8 +463,8 @@ jobs:
             -m scripts.releases.light --tag "$HERMES_PAYLOAD_TAG" --archive "$HERMES_ARCHIVE_TAG" --commit "$RELEASE_COMMIT" \
             stage --target windows-universal --root apps/desktop/release
 
-  smoke-darwin-arm64:
-    name: Smoke Hermes Light on macOS arm64
+  smoke-darwin-arm64-dmg:
+    name: Smoke Hermes Light on macOS arm64 (dmg)
     needs: [validate, build-darwin-arm64]
     if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
     permissions:
@@ -474,6 +474,28 @@ jobs:
       platform: darwin
       arch: arm64
       format: dmg
+      variant: light
+      sha: ${{ needs.validate.outputs.sha }}
+      tag: ${{ inputs.tag }}
+      archive-tag: ${{ inputs.claim-tag }}
+      controller-sha: ${{ github.sha }}
+      public-base: ${{ needs.validate.outputs.public-root }}
+      public-root: ${{ needs.validate.outputs.public-root }}
+      diagnostic: true
+
+  # Updates install the ZIP, so it needs a verdict of its own. Two jobs, not a matrix: a matrix call
+  # hands on only one leg's output.
+  smoke-darwin-arm64-zip:
+    name: Smoke Hermes Light on macOS arm64 (zip)
+    needs: [validate, build-darwin-arm64]
+    if: inputs.skip-tests != true && needs.build-darwin-arm64.outputs.staged == 'success'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/desktop-bundle-smoke.yml
+    with:
+      platform: darwin
+      arch: arm64
+      format: zip
       variant: light
       sha: ${{ needs.validate.outputs.sha }}
       tag: ${{ inputs.tag }}

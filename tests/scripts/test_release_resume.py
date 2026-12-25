@@ -68,7 +68,7 @@ def test_a_diagnostic_build_is_reused_only_when_every_smoke_in_it_ran_and_passed
     expected = {"candidates-light": {shown for _arch, shown in _smoke_calls("desktop-release-light.yml")},
                 **{f"candidates-linux-{arch}": {shown for one, shown in linux if one == arch} for arch in ("x64", "arm64")}}
     assert {call: set(smokes) for call, smokes in resume.DIAGNOSTIC_SMOKES.items()} == expected
-    assert set(expected) == lane_set.DIAGNOSTIC_CALLS and len(expected["candidates-light"]) == 5
+    assert set(expected) == lane_set.DIAGNOSTIC_CALLS and len(expected["candidates-light"]) == 6
 
     names = resume.job_names((WORKFLOWS / ROOT).read_text(encoding="utf-8-sig"))
     for call, smokes in expected.items():

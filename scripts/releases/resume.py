@@ -98,8 +98,8 @@ DIAGNOSTIC_SMOKES: dict[str, tuple[str, ...]] = {
     "candidates-linux-x64": ("Smoke Linux x64 AppImage",),
     "candidates-linux-arm64": ("Smoke Linux arm64 AppImage",),
     "candidates-light": ("Linux x64 / Smoke Linux x64 AppImage", "Linux arm64 / Smoke Linux arm64 AppImage",
-                         "Smoke Hermes Light on macOS arm64", "Smoke Hermes Light on Windows x64",
-                         "Smoke Hermes Light on Windows arm64"),
+                         "Smoke Hermes Light on macOS arm64 (dmg)", "Smoke Hermes Light on macOS arm64 (zip)",
+                         "Smoke Hermes Light on Windows x64", "Smoke Hermes Light on Windows arm64"),
 }
 # Source test callers that take the overlay commit: they check out `commit` for tests and
 # product alike and bind no package identity to it.

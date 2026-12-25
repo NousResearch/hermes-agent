@@ -3,7 +3,7 @@ merely contains ``_ALLOWED_`` is script data and must survive the routed-child s
 
 import os
 
-from terminal_backends.local import build_subprocess_env
+from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 from terminal_backends.local_env_policy import is_profile_gate_env
 
 
@@ -75,3 +75,41 @@ def test_routed_child_gets_no_credential_the_launch_profiles_config_names(tmp_pa
     for env in (built, served):
         assert "CORP_GATEWAY_CRED" not in env and "CORP_PROVIDER_CRED" not in env
         assert env.get("OPERATOR_SCRIPT_DATA") == "kept"
+
+
+def _two_homes(tmp_path, monkeypatch, launch_config, other_config):
+    launch = tmp_path / ".hermes"
+    other = launch / "profiles" / "other"
+    other.mkdir(parents=True)
+    (launch / "config.yaml").write_text(launch_config, encoding="utf-8")
+    (other / "config.yaml").write_text(other_config, encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    return other
+
+
+def test_numbered_launch_credential_goes_and_process_wide_names_stay(tmp_path, monkeypatch):
+    """The credential pool rotates ``<NAME>_2`` with ``<NAME>``; a credential field that builds a path
+    from ``${HOME}`` or ``${USER}`` does not make those names credentials."""
+    other = _two_homes(tmp_path, monkeypatch,
+                       "model:\n  provider: custom\n  api_key: ${CORP_GATEWAY_CRED}\n"
+                       "platforms:\n  demo:\n    signing_key: ${HOME}/keys/${USER}.pem\n", "model: {}\n")
+    monkeypatch.setenv("CORP_GATEWAY_CRED_2", "launch-second")
+    env = strip_launch_profile_env({**os.environ, "HOME": "/home/me", "USER": "me"}, other)
+    assert "CORP_GATEWAY_CRED_2" not in env
+    assert (env["HOME"], env["USER"]) == ("/home/me", "me")
+
+
+def test_restarted_sibling_gateway_keeps_a_shell_key_it_needs_itself(tmp_path, monkeypatch):
+    """An update restarts a sibling's gateway from the user's shell, whose exported key may be the
+    only copy: a name both configs declare, or a standard provider name, still reaches it."""
+    from hermes_cli.gateway_restart_env import profile_gateway_restart_env
+
+    shared = "  shared:\n    api_key_env: SHARED_CORP_CRED\n"
+    other = _two_homes(tmp_path, monkeypatch,
+                       "providers:\n" + shared + "  std:\n    api_key_env: GROQ_API_KEY\n"
+                       "  corp:\n    api_key_env: CORP_PROVIDER_CRED\n", "providers:\n" + shared)
+    for name in ("SHARED_CORP_CRED", "GROQ_API_KEY", "CORP_PROVIDER_CRED"):
+        monkeypatch.setenv(name, "from-shell")
+    env = profile_gateway_restart_env(str(other))
+    assert env["SHARED_CORP_CRED"] == env["GROQ_API_KEY"] == "from-shell"
+    assert "CORP_PROVIDER_CRED" not in env

@@ -16,7 +16,8 @@ from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
 from tools.builtin.files.fuzzy import fuzzy_find_and_replace
-from tools.skill_manager_guards import _is_path_redirect
+from tools.skill_manager_guards import (
+    _batch_operation, _begin_batch_mark_journal, _end_batch_mark_journal, _is_path_redirect)
 from utils import atomic_write_bytes
 
 logger = logging.getLogger("tools.skill_manager_tool")
@@ -388,21 +389,24 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
         pending = []  # (folder, publish) per applied op: history and usage are written only on commit
-        rollback_failed = False
+        rollback_failed = rolled_back = False
         token = _smt._skill_gate_bypass.set(True)
+        journal = _begin_batch_mark_journal()
         try:
             for i, op in enumerate(operations):
                 try:
-                    parsed = json.loads(_smt._skill_manage_from(
-                        {**op, "name": names[i], "operations": None},
-                        task_id=task_id, session_id=session_id, _pending=pending,
-                        _folders={claim[2] for claim in claims.values()}))
+                    with _batch_operation():  # this call is the batch's own: it journals its mark moves
+                        parsed = json.loads(_smt._skill_manage_from(
+                            {**op, "name": names[i], "operations": None},
+                            task_id=task_id, session_id=session_id, _pending=pending,
+                            _folders={claim[2] for claim in claims.values()}))
                 except Exception as exc:  # e.g. a file name the filesystem refuses
                     logger.exception("skill_manage batch operation raised; undoing the batch")
                     parsed = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
                 if not parsed.get("success"):
                     note, rollback_failed = _rollback(snapshots, results, [f for f, _ in pending], claims)
                     pending.clear()
+                    rolled_back = True  # the read marks the batch moved go back with the files
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "
@@ -424,6 +428,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             _smt._skill_gate_bypass.reset(token)
             for _, publish in pending:
                 publish()
+            _end_batch_mark_journal(journal, rolled_back)
             if rollback_failed:
                 # Keep the snapshots so the operator can still recover by hand.
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)

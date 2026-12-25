@@ -642,8 +642,9 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
 
     if complete and uses_host:
         try:
+            # The mark carries this full read's digest, so a later change to the skill file is refused.
             from tools.skill_manager_guards import mark_background_review_skill_read
-            mark_background_review_skill_read(Path(resolved_str))
+            mark_background_review_skill_read(Path(resolved_str), snap[-1].hex() if snap else None)
         except Exception:
             logger.debug("background-review read-mark failed", exc_info=True)
     return count

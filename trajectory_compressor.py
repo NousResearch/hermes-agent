@@ -31,7 +31,9 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from rich.console import Console
 from hermes_constants import OPENROUTER_BASE_URL, get_hermes_home
 from agent.compression_marker import elide_middle
+from agent.redact import redact_sensitive_text
 from agent.retry_utils import jittered_backoff
+from agent.trajectory import redact_trajectory_value
 from hermes_cli.env_loader import load_hermes_dotenv
 from hermes_cli._startup_fast import project_root_str
 
@@ -395,11 +397,19 @@ class TrajectoryCompressor:
         return backward
 
     def _extract_turn_content_for_summary(self, trajectory: list[dict[str, str]], start: int, end: int) -> str:
-        """Format turns ``[start, end)`` for the summarization prompt (long values truncated)."""
+        """Format turns ``[start, end)`` for the summarization prompt (scrubbed, long values truncated)."""
         parts = []
         for i in range(start, end):
             turn = trajectory[i]
-            value = turn.get("value", "")
+            # Turns are raw tool output and the summariser is a third-party endpoint, so credentials
+            # are scrubbed before they leave the process. Each turn on its own (a pass over the joined
+            # text matches from a key marker in one turn to its end in another and drops the turns
+            # between), with tool JSON decoded (a key after an escaped line break is glued to the
+            # ``n``), and before the cut below (which can remove the part a rule matches on).
+            try:
+                value = redact_trajectory_value(turn.get("value", ""))
+            except (ValueError, RecursionError):  # tool JSON the decoder refuses (huge number, deep nesting)
+                value = redact_sensitive_text(str(turn.get("value", "")), force=True)
             if len(value) > 3000:
                 value = elide_middle(value, 1500, 500)
             parts.append(f"[Turn {i} - {turn.get('from', 'unknown').upper()}]:\n{value}")

@@ -2,9 +2,10 @@
 
 import json
 from datetime import datetime, timedelta
+from datetime import time as clock
 
 from awareness import check, consent, store
-from hermes_cli.config import save_config
+from hermes_cli.config import get_config_path, save_config
 from hermes_time import now as real_now
 
 
@@ -100,6 +101,11 @@ def test_turning_an_account_off_during_a_read_leaves_nothing(apps, verdicts, fir
     assert check.run_check({"execution_id": "e1"}) == check.SILENT
     assert store.account_row("mcp:mail") == {} and store.count("new") == 0
     assert consent.find_job() is None
+
+
+def test_times_written_without_quotes_mean_what_they_say():
+    get_config_path().write_text("awareness:\n  quiet_start: 21:30\n  digest_at: 08:15\n", encoding="utf-8")
+    assert (check.limits().quiet_start, check.limits().digest_at) == (clock(21, 30), clock(8, 15))
 
 
 def test_quiet_hours_may_cross_midnight():

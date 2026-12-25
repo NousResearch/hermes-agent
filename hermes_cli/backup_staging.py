@@ -34,8 +34,8 @@ _PAYLOADS = frozenset(
         "snapshot.db-shm",
     }
 )
-# Stages this process is writing right now. A run that could not lock its stage
-# leaves it unmarked, and its own walk must not report that as residue.
+# Stages this process is writing right now. Never reclaim them, even if the
+# filesystem grants a second lock; do not report its unmarked stages as residue.
 _ACTIVE: set[Path] = set()
 # Residue named during the current backup, in the order found. One backup starts
 # one sweep, which starts one list, so nothing is named twice in a run.
@@ -143,7 +143,7 @@ def _remove_shell(stage: Path) -> None:
 
 
 def _reclaim_one(stage: Path) -> None:
-    if not is_backup_staging(stage):
+    if stage in _ACTIVE or not is_backup_staging(stage):
         return
     try:
         with (stage / _LEASE).open("r+b") as lease:

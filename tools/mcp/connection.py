@@ -653,7 +653,7 @@ class MCPServerTask:
             ):
                 await self._preflight_content_type(
                     config["url"],
-                    headers=dict(config.get("headers") or {}),
+                    headers=_transport._configured_headers(config),
                     ssl_verify=config.get("ssl_verify", True),
                     client_cert=_errors._resolve_client_cert(self.name, config),
                     strict_redirect_headers=bool(config.get("strict_redirect_headers")),
@@ -1247,7 +1247,7 @@ class MCPServerTask:
         inputs, _ = _connect_inputs(self.name, config)
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
-        command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        command, args = await _preflight_stdio_command(self.name, command, _transport._configured_args(config))
         server_params = StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
         )

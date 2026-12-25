@@ -34,7 +34,7 @@ skills/
 │       └── scripts/              # Optional: helper scripts
 │           └── search_arxiv.py
 ├── productivity/
-│   └── ocr-and-documents/
+│   └── pdf/
 │       ├── SKILL.md
 │       ├── scripts/
 │       └── references/
@@ -261,7 +261,7 @@ When loaded, Hermes checks if these files exist. Missing files trigger `setup_ne
 Use `required_environment_variables` for simple API keys and tokens (strings stored in `~/.hermes/.env`). Use `required_credential_files` for OAuth token files, client secrets, service account JSON, certificates, or any credential that's a file on disk.
 :::
 
-See the `skills/productivity/google-workspace/SKILL.md` for a complete example using both.
+See the `optional-skills/productivity/google-workspace/SKILL.md` for a complete example using both.
 
 ## Skill Guidelines
 
@@ -432,7 +432,8 @@ Trust levels:
 
 Hermes can now consume third-party skills from multiple external discovery models:
 - direct GitHub identifiers (for example `openai/skills/k8s`)
-- `skills.sh` identifiers (for example `skills-sh/vercel-labs/json-render/json-render-react`)
 - well-known endpoints served from `/.well-known/skills/index.json`
+
+The `skills.sh` directory and ClawHub are excluded: Hermes refuses to search, browse, install, inspect, or update from them, so skills.sh identifiers (`skills-sh/...`) no longer install. Publish to a GitHub repository instead — a plain `owner/repo/skill` identifier resolves via GitHub.
 
 If you want your skills to be discoverable without a GitHub-specific installer, consider serving them from a well-known endpoint in addition to publishing them in a repo or marketplace.

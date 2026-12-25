@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog } from 'electron'
+import type { App, Dialog, Shell } from 'electron'
 
 import {
   gatewayUnitDirs,
@@ -26,11 +26,13 @@ import {
 } from './appimage-payload'
 import {
   refreshLinuxBundledGatewayService,
+  repairLinuxBundledGatewayService,
   runBundledSourceMigrationCli,
   stopInstalledLinuxApp,
   stopInstalledMacApp
 } from './bundle-process-handoff'
-import { provisionCliLinks, shouldProvisionBundledCliLinks } from './cli-provision'
+import { provisionCliLinks, shouldProvisionBundledCliLinks, wouldReplaceBundledCliLink } from './cli-provision'
+import { extractDeepLink } from './deep-link-protocol'
 import type { InstallStamp } from './install-stamp'
 import {
   detectInstalledLinuxStableBundle,
@@ -49,8 +51,17 @@ import {
   readBundleShortVersion
 } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
-import { bundledPayload, type PayloadInfo, runnableBundledPayload } from './payload-backend'
-import { ownAppImage } from './relaunch-target'
+import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
+import { bundledPayload, type PayloadInfo, payloadPycacheEnv, runnableBundledPayload } from './payload-backend'
+import { hasClosePreviewFlag } from './preview-guest-escape'
+import {
+  APPIMAGE_ROLLBACK_BACKUP_ENV,
+  cleanupPendingAppImageRollback,
+  markPendingAppImageRollbackRequested,
+  mountFreeEnv,
+  ownAppImage,
+  pausePendingAppImageRollbackTimeout
+} from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
   guardSourceToBundleMigration,
@@ -59,7 +70,21 @@ import {
   type SourceMigrationGuardResult
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
+import {
+  checkBundledPayloadStateCompat,
+  checkStateCompat,
+  formatStateCompatBlockDetail,
+  formatStateCompatBlockSummary,
+  STATE_COMPAT_BLOCKED_EXIT,
+  type StateCompatCheckResult,
+  unverifiedStateCompat
+} from './state-compat-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import {
+  type PackageActivation,
+  repairSourceDesktopShortcuts,
+  RESOLVE_PACKAGE_ACTIVATION_PS
+} from './windows-source-shortcuts'
 
 const SOURCE_MIGRATION_INSPECT_TIMEOUT_MS = 15_000
 const SOURCE_MIGRATION_RUN_TIMEOUT_MS = 45_000
@@ -81,13 +106,72 @@ export interface SecondaryBundleHandoffCheck {
   readProcessAppImage?: (pid: number) => string | null
 }
 
-export function maybeProvisionBundledCliLinks(
-  payload: Pick<PayloadInfo, 'root' | 'commands'>,
+export interface ProvisionBundledCliLinksOptions {
+  hermesHome?: string
+  binDir?: string
+  checkStateCompat?: () => Promise<StateCompatCheckResult>
+}
+
+export async function maybeProvisionBundledCliLinks(
+  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
   suppressed: boolean,
-  log: (message: string) => void
-): void {
-  if (!suppressed && shouldProvisionBundledCliLinks(payload.root, log)) {
-    provisionCliLinks(payload.commands, path.join(os.homedir(), '.local', 'bin'), log)
+  log: (message: string) => void,
+  opts?: ProvisionBundledCliLinksOptions
+): Promise<StateCompatCheckResult | null> {
+  if (suppressed || !shouldProvisionBundledCliLinks(payload.root, log)) {
+    return null
+  }
+
+  const binDir = opts?.binDir ?? path.join(os.homedir(), '.local', 'bin')
+
+  if (wouldReplaceBundledCliLink(payload.commands, binDir)) {
+    let compat: StateCompatCheckResult
+
+    try {
+      if (opts?.checkStateCompat) {
+        compat = await opts.checkStateCompat()
+      } else if (opts?.hermesHome) {
+        compat = await checkStateCompat({
+          command: payload.shim,
+          hermesHome: opts.hermesHome,
+          baseEnv: mountFreeEnv(process.env, payload.shim),
+          extraEnv: {
+            HERMES_RUNTIME_DIR: payload.toolsDir,
+            ...payloadPycacheEnv(process.env, process.platform)
+          }
+        })
+      } else {
+        compat = unverifiedStateCompat('HERMES_HOME is unavailable before replacing bundled CLI links')
+      }
+    } catch (error) {
+      compat = unverifiedStateCompat(
+        `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+      )
+    }
+
+    if (!compat.ok) {
+      log(`[payload] skipping CLI link switch (${compat.stopClass}): ${compat.reason}`)
+
+      return compat
+    }
+  }
+
+  provisionCliLinks(payload.commands, binDir, log)
+
+  return null
+}
+
+/** `maybeProvisionBundledCliLinks` plus throwing a clear D7b refusal when a live link switch is blocked. */
+export async function ensureBundledCliLinks(
+  payload: Pick<PayloadInfo, 'root' | 'commands' | 'shim' | 'toolsDir'>,
+  suppressed: boolean,
+  log: (message: string) => void,
+  hermesHome: string
+): Promise<void> {
+  const blocked = await maybeProvisionBundledCliLinks(payload, suppressed, log, { hermesHome })
+
+  if (blocked && !blocked.ok) {
+    throw new Error(formatStateCompatBlockSummary(blocked))
   }
 }
 
@@ -141,11 +225,8 @@ function shouldHandoffLinuxSecondary(check: SecondaryBundleHandoffCheck, env: No
 }
 
 /**
- * Synchronous pre-exit check called ONLY when `acquireSingleInstanceLock()` returned false.
- *
- * Returns true ONLY when a Stable bundled macOS app (outside /Applications) or Linux AppImage
- * was launched with a DIFFERENT version from the installed/running copy (so we can handle a
- * direct-download upgrade or show a downgrade warning instead of silently exiting!).
+ * Check Stable bundle eligibility before requesting the lock on macOS (different installed
+ * version) or after losing it on Linux (different AppImage from the lock owner).
  */
 export function shouldAttemptSecondaryBundleHandoff(check: SecondaryBundleHandoffCheck): boolean {
   const env = check.env ?? process.env
@@ -190,10 +271,51 @@ function resolveLinuxPayloadCopyPlan(
   }
 }
 
+type LockApp = Pick<App, 'requestSingleInstanceLock' | 'getPath'>
+
+function requestLockClearingStale(app: LockApp): boolean {
+  if (app.requestSingleInstanceLock()) {
+    return true
+  }
+
+  const stalePid = removeStaleSingletonLock(app.getPath('userData'))
+
+  if (stalePid !== null) {
+    console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
+
+    return app.requestSingleInstanceLock()
+  }
+
+  return false
+}
+
+export interface PrimaryOrSecondaryLock {
+  isPrimaryInstance: boolean
+  secondaryBundleHandoff: boolean
+}
+
+// Both URL schemes main.ts accepts (dev adds `hermes-dev`); a launch carrying either is a delivery.
+const LAUNCH_DEEP_LINK_SCHEMES = ['hermes', 'hermes-dev'] as const
+
+/** A launch whose argv carries something the running app must receive (deep link or summon flag). */
+function carriesLaunchDelivery(argv: readonly string[]): boolean {
+  return extractDeepLink(argv, LAUNCH_DEEP_LINK_SCHEMES) !== null || hasClosePreviewFlag(argv)
+}
+
+type HandoffCheckOverrides = Pick<SecondaryBundleHandoffCheck, 'homeDir' | 'access' | 'exists' | 'readBundleVersion'>
+
 /**
  * Acquire Electron's single-instance lock (clearing stale Linux/X11 locks from #78101)
  * and, when another instance holds the lock, decide whether this Stable bundle should
  * stay alive briefly for a secondary upgrade/downgrade handoff instead of exiting silently.
+ *
+ * macOS: a lock request that LOSES before `ready` suppresses `ready` for good, and one that
+ * loses after `ready` sends the holder `second-instance`, whose handler activates its window
+ * over this process's prompt. So a different-version Stable bundle facing a live GUI from
+ * another `.app` never requests the lock: it is a handoff-only process that always exits or
+ * relaunches from /Applications, so it never boots as primary and never needs the lock.
+ * A launch that carries a deep link or summon flag keeps the ordinary request, which
+ * delivers it to the running app, and then exits instead of prompting.
  */
 export function acquirePrimaryOrSecondaryLock(opts: {
   app: Pick<App, 'requestSingleInstanceLock' | 'getPath' | 'getVersion' | 'isPackaged' | 'exit'>
@@ -202,51 +324,52 @@ export function acquirePrimaryOrSecondaryLock(opts: {
   execPath?: string
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
-}): { isPrimaryInstance: boolean; secondaryBundleHandoff: boolean } {
-  const acquire = (): boolean => {
-    if (opts.app.requestSingleInstanceLock()) {
-      return true
+  handoffCheck?: HandoffCheckOverrides
+  readMacLockOwnerBundle?: (userDataDir: string) => string | null
+}): PrimaryOrSecondaryLock {
+  const env = opts.env ?? process.env
+  const argv = opts.argv ?? process.argv
+  const platform = opts.platform ?? process.platform
+  const execPath = opts.execPath ?? process.execPath
+  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
+  const isStable = (): boolean => isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })
+
+  const handoffEligible = (): boolean =>
+    shouldAttemptSecondaryBundleHandoff({
+      ...opts.handoffCheck,
+      isPackaged,
+      installStamp: opts.installStamp,
+      platform,
+      execPath,
+      userDataDir: opts.app.getPath('userData'),
+      appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
+      env,
+      argv
+    })
+
+  const macDelivery = platform === 'darwin' && carriesLaunchDelivery(argv)
+
+  if (platform === 'darwin' && !macDelivery && isStable() && handoffEligible()) {
+    const ownBundle = resolveMacAppBundle(execPath, 'darwin')
+    const userDataDir = opts.app.getPath('userData')
+    const ownerBundle = (opts.readMacLockOwnerBundle ?? (dir => readMacLiveLockOwnerBundle({ userDataDir: dir })))(
+      userDataDir
+    )
+
+    if (ownBundle && ownerBundle && path.posix.resolve(ownerBundle) !== path.posix.resolve(ownBundle)) {
+      console.error(`[hermes] ${ownerBundle} is running; handing off without the single-instance lock`)
+
+      return { isPrimaryInstance: false, secondaryBundleHandoff: true }
     }
-
-    const stalePid = removeStaleSingletonLock(opts.app.getPath('userData'))
-
-    if (stalePid !== null) {
-      console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
-
-      return opts.app.requestSingleInstanceLock()
-    }
-
-    return false
   }
 
-  const isPrimaryInstance = acquire()
-
-  if (isPrimaryInstance) {
+  if (requestLockClearingStale(opts.app)) {
     return { isPrimaryInstance: true, secondaryBundleHandoff: false }
   }
 
-  const env = opts.env ?? process.env
-  const argv = opts.argv ?? process.argv
-  const isPackaged = Boolean(opts.app.isPackaged) || Boolean(env.HERMES_DESKTOP_IS_PACKAGED)
-
-  // Fast-path non-Stable / dev / test stubs without touching optional Electron app getters.
-  if (!isStableBundledDesktop({ isPackaged, stamp: opts.installStamp, env, argv })) {
-    console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
-    opts.app.exit(0)
-
-    return { isPrimaryInstance: false, secondaryBundleHandoff: false }
-  }
-
-  const secondaryBundleHandoff = shouldAttemptSecondaryBundleHandoff({
-    isPackaged,
-    installStamp: opts.installStamp,
-    platform: opts.platform ?? process.platform,
-    execPath: opts.execPath ?? process.execPath,
-    userDataDir: opts.app.getPath('userData'),
-    appVersion: typeof opts.app.getVersion === 'function' ? opts.app.getVersion() : '',
-    env,
-    argv
-  })
+  // On macOS a pre-ready loss suppresses `ready`, even if the owner probe missed.
+  // Only the lockless path above can hand off there.
+  const secondaryBundleHandoff = platform !== 'darwin' && isStable() && handoffEligible()
 
   if (!secondaryBundleHandoff) {
     console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
@@ -262,7 +385,9 @@ export interface SecondaryBundleHandoffDeps {
   appName: string
   isPackaged: boolean
   installStamp: Readonly<InstallStamp> | null
+  hermesHome: string
   resourcesPath: string
+  checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
   log: (message: string) => void
 }
 
@@ -341,10 +466,31 @@ async function prepareDurableBundledPayload(opts: {
   return payload
 }
 
+function buildPayloadStateCompatChecker(
+  deps: Pick<SecondaryBundleHandoffDeps, 'resourcesPath' | 'installStamp' | 'hermesHome' | 'checkStateCompat'>
+): (payloadRoot?: string | null) => Promise<StateCompatCheckResult> {
+  if (deps.checkStateCompat) {
+    return deps.checkStateCompat
+  }
+
+  return (payloadRoot?: string | null) =>
+    checkBundledPayloadStateCompat({
+      resourcesPath: payloadRoot ? undefined : deps.resourcesPath,
+      payloadRoot: payloadRoot ?? undefined,
+      installStamp: deps.installStamp,
+      hermesHome: deps.hermesHome
+    })
+}
+
 function createMacGuardOptions(
-  deps: Pick<SecondaryBundleHandoffDeps, 'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'log'>,
+  deps: Pick<
+    SecondaryBundleHandoffDeps,
+    'app' | 'dialog' | 'appName' | 'isPackaged' | 'installStamp' | 'hermesHome' | 'resourcesPath' | 'checkStateCompat' | 'log'
+  >,
   homeDir: string
 ): MacApplicationsGuardDeps {
+  const checkStateCompat = buildPayloadStateCompatChecker(deps)
+
   return {
     app: deps.app,
     dialog: deps.dialog,
@@ -359,7 +505,22 @@ function createMacGuardOptions(
         provisionCliLinks(payload.commands, path.join(homeDir, '.local', 'bin'), deps.log)
       }
     },
+    checkStateCompat: () => checkStateCompat(null),
     log: deps.log
+  }
+}
+
+function wrapDialogWithRollbackPause(dialog: Pick<Dialog, 'showMessageBox'>): Pick<Dialog, 'showMessageBox'> {
+  return {
+    showMessageBox: (async (...args: Parameters<Dialog['showMessageBox']>) => {
+      const release = pausePendingAppImageRollbackTimeout(process.execPath, process.env, process.platform)
+
+      try {
+        return await Reflect.apply(dialog.showMessageBox, dialog, args)
+      } finally {
+        release()
+      }
+    }) as Dialog['showMessageBox']
   }
 }
 
@@ -371,7 +532,7 @@ function createLinuxGuardOptions(
   const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
 
   return {
-    dialog: deps.dialog,
+    dialog: wrapDialogWithRollbackPause(deps.dialog),
     appName: deps.appName,
     isPackaged: deps.isPackaged,
     installStamp: deps.installStamp,
@@ -431,6 +592,7 @@ function createLinuxGuardOptions(
     },
     refreshGatewayService: (payloadRoot, previousPayloadDir) =>
       refreshLinuxBundledGatewayService(payloadRoot, { homeDir, previousPayloadDir, log: deps.log }),
+    repairGatewayService: payloadRoot => repairLinuxBundledGatewayService(payloadRoot, { homeDir, log: deps.log }),
     pruneStalePayloads: async (_bundlesRoot, _currentBuildDir, supersededBuildKey) => {
       if (plan && supersededBuildKey) {
         await removeSupersededPayloadCopy(
@@ -445,6 +607,7 @@ function createLinuxGuardOptions(
       }
     },
     relaunchTarget: target => relaunchUpdatedAppImage(target, process.env),
+    checkStateCompat: buildPayloadStateCompatChecker(deps),
     log: deps.log
   }
 }
@@ -457,13 +620,16 @@ export function buildBundleMigrationCliArgs(
     bundleVersion?: string | null
     bundleCommit?: string | null
     bundleCommitDate?: number | null
-    keepCheckout?: boolean
     forceStop?: boolean
+    allowDowngrade?: boolean
+    repairDanglingShims?: boolean
   }
 ): string[] {
   const args = mode === 'inspect' ? ['inspect', '--json'] : ['migrate', '--yes', '--json']
+  // Limited launcher repair never names a source root or force-stops anything, and always keeps the checkout.
+  const repair = mode === 'migrate' && Boolean(opts.repairDanglingShims)
 
-  if (mode === 'migrate' && opts.sourceRoot) {
+  if (mode === 'migrate' && opts.sourceRoot && !repair) {
     args.push('--source-root', opts.sourceRoot)
   }
 
@@ -483,15 +649,136 @@ export function buildBundleMigrationCliArgs(
     args.push('--bundle-commit-date', String(opts.bundleCommitDate))
   }
 
-  if (mode === 'migrate' && opts.keepCheckout) {
+  // The CLI defaults to deleting eligible checkouts. Desktop only switches installations.
+  if (mode === 'migrate') {
     args.push('--keep-checkout')
+
+    if (!repair) {
+      args.push(opts.allowDowngrade ? '--confirmed-downgrade' : '--require-compatible')
+    }
   }
 
-  if (mode === 'migrate' && opts.forceStop) {
+  if (mode === 'migrate' && opts.forceStop && !repair) {
     args.push('--force-stop')
   }
 
+  if (repair) {
+    args.push('--repair-dangling-shims')
+  }
+
   return args
+}
+
+async function refuseSupervisedCliReplacement(
+  deps: Pick<BundleLaunchGuardsDeps, 'appName' | 'dialog' | 'log'>,
+  blocked: Extract<StateCompatCheckResult, { ok: false }>
+): Promise<false> {
+  deps.log(
+    `[payload] supervised Linux activation blocked before CLI link switch (${blocked.stopClass}): ${blocked.reason}`
+  )
+  markPendingAppImageRollbackRequested(process.execPath, process.env, process.platform)
+
+  try {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: deps.appName,
+      message: blocked.explanation.message,
+      detail: formatStateCompatBlockDetail(
+        blocked,
+        `Automatic activation paused. Your existing ${deps.appName} AppImage and CLI links were left active.`
+      ),
+      buttons: ['Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  } catch (dialogError) {
+    deps.log(
+      `[payload] could not display state-compat refusal dialog: ${dialogError instanceof Error ? dialogError.message : String(dialogError)}`
+    )
+  }
+
+  return false
+}
+
+// Supervised non-Stable launches (e.g. Canary) skip the Stable guards above and only hit D7b when
+// backend resolution replaces CLI links. Run the actual runnable-payload CLI replacement gate
+// before deleting the rollback backup so a failure on the durable copy (e.g. EACCES on a noexec
+// XDG_DATA_HOME) still pauses the supervisor timeout and exits 4, and a verified replacement
+// commits the links once via the cached single-flight payload.
+async function verifySupervisedCliReplacementCompat(
+  deps: BundleLaunchGuardsDeps,
+  homeDir: string,
+  linuxPlan: PayloadCopyPlan | null,
+  inspectPayload: PayloadInfo | null,
+  suppressed: boolean
+): Promise<boolean> {
+  if (suppressed || !inspectPayload || !process.env[APPIMAGE_ROLLBACK_BACKUP_ENV]) {
+    return true
+  }
+
+  const binDir = path.join(homeDir, '.local', 'bin')
+
+  if (!deps.resolveRunnablePayload) {
+    const planned = linuxPlan
+      ? bundledPayload(path.join(linuxPlan.root, linuxPlan.key), deps.installStamp)
+      : inspectPayload
+    const mayReplace =
+      (planned &&
+        shouldProvisionBundledCliLinks(planned.root, deps.log) &&
+        wouldReplaceBundledCliLink(planned.commands, binDir)) ||
+      (planned !== inspectPayload &&
+        shouldProvisionBundledCliLinks(inspectPayload.root, deps.log) &&
+        wouldReplaceBundledCliLink(inspectPayload.commands, binDir))
+
+    if (!mayReplace) {
+      return true
+    }
+  }
+
+  let runnable: PayloadInfo | null
+
+  try {
+    runnable = deps.resolveRunnablePayload
+      ? await deps.resolveRunnablePayload(deps.log)
+      : linuxPlan
+        ? await runnableBundledPayload(deps.log)
+        : inspectPayload
+  } catch (error) {
+    return await refuseSupervisedCliReplacement(
+      deps,
+      unverifiedStateCompat(
+        `could not prepare runnable payload before CLI link switch: ${error instanceof Error ? error.message : String(error)}`
+      )
+    )
+  }
+
+  if (!runnable) {
+    return true
+  }
+
+  const blocked = await maybeProvisionBundledCliLinks(runnable, false, deps.log, {
+    hermesHome: deps.hermesHome,
+    binDir,
+    checkStateCompat: () => buildPayloadStateCompatChecker(deps)(runnable.root)
+  })
+
+  if (blocked && !blocked.ok) {
+    return await refuseSupervisedCliReplacement(deps, blocked)
+  }
+
+  return true
+}
+
+// A supervised update needs a failure signal to restore the old image. Ordinary quits and
+// intentional relaunches still exit successfully.
+function activationExitCode(result: LinuxAppImageGuardResult | SourceMigrationGuardResult): number {
+  return process.platform === 'linux' &&
+    process.env[APPIMAGE_ROLLBACK_BACKUP_ENV] &&
+    result.action === 'exit' &&
+    result.reason === 'state-compat-blocked'
+    ? STATE_COMPAT_BLOCKED_EXIT
+    : 0
 }
 
 /**
@@ -518,8 +805,10 @@ export async function runSecondaryBundleHandoff(deps: SecondaryBundleHandoffDeps
       const userDataDir = deps.app.getPath('userData')
       const plan = resolveLinuxPayloadCopyPlan(deps.resourcesPath, deps.installStamp, homeDir, deps.log)
 
-      await guardLinuxAppImageLaunch(createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true }))
-      deps.app.exit(0)
+      const result = await guardLinuxAppImageLaunch(
+        createLinuxGuardOptions(deps, { homeDir, userDataDir, plan, isSecondaryHandoff: true })
+      )
+      deps.app.exit(activationExitCode(result))
     }
   } catch (error) {
     deps.log(`[install] secondary bundle handoff failed: ${String(error)}`)
@@ -545,8 +834,84 @@ export interface BundleLaunchGuardsDeps {
   installStamp: Readonly<InstallStamp> | null
   hermesHome: string
   resourcesPath: string
+  checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
+  resolveRunnablePayload?: (log: (message: string) => void) => Promise<PayloadInfo | null>
+  /** Windows: per-user shortcut access for handing off installer-created source shortcuts. */
+  shortcuts?: Pick<Shell, 'readShortcutLink' | 'writeShortcutLink'>
   onMacGuardResult?: (result: MacApplicationsGuardResult) => void
   log: (message: string) => void
+}
+
+/** Only a successful migration of a source checkout on this launch authorizes shortcut changes. */
+const SHORTCUT_REPAIR_REASONS = new Set<SourceMigrationGuardResult['reason']>([
+  'migrated-switched-over',
+  'migrated-deleted',
+  'migrated-partial'
+])
+
+/**
+ * Windows only: right after this launch's source switch, hand off the installer-created
+ * `Hermes.lnk` for that checkout: remove the Start Menu one (the package has its own entry) and
+ * point the Desktop one at the registered package. Never blocks startup.
+ */
+export function scheduleSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceMigrationResult: SourceMigrationGuardResult | null,
+  userDataDir: string
+): Promise<unknown> | null {
+  if (
+    process.platform !== 'win32' ||
+    !sourceMigrationResult ||
+    sourceMigrationResult.action !== 'continue' ||
+    !sourceMigrationResult.sourceRoot ||
+    !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)
+  ) {
+    return null
+  }
+
+  return runSourceShortcutRepair(deps, sourceMigrationResult.sourceRoot, userDataDir).catch(error => {
+    deps.log(`[migration] source shortcut repair failed: ${error instanceof Error ? error.message : String(error)}`)
+  })
+}
+
+async function runSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceRoot: string,
+  userDataDir: string
+): Promise<unknown> {
+  const shortcuts = deps.shortcuts ?? (await import('electron')).shell
+
+  return repairSourceDesktopShortcuts({
+    platform: process.platform,
+    env: process.env,
+    sourceRoot,
+    desktopFolders: [deps.app.getPath('desktop')],
+    startMenuFolders: [path.win32.join(deps.app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')],
+    prepareIcon: () => {
+      const source = path.join(deps.resourcesPath, 'icon.ico')
+
+      if (!fs.existsSync(source)) {
+        return null
+      }
+
+      const target = path.join(userDataDir, 'Hermes.ico')
+      fs.copyFileSync(source, target)
+
+      return target
+    },
+    readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
+    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    resolveActivation: async (): Promise<PackageActivation> => {
+      const { runChannelPowerShell } = await import('./updater/channel-native')
+      const result = await runChannelPowerShell(
+        RESOLVE_PACKAGE_ACTIVATION_PS,
+        JSON.stringify({ executable: process.execPath })
+      )
+
+      return JSON.parse(result.stdout) as PackageActivation
+    },
+    log: deps.log
+  })
 }
 
 /**
@@ -565,13 +930,17 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   deps.onMacGuardResult?.(macGuardResult)
 
-  if (macGuardResult.action === 'relaunching') {
+  if (macGuardResult.action === 'relaunching' || macGuardResult.action === 'exit') {
+    if (macGuardResult.action === 'exit') {
+      deps.app.exit(0)
+    }
+
     return {
       macGuardResult,
       linuxGuardResult: null,
       sourceMigrationResult: null,
       shouldStopStartup: true,
-      suppressCliProvision: false
+      suppressCliProvision: macGuardResult.action === 'exit'
     }
   }
 
@@ -589,7 +958,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     )
 
     if (linuxGuardResult.action === 'relaunching' || linuxGuardResult.action === 'exit') {
-      deps.app.exit(0)
+      deps.app.exit(activationExitCode(linuxGuardResult))
 
       return {
         macGuardResult,
@@ -617,7 +986,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   if (inspectPayload) {
     sourceMigrationResult = await guardSourceToBundleMigration({
-      dialog: deps.dialog,
+      dialog: wrapDialogWithRollbackPause(deps.dialog),
       appName: deps.appName,
       isPackaged: deps.isPackaged,
       installStamp: deps.installStamp,
@@ -638,6 +1007,21 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         }
 
         return shouldProvisionBundledCliLinks(inspectPayload.root, deps.log)
+      },
+      // Migration and repair both remove old commands. Don't do either without a replacement.
+      canRepairLaunchers: () => process.platform === 'win32' || !suppressCliProvision,
+      launcherWorks: launcher => {
+        if (process.platform === 'win32') {
+          return true
+        }
+
+        try {
+          fs.accessSync(launcher, fs.constants.X_OK)
+
+          return fs.statSync(launcher).isFile()
+        } catch {
+          return false
+        }
       },
       inspectSource: async ({ hermesHome, runningAppPath: appPath, bundleVersion, bundleCommit, bundleCommitDate }) => {
         const args = buildBundleMigrationCliArgs('inspect', {
@@ -661,8 +1045,9 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         bundleVersion,
         bundleCommit,
         bundleCommitDate,
-        keepCheckout,
-        forceStop
+        forceStop,
+        allowDowngrade,
+        repairDanglingShims
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
         // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
@@ -685,8 +1070,9 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           bundleVersion,
           bundleCommit,
           bundleCommitDate,
-          keepCheckout,
-          forceStop
+          forceStop,
+          allowDowngrade,
+          repairDanglingShims
         })
         const parsed = await runBundledSourceMigrationCli(durablePayload, args, {
           hermesHome,
@@ -716,15 +1102,56 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           provisionCliLinks(runnable.commands, path.join(homeDir, '.local', 'bin'), deps.log)
         }
       },
+      checkStateCompat: () => buildPayloadStateCompatChecker(deps)(inspectPayload.root),
       log: deps.log
     })
+
+    if (sourceMigrationResult.action === 'exit') {
+      deps.app.exit(activationExitCode(sourceMigrationResult))
+
+      return {
+        macGuardResult,
+        linuxGuardResult,
+        sourceMigrationResult,
+        shouldStopStartup: true,
+        suppressCliProvision: true
+      }
+    }
   }
+
+  const finalSuppressCliProvision = suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
+
+  if (process.platform === 'linux') {
+    const cliCompatOk = await verifySupervisedCliReplacementCompat(
+      deps,
+      homeDir,
+      linuxPlan,
+      inspectPayload,
+      finalSuppressCliProvision
+    )
+
+    if (!cliCompatOk) {
+      deps.app.exit(STATE_COMPAT_BLOCKED_EXIT)
+
+      return {
+        macGuardResult,
+        linuxGuardResult,
+        sourceMigrationResult,
+        shouldStopStartup: true,
+        suppressCliProvision: true
+      }
+    }
+
+    cleanupPendingAppImageRollback()
+  }
+
+  void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)
 
   return {
     macGuardResult,
     linuxGuardResult,
     sourceMigrationResult,
     shouldStopStartup: false,
-    suppressCliProvision
+    suppressCliProvision: finalSuppressCliProvision
   }
 }

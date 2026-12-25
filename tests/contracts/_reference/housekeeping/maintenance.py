@@ -15,7 +15,7 @@ import os
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, ExportTooLarge, ProfileScope, RowVisibility, SessionId
@@ -37,10 +37,12 @@ from persistence.housekeeping.maintenance import (
     PruneCriteria,
     PruneReclaimEstimate,
     PruneResult,
+    SessionChangeWindow,
     SessionExport,
     SessionExportRow,
     SessionLineageExport,
     TreeServeFacts,
+    session_fingerprints,
 )
 from session_rules.imports import IMPORT_MESSAGE_JSON_FIELDS, validate_import_payload
 from session_rules.session_ids import new_session_id
@@ -371,10 +373,12 @@ class InMemoryMaintenance:
         cutoff = datetime.now(UTC) - GHOST_SESSION_MIN_AGE
         sessions = self._backend.sessions
         transcripts = _messages_namespace(self._backend, self._scope)["transcripts"]
+        tail = self._pinned_tail()
         with authority_state(self._backend, self._scope).transaction() as staged:
             ghosts = [
                 sid for sid, row in staged.scope.get("sessions", {}).items()
                 if row["source"] == GHOST_SESSION_SOURCE and row["title"] is None and row["ended_at"] is not None and row["started_at"] < cutoff
+                and not (row.get("pinned") or sid in tail)
                 and not (sid in transcripts and transcripts[sid].rows)
                 and sessions._ledger_idle(staged.authority, sid)
             ]
@@ -674,6 +678,27 @@ class InMemoryMaintenance:
 
     def session_projection_revision(self, *, busy_timeout_s: float = 0.05) -> Optional[tuple[int, int]]:
         return None  # no list revision kept: callers use session_projection_digest
+
+    def session_change_window(self, *, max_rows: int, named_ids: Collection[str] = (), since_revision: Optional[int] = None, max_outside: int, busy_timeout_s: float = 0.05) -> Optional[SessionChangeWindow]:
+        if max_rows < 0 or max_outside < 0:
+            raise ValueError("max_rows and max_outside must be non-negative")
+        # No list revision or change journal is kept, so ``revision`` and ``touched`` stay None.
+        exported = {sid: _export_row(self._record(row)).as_dict() for sid, row in self._rows().items()}
+        values = {sid: tuple(row[field] for field in SESSION_PROJECTION_FIELDS) for sid, row in exported.items()}
+        if len(values) <= max_rows:
+            return SessionChangeWindow(session_fingerprints(values.values(), SESSION_PROJECTION_FIELDS), {}, False)
+
+        def activity(sid: str) -> tuple[float, float]:
+            row = exported[sid]
+            return (row["started_at"] if row["last_activity_at"] is None else row["last_activity_at"]), row["started_at"]
+
+        newest = sorted(values, key=activity, reverse=True)[:max_rows]
+        rows = session_fingerprints((values[sid] for sid in newest), SESSION_PROJECTION_FIELDS)
+        missing = sorted({sid for sid in named_ids if sid not in rows})
+        if len(missing) > max_outside:
+            return SessionChangeWindow(rows, None, True)
+        outside = session_fingerprints((values[sid] for sid in missing if sid in values), SESSION_PROJECTION_FIELDS)
+        return SessionChangeWindow(rows, outside, True)
 
     def _inside(self, worktree_path: str) -> list[Mapping[str, Any]]:
         inside = _inside_tree(worktree_path)

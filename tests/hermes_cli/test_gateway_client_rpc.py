@@ -53,6 +53,22 @@ async def test_rpc_error_keeps_numeric_code_and_bounded_data():
 
 
 @pytest.mark.asyncio
+async def test_reauth_refusal_retires_the_failed_pick():
+    from hermes_cli.gateway_mutations import PreparedMutations
+    picks = PreparedMutations()
+
+    def reply(req):
+        if req['method'] == 'session.resume':
+            return {'id': req['id'], 'result': {'revision': 1, 'execution_generation': 1}}
+        return {'id': req['id'], 'error': {'code': 4001, 'message': 'provider_reauth_required'}}
+
+    async with GatewayClient(_Socket(reply)) as client:
+        with pytest.raises(GatewayRPCError, match='provider_reauth_required'):
+            await picks.apply(client, 's', 'model', {'model': 'picked'})
+    assert not picks.pending
+
+
+@pytest.mark.asyncio
 async def test_compress_waits_past_the_default_rpc_budget(monkeypatch):
     """A canonical ``/compress`` answers only after its summary + commit (minutes on a long
     session). The viewer must not report failure at the 30 s default while the owner, which

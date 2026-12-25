@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -43,10 +44,10 @@ from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
-from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
+from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_count, _session_rows
 from gateway.session_persistence import owner_rule
-from persistence import AuthorityRefusal, SessionId, StorageState
-from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
+from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
+from persistence.conversation.sessions import SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
@@ -112,7 +113,8 @@ def _profile_to_dict(info) -> dict[str, Any]:
 def _profile_setup_command(name: str) -> str:
     """Return the shell command used to configure a profile in the CLI."""
     _resolve_profile_dir(name)
-    return "hermes setup" if name == "default" else f"{name} setup"
+    # The name runs in a shell (open-terminal); validated ids pass through shlex.quote unchanged.
+    return "hermes setup" if name == "default" else f"{shlex.quote(name)} setup"
 
 
 # Returned by the offloaded file readers below to mean "the file is not there", which a plain
@@ -234,7 +236,13 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
     except Exception as exc:
         _warn_profile_read_error(name, exc)
         if errors is not None:
-            errors.append({"profile": name, "error": str(exc)})
+            message = "Could not read the session store. Check the server logs for details."
+            # The store opener wraps schema drift in a 503. Keep the remedy, not the diagnostic.
+            if isinstance(exc.__cause__, DeclarativeDrift):
+                message = "Session store is behind this Hermes version. "
+                message += ("Restart the owning gateway." if exc.__cause__.owned
+                            else "Check the server logs for recovery instructions.")
+            errors.append({"profile": name, "error": message})
         return None
     finally:
         if store is not None:
@@ -291,13 +299,26 @@ def _sidebar_targets_fingerprint(
     include_storage_state: bool = False,
 ) -> tuple[Any, ...]:
     targets = _scoped_profile_targets(log_label, profile)
+    projects_db_path = None
+    if include_projects_db:
+        from hermes_cli import projects_db
+        projects_db_path = projects_db.projects_db_path
     entries = []
     for name, home in targets:
         home_path = Path(home)
         scope = profile_scope(home=home_path)
         db_path = store_location(scope)
         db_fp = (str(db_path), _sidebar_db_fingerprint(db_path)) if db_path is not None else None
-        projects_fp = _sidebar_db_fingerprint(home_path / "projects.db") if include_projects_db else None
+        projects_fp = None
+        if projects_db_path:
+            shared_projects = projects_db_path(home_path)
+            legacy_projects = home_path / "projects.db"
+            projects_paths = [shared_projects]
+            if legacy_projects != shared_projects:
+                projects_paths.append(legacy_projects)
+            projects_fp = tuple(
+                (str(path), _sidebar_db_fingerprint(path)) for path in projects_paths
+            )
         storage_fp = storage_health(scope).storage_state().value if include_storage_state else None
         entries.append((
             name, str(home_path), db_fp, _stat_fingerprint(home_path / "config.yaml"),
@@ -632,11 +653,7 @@ def get_profiles_sessions(
                 totals[name] = len(rows)
                 merged.extend(_tag_rows(rows, name, now))
                 return
-            sources_in = [filters["source"]] if filters["source"] else (filters["sources"] or [])
-            totals[name] = store.sessions.count_sessions(SessionCountQuery(
-                sources=tuple(sources_in) or None, exclude_sources=tuple(exclude or ()),
-                min_message_count=filters["min_message_count"], include_archived=filters["include_archived"],
-                archived_only=filters["archived_only"], exclude_children=True, include_subagents=include_subagents))
+            totals[name] = _session_count(store, **scoped)
             merged.extend(_tag_rows(rows, name, now))
         _read_profile_db(name, home, errors, _read)
 
@@ -716,9 +733,7 @@ def _sidebar_sessions_payload(
         # real size. Counted here, inside the per-store cache, so it costs one COUNT per change
         # of the store and nothing per refresh.
         include_subagents, exclude = recents_subagents
-        sessions = store.sessions.count_sessions(SessionCountQuery(
-            exclude_sources=tuple(exclude or ()), min_message_count=1, exclude_children=True,
-            include_subagents=include_subagents))
+        sessions = _session_count(store, exclude_sources=exclude, min_message_count=1, include_subagents=include_subagents)
         slices = {"recents": recents,
                   "usage": {"tokens": usage.tokens, "cost_usd": usage.cost_usd, "sessions": sessions},
                   "cron": _slice(store, "cron"), "messaging": _slice(store, "messaging")}
@@ -896,21 +911,9 @@ def _merge_profile_tree(
         existing["previewSessions"] = previews[:preview_limit]
 
 
-@sessions_router.get("/api/profiles/projects/tree")
 @_sidebar_singleflight_cache(fingerprint=_sidebar_projects_tree_fingerprint)
-def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
-    """Project tree for every profile at once, for the all-profiles sidebar.
-
-    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
-    same builder once per profile against its ``state.db``, scoping the other inputs
-    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
-    off: a repo with zero sessions is the same repo in every profile (the disk scan would
-    multiply empty lanes by the profile count), and discovery is the one part of the builder
-    that writes (policy reconciliation), which a read-only fan-out must not do.
-
-    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
-    the Desktop merges one such read per profile by each project's ``mergeKey``.
-    """
+def _projects_tree_payload(preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None):
+    """Build the merged multi-profile project tree (cached by fingerprint + query args)."""
     from tui_gateway import server as gateway_server
     merged: dict[str, dict[str, Any]] = {}
     scoped_session_ids: list[str] = []
@@ -930,6 +933,31 @@ def get_profiles_projects_tree(preview_limit: int = 3, session_limit: int = 2000
     projects = sorted(merged.values(), key=lambda p: p.get("lastActive") or 0, reverse=True)
     return {"projects": projects, "active_id": None, "scoped_session_ids": scoped_session_ids,
             "errors": errors}
+
+
+@sessions_router.get("/api/profiles/projects/tree")
+def get_profiles_projects_tree(
+    preview_limit: int = 3, session_limit: int = 2000, profile: Optional[str] = None,
+    request: Request = None):
+    """Project tree for every profile at once, for the all-profiles sidebar.
+
+    ``projects.tree`` over JSON-RPC answers for the backend's own profile only; this runs the
+    same builder once per profile against its ``state.db``, scoping the other inputs
+    (projects.db, repo-scan policy, junk filters) through the home override. Discovery is
+    off: a repo with zero sessions is the same repo in every profile (the disk scan would
+    multiply empty lanes by the profile count), and discovery is the one part of the builder
+    that writes (policy reconciliation), which a read-only fan-out must not do.
+
+    ``profile`` limits the scan to that one profile: a native grant may read only its own, so
+    the Desktop merges one such read per profile by each project's ``mergeKey``.
+    Honors If-None-Match / ETag (304 Not Modified) off the cached payload.
+    """
+    body = _projects_tree_payload(preview_limit=preview_limit, session_limit=session_limit, profile=profile)
+    if request is None:
+        return body
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+
+    return _conditional_list_response(request, body)
 
 
 # `gh pr create` prints the PR url and nothing else, so a tool result whose whole output IS a
@@ -981,6 +1009,14 @@ def _read_profiles():
     try:
         # Polled by the Desktop on every focus/roster tick: never walk skill trees in-request.
         profiles = [_profile_to_dict(p) for p in profiles_mod.list_profiles(lazy_skill_count=True)]
+        from hermes_cli.gateway_connections import local_machine_display_name
+        machine_name = local_machine_display_name()
+        if machine_name:
+            for row in profiles:
+                if (row.get("name") == "default" and not (row.get("display_name") or "").strip()
+                        and not (row.get("bot_title") or "").strip()):
+                    row["display_name"] = machine_name
+                    row["display_name_from_machine"] = True
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)

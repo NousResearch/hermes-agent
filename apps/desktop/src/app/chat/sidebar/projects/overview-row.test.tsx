@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionInfo } from '@/hermes'
 import type * as ProjectsStore from '@/store/projects'
+import { $removedSessionIds, tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 
 import type * as Model from './model'
 import { ProjectOverviewRow } from './overview-row'
@@ -201,5 +202,42 @@ describe('ProjectOverviewRow', () => {
     fireEvent.click(screen.getByRole('button', { name: 'New session in Multi' }))
 
     expect(onNewSession).toHaveBeenCalledWith('/work/app')
+  })
+})
+
+describe('expanded project archive lifecycle', () => {
+  it('keeps committed archives hidden after prune and restores failed or undone archives', async () => {
+    workspaceOpen.value = true
+    const five = Array.from({ length: 5 }, (_, i) => session(`archive-${i}`, 500 - i))
+    const busy = { ...project, sessionCount: 5 } as SidebarProjectTree
+    projectsStore.fetchProjectSessions.mockResolvedValue({
+      ...busy,
+      repos: [{ groups: [{ sessions: five }] }]
+    } as unknown as SidebarProjectTree)
+
+    const renderProps = () => (
+      <ProjectOverviewRow
+        isSessionHidden={item => $removedSessionIds.get().has(item.id)}
+        previewSessions={five.slice(0, 3)}
+        project={busy}
+        renderRows={items => <div data-testid="rows">{items.map(item => item.id).join(',')}</div>}
+      />
+    )
+
+    const view = render(renderProps())
+    fireEvent.click(screen.getByRole('button', { name: 'Show all 5 sessions' }))
+    await waitFor(() => expect(screen.getByTestId('rows').textContent).toContain(five[4].id))
+    act(() => tombstoneSessions([five[4].id]))
+    view.rerender(renderProps())
+    expect(screen.getByTestId('rows').textContent).not.toContain(five[4].id)
+    act(() => untombstoneSessions([five[4].id]))
+    view.rerender(renderProps())
+    expect(screen.getByTestId('rows').textContent).toContain(five[4].id)
+    act(() => tombstoneSessions([five[4].id]))
+    act(() => $removedSessionIds.set(new Set())) // projects.tree acknowledged the archive
+    view.rerender(renderProps())
+    expect(screen.getByTestId('rows').textContent).not.toContain(five[4].id)
+    act(() => untombstoneSessions([five[4].id]))
+    expect(screen.getByTestId('rows').textContent).toContain(five[4].id)
   })
 })

@@ -91,7 +91,6 @@ def test_another_authenticated_viewer_reads_the_same_transcript(receipt):
 
 def test_runtime_advertises_the_capabilities(receipt):
     assert {'session-transcript-v1', 'session-list-picker-v1'} <= set(receipt['capabilities'])
-    assert 'subagent-transcript-v1' not in receipt['capabilities']
 
 
 def test_polls_from_a_cursor_read_only_the_new_rows(receipt):

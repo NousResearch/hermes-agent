@@ -22,7 +22,7 @@ from typing import Any, Callable, Iterable, Optional
 # Profile-scoped secret reader for multiplexing support (PR #50094)
 from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
-from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest
+from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # treated as a replay. Providers retry within seconds; per-message dedup caches expire long before
 # a captured request stops verifying, so the signature alone never bounds replay.
 WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+
+
+def bearer_token(authorization: str) -> str:
+    """Token of an ``Authorization: Bearer <token>`` field; ``""`` for any other scheme or none."""
+    return authorization[7:].strip() if authorization.startswith("Bearer ") else ""
 
 
 def secrets_match(provided: Any, expected: Any) -> bool:
@@ -228,6 +233,27 @@ def bridge_env_skipped() -> bool:
     return profile_scoped() or _foreign_home_load()
 
 
+# Set while one plugin's platforms are re-read (``bridge_env_only``): the names that load may write or retract.
+_BRIDGE_ONLY: contextvars.ContextVar[Optional[Callable[[str], bool]]] = contextvars.ContextVar(
+    "_BRIDGE_ONLY", default=None)
+
+
+@contextlib.contextmanager
+def bridge_env_only(owns: Callable[[str], bool]):
+    """Loads inside bridge YAML settings into ``os.environ`` only for names *owns* accepts."""
+    token = _BRIDGE_ONLY.set(owns)
+    try:
+        yield
+    finally:
+        _BRIDGE_ONLY.reset(token)
+
+
+def bridges_env(name: str) -> bool:
+    """Whether this load may write or retract *name* (see :func:`bridge_env_only`)."""
+    owns = _BRIDGE_ONLY.get()
+    return owns is None or owns(name)
+
+
 def _supplied_by_operator(name: str) -> bool:
     """True when ``name`` came from the launch profile's ``.env`` or an external secret source (vault,
     1Password...): a deliberate value that wins (#109032).
@@ -266,7 +292,7 @@ class _YamlEnvLoad:
             return
         for name, digest in self.before.items():
             marker = bridged_env_marker(name)
-            if (name not in self.seen and os.getenv(marker) == digest
+            if (name not in self.seen and bridges_env(name) and os.getenv(marker) == digest
                     and _is_bridge_leftover(name, digest) and not _supplied_by_operator(name)):
                 self.prior.setdefault(name, (os.getenv(name), digest))
                 os.environ.pop(name, None)
@@ -382,7 +408,8 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     skip = bridge_env_skipped()
 
     def set_env(name: str, value: Any) -> None:
-        if value is None or skip:
+        check_bridged_env(name, value)
+        if value is None or skip or not bridges_env(name):
             return
         with _YAML_ENV_LOCK:
             load = getattr(_YAML_ENV_LOAD, "current", None)
@@ -390,7 +417,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                 if fallback and name in load.seen:
                     return  # The plugin already resolved authored/managed precedence this load.
                 load.seen.add(name)
-            bridged = ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+            bridged = bridged_text(value)
             marker = bridged_env_marker(name)
             current = os.getenv(name)
             if current is not None and current.strip():

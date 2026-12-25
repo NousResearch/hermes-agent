@@ -17,10 +17,56 @@ from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
+from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
+
+
+def _json_dict(text: Any) -> dict:
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
+    try:
+        parsed = json.loads(text) if text else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    body, marker, note = content.partition("\n\n[Tool loop ")
+    if marker and re.fullmatch(
+        r"(?:warning: (?:repeated_exact_failure_warning|same_tool_failure_warning)|hard stop: same_tool_failure_halt)"
+        r"; count=[0-9]+; .+\]", note.partition("\n\n")[0],
+    ):
+        return _json_dict(body)
+    return _json_dict(content)
+
+
+def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
+    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
+    preview = " ".join(str(reason).split())[:80] if reason else ""
+    return f" {label}: {preview}" if preview else f" {label}"
+
+
+def _result_failure_suffix(content: str) -> str:
+    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
+    Without the outcome in the stub a failed call compresses into the same line as a success and the
+    post-compaction agent reports the success or chases the stub text as the error (#112710,
+    #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
+    is marked without its text, which may be an external tool's."""
+    if payload := _json_dict(content):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+
+
+def _payload_failure_suffix(payload: dict) -> str:
+    """``_result_failure_suffix`` for an already-parsed payload."""
+    error = payload.get("error")
+    if not error and payload.get("success") is not False:
+        return ""
+    return _failure_suffix(error)
 
 
 def _cc():
@@ -30,14 +76,93 @@ def _cc():
     return context_compressor
 
 
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
+
+
+def _search_fields(content: str) -> dict:
+    # Project instructions are appended after dispatch, outside the result JSON.
+    body = content.partition("\n\n[Subdirectory context discovered: ")[0]
+    if body.startswith("<persisted-output>\n"):
+        preview = re.search(r"\nPreview \(first \d+ chars\):\n", body)
+        if not preview:
+            return {}
+        body = body[preview.end():]
+    # Dense search previews keep scalar fields before the untrusted match text.
+    if body.startswith("<tool-result-metadata>\n"):
+        header, end, _ = body.partition("\n</tool-result-metadata>")
+        return _cc()._json_dict(header.split("\n", 1)[1]) if end else {}
+    return _cc()._json_dict(body)
+
+
+def search_stub(args: dict, content: str) -> str:
+    """A paged search may have counted only one match beyond the returned page."""
+    result = _search_fields(content)
+    count = result.get("total_count")
+    if type(count) is not int or count < 0:
+        count = "?"
+    elif result.get("total_count_is_lower_bound") is True:
+        count = f"at least {count}"
+    suffix = " (truncated)" if result.get("truncated") is True else ""
+    return (
+        f"[search_files] {args.get('target', 'content')} search for "
+        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches{suffix}"
+    )
+
+
 def terminal_stub(args: dict, content: str, line_count: int) -> str:
     """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
     literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
     under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
     cmd = " ".join(_cc()._str_arg(args, "command").splitlines())
     cmd = cmd if len(cmd) <= 80 else cmd[:77] + "..."
+    body = _cc()._json_dict(content)
+    if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
+        reason = " ".join(str(body.get("error") or "").split())
+        stub = f"[terminal] did not run `{cmd}`"
+        room = _cc()._PRUNE_MIN_CHARS - 1 - len(stub) - len(" | ")
+        return stub + (f" | {reason[:room]}" if reason and room >= 20 else "")
     exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
-    output = _cc()._json_dict(content).get("output")
+    output = body.get("output")
     lines = output.splitlines() if isinstance(output, str) else []
     if isinstance(output, str):
         line_count = len(lines)
@@ -99,6 +224,8 @@ _JSON_ENVELOPE_TOOLS = frozenset({"terminal", "execute_code"})
 # Head and tail kept from an unread tool result that the pressure pass must still demote. Large enough to
 # carry the shape of the output (headers, the first rows, the final error), small enough to fit the tail share.
 _UNREAD_STUB_EXCERPT_CHARS = 600
+# Opens the note an excerpt stub appends after its one-line summary; the generated summary ends here.
+_UNREAD_NOTE_SEP = " — the full output was demoted unread"
 
 
 def tool_output_text(tool_name: str, content: str) -> str:
@@ -112,7 +239,7 @@ def tool_output_text(tool_name: str, content: str) -> str:
         return content
     try:
         parsed = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return content
     if not isinstance(parsed, dict):
         return content
@@ -133,11 +260,31 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
     head = output_text[:_UNREAD_STUB_EXCERPT_CHARS]
     tail = output_text[-_UNREAD_STUB_EXCERPT_CHARS:]
     return (
-        f"{summary} — the full output was demoted unread; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
+        f"{summary}{_UNREAD_NOTE_SEP}; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
         f"{_UNREAD_STUB_EXCERPT_CHARS:,} chars follow. Re-read the rest from the source (or page it with a "
         f"narrower command) rather than re-running this call."
         f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
+
+
+def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], text: str) -> str:
+    """Static-fallback Completed-Actions line for one dropped tool row, summarized from the whole
+    (redacted) result: eliding a JSON envelope first broke it, so terminal's ``executed: false`` refusal
+    marker was lost and a refused call read as one that ran. A row the prune already shortened (marked
+    unread excerpt, or a ``[``-led stub naming its archived original; a JSON envelope merely quoting a
+    pointer is still parsed) keeps its own generated summary: re-summarizing it turned "did not run" into
+    "ran ... -> exit ?". Only that summary line is kept, never the excerpt of output after it."""
+    cc = _cc()
+    content = msg.get("content")
+    if isinstance(content, str) and (
+        is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
+    ):
+        # A blocked multiline command can put its verdict after a newline.
+        summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
+        return cc._compact_fallback_turn(summary)
+    raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
+    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))
+
 
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""

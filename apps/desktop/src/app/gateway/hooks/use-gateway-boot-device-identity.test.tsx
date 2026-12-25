@@ -3,9 +3,10 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/api/client'
-import { closeSecondaryGateways, type ScopedServerRequest, setPrimaryGatewayConnection } from '@/store/gateway'
+import { closeSecondaryGateways, ensureGatewayForAgent, type ScopedServerRequest, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
+import { runtimeSessionOwner } from '@/store/session-states'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
 import { useGatewayBoot } from './use-gateway-boot'
@@ -140,15 +141,19 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = {
       getBootProgress: vi.fn(async () => ({ error: null, message: '', phase: 'init', progress: 0, running: true })),
       getConnection: vi.fn(async () => tower),
+      getConnectionFor: vi.fn(async () => ({ ...spark, profile: 'work', sharedPrimary: true })),
       getGatewayWsUrl: vi.fn(async (conn?: { wsUrl?: string }) => conn?.wsUrl ?? tower.wsUrl),
       onBackendExit: vi.fn(() => () => undefined),
       onBootProgress: vi.fn(() => () => undefined),
       onConnectionApplied: vi.fn(() => () => undefined),
       profile: { get: vi.fn(async () => ({ profile: 'default' })) },
-      // Spark's default agent is Off; tower's is on the default (Ask).
       userDevice: {
         onChanged: () => () => undefined,
-        state: async () => ({ agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' }, descriptor })
+        state: async () => ({
+          agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' },
+          defaultMode: 'unset',
+          descriptor
+        })
       }
     }
   })
@@ -162,7 +167,7 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
     vi.useRealTimers()
   })
 
-  it("keeps tower's identity on its declaration and requests after another connection comes to the front", async () => {
+  it("keeps tower's identity on declarations, requests and events while Spark is in front", async () => {
     render(<Harness />)
     await flushAsync()
 
@@ -171,8 +176,8 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
     expect($gatewayState.get()).toBe('open')
     expect(socket.declarations()).toEqual([expect.objectContaining({ device_id: 'dev-1', off_profiles: [] })])
 
-    // Spark is foregrounded (its descriptor is published) while tower's primary socket stays open.
-    $connection.set(spark as never)
+    await expect(ensureGatewayForAgent('spark', 'work')).resolves.toBe(true)
+    expect($activeGatewayProfile.get()).toBe('work')
     primary!.redeclareDevice()
     await flushAsync()
 
@@ -187,7 +192,19 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
       })
     )
 
-    expect(requests.map(request => request.connectionId)).toEqual(['tower'])
+    const owner = { connectionId: 'tower', profile: 'default' }
+    expect.soft(requests).toMatchObject([owner])
+
+    const emit = (sessionId: string) =>
+      socket.frame({ jsonrpc: '2.0', method: 'event', params: { type: 'session.info', session_id: sessionId } })
+
+    emit('tower-chat')
+    expect.soft(runtimeSessionOwner('tower-chat')).toEqual(owner)
+
+    // An unnamed primary inherits neither Spark's id nor its shared-profile marker.
+    setPrimaryGatewayConnection({ mode: 'remote' })
+    emit('unnamed-chat')
+    expect(runtimeSessionOwner('unnamed-chat')).toBeUndefined()
   })
 
   it('declares for the connection the primary was last pointed at, whichever boot effect recorded it', async () => {

@@ -203,12 +203,21 @@ it('each selection gate joins exactly one target\'s two trust branches after adm
     const branches = rest.filter(id => id in legs)
     const stagers = rest.filter(id => !(id in legs))
     expect(branches.map(id => legs[id]?.['cache-mode']).sort()).toEqual(['read', 'write'])
-    expect(stagers).toHaveLength(1)
-    const [stagerId] = stagers
-    const stager = desktop.jobs[stagerId]
+    // Each stager uploads one branch's packages from a fresh read-only runner: the commit
+    // claim stager always, and a release stager where the build machine may hand its
+    // packages over when its own network fails (darwin).
     const commitLeg = branches.find(id => legs[id]['cache-mode'] === 'read')
-    expect(stager['cache-mode']).toBe('read')
-    expect(stager.needs).toEqual(['validate', commitLeg])
+    const stagerOf = Object.fromEntries(stagers.map(id => [desktop.jobs[id].needs[1], id]))
+    expect(Object.keys(stagerOf)).toHaveLength(stagers.length)
+    for (const id of stagers) {
+      expect(desktop.jobs[id]['cache-mode'], id).toBe('read')
+      expect(desktop.jobs[id].needs, id).toHaveLength(2)
+      expect(desktop.jobs[id].needs[0], id).toBe('validate')
+      expect(branches, id).toContain(desktop.jobs[id].needs[1])
+    }
+    const stagerId = stagerOf[commitLeg]
+    const stager = desktop.jobs[stagerId]
+    expect(stager).toBeDefined()
     // One admission switch opens the gate, and both branches run on it alone.
     const [label, ...others] = switches.filter(output =>
       evaluate(gate.if, { inputs: dispatches.candidate, needs: admitted([output]) }))

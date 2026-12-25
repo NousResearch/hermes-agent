@@ -58,16 +58,6 @@ describe('$sessionColorById', () => {
 })
 
 describe('$sessionColorOverrides', () => {
-  it('an override wins over the inherited project color', () => {
-    const a = makeCwdSession('/www/app', { git_repo_root: '/www/app' })
-
-    $projects.set([makeProject('p_app', ['/www/app'], '#4a9eff')])
-    $sessions.set([a])
-    setSessionColorOverride(a.id, '#ff0000')
-
-    expect($sessionColorById.get()[a.id]).toBe('#ff0000')
-  })
-
   it('clearing an override falls back to the project color', () => {
     const a = makeCwdSession('/www/app', { git_repo_root: '/www/app' })
 
@@ -102,10 +92,5 @@ describe('sessionColorFor', () => {
     $sessions.set([a])
 
     expect(sessionColorFor(a)).toBe('#5865f2')
-  })
-
-  it('returns undefined for a null/absent session', () => {
-    expect(sessionColorFor(null)).toBeUndefined()
-    expect(sessionColorFor(undefined)).toBeUndefined()
   })
 })

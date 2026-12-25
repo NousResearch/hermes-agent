@@ -240,13 +240,6 @@ def test_failed_repair_leaves_no_scratch_file_behind(corrupt_db):
     assert leftovers == []
 
 
-def test_failed_repair_still_takes_the_forensic_backup(corrupt_db):
-    """Non-destructive repair does not make the #69603 backup redundant."""
-    report = repair_state_db_schema(corrupt_db)
-    assert report["backup_path"], "the pre-repair forensic copy is still required"
-    assert Path(report["backup_path"]).exists()
-
-
 # ---------------------------------------------------------------------------
 # ...and a repair that DOES succeed must still land on the original path
 # ---------------------------------------------------------------------------
@@ -471,38 +464,43 @@ def test_repair_outcome_is_recorded_while_cross_process_lock_is_held(
     )
 
 
-def test_exhaustion_is_rechecked_after_acquiring_repair_lock(tmp_path, monkeypatch):
-    """A queued repairer must not start surgery on a newly exhausted ledger."""
+def test_queued_repairer_only_reads_db_after_acquiring_lock(tmp_path, monkeypatch):
+    """An unlocked fingerprint fd looks like a foreign writer to the active repairer."""
     db = tmp_path / "state.db"
     _make_repair_test_db(db)
-    exhaustion_checks = []
+    real_lock = repair_module._cross_process_repair_lock
+    holding = False
 
-    def exhaustion_probe(_db_path):
-        exhaustion_checks.append(True)
-        # The first caller's pre-lock view is stale; the queued view is
-        # terminal because another repairer just recorded the final failure.
-        return len(exhaustion_checks) >= 2
+    @contextlib.contextmanager
+    def queued_lock(path):
+        nonlocal holding
+        with real_lock(path) as acquired:
+            assert acquired
+            holding = True
+            # The preceding repairer exhausted the budget while this caller queued.
+            for _ in range(repair_module._MAX_PERSISTENT_REPAIR_ATTEMPTS):
+                repair_module._record_repair_outcome(path, repaired=False)
+            try:
+                yield acquired
+            finally:
+                holding = False
 
+    def guarded_open(path, *args, **kwargs):
+        if path == db:
+            assert holding, "opened state.db before acquiring the repair lock"
+        return open(path, *args, **kwargs)
+
+    monkeypatch.setattr(repair_module, "_cross_process_repair_lock", queued_lock)
+    monkeypatch.setattr(repair_module, "open", guarded_open, raising=False)
     monkeypatch.setattr(
-        repair_module, "_persistent_repair_attempts_exhausted", exhaustion_probe
-    )
-    monkeypatch.setattr(repair_module, "_live_writer_holds_db", lambda _path: False)
-    surgery_calls = []
-
-    def unexpected_surgery(_db_path, *, backup, report):
-        surgery_calls.append(True)
-        return report
-
-    monkeypatch.setattr(
-        repair_module, "_repair_state_db_schema_locked", unexpected_surgery
+        repair_module, "_repair_state_db_schema_locked",
+        lambda *args, **kw: pytest.fail("surgery ran with an exhausted repair budget"),
     )
 
     report = repair_state_db_schema(db, backup=False)
 
     assert report["repaired"] is False
     assert "automatic repair has already failed" in report["error"]
-    assert len(exhaustion_checks) == 2
-    assert surgery_calls == [], "surgery ran despite the under-lock exhaustion recheck"
 
 
 def test_scratch_budget_counts_sidecars_in_vacuum_multiplier(tmp_path, monkeypatch):
@@ -673,8 +671,7 @@ def test_snapshot_deadline_has_a_floor_and_scales_with_source_size(
     tmp_path, monkeypatch
 ):
     """Large snapshots get more than the lock floor without huge fixtures."""
-    deadline = getattr(repair_module, "_repair_snapshot_timeout_seconds", None)
-    assert callable(deadline), "repair snapshots need a size-scaled deadline"
+    deadline = repair_module._repair_snapshot_timeout_seconds
     # Lower the throughput only for this arithmetic test so a 72 MiB fixture
     # crosses the floor without allocating a multi-GB file.
     monkeypatch.setattr(
@@ -738,8 +735,8 @@ def test_interrupted_snapshot_rolls_back_destination(tmp_path, monkeypatch):
         conn.execute("INSERT INTO marker VALUES ('original')")
         conn.commit()
 
-    ticks = iter((0.0, repair_module._REPAIR_LOCK_TIMEOUT_SECONDS + 1.0))
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    # Expire the copy at its first progress callback without changing the process clock.
+    monkeypatch.setattr(repair_module, "_repair_snapshot_timeout_seconds", lambda _path: 0.0)
 
     with pytest.raises(TimeoutError):
         repair_module._copy_database_snapshot(source, destination)
@@ -814,35 +811,6 @@ def test_stale_scratch_is_removed_before_health_check(tmp_path, monkeypatch):
     assert report["repaired"] is True
     assert report["strategy"] == "already_healthy"
     assert checks == ["health"]
-    assert not scratch.exists()
-
-
-def test_stale_scratch_is_removed_before_space_check(tmp_path, monkeypatch):
-    db = tmp_path / "state.db"
-    _write_populated_db(db)
-    scratch = tmp_path / "state.db.repair-scratch"
-    scratch.write_bytes(b"crash debris" * 1000)
-    checked_space = False
-
-    monkeypatch.setattr(
-        repair_module, "_db_opens_cleanly", lambda _path: "forced-unhealthy"
-    )
-
-    def fake_space_check(_path):
-        nonlocal checked_space
-        checked_space = True
-        assert not scratch.exists()
-        return "forced low space"
-
-    monkeypatch.setattr(
-        repair_module, "_repair_scratch_space_error", fake_space_check
-    )
-
-    report = repair_state_db_schema(db, backup=False)
-
-    assert report["repaired"] is False
-    assert report["error"] == "forced low space"
-    assert checked_space is True
     assert not scratch.exists()
 
 

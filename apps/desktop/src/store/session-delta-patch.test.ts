@@ -147,6 +147,22 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     expect(tree[1]).toBe(untouchedProject)
   })
 
+  it('keeps a voice-only chat (no message, `_voice_chat`) in the list, and still drops an empty draft', async () => {
+    setSessions([])
+    const rows: Record<string, SessionInfo> = {
+      draft: makeSession({ id: 'draft', message_count: 0, title: 'Named draft' }),
+      voice: makeSession({ _voice_chat: true, id: 'voice', message_count: 0, title: 'Tell me about owls' })
+    }
+    getSessionMock.mockImplementation(async (id: string) => rows[id])
+
+    await applySessionsChangeDelta(
+      [{ connectionId: null, deletedIds: new Set(), fullRefresh: false, profile: 'default', sessionIds: new Set(['voice', 'draft']), treeChanged: false }],
+      'local'
+    )
+
+    expect($sessions.get().map(r => r.id)).toEqual(['voice'])
+  })
+
   it('removes deletedIds everywhere without calling getSession', async () => {
     const s1 = makeSession({ id: 's1' })
     const s2 = makeSession({ id: 's2' })

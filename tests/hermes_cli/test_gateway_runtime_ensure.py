@@ -51,8 +51,6 @@ def test_ensure_waits_for_real_control_owner_without_claiming_pending_is_ready(t
     from gateway.control_socket import GatewayControlServer
     from hermes_cli import gateway_runtime as runtime
 
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
-
     async def probe():
         home = tmp_path / "profile"
         home.mkdir(mode=0o700)
@@ -90,8 +88,6 @@ def test_ensure_waits_for_real_control_owner_without_claiming_pending_is_ready(t
 @pytest.mark.platforms("linux")
 def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(tmp_path, monkeypatch):
     from hermes_cli import gateway as gw, gateway_runtime as runtime
-
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
     from hermes_cli.gateway_runtime_service import service_suffix
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     home = tmp_path / "profile"
@@ -149,8 +145,6 @@ def test_installed_service_start_is_nonmutating_and_failed_manager_never_spawns(
 
 @pytest.mark.platforms("linux")
 def test_public_ensure_json_deadline_and_invalid_invocation(tmp_path):
-    from hermes_cli import gateway_runtime as runtime
-    assert callable(getattr(runtime, "ensure_gateway_runtime", None))
     home = tmp_path / "profile"
     home.mkdir(mode=0o700)
     # A LIVE claim (this test process, at its own incarnation) fences; a dead one would not.
@@ -201,8 +195,6 @@ def test_update_fence_follows_update_lock_judgement(tmp_path, monkeypatch):
 
 @pytest.mark.platforms("linux")
 def test_unmanaged_child_uses_explicit_home_and_survives_launcher_exit(tmp_path, monkeypatch):
-    from hermes_cli import gateway_runtime_start as start
-    assert callable(getattr(start, "spawn_unmanaged_gateway", None))
     home = tmp_path / "profile"
     home.mkdir(mode=0o700)
     witness = home / "child.json"
@@ -514,7 +506,7 @@ def _standalone_host(tmp_path, monkeypatch, record):
     spawned = []
     monkeypatch.setattr(runtime, "_update_fenced", lambda homes: False)
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
-    monkeypatch.setattr(discovery, "missing_owner_state", lambda path: "starting" if Path(path).resolve() == root.resolve() else "absent")
+    monkeypatch.setattr(discovery, "missing_owner_state", lambda path, **_k: "starting" if Path(path).resolve() == root.resolve() else "absent")
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
     monkeypatch.setattr(start, "spawn_unmanaged_gateway", lambda target, **k: spawned.append(Path(target)))
     return home, spawned
@@ -676,13 +668,13 @@ def _probes(runtime, *answers, ready_after):
 
 def _no_spawn_targets(monkeypatch, runtime, *, reserved=None, second="absent"):
     from hermes_cli import gateway_runtime_multiplex as multiplex, gateway_runtime_service as service
-    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda home: reserved)
+    monkeypatch.setattr(runtime, "_starting_multiplexer_root", lambda home, **_k: reserved)
     monkeypatch.setattr(runtime, "_standalone_multiplexer_reason", lambda root: None)
     monkeypatch.setattr(multiplex, "multiplexer_serves_home", lambda home: None)
     monkeypatch.setattr(multiplex, "implied_host_root", lambda home: None)
     monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
     monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda home, timeout: runtime.GatewayDiscovery(second))
-    monkeypatch.setattr(runtime, "_missing_owner_verdict", lambda home: runtime.GatewayDiscovery(second))
+    monkeypatch.setattr(runtime, "_missing_owner_verdict", lambda home, **_k: runtime.GatewayDiscovery(second))
 
 
 def test_a_start_seen_only_by_the_race_closing_probe_is_still_sampled(fast_runway, tmp_path, monkeypatch):

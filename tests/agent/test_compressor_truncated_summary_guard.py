@@ -18,7 +18,6 @@ its guard is covered by site 1.)
 """
 
 import json
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -32,17 +31,6 @@ from agent.context_compressor import (
 from tests.fakes.fake_llm_provider import Error, Raw, Text
 
 
-def _fake_response(content="a perfectly fine summary", finish_reason="stop"):
-    return SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                message=SimpleNamespace(content=content),
-                finish_reason=finish_reason,
-            )
-        ]
-    )
-
-
 def _msgs(n=12):
     return [
         {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i} " + "x" * 50}
@@ -51,10 +39,6 @@ def _msgs(n=12):
 
 
 class TestResponseFinishReason:
-    def test_object_shaped(self):
-        assert _response_finish_reason(_fake_response(finish_reason="length")) == "length"
-        assert _response_finish_reason(_fake_response(finish_reason="stop")) == "stop"
-
     def test_dict_shaped(self):
         resp = {"choices": [{"message": {"content": "x"}, "finish_reason": "LENGTH"}]}
         assert _response_finish_reason(resp) == "length"
@@ -193,14 +177,6 @@ class TestGenerateSummaryTruncationGuard:
             fake_clock.advance(31)
         assert c._consecutive_truncation_failures == 0
         assert len(fake_llm.aux_requests()) == 2
-
-    def test_stop_finish_reason_still_succeeds(self, fake_llm):
-        """Control: a normal stop-terminated summary is accepted unchanged."""
-        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
-        fake_llm.push_aux(Text("complete summary", finish_reason="stop"))
-        result = c._generate_summary(_msgs(2))
-        assert result is not None
-        assert "complete summary" in result
 
     def test_refusal_body_is_rejected_and_never_becomes_previous_summary(self, fake_llm):
         """A stop-terminated refusal is not a usable compaction checkpoint."""

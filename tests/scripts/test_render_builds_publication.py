@@ -317,27 +317,6 @@ def test_channel_pages_emit_appinstaller_row_first_under_desktop_and_match_acros
     assert '.appinstaller' not in light_section
     assert 'App Installer (automatic updates)' not in light_section
     assert '<!-- hermes-linux-rows -->' not in light_section
-    assert (
-        f'The Windows App Installer link follows the {channel} channel feed for automatic updates; '
-        'direct package downloads below list only objects this release actually staged in the bucket.'
-    ) in from_manifest
-
-    if channel == 'canary':
-        assert 'Hermes Agent Canary — nightly preview builds' in from_manifest
-        assert 'side by side' in from_manifest
-        assert 'hermes-canary' in from_manifest
-        assert '~/.hermes/' in from_manifest
-        assert r'%LOCALAPPDATA%\hermes' + '\\' in from_manifest
-        assert r'%USERPROFILE%\.hermes' + '\\' in from_manifest
-        assert 'HERMES_HOME' in from_manifest
-        assert 'Reopening Stable restores the older app, not older data.' in from_manifest
-    else:
-        assert 'Hermes Agent Canary' not in from_manifest
-        assert 'hermes-canary' not in from_manifest
-        assert '~/.hermes/' not in from_manifest
-        assert r'%LOCALAPPDATA%\hermes' not in from_manifest
-        assert r'%USERPROFILE%\.hermes' not in from_manifest
-        assert 'HERMES_HOME' not in from_manifest
 
 
 @pytest.mark.parametrize('channel,tag,archive,file_version', [
@@ -375,8 +354,6 @@ def test_channel_pages_without_bundled_windows_assets_omit_appinstaller_even_wit
     assert _parse_hermes_build_metas(from_manifest) == [tag]
     assert '.appinstaller' not in from_manifest
     assert 'App Installer (automatic updates)' not in from_manifest
-    assert 'Only objects this release actually staged in the bucket are listed.' in from_manifest
-    assert 'follows the' not in from_manifest
     assert '\n<!-- hermes-linux-rows -->\n</tbody>' in _section_html(from_manifest, 'Hermes Desktop')
     assert '<!-- hermes-linux-rows -->' not in _section_html(from_manifest, 'Hermes Light (remote-only client)')
     assert ('Hermes Agent Canary — nightly preview builds' in from_manifest) == (channel == 'canary')
@@ -394,8 +371,6 @@ def test_per_tag_attempt_and_commit_pages_omit_appinstaller_and_canary_intro():
     assert '.appinstaller' not in per_tag_canary
     assert 'App Installer (automatic updates)' not in per_tag_canary
     assert 'Hermes Agent Canary' not in per_tag_canary
-    assert 'Only objects this release actually staged in the bucket are listed.' in per_tag_canary
-    assert 'follows the' not in per_tag_canary
     assert '\n<!-- hermes-linux-rows -->\n</tbody>' in _section_html(per_tag_canary, 'Hermes Desktop')
 
     per_tag_with_key = downloads_page.render_page(

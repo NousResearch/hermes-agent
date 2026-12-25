@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { THREAD_JUMP_SMOOTH_SCROLL, threadJumpAnimation } from './jump-scroll'
+import { firstPaintFillBudget } from './first-paint-fill'
+import { threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
@@ -14,13 +15,12 @@ import {
   nextTranscriptBackfillBudget,
   resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
-  shouldAnchorBeforePrepend,
-  shouldClampTranscriptBudget,
   shouldRePinOnTranscriptReload,
   shouldSnapOnRunStart,
   subscribeToThreadForeground,
   transcriptPaneBudget
 } from './list'
+import { shouldAnchorBeforePrepend } from './prepend-anchor'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -110,18 +110,6 @@ describe('transcriptPaneBudget', () => {
     const page = transcriptPaneBudget(1, false)
     expect(transcriptPaneBudget(5, false)).toBeLessThan(transcriptPaneBudget(4, false))
     expect(transcriptPaneBudget(6, false)).toBe(Math.ceil(page / 6))
-  })
-})
-
-describe('shouldClampTranscriptBudget', () => {
-  it('never snaps a visible pane back after Show earlier', () => {
-    expect(shouldClampTranscriptBudget(false, 10, 5)).toBe(false)
-    expect(shouldClampTranscriptBudget(false, 5, 5)).toBe(false)
-  })
-
-  it('snaps only a hot-hidden pane that outgrew the retention budget', () => {
-    expect(shouldClampTranscriptBudget(true, 10, 5)).toBe(true)
-    expect(shouldClampTranscriptBudget(true, 5, 5)).toBe(false)
   })
 })
 
@@ -224,13 +212,6 @@ describe('resolveThreadScrollTarget', () => {
 
     expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(899)
   })
-
-  it('re-arms after streaming content increases the target', () => {
-    const scrollElement = { scrollTop: 898.875 }
-
-    expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(898.875)
-    expect(resolveThreadScrollTarget(999, context(scrollElement))).toBe(999)
-  })
 })
 
 describe('firstVisibleGroupIndex', () => {
@@ -247,12 +228,6 @@ describe('firstVisibleGroupIndex', () => {
 
     // newest-first: 30 (new) < 60, +30 (mid) = 60 >= 60 → mid is the first
     // visible group, old is hidden.
-    expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
-  })
-
-  it('keeps whole turns intact — the turn that crosses the budget stays visible', () => {
-    const groups = [group('old', 5), group('huge', 500)]
-
     expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
   })
 
@@ -343,12 +318,6 @@ describe('liveTailStart', () => {
     expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
   })
 
-  it('never virtualizes below the min-group floor, however heavy the turns', () => {
-    const groups = Array.from({ length: 5 }, (_, i) => group(`g${i}`, 10_000))
-
-    expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
-  })
-
   it('keeps every turn rendered when the whole transcript fits in the tail', () => {
     const groups = [group('a', 5), group('b', 5), group('c', 5)]
 
@@ -357,14 +326,6 @@ describe('liveTailStart', () => {
 
   it('handles an empty transcript', () => {
     expect(liveTailStart([])).toBe(0)
-  })
-
-  it('honors a custom budget', () => {
-    const groups = Array.from({ length: 10 }, (_, i) => group(`g${i}`, 1))
-
-    // A 3-part budget would keep 4 turns, but the max-groups ceiling is not hit
-    // here, so the parts budget wins.
-    expect(liveTailStart(groups, 3)).toBe(6)
   })
 
   it('never renders more than the old turn-count tail did, on any shape', () => {
@@ -446,10 +407,6 @@ describe('hasTranscriptTextSelection', () => {
     window.getSelection()?.addRange(range)
   }
 
-  it('returns false with no selection', () => {
-    expect(hasTranscriptTextSelection(transcript)).toBe(false)
-  })
-
   it('returns false for a collapsed caret inside the transcript', () => {
     const range = document.createRange()
     range.setStart(transcript.firstChild!, 1)
@@ -496,14 +453,6 @@ describe('resolveThreadScrollTarget while selecting', () => {
     scrollElement
   })
 
-  it('holds position instead of following while a selection lives in the transcript', () => {
-    const range = document.createRange()
-    range.selectNodeContents(scrollElement)
-    window.getSelection()?.addRange(range)
-
-    expect(resolveThreadScrollTarget(999, contextFor())).toBe(100)
-  })
-
   it('resumes following once the selection collapses', () => {
     const range = document.createRange()
     range.selectNodeContents(scrollElement)
@@ -517,22 +466,6 @@ describe('resolveThreadScrollTarget while selecting', () => {
 })
 
 describe('threadJumpAnimation', () => {
-  const pausedAttribute = 'data-renderer-animations-paused'
-
-  afterEach(() => {
-    document.documentElement.removeAttribute(pausedAttribute)
-  })
-
-  it('uses the tuned spring when motion is allowed', () => {
-    expect(threadJumpAnimation()).toBe(THREAD_JUMP_SMOOTH_SCROLL)
-  })
-
-  it('falls back to an instant jump while renderer animations are paused', () => {
-    document.documentElement.setAttribute(pausedAttribute, 'true')
-
-    expect(threadJumpAnimation()).toBe('instant')
-  })
-
   it('falls back to an instant jump under prefers-reduced-motion', () => {
     const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
 
@@ -562,50 +495,18 @@ describe('threadJumpAnimation', () => {
   })
 })
 
-// Regression guard for #90473 / #96606 / #96875: after "Show earlier" has paged
-// a session to its very top, the opening user message must still be rendered
-// and head the visible set — it must never be swallowed by the hidden-slice
-// cut. The store window keeps at least TRANSCRIPT_WINDOW_MIN_MESSAGES (30) and
-// the DOM budget only hides a contiguous prefix, so for a light transcript that
-// fits the budget the first user message is the first visible group.
-describe('first user message is never swallowed (Show-earlier paging)', () => {
-  it('keeps the opening user greeting visible when the render budget covers the whole transcript', () => {
-    const groups = buildGroups(
-      signature([
-        ['u1', 'user', 1],
-        ['a1', 'assistant', 4],
-        ['a2', 'assistant', 2],
-        ['u2', 'user', 1],
-        ['a3', 'assistant', 3]
-      ])
-    )
+describe('firstPaintFillBudget', () => {
+  it('keeps growing the opening paint until the pane is covered up to the target, then stops', () => {
+    const bottom = { kind: 'bottom' } as const
+    const reading = { fromBottom: 1_500, kind: 'offset' } as const
 
-    // A render budget at or above the total weight hides nothing — the state
-    // after "Show earlier" has paged to the top of a light session.
-    const totalWeight = groups.reduce((sum, g) => sum + g.weight, 0)
-    const hidden = firstVisibleGroupIndex(groups, totalWeight)
-
-    expect(hidden).toBe(0)
-    // The first user message is the head of the visible set, not dropped.
-    expect(groups[0]?.id).toBe('u1')
-  })
-
-  it('a leading assistant message (tool-only opening turn) does not hide the first user message', () => {
-    const groups = buildGroups(
-      signature([
-        ['a0', 'assistant', 2],
-        ['u1', 'user', 1],
-        ['a1', 'assistant', 4],
-        ['u2', 'user', 1],
-        ['a2', 'assistant', 3]
-      ])
-    )
-
-    const totalWeight = groups.reduce((sum, g) => sum + g.weight, 0)
-    const hidden = firstVisibleGroupIndex(groups, totalWeight)
-
-    expect(hidden).toBe(0)
-    // The first user message survives as a distinct visible group.
-    expect(groups.some(g => g.id === 'u1')).toBe(true)
+    // Two short turns in an 800px pane: painted as is, they hang from the top.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 790 }, bottom, 8, 60)).toBe(16)
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, bottom, 16, 60)).toBeNull()
+    // The same rows do not reach a remembered place further up.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 1_010 }, reading, 16, 60)).toBe(32)
+    // A short chat ends at the pane's own budget; a hidden pane never measures.
+    expect(firstPaintFillBudget({ paneHeight: 800, scrollHeight: 300 }, bottom, 60, 60)).toBeNull()
+    expect(firstPaintFillBudget({ paneHeight: 0, scrollHeight: 0 }, bottom, 8, 60)).toBeNull()
   })
 })

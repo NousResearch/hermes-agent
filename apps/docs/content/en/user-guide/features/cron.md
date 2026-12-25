@@ -23,6 +23,33 @@ Cron jobs can:
 
 All of this is available to Hermes itself through the `cronjob_manage` tool, so you can create, pause, edit, and remove jobs by asking in plain language — no CLI required.
 
+### Jobs Hermes schedules for you
+
+Hermes is proactive with jobs: when you mention something time-bound or worth watching for yourself (an appointment, a trip, a deadline, a habit, a reply you owe, a price or page to re-check), it creates a job that would help, usually a one-shot or a few runs, and tells you in one line what it scheduled. How much it asks first depends on what the job can do, worked out from the job as it will be saved (its delivery target, any script, its toolsets) and from where the request came from, never from the model's own claim:
+
+| Tier | What it is | What happens |
+|---|---|---|
+| You asked | Your own message this turn asked for it, and the job can only message you (your chat, Inbox or home channel; no script; read-only toolsets; not pinned to a model) | A quick review by the approval model (`auxiliary.approval`) checks your message against the job. On approval it saves without a card, and Hermes replies with one line naming the job and the undo command (`/cron remove <id>`). The Desktop app shows an Undo button under the reply instead of the command; when you use it, Hermes is told at your next message that the job is gone. Any other verdict, an error or no approval model shows the card instead; it never saves silently. Steering or correcting Hermes while it is still working on that message also brings the card, since you may have changed your mind. |
+| Hermes suggested | Hermes proposed it, and it only messages you | Nothing is saved while Hermes works. When its reply is done, one card (**Schedule these jobs?** when it holds several) lists every job it proposed in that turn, however many steps it took. The CLI, TUI and Desktop give each job its own checkbox; on messaging platforms the buttons allow or deny the whole card. In the CLI, TUI and Desktop one line then says which jobs were saved, left out or could not be saved. Hermes learns your answer at your next message. A turn you stop or that fails shows no card: its proposals are dropped and Hermes is told so. |
+| Acts outward | It can post somewhere other than your own chat, runs a script (its code is shown), or uses toolsets that write, run code or reach your apps | Its own card every time, with the reason it asks. **Always allow new jobs** never covers it. |
+
+A job Hermes makes without naming toolsets, and that only messages you, runs with the read-only toolsets among `web`, `search`, `x_search`, `vision` and `session_search` that your `cron` platform has enabled (no MCP servers; none enabled means no tools), so its tier is true of the job that runs. Narrowing the `cron` platform later narrows these jobs too, and widening it never gives one more than you approved. Once you change a job's toolsets yourself, it runs with that list as is. One that needs more (terminal, files, a browser, an MCP server) has to name those toolsets, and then counts as acting outward. Each card says why it appeared (quoting what you said), when the job runs and when it stops (`1 run only`, `3 runs, last ...`, `runs until you stop it`), the model it runs on, and who sees the result.
+
+**Deny** saves nothing. **Always allow new jobs** is permanent: it is stored as `cron_create` in `command_allowlist` in `config.yaml` and holds in every later session until you delete that entry (**Allow for this chat** lasts only for the session). It stops the *Hermes suggested* cards: those jobs save at once and Hermes says in one line what it saved. It still asks for jobs that act outward, and for every edit. **Change this job?** lists each change to an existing job's prompt, schedule, runs, delivery, monitor, script, toolsets, working directory or model as old → new, and also asks before Hermes resumes a job you paused; pausing, running and removing never ask. A card answered after the run time it showed has passed saves nothing; when that run comes before the card's own deadline, the card says *Answer before …*.
+
+Cards do not follow `approvals.mode`: with approvals off or yolo, new jobs and edits still ask. Where nobody can answer a card (a cron run that may schedule, `hermes chat -q`, kanban workers, the API server and other unattended platforms) jobs save at once, as before, and Hermes is not told to propose any. Jobs you create from the CLI, the dashboard or Desktop's Scheduled Jobs page never ask. Paused jobs are listed everywhere (`/cron list` in chat, `hermes cron list`, the dashboard), tagged paused.
+
+To keep Hermes to the jobs you ask for:
+
+```yaml
+cron:
+  proactive: false   # default: true
+```
+
+This withholds the instruction to propose jobs, starting with the next session. Asking for a reminder still works and goes through the tiers above.
+
+It also stops new suggested automations (`/suggestions`) from being added on their own, for example when an installed skill offers a schedule or a plugin proposes one. The setting is read from the profile the suggestion would be saved to, at the moment it is saved, so an offer that started under another profile is not added after you switch. A value Hermes cannot read as on or off (`proactive: maybe`) counts as off until you fix it. `/suggestions catalog` still adds the starters you asked for, and pending suggestions stay listed.
+
 :::tip
 **Which model does a cron job run on?** Resolution at fire time is: per-job pin → `cron.model` in `config.yaml` → the main agent model from `hermes model`.
 
@@ -55,6 +82,23 @@ An interrupted execution or a prepared fire that cannot be found stays paused fo
 Recovery never creates another admission for it. Paused jobs are not automatically resumed, even
 when their completed result is recovered. `hermes cron run` exits nonzero for a known synchronous
 execution failure; background dispatch is not a terminal success/failure verdict.
+
+## Remember a cursor between runs
+
+Use a job's notepad for small pieces of state, such as the last processed issue ID. Use the **job ID** from `hermes cron list`, not its display name:
+
+```bash
+hermes cron notepad JOB_ID set cursor 42
+hermes cron notepad JOB_ID get cursor
+hermes cron notepad JOB_ID list
+hermes cron notepad JOB_ID delete cursor
+```
+
+A scheduled agent sees nonempty notes in its prompt. Don't store secrets here. Advance the cursor only after processing succeeds. Each value can hold 16 KiB of UTF-8 text, with 64 KiB total per job including keys. Removing the job clears its notes.
+
+The Markdown files under `cron/output/JOB_ID/` are separate from notes and execution history. Hermes keeps the newest 50 per job by default. Set `cron.output_retention` to a nonpositive number only if you manage cleanup yourself.
+
+To re-arm a one-shot job, use `hermes cron resume JOB_ID --at 2030-01-01T09:00:00Z` with your desired future timestamp, **or** `hermes cron resume JOB_ID --run-now`. This changes the scheduled run, unlike a manual test fire.
 
 ## Creating scheduled tasks
 
@@ -154,9 +198,9 @@ A cron job can load one or more skills before it runs the prompt. Each skill loa
 ### Single skill
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
-    skill="blogwatcher",
+    skills=["blogwatcher"],
     prompt="Check the configured feeds and summarize anything new.",
     schedule="0 9 * * *",
     name="Morning feeds",
@@ -168,7 +212,7 @@ cronjob(
 Skills are loaded in order. The prompt becomes the task instruction layered on top of those skills.
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     skills=["blogwatcher", "maps"],
     prompt="Look for new local events and interesting nearby places, then combine them into one short brief.",
@@ -185,16 +229,16 @@ Cron jobs default to running detached from any repo — no `AGENTS.md`, `CLAUDE.
 
 ```bash
 # Standalone CLI (schedule and prompt are positional)
-hermes cron create "every 1d at 09:00" \
+hermes cron create "0 9 * * *" \
   "Audit open PRs, summarize CI health, and post to #eng" \
   --workdir /home/me/projects/acme
 ```
 
 ```python
 # From a chat, via the cronjob tool
-cronjob(
+cronjob_manage(
     action="create",
-    schedule="every 1d at 09:00",
+    schedule="0 9 * * *",
     workdir="/home/me/projects/acme",
     prompt="Audit open PRs, summarize CI health, and post to #eng",
 )
@@ -225,7 +269,7 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - An offset-less one-shot timestamp (`2026-06-01T09:00:00`) is also read in the job's zone; a timestamp that carries its own offset is already an instant.
 - Changing the zone recomputes `next_run_at` immediately, so the next fire happens at the new zone's wall clock.
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
-- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
+- The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob_manage(action="list")` show the pinned zone next to the schedule.
 
 ### Pinned and local-time jobs in a shipped agent [#pinned-and-local-time-jobs-in-a-shipped-profile]
 
@@ -254,6 +298,19 @@ hermes cron edit market-open --grace-minutes 180  # run up to 3h late
 ```
 
 `0` means never catch up; `--grace-minutes ""` restores the computed window. It only applies to cron expressions — `once` and `interval` schedules have no missed wall clock to catch up on.
+
+## Jitter
+
+Jobs that share a cron schedule all start in the same second, which can trip a provider's rate limit. `--jitter-seconds N` (0–3600) starts each scheduled run of that job a fixed 0–N seconds after its slot:
+
+```bash
+hermes cron edit nightly-digest --jitter-seconds 300   # start somewhere in the first 5 minutes
+hermes cron edit nightly-digest --jitter-seconds 0     # back to starting on time
+```
+
+The delay is never early and never moves the schedule: the 09:00 run is still the 09:00 run, the next one is still at its usual time, and each job keeps the same delay for a given slot across gateway restarts (it comes from the job, the slot and a random value stored once per profile). It is capped below the job's catch-up window, so a delayed run is never counted as missed. Until its delay passes the job simply is not due yet, so `hermes cron cancel` has nothing to stop and `hermes cron pause` still applies.
+
+The agent sets the same thing with the `jitter_seconds` field of the `cronjob` tool. Only cron-expression schedules are spread: one-shot reminders and `every` intervals run exactly, manual runs (`hermes cron run`, Run now) start immediately, and a job fired by an external scheduler provider is not delayed again.
 
 ## Editing jobs
 
@@ -323,7 +380,7 @@ What they do:
 
 - `pause` — keep the job but stop scheduling it
 - `resume` — re-enable the job. A recurring job whose slot came due while it was paused keeps that slot due, so the next tick fires one catch-up run (or logs the skip when `cron.catch_up_missed: false`) instead of silently jumping to the next occurrence; otherwise the next future run is computed
-- `run` — trigger the job on the next scheduler tick. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
+- `run` — request a manual run **now**, not a dry run. A local script can finish before the CLI returns, even without a running gateway. Check the reported outcome before retrying: a request can also be forwarded, queued or skipped. A manual run is an extra fire: the scheduled run still happens and the `repeat` count is not spent, so test-firing an `in 30m` reminder keeps the real one (a run once the slot is already due is that scheduled run)
 - `cancel` — stop the job's **current** run (see [Stopping a run in flight](#stopping-a-run-in-flight-hermes-cron-cancel))
 - `remove` — delete it entirely
 - `edit` — modify schedule, prompt, delivery, etc.
@@ -395,7 +452,25 @@ Omit `--paused` to retain normal enabled creation. `--paused-reason` requires
 The same `paused` boolean and optional `paused_reason` string are accepted by
 `cron.jobs.create_job`, the cron management tool's `create` action, the gateway
 `POST /api/jobs`, and the dashboard `POST /api/cron/jobs`. Resume schedules the next
-future run. Pausing prevents automatic fires, not operator overrides: existing
+future run.
+
+In the desktop app, choose **Save paused** to review the routine before pressing
+**Resume**. Desktop reads `GET /api/cron/jobs/paused/{draft_id}` to identify the
+machine and the actual profile behind the selected agent, including a remote
+alias. It sends `paused: true` in a single POST to the same route, guarded by
+`expected_install` and `expected_profile`. If the destination changes or an
+older server lacks the route, Desktop stops rather than creating an enabled
+routine or sending the draft to another agent.
+
+If the response is lost, retry **Save paused** in the same sheet on the same machine.
+Pressing Enter also retries paused. An unchanged retry opens the original routine.
+If you changed the draft after the server saved it, open the saved routine in
+**Routines** to edit it instead. Closing the sheet and starting a new routine
+creates a new draft, so check the list first. A retry cannot restore a deleted
+or expired routine. The profile keeps an empty marker named by a hash of the
+draft key, not the routine's name, instructions, or schedule.
+
+Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.
 
@@ -409,6 +484,10 @@ a scheduled job cannot create, edit, or remove other jobs. Opt in via
 cron:
   allow_agent_scheduling: true   # default: false
 ```
+
+Cron applies managed settings even when the profile has no `config.yaml`.
+The exception is `cron.allow_agent_scheduling`: follow-up scheduling stays off
+until the file exists. An empty mapping (`{}`) is enough to use the managed value.
 
 When enabled, a scheduled agent can manage the cron table like any chat
 session: schedule follow-up one-shots from within scheduled work, tune its own
@@ -426,7 +505,7 @@ cadence, or run a "cron librarian" job that reconciles the whole table
   (`local`, `all`, `telegram:<chat_id>`) are honored verbatim.
 - **A job may remove itself and still report.** The "watch for X, tell me
   once, then stop" pattern — a recurring job whose run calls
-  `cronjob(action="remove", job_id=<its own id>)` and then answers — delivers
+  `cronjob_manage(action="remove", job_id=<its own id>)` and then answers — delivers
   that final response and records the run as `completed`; the job record and
   its `cron/output/<job_id>/` directory are gone afterwards and the final run
   is not written there. Deleting the record from *outside* the run (another
@@ -760,12 +839,17 @@ A failed delivery stays visible after later runs:
   tick sends nothing, so it keeps the previous send's error. Only a later send
   clears it.
 - **`hermes cron runs` prints each run's delivery outcome**: `delivered`,
-  `NOT delivered`, `delivery pending`, `not delivered: no target`,
-  `nothing sent` (a silent run) or `notice withheld`.
+  `NOT delivered`, `unknown (may have arrived)` (a send cut off mid-way, which
+  is never retried), `delivery pending`, `not delivered: no target`,
+  `nothing sent` (a silent run) or `notice withheld`. When the delivery queue
+  file exists but cannot be read, a failed send shows as
+  `failed or cut off (queue unreadable)` and a warning in the log names the file.
 - **Continuity says when the user never saw the last output.** With
   `continuity=true`, if the previous run's message was refused, had no target,
   or was never confirmed, the injected "previous output" block says so. The
-  next run then doesn't treat it as already reported.
+  next run then doesn't treat it as already reported. When the send was cut off
+  mid-way, the block says the message may already have arrived and that missing
+  confirmation alone is no reason to resend it.
 
 ### Inbox delivery (`inbox`)
 
@@ -870,7 +954,7 @@ hermes cron edit <job_id> --wrap-response                               # force 
 hermes cron edit <job_id> --inherit-wrap-response                       # follow the global setting again
 ```
 
-Through the `cronjob` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
+Through the `cronjob_manage` tool, set `wrap_response` to `on`, `off` or `inherit`. Leaving it out keeps the job's current setting, and a new job inherits. The dashboard API accepts `true`, `false` or `null` (inherit); any other value, including the string `"false"`, is rejected rather than stored.
 
 ### Push notifications (`cron.delivery.notify`)
 
@@ -917,7 +1001,7 @@ has no record of what it said. Set a job **continuable** and the delivered brief
 becomes a conversation you can reply into — the agent has the brief in context
 instead of asking "what is Task #2?".
 
-Opt-in, **default off**. Enable globally in config, or per-job via the `cronjob`
+Opt-in, **default off**. Enable globally in config, or per-job via the `cronjob_manage`
 tool's `attach_to_session` (which overrides the global setting for that one job):
 
 ```yaml
@@ -1025,7 +1109,7 @@ not required (and is ignored) for DMs.
 
 ### Silent suppression
 
-If the agent's final response contains `[SILENT]`, delivery is suppressed entirely. The output is still saved locally for audit (in `~/.hermes/cron/output/`), but no message is sent to the delivery target.
+For a successful run, return just `[SILENT]` to suppress delivery. The bracketed marker also works at the start of the response or on its own last line. A mention buried in a sentence, such as `Expected [SILENT] but found an error`, **does not** silence the alert. The output is still saved locally for audit (in `~/.hermes/cron/output/`), but no message is sent to the delivery target.
 
 This is useful for monitoring jobs that should only report when something is wrong:
 
@@ -1160,7 +1244,7 @@ Ping me on Telegram if RAM is over 85%, every 5 minutes.
 Hermes will write the check script to `~/.hermes/scripts/` via `write_file`, then call:
 
 ```python
-cronjob(action="create", schedule="every 5m",
+cronjob_manage(action="create", schedule="every 5m",
         script="memory-watchdog.sh", no_agent=True,
         deliver="telegram", name="memory-watchdog")
 ```
@@ -1175,7 +1259,7 @@ Cron jobs run in isolated sessions with no memory of previous runs. But sometime
 
 ```python
 # Job 1: Collect raw data
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Fetch the top 10 AI/ML stories from Hacker News. Save them to ~/.hermes/data/briefs/raw.md in markdown format with title, URL, and score.",
     schedule="0 7 * * *",
@@ -1183,8 +1267,8 @@ cronjob(
 )
 
 # Job 2: Triage — receives Job 1's output as context
-# Get Job 1's ID from: cronjob(action="list")
-cronjob(
+# Get Job 1's ID from: cronjob_manage(action="list")
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/raw.md. Score each story 1–10 for engagement potential and novelty. Output the top 5 to ~/.hermes/data/briefs/ranked.md.",
     schedule="30 7 * * *",
@@ -1193,7 +1277,7 @@ cronjob(
 )
 
 # Job 3: Ship — receives Job 2's output as context
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Read ~/.hermes/data/briefs/ranked.md. Write 3 tweet drafts (hook + body + hashtags). Deliver to telegram:7976161601.",
     schedule="0 8 * * *",
@@ -1223,7 +1307,7 @@ Outputs are concatenated in the order listed.
 Set `continuity=true` and the job injects its *own* most recent output into each run. Recurring jobs normally start every run with amnesia — a news scout re-reports the same stories, a monitor re-alerts on the same condition. With continuity on, the job wakes up seeing what it reported last time and can dedupe and continue where it left off:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     prompt="Scan HN and arXiv for new agent-tooling papers. Report only items NOT already covered in your previous run's output.",
     schedule="every 6h",
@@ -1233,6 +1317,8 @@ cronjob(
 ```
 
 The first run has no previous output, so the prompt runs as-is. Silent monitor ticks (`no_change`), empty output, and `wakeAgent=false` audit records are skipped when selecting context, so a quiet period preserves the latest substantive output. Audit files remain on disk. Error documents remain eligible to give the next run recovery context; this is not a success-only history filter. On later runs the previous output is prepended with continuity framing ("avoid repeating what was already reported"). It combines freely with upstream jobs (`context_from=["<other_job_id>"]` plus `continuity=true`), and `continuity=false` on update turns it off while preserving other `context_from` entries. Internally the flag is stored as the reserved `self` entry in `context_from`.
+
+**Long text:** a source job's output, a pre-check script's output and a monitor's change block reach the prompt whole up to 100,000 characters (`context_from` sources share that, with at least 8,000 each). Beyond it the prompt keeps part of the text and names the file that holds all of it. Script output stays whole when the job has neither the `file` nor the `terminal` toolset.
 
 From the CLI: `hermes cron create "every 6h" "Scan for news" --continuity`, and `hermes cron edit <job_id> --continuity` / `--no-continuity` to toggle it on an existing job. The same toggle appears in the dashboard's cron editor and the routine dialog in the desktop Agents pane.
 
@@ -1330,6 +1416,8 @@ The rows show in `hermes cron runs <job>` and in the dashboard/Desktop run histo
 
 When an external scheduler provider is active (managed cron on hosted deployments), the gateway also runs a catch-up sweep: a job whose scheduled time passed with no fire delivered — and whose grace window has elapsed — is claimed and run locally, so an outage in the fire hand-off costs minutes instead of the whole day. The sweep is de-duplicated against late scheduler retries by the same store claim used for normal fires.
 
+When a profile is configured to use an external scheduler, the Desktop **Routines** page lists its active routines under **External scheduler** instead of **Scheduled**. This is not a warning: Hermes has no local record of whether that scheduler holds the next run. On a host with more than one profile the built-in scheduler runs the jobs, so they stay under **Scheduled**.
+
 ```yaml
 cron:
   misfire_grace_minutes: 10   # wait this long for the scheduler's own retries
@@ -1401,7 +1489,7 @@ Times accept `9am`, `9:30pm`, `14:00`, bare 24-hour hours (`at 7`), `noon`, and 
 You can override it:
 
 ```python
-cronjob(
+cronjob_manage(
     action="create",
     prompt="...",
     schedule="every 2h",
@@ -1411,23 +1499,24 @@ cronjob(
 
 ## Managing jobs programmatically
 
-The agent-facing API is one tool:
+The agent uses `cronjob_manage`. These examples show tool arguments, not a Python import. Older sessions may use the alias `cronjob`.
 
 ```python
-cronjob(action="create", ...)
-cronjob(action="list")
-cronjob(action="update", job_id="...")
-cronjob(action="pause", job_id="...")
-cronjob(action="resume", job_id="...")
-cronjob(action="run", job_id="...")
-cronjob(action="remove", job_id="...")
+cronjob_manage(action="create", ...)
+cronjob_manage(action="list")
+cronjob_manage(action="update", job_id="...")
+cronjob_manage(action="pause", job_id="...")
+cronjob_manage(action="resume", job_id="...")
+cronjob_manage(action="run", job_id="...")
+cronjob_manage(action="cancel", job_id="...")
+cronjob_manage(action="remove", job_id="...")
 ```
 
 For `update`, pass `skills=[]` to remove all attached skills.
 
 ### Manual runs are asynchronous
 
-`cronjob(action="run")` fires the job immediately **in the background** (like
+In a chat that supports asynchronous replies, `cronjob_manage(action="run")` fires the job immediately **in the background** (like
 `delegate_task`): the tool call returns at once with a handle, and the job's
 outcome — success/failure, delivery target and next scheduled run — re-enters
 the conversation as a new message when the run finishes. The output excerpt is
@@ -1441,7 +1530,7 @@ You can also pass `prompt` with `action="run"` to inject transient per-run
 context:
 
 ```python
-cronjob(action="run", job_id="...", prompt="CONTEXT: focus on the EU region today")
+cronjob_manage(action="run", job_id="...", prompt="CONTEXT: focus on the EU region today")
 ```
 
 The context is appended to the job's stored prompt under a `## Run Context`
@@ -1454,7 +1543,7 @@ synchronous execution automatically.
 
 ## Toolsets available to cron jobs
 
-Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `hermes tools`** — not the CLI default, not everything under the sun.
+Cron runs each job in a fresh agent session with no chat platform attached. By default the cron agent gets **the toolset you configured for the `cron` platform in `hermes tools`** — not the CLI default, not everything under the sun. The exception is a job Hermes creates itself that only messages you: unless it names toolsets, it is saved with only the [read-only toolsets](#jobs-hermes-schedules-for-you) among those.
 
 ```bash
 hermes tools
@@ -1465,11 +1554,13 @@ hermes tools
 Tighter per-job control is available via the `enabled_toolsets` field on `cronjob.create` (or on an existing job via `cronjob.update`):
 
 ```text
-cronjob(action="create", name="weekly-news-summary",
+cronjob_manage(action="create", name="weekly-news-summary",
         schedule="every sunday 9am",
-        enabled_toolsets=["web", "file"],      # just web + file, no terminal/browser/etc.
+        enabled_toolsets=["web", "file", "no_mcp"],  # just web + file, no terminal/browser/MCP
         prompt="Summarize this week's AI news: ...")
 ```
+
+A non-empty list also gets every enabled MCP server, unless it names specific servers (then only those) or includes `no_mcp` (then none). An empty list (`[]`) means no tools at all.
 
 When `enabled_toolsets` is set on a job it wins; otherwise the `hermes tools` cron-platform config wins; otherwise Hermes falls back to the built-in defaults. If the cron-platform toolset config cannot be read at all (for example a malformed `platform_toolsets` block in `config.yaml`), the run fails with a recorded error instead of quietly running with every tool — check `hermes cron list` / `hermes cron doctor`. This matters for cost control: carrying `browser`, `delegation` into every tiny "fetch news" job bloats the tool-schema prompt on every LLM call.
 
@@ -1522,7 +1613,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="process-feed",
+cronjob_manage(action="create", name="process-feed",
         schedule="every 30m",
         script="feed-changed.sh",
         prompt="A new ~/data/feed.json has landed. Summarize what changed.")
@@ -1542,7 +1633,7 @@ fi
 ```
 
 ```text
-cronjob(action="create", name="nightly-analysis",
+cronjob_manage(action="create", name="nightly-analysis",
         schedule="0 9 * * *",
         script="flag-ready.sh",
         prompt="Run the nightly analysis over today's batch.")
@@ -1565,7 +1656,7 @@ else:
 ```
 
 ```text
-cronjob(action="create", name="summarize-new-msgs",
+cronjob_manage(action="create", name="summarize-new-msgs",
         schedule="every 2h",
         script="new-rows.py",
         prompt="Summarize the new messages from the last 2 hours.")
@@ -1584,7 +1675,7 @@ Credit: this recipe set was prompted by @iankar8's exploration in [#2654](https:
 A cron job can consume the most recent successful output of one or more other jobs by listing their names (or IDs) in `context_from`:
 
 ```text
-cronjob(action="create", name="daily-digest",
+cronjob_manage(action="create", name="daily-digest",
         schedule="every day 7am",
         context_from=["ai-news-fetch", "github-prs-fetch"],
         prompt="Write the daily digest using the outputs above.")
@@ -1599,7 +1690,7 @@ Jobs are stored in `~/.hermes/cron/jobs.json`. Output from job runs is saved to 
 Job definitions are plain JSON on disk: they survive `hermes update`, gateway restarts, and machine reboots. A job that was mid-run during a restart is marked `unknown` in the execution ledger — it is not automatically retried, but the job's next scheduled tick fires normally. See [Execution history](#execution-history) for details.
 
 :::tip
-Ask the agent to manage jobs through the `cronjob_manage` tool, `hermes cron edit`, or `/cron` — not by patching `jobs.json` directly. Direct edits can fail silently when [file write safety](../security.md#file-write-safety) blocks the path (for example when `HERMES_WRITE_SAFE_ROOT` is set), and the [file-mutation verifier](../configuration.mdx#file-mutation-verifier) footer is the authoritative signal that nothing was saved.
+Ask the agent to manage jobs through the `cronjob_manage` tool, `hermes cron edit`, or `/cron` — not by patching `jobs.json` directly. Direct edits can fail silently when [file write safety](../security.md#file-write-safety) blocks the path (for example when `HERMES_WRITE_SAFE_ROOT` is set).
 :::
 
 If a hand edit leaves `jobs.json` malformed, the scheduler repairs it on the next load instead of stopping: entries in the `jobs` list that are not JSON objects are dropped, and a `repeat.completed` that is not a non-negative integer is reset to a valid count (0 when it can't be read). Each repair is logged as a warning (value types only, never contents).

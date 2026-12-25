@@ -18,6 +18,7 @@ import pytest
 from agent.context_compressor import (
     ContextCompressor,
     _LEAN_ANCHOR_HEADING,
+    _build_anchor_index,
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_HEADING,
 )
@@ -40,6 +41,21 @@ def _mk_compressor(**overrides):
         _ = c.context_length
     c._session_id = "sess-lean-1call"
     return c
+
+
+@pytest.mark.parametrize("previous", [None, "Earlier summary"])
+@pytest.mark.parametrize("lean", [True, False])
+@pytest.mark.parametrize("size", [500, 60_000])
+def test_session_log_shares_the_summary_target(previous, lean, size):
+    c = _mk_compressor(tail_mode="lean" if lean else "legacy")
+    c._previous_summary = previous
+    turns = [{"role": "user", "content": "Keep issue #12345. " * size}]
+    budget = c._compute_summary_budget(turns)
+    prompt = c._build_summary_prompt("turns", budget, None, "", True)[0]["content"]
+    assert f"Target ~{budget} tokens" in prompt
+    assert (_LEAN_SESSION_LOG_HEADING in prompt) is lean
+    if lean:
+        assert f"up to ~{budget // 3} tokens" in prompt
 
 
 def _llm_response(text):
@@ -77,6 +93,13 @@ SUMMARY_BODY = (
 )
 
 
+def test_file_anchors_skip_long_nonmatches_without_losing_paths():
+    # Repeated word boundaries used to make a failed search restart at every slash.
+    text = 'ab/' * 8192 + 'miss.txt 路径/a.py ../lib/b.ts 路径/a.py x/a.md/y.rs'
+    result = _build_anchor_index([{'role': 'assistant', 'content': text}])
+    assert 'files: 路径/a.py(x2), x/a.md/y.rs, lib/b.ts' in result
+
+
 class TestLeanSingleAuxiliaryCall:
     def test_exactly_one_call_llm_per_lean_attempt(self):
         c = _mk_compressor()
@@ -92,16 +115,6 @@ class TestLeanSingleAuxiliaryCall:
         assert summary is not None
         # THE contract: one auxiliary request per compaction attempt, total.
         assert main_call.call_count + aux_call.call_count == 1
-
-    def test_session_log_heading_lands_in_summary(self):
-        c = _mk_compressor()
-        turns = _big_region(n_rounds=5)
-        with patch(
-            "agent.context_compressor.call_llm",
-            return_value=_llm_response(SUMMARY_BODY),
-        ):
-            summary = c._generate_summary(turns)
-        assert _LEAN_SESSION_LOG_HEADING in summary
 
 
     def test_anchor_index_and_recovery_footer_present(self):

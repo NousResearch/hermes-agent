@@ -35,7 +35,6 @@ def _stub_agent_for_finalize(agent: AIAgent) -> None:
     agent._cleanup_task_resources = MagicMock()
     agent._persist_session = MagicMock()
     agent._session_messages = []
-    agent._file_mutation_verifier_enabled = lambda: False
     agent.clear_interrupt = MagicMock()
     agent._stream_callback = None
     agent._sync_external_memory_for_turn = MagicMock()
@@ -56,7 +55,6 @@ def _stub_agent_for_finalize(agent: AIAgent) -> None:
     agent.model = "test-model"
     agent.session_id = "test-session"
     agent.quiet_mode = True
-    agent._turn_failed_file_mutations = {}
     agent._db_flush_scan_prefix = None
 
 

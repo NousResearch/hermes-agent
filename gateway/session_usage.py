@@ -32,8 +32,8 @@ def _context(agent, compressor) -> dict:
     if compressor is None:
         return {"last_prompt_tokens": 0, "context_tokens": 0, "context_length": None,
                 "config_context_length": None, "context_source": None, "compression_count": 0}
-    from agent.context_breakdown import context_display_source
-    last = max(0, getattr(compressor, "last_prompt_tokens", 0) or 0)
+    from agent.context_breakdown import context_display_source, display_prompt_tokens
+    last = display_prompt_tokens(compressor)
     tokens = last
     with contextlib.suppress(Exception):
         from agent.usage_anchor import anchored_context_tokens
@@ -59,20 +59,45 @@ def _rate_limit(agent):
     return None
 
 
+def _gauge_payload(gauges) -> dict | None:
+    """The status bar's one allowance from a window plan's gauge list (reply headers or the cached
+    account snapshot): a full allowance is what blocks, so it wins over today's; a passed reset is no
+    longer current."""
+    from agent.usage_gauges import binding_gauge
+    binding = binding_gauge(gauges)
+    day = next((g for g in gauges if g.id == "day" and g.scope == "all"), None)
+    gauge = binding if binding is not None and binding.full else (day or binding)
+    if gauge is None:
+        return None
+    reset = getattr(gauge, "resets_at_ms", None)
+    if isinstance(reset, int) and 0 < reset <= int(time.time() * 1000):
+        return None
+    return {"id": gauge.id, "label": gauge.label, "used_bp": int(gauge.used_bp),
+            "resets_at_ms": gauge.resets_at_ms}
+
+
 def plan_gauge(agent) -> dict | None:
     """Window plans only: the allowance the status bar shows at a glance (today's, else the one that binds),
     from the reply headers the agent already tracks — no extra round trip, None for everyone else."""
     with contextlib.suppress(Exception):
         state = getattr(agent, "_credits_state", None)
         if getattr(state, "is_usage_window", False) is True:  # `is True`: a Mock agent's attribute is not a plan
-            binding = state.binding_gauge
-            day = next((g for g in state.gauges if g.id == "day" and g.scope == "all"), None)
-            # A full allowance is what blocks, so it wins over today's; a passed reset is no longer current.
-            gauge = binding if binding is not None and binding.full else (day or binding)
-            reset = getattr(gauge, "resets_at_ms", None)
-            if gauge is not None and not (isinstance(reset, int) and 0 < reset <= int(time.time() * 1000)):
-                return {"id": gauge.id, "label": gauge.label, "used_bp": int(gauge.used_bp),
-                        "resets_at_ms": gauge.resets_at_ms}
+            return _gauge_payload(state.gauges)
+    return None
+
+
+def account_plan_gauge() -> dict | None:
+    """Window plans only, cache-only: the allowance from the signed-in account's last usage-window
+    snapshot, which the model pickers already fetched. A resumed chat has no reply headers in this
+    process yet, so this keeps the status bar's allowance (and its show/hide row) on screen without a
+    new round trip; signed-out accounts and non-window plans have no snapshot and answer None."""
+    with contextlib.suppress(Exception):
+        from agent.credits_tracker import _window_seed_fields
+        from hermes_cli.nous_account import cached_nous_portal_account_info
+        window = getattr(cached_nous_portal_account_info(any_age=True), "usage_window", None)
+        fields = _window_seed_fields(window)
+        if fields is not None:
+            return _gauge_payload(fields["gauges"])
     return None
 
 
@@ -103,7 +128,29 @@ def usage_stats(agent) -> dict:
         stats["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         stats["prompt_cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        stats["prompt_cache_miss"] = miss
     return stats
+
+
+def safe_cache_miss(agent) -> dict | None:
+    """Why the latest prompt-cache miss happened (``prompt_cache_miss``); None before a reply, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import miss_payload
+        return miss_payload(agent)
+    return None
+
+
+def held_cache_miss(authority, ref, tip: str | None = None) -> dict | None:
+    """:func:`safe_cache_miss` for a session no agent holds: the ledger this owner holds for the transcript the
+    session's context lives in now (its compression tip; *tip* when the caller already resolved it for the same
+    read). Never the logical id's: after /new that still names the ended conversation's ledger, so the fresh chat
+    shows nothing until its first reply. Never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import held_payload
+        from gateway.session_tui_reads import _context_id
+        return held_payload(authority.profile_id, tip or _context_id(authority, ref))
+    return None
 
 
 def safe_warm_until(agent) -> float | None:
@@ -140,6 +187,8 @@ def status_bar_extras(agent) -> dict:
         extras["plan_gauge"] = gauge
     if (warm_until := safe_warm_until(agent)) is not None:
         extras["cache_warm_until"] = warm_until
+    if (miss := safe_cache_miss(agent)) is not None:
+        extras["cache_miss"] = miss
     return extras
 
 
@@ -229,6 +278,8 @@ def tui_usage(stats: dict) -> dict:
         usage["plan_gauge"] = stats["plan_gauge"]
     if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
         usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
+    if isinstance(stats.get("prompt_cache_miss"), dict):
+        usage["cache_miss"] = stats["prompt_cache_miss"]
     return usage
 
 
@@ -368,12 +419,21 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     if row is None:
         return None
     live = authority.sessions.get(ref.session_id)
-    usage = tui_usage({**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
-                       "compression_count": carried_compression_count(live, agent)})
+    stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
+             "compression_count": carried_compression_count(live, agent)}
+    # The stored row has no allowance, but this process may already know one: the session's own reply
+    # headers on a still-built agent, else the account snapshot the pickers cached. A reopened window-plan
+    # chat therefore paints its gauge (and keeps its show/hide row) before the first turn runs.
+    gauge = plan_gauge(agent) or account_plan_gauge()
+    if gauge is not None:
+        stats["plan_gauge"] = gauge
+    usage = tui_usage(stats)
     # An agent built but not used yet restores the saved clock itself; with none, the store answers.
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:
         usage["cache_warm_until"] = warm_until
+    if agent is None and (miss := held_cache_miss(authority, ref)) is not None:
+        usage["cache_miss"] = miss
     return usage
 
 
@@ -391,6 +451,8 @@ async def account_usage(connection, ref, params):
     from gateway.session_authorities import owner_scope
     from gateway.session_llm_oneshot import _session_runtime
     from hermes_cli.auth import AuthError
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     authority = connection.authority
     runtime = _session_runtime(authority, ref)
@@ -416,6 +478,8 @@ async def stats(connection, ref, params):
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)
@@ -425,4 +489,6 @@ async def stats(connection, ref, params):
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+        if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
+            result["prompt_cache_miss"] = miss
     return result

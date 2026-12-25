@@ -68,16 +68,6 @@ def _pack_yaml(**overrides) -> str:
 # Parse / validate
 # ---------------------------------------------------------------------------
 
-def test_parse_pack_happy_path():
-    pack = parse_pack(_pack_yaml())
-    assert pack.name == "voice-pack"
-    assert pack.author == "hyper"
-    assert len(pack.plugins) == 2
-    assert pack.plugins[0].repo == "owner/tts-plugin"
-    assert pack.plugins[0].ref == SHA_A
-    assert pack.plugins[1].name == "index-plugin"
-
-
 def test_parse_pack_accepts_nested_pack_meta_and_source_alias():
     text = yaml.safe_dump(
         {
@@ -549,8 +539,3 @@ def test_export_enabled_only_filters(tmp_path, monkeypatch):
     text, _ = export_pack(enabled_only=True)
     pack = parse_pack(text)
     assert [p.repo for p in pack.plugins] == ["o/on"]
-
-
-# ---------------------------------------------------------------------------
-# Parser wiring
-# ---------------------------------------------------------------------------

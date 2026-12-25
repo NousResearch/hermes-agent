@@ -21,6 +21,7 @@ import { createContext, type ReactNode, useContext, useEffect, useMemo, useRef, 
 import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
+import { useApprovalOwnerSync, useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import {
   STATUSBAR_WAITING,
   StatusbarControls,
@@ -33,12 +34,9 @@ import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } 
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
 import { $browserShortViewport, $virtualKeyboardOpen } from '@/lib/browser-viewport'
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { syncApprovalModeForProfile } from '@/store/approval-mode'
 import { $gateway } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $portalStatusBarOpen, setPortalStatusBarOpen } from '@/store/portal-status-bar'
-import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { $portalShell } from '@/store/shell-variant'
 import {
@@ -113,21 +111,11 @@ function useBarHiddenByViewport(): boolean {
  *  mounts while the bar is open. Read it here while the bar is collapsed, so the System popover's
  *  pill never sits on its optimistic default. */
 function useCollapsedApprovalModeSync(portal: boolean, barOpen: boolean): void {
-  const profile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
   // The active socket is part of the route: a switch to another gateway re-reads the mode.
   const routeIdentity = useStore($gateway)
 
-  useEffect(() => {
-    if (!portal || barOpen || gatewayState !== 'open') {
-      return
-    }
-
-    void syncApprovalModeForProfile(
-      (method, params) => requestGatewayForActiveRoute(profile, method, params),
-      profile
-    ).catch(() => undefined)
-  }, [gatewayState, profile, portal, barOpen, routeIdentity])
+  useApprovalOwnerSync(useFocusedApprovalOwner(), portal && !barOpen && gatewayState === 'open', routeIdentity)
 }
 
 const onBar = (item: StatusbarItem, contributed: ReadonlySet<string>) =>

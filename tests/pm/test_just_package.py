@@ -20,7 +20,7 @@ pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection read
 def requested(monkeypatch):
     names: list[str] = []
 
-    def fake_install_names(batch, target=None, *, verify=True):
+    def fake_install_names(batch, **kwargs):
         names.extend(batch)
         return 0
 

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.usefixtures("isolated_store")  # package selection read
 def install_spy(monkeypatch):
     calls = {"names": None, "verified": None, "sync_extras": None, "activated": [], "fail": set()}
 
-    def fake_install_names(names, target=None, *, verify=True):
+    def fake_install_names(names, target=None, *, verify=True, publish_python_launcher=True):
         # Accumulate: optional defaults install in their own call after the
         # required closure.
         calls["names"] = [*(calls["names"] or []), *names]

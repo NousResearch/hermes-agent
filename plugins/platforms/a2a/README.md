@@ -67,7 +67,7 @@ via `tasks/get`.
 - **The gateway allowlists do not apply.** `A2A_ALLOWED_USERS`,
   `GATEWAY_ALLOWED_USERS` and pairing are not consulted for A2A callers.
   Access is decided by the token settings and, once a token is set,
-  `A2A_TRUSTED_PEERS`.
+  `A2A_TRUSTED_PEERS` (which `A2A_ALLOW_ALL_USERS=true` overrides).
 - **No token ⇒ loopback `Host` only.** Every route refuses a `Host` that is
   not a loopback name (`localhost`, `127.x.x.x`, `[::1]`) or the
   `A2A_PUBLIC_URL` host, so a DNS-rebound page cannot reach it. Only set

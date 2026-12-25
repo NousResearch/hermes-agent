@@ -19,6 +19,7 @@ from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from hermes_cli.cli_modal_mixin import (
     CONNECTION_MAX_LAUNCH_ROWS,
+    approval_drawn,
     connection_page_launch,
     connection_primary_label,
     connection_render_layout,
@@ -151,6 +152,7 @@ class CLITuiMixin:
         state = self._approval_state
         if not state:
             return []
+        approval_drawn(state)
         layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
         # Title → command → choices → description; any overflow clips the least-critical content.

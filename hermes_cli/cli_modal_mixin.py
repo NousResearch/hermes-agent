@@ -22,6 +22,15 @@ from hermes_cli.cli_approval_panel import approval_panel_layout
 from typing import Any, Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
+# Approving keys are ignored this long after an approval panel is first drawn (see _approval_key_too_early).
+_APPROVAL_KEY_GRACE_S = 0.5
+
+
+def approval_drawn(state: dict) -> None:
+    """Start the grace window at the panel's first draw: a resize can hold the redraw longer than the
+    whole window, so counting from the request would let a stray key approve an unseen command."""
+    if state.get("shown_at", 0.0) is None:
+        state["shown_at"] = _time.monotonic()
 
 
 def _raise_if_unanswered(result) -> None:
@@ -1262,6 +1271,7 @@ class CLIModalMixin:
                     smart_denied=smart_denied)),
                 "selected": 0,
                 "body_printed": False,
+                "shown_at": None,  # set by the first draw (approval_drawn)
                 "response_queue": response_queue,
                 **({"jobs": batch, "kept": kept} if batch else {})}
             # The job goes to scrollback only when the panel's row budget cuts it (a short pane cuts even one
@@ -1309,6 +1319,32 @@ class CLIModalMixin:
             choices.append("view")
         return choices
 
+    @staticmethod
+    def _approval_key_too_early(state: dict, choice: str) -> bool:
+        """True when a key would APPROVE a prompt that appeared under the user's fingers.
+
+        An Enter or digit typed for the composer (sending a steer, finishing a line) can land in the
+        approval panel the instant it paints, and the default selection is "once". For the first
+        ``_APPROVAL_KEY_GRACE_S`` only deny and view act; approving keys are swallowed and the user
+        presses again once they have seen the command.
+        """
+        if choice in ("deny", "view"):
+            return False
+        shown_at = state.get("shown_at", 0.0)
+        return shown_at is None or _time.monotonic() - shown_at < _APPROVAL_KEY_GRACE_S
+
+    def _approval_pick(self, idx: int) -> bool:
+        """Move the approval highlight to a digit's choice; False when out of range or too early.
+
+        A swallowed early digit must not move the highlight either: a later deliberate Enter would
+        otherwise commit the stray choice.
+        """
+        state = self._approval_state
+        if not state or idx >= len(state["choices"]) or self._approval_key_too_early(state, state["choices"][idx]):
+            return False
+        state["selected"] = idx
+        return True
+
     def _handle_approval_selection(self) -> None:
         """Process the currently selected dangerous-command approval choice."""
         state = self._approval_state
@@ -1322,6 +1358,8 @@ class CLIModalMixin:
         if not (0 <= selected < len(choices)):
             return
         chosen = choices[selected]
+        if self._approval_key_too_early(state, chosen):
+            return
         if chosen == "view":
             state["show_full"] = True
             new_choices = [choice for choice in choices if choice != "view"]

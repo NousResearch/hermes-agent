@@ -15,16 +15,18 @@ logger = logging.getLogger(__name__)
 
 
 def pool_api_key_for_catalog(provider: str) -> tuple[str, str]:
-    """``(api_key, base_url)`` from the provider's credential_pool entry, or ``("", "")``.
+    """``(api_key, base_url)`` from the provider's API-key credential_pool entry, or ``("", "")``.
 
-    Only the first entry that carries an ``access_token`` is read; the pool's rotation
-    and health bookkeeping is left untouched.
+    Only ``api_key`` rows qualify (an OAuth row's token is not a Bearer API key), mirroring
+    ``anthropic_pool_catalog_credentials``. The first qualifying entry is read; the pool's
+    rotation and health bookkeeping is left untouched.
     """
     try:
+        from agent.credential_pool import AUTH_TYPE_API_KEY
         from hermes_cli.auth import read_credential_pool
 
         for entry in read_credential_pool(provider):
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or entry.get("auth_type") != AUTH_TYPE_API_KEY:
                 continue
             token = str(entry.get("access_token") or "").strip()
             if token:

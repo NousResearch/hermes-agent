@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
+from speech.transcription.settings import openai_language_fields
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -275,13 +276,7 @@ class OpenAIRealtimeSession(_WebSocketSession):
 
     def _open(self, ws: Any) -> None:
         super()._open(ws)
-        transcription: dict[str, Any] = {"model": self.model}
-        if self.language:
-            # gpt-live-transcribe takes a ``languages`` list and rejects the singular field.
-            if self.model == DEFAULT_OPENAI_STREAMING_MODEL:
-                transcription["languages"] = [self.language]
-            else:
-                transcription["language"] = self.language
+        transcription: dict[str, Any] = {"model": self.model, **openai_language_fields(self.model, self.language)}
         if self.prompt:
             transcription["prompt"] = self.prompt
         ws.send(json.dumps({"type": "session.update", "session": {"type": "transcription", "audio": {"input": {

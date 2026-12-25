@@ -298,6 +298,9 @@ class _StrictChainProvider(StubAuthProvider):
         self.active = 0
         self.max_active = 0
         self.overlap_barrier = overlap_barrier
+        self.refresh_entered = threading.Event()
+        self.allow_refresh = threading.Event()
+        self.allow_refresh.set()
         self._mu = threading.Lock()
 
     def refresh_session(self, *, refresh_token):
@@ -305,6 +308,8 @@ class _StrictChainProvider(StubAuthProvider):
             self.active += 1
             self.max_active = max(self.max_active, self.active)
         try:
+            self.refresh_entered.set()
+            assert self.allow_refresh.wait(5), "test provider timed out"
             if self.overlap_barrier is not None:
                 try:
                     self.overlap_barrier.wait(timeout=0.15)
@@ -373,6 +378,48 @@ def test_overlapping_rotations_across_chain_tokens_serialize_portal_calls(monkey
         results = [f.result(5) for f in futures]
 
     assert all(result is not None for result in results)
+    assert provider.calls == 2
     assert provider.max_active == 1  # one Portal call at a time for the whole rotation family
+    assert provider.reuse_attempts == 0 and not provider.revoked
+
+
+def test_chain_link_expiry_during_rotation_keeps_waiting_descendant(monkeypatch):
+    provider = _StrictChainProvider()
+    register_provider(provider)
+    now = [1000.0]
+    monkeypatch.setattr(replay.time, "monotonic", lambda: now[0])
+    original_refresh_in_chain = replay._refresh_in_chain
+    descendant_resolved = threading.Event()
+
+    def mark_descendant_resolved(provider_arg, token, chain):
+        if token == "rt-1":
+            descendant_resolved.set()
+        return original_refresh_in_chain(provider_arg, token, chain)
+
+    monkeypatch.setattr(replay, "_refresh_in_chain", mark_descendant_resolved)
+    assert _refresh("rt-0") is not None
+    now[0] += replay._SUCCESS_TTL + 10
+    provider.refresh_entered.clear()
+    provider.allow_refresh.clear()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        leader = pool.submit(_refresh, "rt-0")
+        assert provider.refresh_entered.wait(3)
+        follower = pool.submit(_refresh, "rt-1")
+        assert descendant_resolved.wait(3)
+
+        # Expire every mapping while the leader is in Portal I/O. The follower no longer appears
+        # in the map, but its already-resolved chain must still advance to the leader's new tip.
+        now[0] += replay._CHAIN_LINK_TTL
+        with replay._guard:
+            replay._prune_chain_links(now[0])
+        provider.allow_refresh.set()
+
+        rotated = leader.result(5)
+        descended = follower.result(5)
+
+    assert rotated is not None and rotated[0].refresh_token == "rt-2"
+    assert descended is not None and descended[0].refresh_token == "rt-2"
+    assert provider.calls == 2
     assert provider.reuse_attempts == 0 and not provider.revoked
 

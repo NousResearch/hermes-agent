@@ -137,13 +137,17 @@ def _lookup_chain(provider: DashboardAuthProvider, token: str) -> _Chain | None:
         return chain
 
 
-def _record_chain_rotation(provider: DashboardAuthProvider, token: str, session: Session, now: float) -> None:
-    # Caller holds _guard.
+def _record_chain_rotation(
+        provider: DashboardAuthProvider, token: str, session: Session, now: float,
+        chain: _Chain | None = None) -> None:
+    # Caller holds _guard. A chain-aware refresh must keep its resolved chain even if its links
+    # expired or were pruned while provider I/O was in flight: waiters still hold that chain.
     if not session.refresh_token or not provider.refresh_reuse_detection:
         return
     input_key = (id(provider), _digest(token))
-    existing = _token_to_chain.get(input_key)
-    chain = existing[1] if existing is not None else _Chain()
+    if chain is None:
+        existing = _token_to_chain.get(input_key)
+        chain = existing[1] if existing is not None else _Chain()
     if chain.latest is None or now >= chain.latest[0]:
         chain.latest = (now, provider, session)
     _link_chain_token(input_key, chain, now)
@@ -185,7 +189,7 @@ def _refresh_in_chain(provider: DashboardAuthProvider, token: str, chain: _Chain
                 if session is None or provider.refresh_reuse_detection:
                     _cache[key] = (now + (_SUCCESS_TTL if session is not None else _FAILURE_TTL), provider, session)
                 if session is not None:
-                    _record_chain_rotation(provider, token, session, now)
+                    _record_chain_rotation(provider, token, session, now, chain=chain)
             _prune(now)
         return session
 

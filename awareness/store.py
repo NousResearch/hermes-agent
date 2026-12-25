@@ -165,9 +165,12 @@ def runs(kind: str, day: str) -> dict[str, int]:
 
 
 def prune() -> None:
+    """Drop what is a week old. An item counts from its account's last good read, not from today: an app may list
+    it again after Hermes was off for long, and only its row says it was told."""
     before = time.time() - KEEP_SECONDS
     with _write() as conn:
-        conn.execute("DELETE FROM items WHERE state='done' AND seen_at < ?", (before,))
+        conn.execute("DELETE FROM items WHERE state='done' AND seen_at <"
+                     " (SELECT last_ok_at FROM accounts WHERE accounts.account = items.account) - ?", (KEEP_SECONDS,))
         conn.execute("DELETE FROM runs WHERE state != 'open' AND at < ?", (before,))
 
 

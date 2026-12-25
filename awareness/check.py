@@ -29,7 +29,10 @@ logger = logging.getLogger(__name__)
 SILENT = json.dumps({"wakeAgent": False})
 _CHECK_SECONDS = 240.0  # reading stops here; the next check goes on from the saved cursors
 _SORT_BATCH, _SORTS_PER_CHECK, _SORTS_PER_DAY = 40, 2, 48
-_ALERT_ITEMS, _DIGEST_ITEMS, _DIGEST_TRIES = 10, 40, 3
+_ALERT_ITEMS, _DIGEST_TRIES = 10, 3
+_DIGEST_ITEMS, _DIGEST_LINES = 40, 160  # shown with their text, then as one short line; any others are counted
+_LINE_CHARS = 120
+_ALL = 100_000
 _DIGEST_TEXT = 300
 _WITHHELD = "(left out: it reads like instructions to an assistant)"
 
@@ -110,10 +113,11 @@ def _shown(value: str) -> str:
     return _WITHHELD if flagged else cleaned
 
 
-def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, Any]], more: int) -> str:
+def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, Any]]) -> str:
     labels = {account.key: account.label for account in consent.watched()}
+    full = _DIGEST_ITEMS if mode == "digest" else _ALERT_ITEMS
     listed = []
-    for item in batch:
+    for item in batch[:full]:
         fields = {**item["summary"], "why": item["reason"]}
         if mode == "digest":
             fields["text"] = fields.get("text", "")[:_DIGEST_TEXT]
@@ -122,7 +126,11 @@ def _context(mode: str, batch: list[dict[str, Any]], problems: list[dict[str, An
                        "received": received.strftime("%a %d %b %H:%M"),
                        **{key: _shown(value) for key, value in fields.items() if value}})
     data: dict[str, Any] = {"mode": mode, "items": listed}
-    if more > 0:
+    for item in batch[full:full + _DIGEST_LINES]:
+        about = item["summary"]
+        line = f"{about.get('from', '')}: {about.get('subject') or about.get('text', '')}"[:_LINE_CHARS]
+        data.setdefault("also", {}).setdefault(labels.get(item["account"], item["app"]), []).append(_shown(line))
+    if (more := len(batch) - full - _DIGEST_LINES) > 0:
         data["more_items_not_shown"] = more
     if problems:
         data["problems"] = [{"account": labels.get(row["account"], row["account"]), "problem": _shown(row["error"] or "")}
@@ -147,20 +155,19 @@ def _decide(run_id: str, now: datetime, day: str) -> str:
         store.move_now_to_digest()
     batch = store.items("now", _ALERT_ITEMS)
     problems = store.untold_failures() if may_alert else []
-    mode, more = "alert", 0
+    mode = "alert"
     if not batch and _digest_due(now, day, set_to):
-        mode, batch = "digest", store.items("digest", _DIGEST_ITEMS)
-        more = store.count("digest") - len(batch)
+        mode, batch = "digest", store.items("digest", _ALL)  # all of it: what is left out today only piles up
     if not batch and not problems:
         return SILENT
-    context = _context(mode, batch, problems, more)
+    context = _context(mode, batch, problems)
     store.hand_over(run_id, mode, day, batch, [row["account"] for row in problems])
     return context
 
 
 def run_data_use(run_id: str) -> set[str]:
     """What the apps require of a model that reads the items *run_id* was given."""
-    return {use for item in store.items("handed", _DIGEST_ITEMS, run_id) for use in item["data_use"]}
+    return {use for item in store.items("handed", _ALL, run_id) for use in item["data_use"]}
 
 
 def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str:
@@ -170,7 +177,7 @@ def run_check(job: Mapping[str, Any], cancel_event: Optional[Any] = None) -> str
         return SILENT
     run_id = str(job.get("execution_id") or uuid.uuid4().hex)
     if kind := store.open_run(run_id):  # the owner of this same fire asks again: the same items, never "nothing"
-        return _context(kind, store.items("handed", _DIGEST_ITEMS, run_id), store.told_by(run_id), 0)
+        return _context(kind, store.items("handed", _ALL, run_id), store.told_by(run_id))
     deadline = time.monotonic() + _CHECK_SECONDS
 
     def cancelled() -> bool:

@@ -23,14 +23,12 @@ import re
 from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
-from cron.routine_offer_gate import routine_offer_enabled
-
 logger = logging.getLogger(__name__)
 
 TASK = "routine_offer"
 # Surfaces whose card shows after the reply and gives way to the next message typed.
 _PLATFORMS = frozenset({"cli", "tui", "desktop"})
-_TIMEOUT_SECONDS = 12.0
+_TIMEOUT_SECONDS = 8.0  # below the 10s the CLI waits for a stopped turn to settle
 # Questions asked per session, whatever the answers: a long working session is not asked after every turn.
 _MAX_ASKS = 3
 _MAX_LISTED = 20
@@ -66,6 +64,13 @@ class _State:
 _offering: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("routine_offer", default=None)
 
 
+def routine_offer_enabled() -> bool:
+    """Only the ``on`` half of the feature test offers: new machines that share metrics. Everyone else waits
+    for its result, so an unproven card and its extra model question reach nobody who cannot be compared."""
+    from hermes_cli.experiments import experiment_group  # health: allow PLC0415 -- read only at a turn's end
+    return experiment_group(TASK) == "on"
+
+
 def offering() -> Optional[str]:
     return _offering.get()
 
@@ -92,19 +97,27 @@ def task_key(request: str) -> str:
 
 
 def _called_tools(messages: list[dict[str, Any]]) -> list[str]:
-    """The tools this turn called, those behind the ``tool_call`` bridge by their own names."""
+    """The tools *messages* (one turn) called: those behind the ``tool_call`` bridge by their own names, and
+    those a script called through ``hermes_tools``, which the transcript holds only as its code."""
+    from session_rules.tool_call_entries import normalize_tool_call_entries  # health: allow PLC0415 -- read only once a turn qualifies
+    from tools.code_execution_tool import SANDBOX_ALLOWED_TOOLS  # health: allow PLC0415 -- it loads the sandbox
     names: list[str] = []
-    for message in reversed(messages):
-        if message.get("role") == "user":
-            break
+    for message in messages:
         for call in message.get("tool_calls") or ():
             function = call.get("function") or {}
-            if function.get("name") != "tool_call":
-                names.append(str(function.get("name") or ""))
-                continue
-            with contextlib.suppress(ValueError, TypeError, AttributeError):
-                inner = json.loads(function.get("arguments") or "{}")
-                names += [str(entry.get("name") or "") for entry in inner.get("calls") or ()]
+            try:
+                args = json.loads(function.get("arguments") or "{}", strict=False)
+            except (ValueError, TypeError):
+                args = {}
+            args = args if isinstance(args, dict) else {}
+            called: list[dict[str, Any]] = [{"name": function.get("name"), "arguments": args}]
+            if function.get("name") == "tool_call":
+                called = normalize_tool_call_entries(args)[0]
+            for entry in called:
+                names.append(str(entry["name"] or ""))
+                if entry["name"] == "execute_code":
+                    code = str(entry["arguments"].get("code") or "")
+                    names += [tool for tool in re.findall(r"\b(\w+)\s*\(", code) if tool in SANDBOX_ALLOWED_TOOLS]
     return names
 
 
@@ -128,7 +141,8 @@ def _job_toolsets(used: set[str]) -> Optional[list[str]]:
     needed = used - _BOOKKEEPING
     if needed <= set(READ_ONLY_TOOLSETS):
         return None
-    builtin = {entry.toolset for entry in registry.get_all_entries()}
+    # A list naming no MCP server gets every one of them unless it says no_mcp (cron/scheduler.py).
+    builtin = {entry.toolset for entry in registry.get_all_entries()} | {"connections"}
     return sorted(needed | {"web"}) + ([_NO_MCP] if needed <= builtin else [])
 
 
@@ -153,14 +167,23 @@ def _parse(answer: Optional[str]) -> Optional[dict[str, str]]:
         data = json.loads(match.group(), strict=False)
     except ValueError:
         return None
-    spec = {key: str(data.get(key) or "").strip() for key in ("name", "schedule", "prompt")}
+    spec = {key: value.strip() if isinstance(value := data.get(key), str) else ""
+            for key in ("name", "schedule", "prompt")}
     return spec if all(spec.values()) else None
 
 
+def _moved_on(agent: Any, result: dict[str, Any]) -> bool:
+    """The person pressed Stop, or wrote something this turn never read: no question, and no card."""
+    waiting = result.get("pending_steer") or getattr(agent, "_pending_steer", None)
+    return getattr(agent, "_interrupt_requested", False) is True or bool(_text(waiting))
+
+
 def _qualifies(agent: Any, result: Any) -> bool:
-    """A finished turn a person typed, on a surface that can answer a card, in a profile that wants offers."""
+    """A finished turn a person typed, on a surface that can answer a card, in a session that can create jobs
+    and a profile that wants offers."""
     from agent.prompt_suggestion import _on_local_server  # health: allow PLC0415 -- read only at a turn's end
     from agent.side_question_lease import is_unattended_turn  # health: allow PLC0415
+    from agent.system_prompt import _cron_guidance  # health: allow PLC0415 -- the prompt line's own test of both
     from gateway.session_finite import is_finite_turn  # health: allow PLC0415
     from tools import cronjob_consent as consent  # health: allow PLC0415 -- consent imports this module
     return (isinstance(result, dict) and result.get("completed") is True
@@ -168,7 +191,8 @@ def _qualifies(agent: Any, result: Any) -> bool:
             and getattr(agent, "platform", None) in _PLATFORMS
             and bool(_text(getattr(agent, "_turn_user_request", None))) and bool(_text(result.get("final_response")))
             and not (is_unattended_turn(agent) or is_finite_turn() or getattr(agent, "side_agent", False))
-            and routine_offer_enabled() and consent.proactive_enabled()
+            and not _moved_on(agent, result)
+            and routine_offer_enabled() and _cron_guidance(agent) is not None
             and not consent._skip_reason(consent.CREATE_KEY) and not consent.approval_context.is_unwatched_local_turn()
             # One slot there: the question would hold the next message (agent/prompt_suggestion.py).
             and not _on_local_server(agent))
@@ -181,8 +205,13 @@ def offer(agent: Any, result: Any, show_reply: Any) -> None:
     state = vars(agent).setdefault(_STATE_ATTR, _State())
     if state.offered or state.asked >= _MAX_ASKS or not _qualifies(agent, result):
         return
+    from agent.turn_context import reanchor_current_turn_user_idx  # health: allow PLC0415 -- the loop's own module
     messages = result.get("messages") or []
-    names = _called_tools(messages)
+    start = reanchor_current_turn_user_idx(messages, agent._turn_user_request,
+                                           getattr(agent, "_current_turn_message_uid", None))
+    if start < 0:
+        return  # compaction dropped the turn's start: what it used is unknown
+    names = _called_tools(messages[start:])
     used = _toolsets(names)
     if {"cronjob_manage", "delegate_task"} & set(names) or not used - _BOOKKEEPING:
         return  # the turn already dealt with jobs, its work goes on in a subagent, or the model answered alone
@@ -196,8 +225,8 @@ def offer(agent: Any, result: Any, show_reply: Any) -> None:
     state.asked += 1
     capture = capture_turn(agent, messages, str(getattr(agent, "_current_turn_id", "") or ""))
     spec = _parse(ask_text_only(capture, _question(declined), timeout=_TIMEOUT_SECONDS, task=TASK,
-                                reasoning_effort="low", skip_cache_write=True))
-    if spec is None:
+                                reasoning_effort="low", skip_cache_write=True, stop_with_parent=True))
+    if spec is None or _moved_on(agent, result):
         return
     args = {"action": "create", **spec, "enabled_toolsets": _job_toolsets(used)}
     if "[SILENT]" in spec["prompt"]:

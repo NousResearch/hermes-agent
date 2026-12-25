@@ -92,7 +92,7 @@ _GROUPS_FILENAME = "experiments.json"
 def experiment_group(name: str) -> Literal["on", "off"] | None:
     """This machine's half of a feature test, or None when it is not in the test.
 
-    The caller decides what None means: the routine offer waits for the result (``cron/routine_offer_gate.py``).
+    The caller decides what None means: the routine offer waits for the result (``cron/routine_offer.py``).
 
     * Drawn 50/50 once, kept in the root Hermes home and shared by every profile, so one person never
       sees both versions. A drawn group stands until the test leaves the code, whatever changes later.

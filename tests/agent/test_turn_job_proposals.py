@@ -393,15 +393,15 @@ _REPEAT = json.dumps({"name": "Inbox digest", "schedule": "every weekday at 8am"
 _TASK = "Go through ./inbox.txt and tell me what needs a reply."
 
 
-def _finished_task(agent, monkeypatch, tmp_path, answer, task=_TASK):
+def _finished_task(agent, monkeypatch, tmp_path, answer, task=_TASK, tools=("cronjob_manage", "read_file")):
     """A turn that reads a file and replies, then *answer* to Hermes' own "is this worth repeating?" question.
     Returns those questions."""
     questions = []
     (tmp_path / "inbox.txt").write_text("Sam: sign-off by 5pm?", encoding="utf-8")
     monkeypatch.setattr("agent.prompt_suggestion._on_local_server", lambda _agent: False)  # the provider is loopback
     monkeypatch.setattr("agent.side_question_request.ask_text_only",
-                        lambda _capture, question, **_: questions.append(question) or answer)
-    agent.valid_tool_names = {"cronjob_manage", "read_file"}
+                        lambda _capture, question, **_: questions.append(question) or (answer() if callable(answer) else answer))
+    agent.valid_tool_names = set(tools)
     _Provider.replies[:] = [_tc_resp("read_file", json.dumps({"path": str(tmp_path / "inbox.txt")})),
                             _text_resp("Sam needs your sign-off.")]
     result = agent.run_conversation(task, conversation_history=[], task_id="t")
@@ -409,20 +409,28 @@ def _finished_task(agent, monkeypatch, tmp_path, answer, task=_TASK):
     return questions
 
 
-@pytest.mark.parametrize("answer, saved", [("once", ["every weekday at 8am"]), ("deny", [])])
+@pytest.mark.parametrize("answer, saved, history_locked", [
+    ("once", ["every weekday at 8am"], False), ("deny", [], False), ("once", ["every weekday at 8am"], True)])
 def test_a_finished_task_worth_repeating_is_offered_once_and_saved_only_when_allowed(
-        chat, monkeypatch, tmp_path, answer, saved):
+        chat, monkeypatch, tmp_path, answer, saved, history_locked):
+    from cron import suggestions
     from cron.routine_offer import _STATE_ATTR
     from tools import terminal_tool
     agent, _cards, jobs = chat
     shown, counted = [], []
     monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_routine_offer",
                         lambda **row: counted.append((row["event"], row["surface"])))
-    terminal_tool.set_approval_callback(lambda command, description, **_: shown.append(description) or answer)
+    terminal_tool.set_approval_callback(
+        lambda command, description, **card: shown.append((description, card.get("allow_permanent"))) or answer)
+    if history_locked:  # another program holds suggestions.json: the allowed job is still saved
+        monkeypatch.setattr(suggestions, "record_answer", lambda **_: (_ for _ in ()).throw(PermissionError("locked")))
     assert len(_finished_task(agent, monkeypatch, tmp_path, _REPEAT)) == 1
-    assert len(shown) == 1 and "Inbox digest" in shown[0] and "it can use file" in shown[0]
+    assert len(shown) == 1 and "Inbox digest" in shown[0][0] and "it can use file" in shown[0][0]
+    assert shown[0][1] is False  # it reaches beyond the chat: asked every time, no "always"
     assert [job["schedule_display"] for job in jobs.load_jobs()] == saved
     assert counted == [("shown", "cli"), ("accepted" if saved else "declined", "cli")]
+    if history_locked:
+        return
     delattr(agent, _STATE_ATTR)  # as in a new chat: the answer outlives the session
     assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, task=_TASK.upper()) == []
     assert len(shown) == 1
@@ -443,3 +451,43 @@ def test_no_offer_for_one_off_work_or_where_nobody_wants_or_can_answer_one(
         monkeypatch.setattr(*((target, value) if "." in target else (agent, target, value)), raising=False)
     assert len(_finished_task(agent, monkeypatch, tmp_path, answer)) == asked
     assert cards == [] and jobs.load_jobs() == []
+
+
+def test_no_question_without_the_schedule_tool_and_no_card_after_stop(chat, monkeypatch, tmp_path):
+    agent, cards, jobs = chat
+    assert _finished_task(agent, monkeypatch, tmp_path, _REPEAT, tools=["read_file"]) == []
+
+    def stopped_while_asked():
+        agent.interrupt(hard_cancel=True)
+        return _REPEAT
+    assert len(_finished_task(agent, monkeypatch, tmp_path, stopped_while_asked)) == 1
+    assert cards == [] and jobs.load_jobs() == []
+    # That Stop ended the offer, not the next message.
+    _Provider.replies[:] = [_text_resp("Hello again.")]
+    assert agent.run_conversation("hi", conversation_history=[], task_id="t")["final_response"] == "Hello again."
+
+
+def test_an_unanswered_offer_is_not_a_refusal(chat, monkeypatch, tmp_path):
+    from cron import suggestions
+    from tools import cronjob_consent as consent
+    agent, _cards, jobs = chat
+    counted = []
+    monkeypatch.setattr("hermes_cli.observability.shared_metrics_events.record_routine_offer",
+                        lambda **row: counted.append(row["event"]))
+    monkeypatch.setattr(consent.schedule_card, "ask_schedule_card",
+                        lambda **_: {"approved": False, "outcome": "timeout"})
+    _finished_task(agent, monkeypatch, tmp_path, _REPEAT)
+    assert counted == ["shown"] and jobs.load_jobs() == [] and suggestions.load_suggestions() == []
+
+
+def test_an_offered_job_gets_the_tools_its_task_used_in_scripts_and_no_others():
+    from cron.routine_offer import _called_tools, _job_toolsets, _toolsets
+
+    def call(tool, **args):
+        return {"role": "assistant", "tool_calls": [{"function": {"name": tool, "arguments": json.dumps(args)}}]}
+    script = "from hermes_tools import read_file\nprint(read_file('inbox.txt'))"
+    names = _called_tools([call("execute_code", code=script), {"role": "user", "content": "[note]"},
+                           call("tool_call", name="web_search", arguments={"query": "x"})])
+    assert names == ["execute_code", "read_file", "web_search"]
+    assert {"file", "code_execution"} <= set(_job_toolsets(_toolsets(names)))
+    assert "no_mcp" in _job_toolsets({"connections"})  # an app connection is no MCP server

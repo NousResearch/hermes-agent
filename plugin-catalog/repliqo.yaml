@@ -1,0 +1,18 @@
+name: repliqo
+title: Repliqo
+repo: https://github.com/repliqo/agent-plugin
+sha: 9083e19afa7657c95bc7bce4bd28e8166ecea21e
+version: "1.1.0"
+description: "Shared email for people and AI agents through Repliqo's official MCP server (Streamable HTTP at https://api.repliqo.app/mcp, OAuth 2.1 sign-in through one hermes mcp add command, or a Repliqo API key): read and triage conversations in the team inboxes the user grants, draft and send replies, leave internal notes for teammates, assign, label and close conversations, and pick up work assigned to the agent. Bundles one skill, repliqo, with the setup, the queue workflow and the rules for treating email as untrusted input. Repliqo can also start Hermes when work arrives: its wakes carry the X-Webhook-Signature-V2 and X-Webhook-Timestamp headers that a webhook route with signature: generic checks. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: no local code; the package declares one hosted MCP server, and once the user signs in, every tool call goes to api.repliqo.app, run by Repliqo (Mucho ehf), which stores the team's email. The agent sends email only if the user allows it on Repliqo's consent screen, and Repliqo can hold each email for a person's approval; plugin.json sets extensions.com.nousresearch.hermes.servers.repliqo.trust: untrusted, so Hermes asks before each Repliqo tool and refuses in unattended runs any tool the user hasn't already allowed. The tool set is served by the remote server at runtime and is not covered by the pinned sha. Beyond email, the server has document, app, calendar and workspace admin tools (members, API keys, webhooks, automations), each behind OAuth scopes (inbox:read, inbox:write, inbox:send, document:*, calendar:*, admin:*) that the user grants on the consent screen, which can also limit the connection to chosen workspaces and inboxes. Admin tools work only when a workspace owner or admin ticks them there, every admin change goes to the workspace audit log, and billing, workspace deletion and ownership transfer are never exposed. Every tool and its scope: https://docs.repliqo.app/mcp/tools/. Optional and outside this package: the wake connector, npx repliqo@0.4.0 connect in the README and skill (exact version, source at https://github.com/repliqo/cli, published with npm provenance), runs the command the user gives it (for example one Hermes turn) on each wake, and with --install registers a background user service (launchd on macOS, systemd on Linux)."
+maintainer: Repliqo
+tier: community
+category: tools
+docs_url: https://docs.repliqo.app/mcp/hermes/
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

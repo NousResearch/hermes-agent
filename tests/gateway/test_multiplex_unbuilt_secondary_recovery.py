@@ -413,8 +413,9 @@ class TestSecondaryAdapterUnavailableRecovery:
         healed = runner._profile_adapters["reviewer"][irc]
 
         now = PlatformConfig(enabled=change != "disabled", token="plugin-token", extra={"channel": "#new"})
+        home = Path("/profiles/reviewer")
         await runner._retire_stale_profile_platforms(
-            "reviewer", Path("/profiles/reviewer"), GatewayConfig(multiplex_profiles=True, platforms={irc: now}), {})
+            "reviewer", home, await runner._secondary_wanted_prints(home, {irc: now}), {})
 
         plan = runner._profile_platform_plans["reviewer"]
         assert (plan.stop if change == "disabled" else plan.restart) == (irc,)
@@ -448,7 +449,7 @@ class TestSecondaryAdapterUnavailableRecovery:
             runner._profile_failed_platforms = {"reviewer": {irc: object()}}
 
         await runner._retire_stale_profile_platforms(
-            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms={irc: now} if now else {}), {})
+            "reviewer", home, await runner._secondary_wanted_prints(home, {irc: now} if now else {}), {})
 
         keeps = case in ("still wanted while down", "restarted", "removed, claim still held",
                          "removed, never built, reconnect queued")
@@ -470,14 +471,13 @@ class TestSecondaryAdapterUnavailableRecovery:
         runner._secondary_held_claims = {("reviewer", irc): (tearing_down, (("irc", "bot"), None))}
         rescans = []
         monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: rescans.append(a), raising=False)
-        removed = GatewayConfig(multiplex_profiles=True, platforms={})
 
-        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        await runner._retire_stale_profile_platforms("reviewer", home, {}, {})
         assert irc in runner._profile_bot_platforms["reviewer"] and rescans == []
 
         runner._release_secondary_claims("reviewer", irc, tearing_down)  # the teardown finished
         assert [name for name, _reason in rescans] == ["reviewer"]
-        await runner._retire_stale_profile_platforms("reviewer", home, removed, {})
+        await runner._retire_stale_profile_platforms("reviewer", home, {}, {})
         assert irc not in runner._profile_bot_platforms["reviewer"]
 
     @pytest.mark.asyncio
@@ -514,7 +514,7 @@ class TestSecondaryAdapterUnavailableRecovery:
             irc: PlatformConfig(enabled=True, token="plugin-token", extra={"channel": "#new"})}
 
         await runner._retire_stale_profile_platforms(
-            "reviewer", home, GatewayConfig(multiplex_profiles=True, platforms=now), {})
+            "reviewer", home, await runner._secondary_wanted_prints(home, now), {})
         assert not task.done() and rescans == []
         settle.set()
         await asyncio.wait([task])  # its done callbacks ran before this waiter's

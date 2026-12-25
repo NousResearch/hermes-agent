@@ -183,6 +183,13 @@ function pendingMovePrompt(): {
     access: () => {
       throw Object.assign(new Error('read-only file system'), { code: 'EROFS' })
     },
+    checkStateCompat: async () => ({
+      ok: true,
+      status: 'compatible',
+      targetVersion: '0.24.0',
+      profilesChecked: 1,
+      reason: 'compatible'
+    }),
     log: () => undefined
   })
 

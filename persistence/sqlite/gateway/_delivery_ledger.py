@@ -172,6 +172,9 @@ class DeliveryObligationVerbs:
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "failed", error=error)
 
+    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+        self._update_state(obligation_id, "abandoned", error=error)
+
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
         """Return an unsent runtime claim to ``failed`` without spending an attempt, fail-closed to the exact
         process instance and ``attempting`` state."""

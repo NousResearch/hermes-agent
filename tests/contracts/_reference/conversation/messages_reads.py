@@ -42,6 +42,7 @@ from ._tool_preview import apply_tool_preview_python
 from .messages_base import MessageBase
 from .transcript_store import (
     _display_key,
+    _placed,
     _StoredRow,
     _text_length,
     conversation_dicts,
@@ -185,10 +186,14 @@ class MessageReadsMixin(MessageBase):
             )
         return TranscriptPage(rows=rows, has_more=has_more, next_cursor=next_cursor)
 
-    def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
+    def active_message_ids(self, session_id: SessionId, *, display_order: bool = False) -> tuple[MessageId, ...]:
         scope = self._backend.scope
         transcript = self._transcript(scope, session_id)
-        return tuple(MessageId(row.id) for row in transcript.active()) if transcript else ()
+        active = transcript.active() if transcript else []
+        if display_order:
+            slots = {row.id: slot for slot, _, row in _placed(self._pairs(scope, [str(session_id)]))}
+            active.sort(key=lambda row: (slots.get(row.id, row.id), row.id))
+        return tuple(MessageId(row.id) for row in active)
 
     def active_watermark(self, session_id: SessionId) -> Watermark:
         ids = self.active_message_ids(session_id)

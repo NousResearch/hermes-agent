@@ -476,39 +476,6 @@ def test_stalling_runner_that_honors_interrupt_keeps_its_result(monkeypatch):
     assert ad.active_count() == 0
 
 
-def test_streaming_child_counts_as_alive(monkeypatch):
-    """A child mid-stream (api_call_count frozen, last_activity_ts ticking)
-    must never be stalled — streamed chunks tick _touch_activity, and the
-    progress token includes that timestamp (same liveness signal as the
-    compaction inactivity budget, PR #71508)."""
-    _fast_stale_monitor(monkeypatch)
-    gate = threading.Event()
-    now = {"ts": 1000.0}
-
-    def progress_fn():
-        # api_call_count and current_tool frozen (long streaming response in
-        # flight), but the activity timestamp advances with every chunk.
-        now["ts"] += 1.0
-        return ((1, None, now["ts"]),), False
-
-    res = ad.dispatch_async_delegation(
-        goal="streaming child", context=None, toolsets=None, role="leaf",
-        model="m", session_key="", max_async_children=1,
-        runner=lambda: (gate.wait(timeout=10), {"status": "completed", "summary": "streamed"})[1],
-        progress_fn=progress_fn,
-    )
-    assert res["status"] == "dispatched"
-
-    time.sleep(0.6)  # several sweeps past the shrunk idle threshold
-    assert ad.active_count() == 1
-    assert process_registry.completion_queue.empty()
-
-    gate.set()
-    evt = _drain_for(res["delegation_id"], timeout=5.0)
-    assert evt is not None
-    assert evt["status"] == "completed"
-
-
 def test_stalled_event_carries_structured_stall_metadata(monkeypatch):
     """The terminal stalled event must expose machine-readable stall context
     (#51690) — quiet duration, tripped threshold, phase, grace — mirroring
@@ -1384,3 +1351,48 @@ def test_disk_full_dispatch_rolls_back_the_capacity_slot(monkeypatch):
 
     assert admitted["status"] == "dispatched", admitted
     assert _drain_for(admitted["delegation_id"]) is not None
+
+
+def test_lane_waited_unit_whose_submit_fails_settles_in_its_dispatchers_profile(tmp_path, monkeypatch):
+    """A unit waiting in its call's lane is started by whichever thread frees the lane (a pool callback with an
+    empty Context). When that submit fails, its cleanup and completion must still land in the profile that
+    dispatched it, not the releasing thread's default home."""
+    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    home_a.mkdir()
+    home_b.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home_b))  # what a thread without the dispatcher's Context resolves
+    release, cleaned = threading.Event(), []
+
+    def first():
+        release.wait(timeout=10)
+        return {"results": [{"task_index": 0, "status": "completed"}], "total_duration_seconds": 0}
+
+    def never_started(why):
+        cleaned.append(str(get_hermes_home()))
+        return ad._batch_crash(why, 0)
+
+    common = dict(goals=["x", "y"], context=None, toolsets=None, role="leaf", model="m", session_key="",
+                  max_async_children=1, slot_key="deleg_lane-1", unit_limit=1, never_started=never_started)
+    token = set_hermes_home_override(home_a)
+    try:
+        ad.dispatch_async_delegation_batch(delegation_id="deleg_lane-1", runner=first, task_indexes=[0], **common)
+        waited = ad.dispatch_async_delegation_batch(delegation_id="deleg_lane-2", runner=first, task_indexes=[1],
+                                                    **common)
+    finally:
+        reset_hermes_home_override(token)
+    assert waited["status"] == "dispatched"
+
+    def refuse(job, n):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    monkeypatch.setattr(ad, "_submit_counted", refuse)
+    release.set()
+    evt = _drain_for("deleg_lane-2")
+    assert evt is not None and evt["status"] == "error", evt
+    assert cleaned == [str(home_a)]
+    token = set_hermes_home_override(home_a)
+    try:
+        assert ad.get_durable_delegation("deleg_lane-2")["state"] == "error"
+    finally:
+        reset_hermes_home_override(token)

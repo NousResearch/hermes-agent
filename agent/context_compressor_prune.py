@@ -24,6 +24,51 @@ logger = logging.getLogger("agent.context_compressor")
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 
 
+def _json_dict(text: Any) -> dict:
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
+    try:
+        parsed = json.loads(text) if text else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    body, marker, note = content.partition("\n\n[Tool loop ")
+    if marker and re.fullmatch(
+        r"(?:warning: (?:repeated_exact_failure_warning|same_tool_failure_warning)|hard stop: same_tool_failure_halt)"
+        r"; count=[0-9]+; .+\]", note.partition("\n\n")[0],
+    ):
+        return _json_dict(body)
+    return _json_dict(content)
+
+
+def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
+    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
+    preview = " ".join(str(reason).split())[:80] if reason else ""
+    return f" {label}: {preview}" if preview else f" {label}"
+
+
+def _result_failure_suffix(content: str) -> str:
+    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
+    Without the outcome in the stub a failed call compresses into the same line as a success and the
+    post-compaction agent reports the success or chases the stub text as the error (#112710,
+    #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
+    is marked without its text, which may be an external tool's."""
+    if payload := _json_dict(content):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+
+
+def _payload_failure_suffix(payload: dict) -> str:
+    """``_result_failure_suffix`` for an already-parsed payload."""
+    error = payload.get("error")
+    if not error and payload.get("success") is not False:
+        return ""
+    return _failure_suffix(error)
+
+
 def _cc():
     """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
     ``agent.context_compressor.X`` effective (attributes are read at call time)."""
@@ -194,7 +239,7 @@ def tool_output_text(tool_name: str, content: str) -> str:
         return content
     try:
         parsed = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return content
     if not isinstance(parsed, dict):
         return content
@@ -511,28 +556,32 @@ class ProactivePruneMixin:
         # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
 
-        def _protected_region_tokens() -> int:
-            return sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
-
+        if demote_end <= prune_boundary:
+            return 0
+        # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
+        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
+        if region_tokens <= soft_ceiling:
+            return 0
         demoted = 0
 
         def _shrink_at(i: int) -> None:
-            nonlocal demoted
+            nonlocal demoted, region_tokens
             if i in spared:
                 return
             # An unread row keeps a head/tail excerpt: a one-line stub for output the model never saw
             # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
-            demoted += demote(result, i, call_id_to_tool, min_prune_chars)
+            original = result[i]
+            if demote(result, i, call_id_to_tool, min_prune_chars):
+                demoted += 1
+                region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
-            return 0
         for i in range(start, demote_end):
             _shrink_at(i)
-            if _protected_region_tokens() <= soft_ceiling:
+            if region_tokens <= soft_ceiling:
                 break
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if _protected_region_tokens() > soft_ceiling:
+        if region_tokens > soft_ceiling:
             last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
             for i in (i for i in range(start, len(result)) if i != last_tool_idx):
                 _shrink_at(i)
@@ -541,14 +590,14 @@ class ProactivePruneMixin:
             # model can page it; any other row takes the plain one-line stub (#137105).
             if (
                 last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
-                and _protected_region_tokens() > soft_ceiling
+                and region_tokens > soft_ceiling
             ):
                 _shrink_at(last_tool_idx)
         if demoted and not self.quiet_mode:
             logger.info(
                 "Pre-compression pressure demotion: reclaimed protected-tail tool output (%d change(s); "
                 "protected region now ~%s tokens, soft ceiling %s)",
-                demoted, f"{_protected_region_tokens():,}", f"{soft_ceiling:,}",
+                demoted, f"{region_tokens:,}", f"{soft_ceiling:,}",
             )
         return demoted
 

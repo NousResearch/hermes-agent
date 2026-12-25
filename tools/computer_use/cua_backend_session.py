@@ -199,6 +199,8 @@ class _CuaDriverSession:
     # See #74799.
     _timeout_suspect = False
 
+    notebook_start = False
+
     def __init__(self, bridge: _AsyncBridge, embedded_daemon: Optional[Any] = None) -> None:
         self._bridge, self._embedded_daemon, self._session = bridge, embedded_daemon, None
         self._lock, self._started = threading.Lock(), False
@@ -211,6 +213,7 @@ class _CuaDriverSession:
         # #47072.
         self._capabilities: dict[str, set] = {}
         self._tool_schemas: dict[str, dict[str, Any]] = {}
+        self.event_waits = False
         self._ready_event = threading.Event()
         self._shutdown_event: Optional[asyncio.Event] = None  # created on bridge loop
         self._lifecycle_future = None  # concurrent.futures.Future
@@ -255,6 +258,8 @@ class _CuaDriverSession:
                 self._startup_phase = "standard-daemon"
                 start_failure = await asyncio.to_thread(_daemon.start_standard_daemon, driver_cmd)
                 (command, args), child_env = _driver._resolve_mcp_invocation(driver_cmd), _cb.cua_driver_child_env()
+                if self.notebook_start:
+                    child_env.setdefault("CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS", "0")
             _t_manifest = _time.monotonic()
             # Telemetry policy first (default: disabled), then strip Hermes secrets.
             params = StdioServerParameters(command=command, args=args, env=_sanitize_subprocess_env(child_env))
@@ -262,7 +267,10 @@ class _CuaDriverSession:
                 async with stdio_client(params) as (read, write):
                     self._startup_phase = "mcp-initialize"
                     async with ClientSession(read, write) as session:
-                        await session.initialize()
+                        info = _mcp_field(await session.initialize(), "server_info", "serverInfo")
+                        # Older drivers advertise wait_for too, but implement it by polling.
+                        self.event_waits = (getattr(info, "name", None) == "cua-driver"
+                                            and getattr(info, "version", None) == "0.82.1")
                         _t_init = _time.monotonic()
                         # Capabilities BEFORE exposing the session: the first call sees them.
                         self._startup_phase = "capability-discovery"
@@ -405,6 +413,15 @@ class _CuaDriverSession:
         False before discovery — callers treat that as "unknown"."""
         return name in self._capabilities
 
+    def supports_event_wait(self, args: dict[str, Any]) -> bool:
+        """Open step schemas also accept unknown keys; require an explicit wait_for declaration."""
+        if not self.event_waits or not all(self.supports_input_value("run_steps", k, v) for k, v in args.items()):
+            return False
+        steps = self._tool_schemas["run_steps"]["properties"]["steps"]
+        items = steps.get("items") if isinstance(steps, dict) else None
+        properties = items.get("properties") if isinstance(items, dict) else None
+        return isinstance(properties, dict) and isinstance(properties.get("wait_for"), dict)
+
     def supports_input_property(self, tool: str, property_name: str) -> bool:
         """Live tools/list schema accepts *property_name* (fails closed; no version guessing)."""
         schema = getattr(self, "_tool_schemas", {}).get(tool, {})
@@ -482,6 +499,7 @@ class _CuaDriverSession:
                     logger.debug("cua-driver session cleanup before reconnect failed: %s", e)
                 self._started = False
                 self._capabilities, self._tool_schemas = {}, {}
+                self.event_waits = False
                 self._start_lifecycle_locked()
                 self._started = True
             if clear_timeout_suspect:
@@ -555,7 +573,14 @@ class _CuaDriverSession:
                 return self._call_tool_via_cli(name, args, timeout)
             if not self._is_closed_session_error(e):
                 raise
-            self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            try:
+                self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            except Exception:
+                if name in self._TRANSPORT_REPLAY_SAFE_TOOLS:
+                    raise
+                # A failed reconnect says nothing about the input already sent.
+                logger.warning("cua-driver reconnect failed after lost %s reply", name, exc_info=True)
+                return _outcome_unknown(name, e, "transport_outcome_unknown")
             if name not in self._TRANSPORT_REPLAY_SAFE_TOOLS:
                 return _outcome_unknown(name, e, "transport_outcome_unknown")
             result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)

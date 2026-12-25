@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
+from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
@@ -71,8 +72,9 @@ from storage_user_copy import set_last_init_error
 
 from ._schema import (
     _enter_fts_fail_open, _fts_table_probe, _init_schema, _is_fts_write_corruption_error,
-    _try_incremental_merge_fts, declared_schema_drift,
+    _meta_row, _try_incremental_merge_fts, declared_schema_drift,
 )
+from ._schema_ddl import FTS_STALE_KEY
 
 # Pre-split logger identity so log filtering/capture is unchanged.
 logger = logging.getLogger("hermes_state")
@@ -353,7 +355,7 @@ class StoreHolder:
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
-                 record_init_error: bool = True):
+                 record_init_error: bool = True, fts_repair_identity: Optional[tuple[int, int]] = None):
         self.db_path = db_path
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
@@ -443,7 +445,10 @@ class StoreHolder:
                 # late cleanup must not import ctypes or look up it in a cleared module dictionary.
                 if not _close_time_checkpoint_configurable():
                     self._retire_connection = _prepare_connection_retirement()
-                self._open_writer()
+                if fts_repair_identity is None:
+                    self._open_writer()
+                else:
+                    self._open_fts_repair_writer(fts_repair_identity)
             self._record_db_file_identity()
             initialization_complete = True
         except Exception as exc:
@@ -509,7 +514,30 @@ class StoreHolder:
             if not repair_state_db_schema(self.db_path).get("repaired"):
                 raise
             self._connect_and_init_with_lock_patience()
-        # FTS optimization is OPT-IN (`hermes db optimize`); no background worker races session lifecycle.
+        self._protect_writer()
+
+    def _open_fts_repair_writer(self, identity: tuple[int, int]) -> None:
+        """Admit the checked file on the same connection the registry will publish. A normal cold open
+        can create a missing store, quarantine a replacement or start a synchronous stale-index recovery."""
+        refuse_deleted_wal_generation(self.db_path)
+        self._conn = conn = _connect_tracked_db(
+            self.db_path.as_uri() + "?mode=rw", tracking_path=self.db_path, uri=True,
+            check_same_thread=False, timeout=1.0, isolation_level=None,
+        )
+        conn.row_factory = sqlite3.Row
+        if _stat_db_file_identity(self.db_path) != identity:
+            raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
+        if _meta_row(conn, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        if not _fts_table_probe(self, conn.cursor(), "messages_fts"):
+            raise StoreContention("full-text search is off")
+        self._wal_active = _on_disk_journal_mode(conn) == "wal"
+        apply_database_pragmas(conn, db_label="state.db")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _init_schema(self, for_fts_repair=True)
+        self._protect_writer()
+
+    def _protect_writer(self) -> None:
         self._ensure_db_file_generation()
         if self._wal_active:
             # OFD copies of the two POSIX locks that keep a sibling's close from unlinking this WAL
@@ -911,7 +939,7 @@ class StoreHolder:
             return conn, conn.total_changes, conn.execute("PRAGMA main.data_version").fetchone()[0]
 
     @contextmanager
-    def transcript_read_snapshot(self) -> Generator[ReadCheck, None, None]:
+    def transcript_read_snapshot(self, *, pinned_only: bool = False) -> Generator[ReadCheck, None, None]:
         """Every read this thread makes through this holder inside the block sees ONE generation: one
         read transaction on one pooled connection, which ``_read_ctx`` hands to each nested read. Yields
         ``consistent()``: false when the transaction ended early (a transient I/O error rolled it back),
@@ -920,13 +948,18 @@ class StoreHolder:
         from inside would wait on its own lock, and no lock is held across the block; each read is its
         own, and ``consistent()`` is false when any write landed between the block's start and the call
         (``_write_generation``), so the reads saw one generation exactly when it is true. ``.pinned``
-        tells the two apart. Re-entrant."""
+        tells the two apart. ``pinned_only``: without a pooled reader free right now, yield an unpinned
+        check that is always false instead of sampling the generation, which waits on the writer mutex
+        with no timeout; the caller's own single read then keeps its bounded waits. Re-entrant."""
         pinned = self._pinned_read_conn()
         if pinned is not None:
             yield ReadCheck(lambda: pinned.in_transaction, pinned=True)
             return
         with self._read_ctx(pooled_only=True) as conn:
             if conn is None:
+                if pinned_only:
+                    yield ReadCheck(lambda: False, pinned=False)
+                    return
                 start = self._write_generation()
                 yield ReadCheck(lambda: self._write_generation() == start, pinned=False)
                 return
@@ -1753,8 +1786,12 @@ class StoreHolder:
     def flush_for_read(self) -> bool:
         """Read-side token barrier. On a thread running an asyncio loop it never waits: the writer can sit
         behind another connection's write lock, and a gateway handler reading a session there would freeze
-        every socket for up to the 5 s flush budget. That read sees totals stale by the queued deltas,
-        which the next read picks up; write barriers keep calling ``flush_token_counts`` and still wait."""
+        every socket for up to the 5 s flush budget. Nor in a worker answering a waiting client
+        (``client_waiting``): a ``session.resume`` makes about ten such reads, one after another. That
+        read sees totals stale by the queued deltas, which the next read picks up; write barriers keep
+        calling ``flush_token_counts`` and still wait."""
+        if client_waiting():
+            return self.flush_token_counts(timeout=0.0)
         try:
             asyncio.get_running_loop()
         except RuntimeError:

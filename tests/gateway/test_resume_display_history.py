@@ -92,7 +92,8 @@ async def test_resume_shows_the_turns_a_compression_archived(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_resume_paints_carried_rows_in_transcript_order_but_keeps_the_live_undo_order(tmp_path, monkeypatch):
+@pytest.mark.parametrize('over_limit', [False, True])
+async def test_resume_paints_carried_rows_in_transcript_order_but_keeps_the_live_undo_order(tmp_path, monkeypatch, over_limit):
     """A carried turn keeps its original display position even when compact wrote a new prefix first."""
     from gateway.session_controls import AuthorityConnection
     from persistence.conversation.messages import ConversationRequest
@@ -109,6 +110,8 @@ async def test_resume_paints_carried_rows_in_transcript_order_but_keeps_the_live
     db.messages.compact(physical, [NewMessage.from_live(row) for row in compacted], carried_tail_count=0)
     _append(db, physical, 'new', 'D')
 
+    if over_limit:
+        monkeypatch.setattr('storage_limits.resolved_max_resume_messages', lambda: 1)
     snapshot = await _resume(authority, actor, ref, display_projection=True)
     conn = AuthorityConnection(authority, object(), {'user_id': 'owner'})
     conn.actor = actor
@@ -120,7 +123,12 @@ async def test_resume_paints_carried_rows_in_transcript_order_but_keeps_the_live
 
     live = [r for r in snapshot['messages'] if not r.get('archived')]
     assert [r['content'] for r in live] == ['preserved first', SUMMARY, 'tail', 'C', 'new', 'D']
-    assert visible(snapshot['display_messages']) == visible(page['result']['rows'])
+    expected = page['result']['rows']
+    if over_limit:
+        assert snapshot['messages'] == live
+        live_ids = {row['row_id'] for row in live}
+        expected = [row for row in expected if row['row_id'] in live_ids]
+    assert visible(snapshot['display_messages']) == visible(expected)
 
 
 @pytest.mark.asyncio
@@ -170,6 +178,20 @@ async def test_an_undone_turn_stays_gone_after_a_rotated_compression(tmp_path, m
     rows = (await _resume(authority, actor, ref))['messages']
     assert [(r['content'], bool(r.get('archived'))) for r in rows] == [
         ('OLD_Q', True), ('OLD_A', True), (SUMMARY, False)]
+
+
+@pytest.mark.asyncio
+async def test_desktop_resume_carries_the_display_fields_of_its_history_page(tmp_path, monkeypatch):
+    """Desktop paints a resume's ``messages`` like a REST page; other clients keep the stored rows untouched."""
+    from session_rules.turns import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    carrier = f'{SUMMARY}\n\n{_SUMMARY_END_MARKER}\n\n{_INFLIGHT_TASK_REPLAY_HEADER}\nmake the chart'
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': carrier, '_compressed_summary': True},
+                  {'role': 'assistant', 'content': 'done'})
+    [shown, reply] = (await _resume(authority, actor, ref, source='desktop'))['messages']
+    [stored, _] = (await _resume(authority, actor, ref))['messages']
+    assert stored['content'] == carrier and 'display_content' not in stored
+    assert shown == {**stored, 'display_content': 'make the chart'} and reply['content'] == 'done'
 
 
 @pytest.mark.asyncio

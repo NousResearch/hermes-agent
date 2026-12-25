@@ -918,23 +918,28 @@ class LocalRuntimeUnavailableError(ValueError):
 def _resolve_llamacpp_runtime(requested_provider: str, explicit_api_key: Optional[str]) -> dict[str, Any]:
     """Managed llama.cpp runtime: the supervised (or detected external) server, or a typed error.
     No server => say so and stop; falling through to the generic custom path would surface "local
-    server is off" as OpenRouter's baffling "401 Invalid API key". The switch's state picks the
-    message (server off → point at the switch; else the setup pane)."""
+    server is off" as OpenRouter's baffling "401 Invalid API key"."""
     rp = _rp()
+    config = {}
     try:
         from hermes_cli.local_runtime.endpoint import resolve_llamacpp_endpoint
-        endpoint = resolve_llamacpp_endpoint(config=rp.load_config())
+        config = rp.load_config() or {}
+        endpoint = resolve_llamacpp_endpoint(config=config)
     except Exception:
         endpoint = None
     if endpoint:
         return rp._runtime("custom", "chat_completions", endpoint["base_url"],
                            (explicit_api_key or "").strip() or endpoint["api_key"] or "no-key-required", source="local-runtime",
                            requested_provider=requested_provider)
-    try:
-        enabled = bool((rp.load_config().get("local_runtime") or {}).get("enabled"))
-    except Exception:
-        enabled = False
-    if enabled:
+    if (config.get("local_runtime") or {}).get("enabled"):
+        from hermes_cli.local_runtime.binaries import missing_engine_hint
+
+        try:
+            hint = missing_engine_hint(config)
+        except Exception:
+            hint = None  # A failed lookup is not evidence that the user needs to install anything.
+        if hint:
+            raise LocalRuntimeUnavailableError(hint)
         raise LocalRuntimeUnavailableError("The local model server isn't running. It may still be "
                                            "starting — try again in a moment, or switch to another "
                                            "model with /model.", retryable=True)

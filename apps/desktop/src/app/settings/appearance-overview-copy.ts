@@ -14,12 +14,11 @@ interface AppearanceOverviewCopy {
   artworkDescription: string
   artworkDisabledNote: string
   switchToPortal: string
-  advancedDescription: string
 }
 
 const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
   en: {
-    intro: 'Choose how Hermes looks. The basics are below; everything else lives in Advanced.',
+    intro: 'Choose how Hermes looks. Every appearance setting is on this page.',
     reading: 'Reading & display',
     size: 'Text size',
     sizeDescription: 'Scales chat text and the composer.',
@@ -30,11 +29,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Background artwork',
     artworkDescription: 'Paints an artwork behind the app. Off leaves the plain background and its grain.',
     artworkDisabledNote: 'Background artwork is only available on the default Portal theme.',
-    switchToPortal: 'Switch to Portal',
-    advancedDescription: 'Themes, scale, fonts, chat details and window layout'
+    switchToPortal: 'Switch to Portal'
   },
   zh: {
-    intro: '选择 Hermes 的外观。下方是基本选项，其他设置都在「高级」中。',
+    intro: '选择 Hermes 的外观。所有外观设置都在此页面上。',
     reading: '阅读与显示', size: '文字大小',
     sizeDescription: '调整对话文字和消息输入框的大小。',
     defaultBadge: '默认',
@@ -43,11 +41,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景图案',
     artworkDescription: '在应用背景中显示图案。关闭后只保留纯色背景和颗粒质感。',
     artworkDisabledNote: '背景图案仅在默认的 Portal 主题中可用。',
-    switchToPortal: '切换到 Portal',
-    advancedDescription: '主题、缩放、字体、对话细节和窗口布局'
+    switchToPortal: '切换到 Portal'
   },
   'zh-hant': {
-    intro: '選擇 Hermes 的外觀。下方是基本選項，其他設定都在「進階」中。',
+    intro: '選擇 Hermes 的外觀。所有外觀設定都在此頁面上。',
     reading: '閱讀與顯示', size: '文字大小',
     sizeDescription: '調整對話文字和訊息輸入框的大小。',
     defaultBadge: '預設',
@@ -56,11 +53,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景圖案',
     artworkDescription: '在應用程式背景中顯示圖案。關閉後只保留純色背景和顆粒質感。',
     artworkDisabledNote: '背景圖案僅在預設的 Portal 主題中可用。',
-    switchToPortal: '切換到 Portal',
-    advancedDescription: '主題、縮放、字型、對話細節和視窗版面配置'
+    switchToPortal: '切換到 Portal'
   },
   ja: {
-    intro: 'Hermes の外観を選びます。基本設定は以下に、その他の設定は「詳細」にあります。',
+    intro: 'Hermes の外観を選びます。外観の設定はすべてこのページにあります。',
     reading: '文字と表示', size: '文字サイズ',
     sizeDescription: 'チャットと入力欄の文字サイズを変更します。',
     defaultBadge: '標準',
@@ -69,11 +65,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: '背景アートワーク',
     artworkDescription: 'アプリの背景にアートワークを表示します。オフにすると、無地の背景と粒状感だけになります。',
     artworkDisabledNote: '背景アートワークは既定の Portal テーマでのみ利用できます。',
-    switchToPortal: 'Portal に切り替える',
-    advancedDescription: 'テーマ、拡大率、フォント、チャットの詳細、ウィンドウの配置'
+    switchToPortal: 'Portal に切り替える'
   },
   ar: {
-    intro: 'اختر مظهر Hermes. الإعدادات الأساسية أدناه، والباقي ضمن الخيارات المتقدمة.',
+    intro: 'اختر مظهر Hermes. كل إعدادات المظهر في هذه الصفحة.',
     reading: 'القراءة والعرض', size: 'حجم النص',
     sizeDescription: 'يضبط حجم نص المحادثة ومحرر الرسائل.',
     defaultBadge: 'افتراضي',
@@ -82,11 +77,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'صورة الخلفية',
     artworkDescription: 'تعرض صورة فنية خلف التطبيق. عند الإيقاف تبقى الخلفية السادة وحبيباتها فقط.',
     artworkDisabledNote: 'صورة الخلفية متاحة فقط في سمة Portal الافتراضية.',
-    switchToPortal: 'التبديل إلى Portal',
-    advancedDescription: 'السمات والتكبير والخطوط وتفاصيل المحادثة وتخطيط النافذة'
+    switchToPortal: 'التبديل إلى Portal'
   },
   ru: {
-    intro: 'Выберите внешний вид Hermes. Основные настройки ниже, остальные — в разделе «Дополнительно».',
+    intro: 'Выберите внешний вид Hermes. Все параметры оформления — на этой странице.',
     reading: 'Чтение и отображение', size: 'Размер текста',
     sizeDescription: 'Изменяет размер текста чата и поля ввода.',
     defaultBadge: 'Стандартный',
@@ -95,11 +89,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Фоновое изображение',
     artworkDescription: 'Показывает изображение за интерфейсом. Если выключить, останутся ровный фон и его зернистость.',
     artworkDisabledNote: 'Фоновое изображение доступно только в стандартной теме Portal.',
-    switchToPortal: 'Переключиться на Portal',
-    advancedDescription: 'Темы, масштаб, шрифты, детали чата и расположение окон'
+    switchToPortal: 'Переключиться на Portal'
   },
   fr: {
-    intro: 'Choisissez l’apparence de Hermes. Les réglages essentiels sont ci-dessous, les autres dans Avancé.',
+    intro: 'Choisissez l’apparence de Hermes. Tous les réglages d’apparence sont sur cette page.',
     reading: 'Lecture et affichage', size: 'Taille du texte',
     sizeDescription: 'Ajuste le texte des conversations et de la saisie.',
     defaultBadge: 'Par défaut',
@@ -108,11 +101,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Illustration d’arrière-plan',
     artworkDescription: 'Affiche une illustration derrière l’application. Désactivée, il reste le fond uni et son grain.',
     artworkDisabledNote: 'L’illustration d’arrière-plan n’est disponible que sur le thème Portal par défaut.',
-    switchToPortal: 'Passer à Portal',
-    advancedDescription: 'Thèmes, échelle, polices, détails des discussions et disposition des fenêtres'
+    switchToPortal: 'Passer à Portal'
   },
   de: {
-    intro: 'Wähle das Aussehen von Hermes. Die Grundlagen stehen unten, alles Weitere unter Erweitert.',
+    intro: 'Wähle das Aussehen von Hermes. Alle Darstellungsoptionen findest du auf dieser Seite.',
     reading: 'Lesen und Anzeige', size: 'Textgröße',
     sizeDescription: 'Skaliert den Chattext und die Nachrichteneingabe.',
     defaultBadge: 'Standard',
@@ -121,11 +113,10 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Hintergrundbild',
     artworkDescription: 'Zeigt ein Bild hinter der App. Ausgeschaltet bleiben der einfarbige Hintergrund und seine Körnung.',
     artworkDisabledNote: 'Das Hintergrundbild ist nur im Standarddesign Portal verfügbar.',
-    switchToPortal: 'Zu Portal wechseln',
-    advancedDescription: 'Themes, Skalierung, Schriften, Chatdetails und Fensterlayout'
+    switchToPortal: 'Zu Portal wechseln'
   },
   es: {
-    intro: 'Elige el aspecto de Hermes. Los ajustes básicos están abajo; el resto, en Avanzado.',
+    intro: 'Elige el aspecto de Hermes. Todos los ajustes de apariencia están en esta página.',
     reading: 'Lectura y visualización', size: 'Tamaño del texto',
     sizeDescription: 'Ajusta el texto del chat y del editor de mensajes.',
     defaultBadge: 'Predeterminado',
@@ -134,8 +125,7 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artwork: 'Imagen de fondo',
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
-    switchToPortal: 'Cambiar a Portal',
-    advancedDescription: 'Temas, escala, fuentes, detalles del chat y disposición de ventanas'
+    switchToPortal: 'Cambiar a Portal'
   }
 }
 

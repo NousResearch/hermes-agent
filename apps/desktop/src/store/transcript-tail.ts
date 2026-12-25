@@ -378,6 +378,14 @@ export function rewindTranscriptTail(
     return false
   }
 
+  // A rewind demotes the tail to offset paging on purpose: the fetch passes the
+  // cursor when one is recorded, and the cursor still anchors at the boundary
+  // the last fetched page minted. The released rows sit between the rewound
+  // offset and that boundary — fetch by cursor and they are skipped forever.
+  // Dropping `nextCursor`/`cursorBacked` makes the next "Show earlier" page by
+  // offset, which the relative decrement re-arms to reach them. The graft
+  // verifier short-circuits on `cursorBacked` too, so `oldestRowId` going with
+  // it changes nothing.
   setTranscriptTailEntry(entry[0], {
     nextOffset: Math.max(0, entry[1].nextOffset - releasedServerRows),
     possiblyTruncated: true,

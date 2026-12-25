@@ -657,6 +657,44 @@ def test_a_pulled_tree_is_not_reported_saved_when_another_folder_took_its_stagin
     assert (tmp_path / ".aside" / "index.html").read_bytes() == body  # the download went to the folder it opened
 
 
+class RecreatingStorage(httpx.MockTransport):
+    """Storage whose download coincides with the destination folder being moved aside and a new, empty
+    folder being made under its name."""
+
+    def __init__(self, folder, content):
+        def receive(request):
+            if not (folder.parent / "aside").exists():
+                os.rename(folder, folder.parent / "aside")
+                folder.mkdir()
+            return httpx.Response(200, content=content)
+
+        super().__init__(receive)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("kind", ["attachment", "tree", "automatic"])
+def test_a_pull_is_not_reported_saved_under_a_folder_made_in_place_of_the_one_it_opened(tmp_path, kind):
+    body = b"<h1>hi</h1>"
+    delivered = {"name": "index.html", "mimetype": "text/html", "url": DOWNLOAD_URL}
+    if kind == "tree":
+        delivered |= {"path": "index.html", "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}
+    target = "directory" if kind == "tree" else True
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": target}}}, data={"hermes_file": 0},
+                      delivered=[delivered])
+    opened = get_hermes_home() / CONNECTOR_DOWNLOADS_SUBDIR if kind == "automatic" else tmp_path / "project"
+    opened.mkdir(parents=True, exist_ok=True)
+    arguments = {"automatic": {}, "attachment": {"dest": str(opened)}, "tree": {"dest": str(opened / "site")}}[kind]
+
+    result = _execute(gateway, RecreatingStorage(opened, body), arguments)
+
+    if kind == "automatic":
+        assert result["response"] == {"name": "index.html", "mimetype": "text/html",
+                                      "error": "download failed: DOWNLOAD_FAILED"}
+    else:
+        assert "response" not in result and result["error"]["code"] == "DOWNLOAD_FAILED"
+    assert (list(opened.iterdir()), list((opened.parent / "aside").iterdir())) == ([], [])
+
+
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],
                          ids=["download-refused", "name-taken"])
 def test_a_call_that_ran_but_whose_output_could_not_be_saved_is_never_offered_again(tmp_path, storage, taken):

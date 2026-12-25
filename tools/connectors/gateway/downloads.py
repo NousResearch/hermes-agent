@@ -281,6 +281,9 @@ def _pull_into(client: ConnectorClient, items: list[wire.DeliveredFile], dest: D
                         raise
         if dest:
             require_target(dest.folder, directory=directory)
+        parent = folder.parent if directory else folder
+        if _PINNED and not os.path.samefile(parent, opened):
+            raise ToolGatewayError("Destination changed during download.", code="DOWNLOAD_FAILED")
         if directory:
             target = _in(opened, folder.name)[0]
             os.replace(tmp, target, src_dir_fd=tmp_fd, dst_dir_fd=tmp_fd)

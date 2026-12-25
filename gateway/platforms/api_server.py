@@ -8,6 +8,7 @@ http://localhost:8642/v1 with API_SERVER_KEY. Under ``gateway.multiplex_profiles
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import errno
 import hashlib
 import itertools
@@ -390,9 +391,11 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
     """Validate multimodal content: a plain string when text-only, else canonical ``text`` /
     ``image_url`` parts (native OpenAI vision shape; Anthropic conversion happens downstream).
     ``allow_audio`` also keeps ``input_audio`` parts (core Chat shape; a native-audio model only).
+    ``file``/``input_file`` (and ``file_id`` ``input_image``) parts become ``__attachment__``
+    markers for async materialization; non-canonical ``input_audio`` parts do the same.
 
-    Raises ``ValueError("<code>:<message>")`` with codes ``unsupported_content_type`` (file
-    parts, non-image data URLs, unknown types), ``invalid_image_url``, ``invalid_content_part``.
+    Raises ``ValueError("<code>:<message>")`` with codes ``unsupported_content_type`` (non-image
+    data URLs, unknown types), ``invalid_image_url``, ``invalid_content_part``.
     """
     if content is None:
         return ""
@@ -414,13 +417,22 @@ def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) ->
             text = part.get("text")
             if text is not None and str(text):
                 normalized_parts.append({"type": "text", "text": str(text)})
-        elif part_type in _IMAGE_PART_TYPES or (allow_audio and part_type == "input_audio"):
-            from gateway.platforms.api_server_media_parts import normalize_audio_part, normalize_image_part
-            normalized_parts.append((normalize_image_part if part_type in _IMAGE_PART_TYPES else normalize_audio_part)(part))
-        elif part_type in _FILE_PART_TYPES:
-            raise ValueError(
-                "unsupported_content_type:Inline image inputs are supported, "
-                "but uploaded files and document inputs are not supported on this endpoint.")
+        elif part_type == "file":
+            from gateway.platforms.api_server_attachments import parse_chat_part
+            normalized_parts.append({"type": "__attachment__", "attachment": dataclasses.asdict(parse_chat_part(part, files_store=None))})
+        elif part_type == "input_file" or (part_type == "input_image" and part.get("file_id")):
+            from gateway.platforms.api_server_attachments import parse_responses_part
+            normalized_parts.append({"type": "__attachment__", "attachment": dataclasses.asdict(parse_responses_part(part, files_store=None))})
+        elif part_type in _IMAGE_PART_TYPES:
+            from gateway.platforms.api_server_media_parts import normalize_image_part
+            normalized_parts.append(normalize_image_part(part))
+        elif allow_audio and part_type == "input_audio":
+            from gateway.platforms.api_server_attachments import try_parse_audio_marker
+            from gateway.platforms.api_server_media_parts import normalize_audio_part
+            marker = try_parse_audio_marker(part)
+            normalized_parts.append(
+                {"type": "__attachment__", "attachment": dataclasses.asdict(marker)}
+                if marker is not None else normalize_audio_part(part))
         else:
             raise ValueError(
                 f"unsupported_content_type:Unsupported content part type {raw_type!r}. "
@@ -442,19 +454,19 @@ def _content_has_visible_payload(content: Any) -> bool:
         for part in content:
             if isinstance(part, dict):
                 ptype = str(part.get("type") or "").strip().lower()
-                if ptype in _IMAGE_PART_TYPES or ptype == "input_audio" or (
+                if ptype in _IMAGE_PART_TYPES or ptype == "__attachment__" or ptype == "input_audio" or (
                         ptype in _TEXT_PART_TYPES and str(part.get("text") or "").strip()):
                     return True
     return False
 
 
 def _multimodal_validation_error(exc: ValueError, *, param: str) -> web.Response:
-    """Translate a ``_normalize_multimodal_content`` ValueError into a 400 response."""
+    """Translate a ``_normalize_multimodal_content`` ValueError into a 400 (404 for ``file_not_found``)."""
     raw = str(exc)
     code, _, message = raw.partition(":")
     if not message:
         code, message = "invalid_content_part", raw
-    return _error_response(message, 400, code=code, param=param)
+    return _error_response(message, 404 if code == "file_not_found" else 400, code=code, param=param)
 
 
 def _reap_disconnected_agent_processes(
@@ -530,6 +542,23 @@ def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") 
         return None, _error_response("Missing 'message' field", 400, code="missing_message")
     try:
         return _normalize_multimodal_content(user_message), None
+    except ValueError as exc:
+        return None, _multimodal_validation_error(exc, param=param)
+
+
+async def _session_chat_user_message_async(body: dict[str, Any], *, param: str = "message") -> tuple[Any, Optional[web.Response]]:
+    """Session-chat message: sync normalize first, then materialize ``__attachment__`` markers.
+
+    The sync parse rejects ``file_id`` (``files_store=None``) before materialization, so
+    session ``file_id`` keeps that phase-1 rejection; inline/URL attachments materialize here.
+    """
+    content, err = _session_chat_user_message(body, param=param)
+    if err is not None:
+        return None, err
+    from gateway.platforms.api_server_attachments import materialize_content
+    from gateway.platforms.api_server_files_store import FilesStore
+    try:
+        return await materialize_content(content, role="user", files_store=FilesStore()), None
     except ValueError as exc:
         return None, _multimodal_validation_error(exc, param=param)
 
@@ -618,10 +647,11 @@ if AIOHTTP_AVAILABLE:
     async def body_limit_middleware(request, handler):
         """Reject overly large request bodies early based on Content-Length."""
         if request.method in {"POST", "PUT", "PATCH"}:
+            from gateway.platforms.api_server_attachments import request_body_max_bytes
             cl = request.headers.get("Content-Length")
             if cl is not None:
                 try:
-                    if int(cl) > MAX_REQUEST_BYTES:
+                    if int(cl) > request_body_max_bytes():
                         return _error_response("Request body too large.", 413, code="body_too_large")
                 except ValueError:
                     return _error_response("Invalid Content-Length header.", 400, code="invalid_content_length")
@@ -1523,6 +1553,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/sessions/{session_id}/model", self._handle_session_model_lock),
             ("POST", "/v1/chat/completions", self._handle_chat_completions),
             ("POST", "/v1/responses", self._handle_responses),
+            ("POST", "/v1/files", self._handle_upload_file),
+            ("GET", "/v1/files", self._handle_list_files),
+            ("GET", "/v1/files/{file_id}", self._handle_get_file),
+            ("GET", "/v1/files/{file_id}/content", self._handle_get_file_content),
+            ("DELETE", "/v1/files/{file_id}", self._handle_delete_file),
             ("GET", "/v1/responses/{response_id}", self._handle_get_response),
             ("DELETE", "/v1/responses/{response_id}", self._handle_delete_response),
             # Platform event ingress: authenticated by the target adapter's own verifier,
@@ -2350,6 +2385,62 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response("Failed to enumerate toolsets", 500, err_type="server_error")
         return web.json_response({"object": "list", "platform": "api_server", "data": data})
 
+    # -- /v1/files: uploaded attachments referenced by file_id --------------------------
+
+    @_require_auth
+    async def _handle_upload_file(self, request: web.Request) -> web.Response:
+        """POST /v1/files — store raw bytes under ``?filename=`` (default ``"file"``)."""
+        from gateway.platforms.api_server_attachments import request_body_max_bytes
+        from gateway.platforms.api_server_files_store import FilesStore
+        limit = request_body_max_bytes()
+        chunks: list[bytes] = []
+        total = 0
+        async for chunk in request.content.iter_chunked(64 * 1024):
+            total += len(chunk)
+            if total > limit:
+                return _error_response("Request body too large.", 413, code="body_too_large")
+            chunks.append(chunk)
+        try:
+            record = FilesStore().upload(b"".join(chunks), request.query.get("filename") or "file",
+                                         request.headers.get("Content-Type", ""))
+        except ValueError:
+            return _error_response("File too large.", 400, code="file_too_large")
+        return web.json_response(record)
+
+    @_require_auth
+    async def _handle_list_files(self, request: web.Request) -> web.Response:
+        """GET /v1/files — stored file records."""
+        from gateway.platforms.api_server_files_store import FilesStore
+        return web.json_response({"data": FilesStore().list_files()})
+
+    @_require_auth
+    async def _handle_get_file(self, request: web.Request) -> web.Response:
+        """GET /v1/files/{file_id} — one stored file record."""
+        from gateway.platforms.api_server_files_store import FilesStore
+        record = FilesStore().get(request.match_info["file_id"])
+        if record is None:
+            return _error_response("File not found.", 404, code="file_not_found")
+        return web.json_response(record)
+
+    @_require_auth
+    async def _handle_get_file_content(self, request: web.Request) -> web.Response:
+        """GET /v1/files/{file_id}/content — the stored bytes."""
+        from gateway.platforms.api_server_files_store import FilesStore
+        store = FilesStore()
+        record = store.get(request.match_info["file_id"])
+        data = store.read(request.match_info["file_id"]) if record is not None else None
+        if record is None or data is None:
+            return _error_response("File not found.", 404, code="file_not_found")
+        return web.Response(body=data, content_type=record["mime_type"] or "application/octet-stream")
+
+    @_require_auth
+    async def _handle_delete_file(self, request: web.Request) -> web.Response:
+        """DELETE /v1/files/{file_id} — remove a stored file."""
+        from gateway.platforms.api_server_files_store import FilesStore
+        if not FilesStore().delete(request.match_info["file_id"]):
+            return _error_response("File not found.", 404, code="file_not_found")
+        return web.json_response({"deleted": True})
+
     # -- /api/sessions: thin client/session resource API -------------------------------
 
     @staticmethod
@@ -2711,7 +2802,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         body, err = await self._read_json_body(request)
         if err:
             return None, err
-        user_message, err = _session_chat_user_message(body)
+        user_message, err = await _session_chat_user_message_async(body)
         if err is not None:
             return None, err
         try:
@@ -3823,7 +3914,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             mws = [mw for mw in (  # the config guard outermost: entering a profile scope reads config
                 config_unavailable_middleware, self._make_profile_prefix_middleware(), cors_middleware,
                 body_limit_middleware, security_headers_middleware) if mw is not None]
-            self._app = web.Application(middlewares=mws, client_max_size=MAX_REQUEST_BYTES)
+            from gateway.platforms.api_server_attachments import request_body_max_bytes
+            self._app = web.Application(middlewares=mws, client_max_size=request_body_max_bytes())
             assert self._app is not None
             # Native routes + multiplex /p/<profile>/ mirrors (the prefix middleware validates and
             # scopes config/credentials when multiplexing is on).

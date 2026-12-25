@@ -146,6 +146,27 @@ def test_fallback_entry_with_its_own_key_keeps_its_endpoint(monkeypatch):
     assert _fallback_start_route(monkeypatch, row) == (LEFTOVER[0], "sentinel-entry-key")
 
 
+def _delegation_route(monkeypatch, base_url: str) -> tuple:
+    """The (endpoint, credential, protocol) a subagent gets for ``delegation.provider: openai-codex`` with this URL."""
+    from types import SimpleNamespace
+
+    from agent.subagents.config import _resolve_delegation_credentials
+
+    _write_pool(_home(monkeypatch, CHATGPT))
+    config = {"provider": "openai-codex", "model": "gpt-5.5", "base_url": base_url, "api_mode": "chat_completions"}
+    child = _resolve_delegation_credentials(config, SimpleNamespace(api_key="sentinel-parent-key", request_overrides=None))
+    return child["base_url"], child["api_key"], child["api_mode"]
+
+
+def test_delegation_keeps_the_codex_credential_off_another_providers_endpoint(monkeypatch):
+    """The subagent runs on the Codex route, as it would without the leftover URL and its protocol."""
+    assert _delegation_route(monkeypatch, LEFTOVER[0]) == (CHATGPT, KEY, "codex_responses")
+
+
+def test_delegation_keeps_its_codex_proxy(monkeypatch):
+    assert _delegation_route(monkeypatch, PROXIES[0]) == (PROXIES[0], KEY, "chat_completions")
+
+
 @pytest.fixture
 def catalog_profile(monkeypatch):
     """A plugin profile serving inference on one host and claiming others for metadata."""

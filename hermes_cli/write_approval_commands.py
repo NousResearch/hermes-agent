@@ -79,6 +79,11 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
     warnings = []
     for rec in targets:
+        if memory_store is not None and subsystem == wa.MEMORY:
+            # The store's consolidation cap stops a model looping inside one turn (#42405);
+            # each approved record is a separate human decision, so it starts fresh and a
+            # failure reports its own reason, not "failed N times this turn" (#171750).
+            memory_store.reset_consolidation_failures()
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])

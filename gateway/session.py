@@ -106,6 +106,9 @@ class SessionSource:
     # The adapter declares this chat's session shared by every participant even though the
     # sender id is kept (Telegram observe mode: commands keep user_id for slash access checks).
     shared_session: bool = False
+    # Wire-INVISIBLE: ``shared_session`` is the adapter's cautious guess for this message (a member
+    # lookup failed), not a fact about the chat, so it is never saved on a route.
+    shared_session_assumed: bool = field(default=False, repr=False, compare=False)
     # Wire-INVISIBLE trust signal (never in to_dict/from_dict, so a peer cannot forge it): came
     # over the authenticated relay WebSocket. ``platform`` is the UNDERLYING platform, not
     # ``relay``, so authz must key upstream trust off THIS flag.
@@ -166,7 +169,7 @@ class SessionSource:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "SessionSource":
-        plain = {
+        plain: dict[str, Any] = {
             name: data.get(name)
             for name in cls._ALWAYS_FIELDS[1:] + cls._OPTIONAL_PRE_SCOPE + cls._OPTIONAL_POST_SCOPE + cls._OPTIONAL_TAIL
             if name != "chat_type"
@@ -1093,6 +1096,9 @@ class SessionStore(
         only ``_entries`` / ``_loaded`` mutations."""
         session_key = self._generate_session_key(source)
         now = _now()
+        # Everything below saves *source*; a guess would outlive the message it was made for.
+        if source.shared_session_assumed:
+            source = replace_source(source, shared_session=False, shared_session_assumed=False)
         if not force_new:
             self._adopt_legacy_slack_entry(source, session_key)
 

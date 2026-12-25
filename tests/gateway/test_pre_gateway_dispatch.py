@@ -510,6 +510,7 @@ async def test_relay_resend_of_a_rewritten_media_delivery_reuses_its_admission_a
     outgoing, ready, outcomes, fired = [], asyncio.Queue(), [], []
     descriptor = CapabilityDescriptor(1, "telegram", "Fixture", 4096, False, True, False, "plain", "chars")
     monkeypatch.setattr(SessionAuthority, "_schedule", lambda self, ref: None)  # the row stays queued, bytes held
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)  # the media host is loopback
     media = ThreadingHTTPServer(("127.0.0.1", 0), _Media)
     threading.Thread(target=media.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{media.server_port}/photo.png"
@@ -664,6 +665,7 @@ async def test_a_relay_media_delivery_no_admission_owns_retains_no_bytes(
 
     outgoing, ready, fired, outcomes = [], asyncio.Queue(), [], []
     descriptor = CapabilityDescriptor(1, "telegram", "Fixture", 4096, False, True, False, "plain", "chars")
+    monkeypatch.setattr("utils.url_safety._global_allow_private_urls", lambda: True)  # the media host is loopback
     media = ThreadingHTTPServer(("127.0.0.1", 0), _Media)
     threading.Thread(target=media.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{media.server_port}/photo.png"

@@ -369,14 +369,20 @@ async def test_download_sends_a_user_agent_on_every_request():
 
     import gateway.relay.media as _media
 
-    orig = _media.open_credentialed_url
+    def _fake_public(url, *, headers, timeout):
+        seen.append(dict(headers))
+        return _Resp()
+
+    orig, orig_public = _media.open_credentialed_url, _media._open_public_url
     _media.open_credentialed_url = _fake_urlopen  # type: ignore[assignment]
+    _media._open_public_url = _fake_public  # type: ignore[assignment]
     try:
         c = RelayMediaClient("https://conn.example", "gw1", "sec")
         assert await c.download("https://cdn.discordapp.com/attachments/1/2/v.ogg")
         assert await c.download("https://conn.example/relay/media/deadbeef")
     finally:
         _media.open_credentialed_url = orig  # type: ignore[assignment]
+        _media._open_public_url = orig_public  # type: ignore[assignment]
 
     assert len(seen) == 2
     for headers in seen:
@@ -417,11 +423,11 @@ async def test_disabled_client_refuses_rehosts_but_fetches_public_urls_without_a
         def __exit__(self, *_a):
             return False
 
-    def _fake_urlopen(req, timeout=None):
-        seen.append(dict(req.headers))
+    def _fake_public(url, *, headers, timeout):
+        seen.append(dict(headers))
         return _Resp()
 
-    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media._open_public_url", _fake_public)
     assert await c.download("https://cdn.discordapp.com/attachments/1/2/i.png")
     assert len(seen) == 1 and "Authorization" not in seen[0]
 
@@ -473,11 +479,11 @@ async def test_download_never_sends_bearer_to_foreign_origin_with_relay_path(mon
         def __exit__(self, *_a):
             return False
 
-    def _fake_urlopen(req, timeout=None):
-        seen.append((req.full_url, dict(req.headers)))
+    def _fake_public(url, *, headers, timeout):
+        seen.append((url, dict(headers)))
         return _Resp()
 
-    monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.media._open_public_url", _fake_public)
     c = RelayMediaClient("https://conn.example", "gw1", "sec")
     hostile = "https://evil.example/relay/media/abc.png"
     path = await c.download(hostile)

@@ -1,0 +1,148 @@
+"""An inbound relay attachment that is not a connector re-host is fetched from public addresses only.
+
+Everything runs on loopback: an "internal" server that must never be asked, and a stand-in forward
+proxy that answers for the public hosts itself.
+"""
+
+from __future__ import annotations
+
+import http.server
+import socket
+import threading
+from pathlib import Path
+
+import pytest
+
+from gateway.platforms.event import MessageEvent
+from gateway.relay.adapter_inbound_media import localize_inbound_media
+from gateway.relay.media import RelayMediaClient
+from utils import url_safety
+
+PNG = b"\x89PNG-body"
+NOTE = "[The user sent an attachment (file) that could not be retrieved.]"
+_PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    """Serves ``server.routes[path] = (status, headers, body)``; any other path is a small PNG."""
+
+    def do_GET(self):
+        self.server.seen.append((self.path, dict(self.headers)))
+        status, headers, body = self.server.routes.get(self.path, (200, {"Content-Type": "image/png"}, PNG))
+        self.send_response(status)
+        for name, value in {"Content-Length": str(len(body)), **headers}.items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def _serve():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.seen, server.routes = [], {}
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.fixture
+def internal(monkeypatch):
+    for name in _PROXY_VARS:
+        monkeypatch.delenv(name, raising=False)
+    server = _serve()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def proxy(monkeypatch, internal, public_dns):
+    server = _serve()
+    monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{server.server_port}")
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _client() -> RelayMediaClient:
+    return RelayMediaClient("https://conn.example", "gw1", "sec")
+
+
+@pytest.mark.asyncio
+async def test_an_internal_address_is_never_asked(internal):
+    assert await _client().download(f"http://127.0.0.1:{internal.server_port}/x.png") is None
+    assert internal.seen == []
+
+
+@pytest.mark.asyncio
+async def test_an_internal_address_is_not_handed_to_a_proxy_either(proxy):
+    assert await _client().download("http://127.0.0.2:9/x.png") is None
+    assert proxy.seen == []
+
+
+@pytest.mark.asyncio
+async def test_the_address_is_checked_again_when_the_connection_opens(internal, monkeypatch):
+    answers = iter(["93.184.216.34"])  # the first lookup is public, every later one is not
+
+    def resolve(hostname, port=None, *_args, **_kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers, "127.0.0.1"), port or 0))]
+
+    monkeypatch.setattr(url_safety, "_getaddrinfo", resolve)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)  # what a client without the guard would dial
+    assert await _client().download(f"http://cdn.example:{internal.server_port}/x.png") is None
+    assert next(answers, None) is None  # the first check did pass
+    assert internal.seen == []
+
+
+@pytest.mark.asyncio
+async def test_a_redirect_to_an_internal_address_is_not_followed(proxy):
+    proxy.routes["http://cdn.example/a.png"] = (302, {"Location": "http://127.0.0.1:9/internal"}, b"")
+    assert await _client().download("http://cdn.example/a.png") is None
+    assert [path for path, _headers in proxy.seen] == ["http://cdn.example/a.png"]
+
+
+@pytest.mark.asyncio
+async def test_a_public_url_is_still_downloaded_through_a_public_redirect(proxy):
+    proxy.routes["http://cdn.example/a"] = (302, {"Location": "http://cdn2.example/b"}, b"")
+    proxy.routes["http://cdn2.example/b"] = (
+        200, {"Content-Type": "image/png", "Content-Disposition": 'attachment; filename="cat.png"'}, PNG)
+    path, name = await _client().download_with_name("http://cdn.example/a")
+    try:
+        assert (Path(path).read_bytes(), Path(path).suffix, name) == (PNG, ".png", "cat.png")
+    finally:
+        Path(path).unlink()
+    assert len(proxy.seen) == 2
+    for _path, headers in proxy.seen:
+        assert "Authorization" not in headers and headers["User-Agent"].startswith("HermesAgent-Relay/")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [
+    (404, {}, b"gone"),
+    (200, {"Content-Length": "999"}, PNG),  # cut short
+    (200, {"Content-Length": "x"}, PNG),
+], ids=["not-found", "short", "bad-length"])
+async def test_a_failed_public_download_is_no_attachment(proxy, reply):
+    proxy.routes["http://cdn.example/a.png"] = reply
+    assert await _client().download("http://cdn.example/a.png") is None
+
+
+@pytest.mark.asyncio
+async def test_a_public_body_over_the_cap_without_a_length_is_refused(proxy, monkeypatch):
+    monkeypatch.setattr("gateway.relay.media.MEDIA_MAX_BYTES", 4)
+    monkeypatch.setattr(_Handler, "do_GET", lambda self: (
+        self.send_response(200), self.end_headers(), self.wfile.write(PNG)))
+    assert await _client().download("http://cdn.example/a.png") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_client", [True, False])
+@pytest.mark.parametrize("form", ["path", "file-url"])
+async def test_the_wire_cannot_name_a_file_on_this_host(tmp_path, with_client, form):
+    local = tmp_path / "notes.txt"
+    local.write_text("host file")
+    event = MessageEvent(text="look", media_urls=[str(local) if form == "path" else local.as_uri()],
+                         media_types=["text/plain"])
+    await localize_inbound_media(event, lambda: _client() if with_client else None)
+    assert event.media_urls == [] and event.text == f"look\n{NOTE}"

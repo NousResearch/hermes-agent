@@ -44,7 +44,8 @@ def _wire(transport, history, base_url, model):
     # Official routes keep encrypted-only replay even for an open-weight model that returns plaintext.
     *((url, url, "kimi-k3", False) for url in (
         "https://us.api.openai.com/v1", "https://api.x.ai/v1", "https://res.openai.azure.com/openai/v1",
-        "https://res.services.ai.azure.com/openai/v1", "https://api.githubcopilot.com")),
+        "https://res.services.ai.azure.com/openai/v1", "https://res.openai.azure.us/openai/v1",
+        "https://api.githubcopilot.com")),
 ])
 def test_plaintext_reasoning_replays_only_to_its_issuer(monkeypatch, minted_by, base_url, model, replayed):
     monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)

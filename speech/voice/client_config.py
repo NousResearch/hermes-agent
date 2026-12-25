@@ -12,8 +12,10 @@ Config gate: ``voice.client_direct`` (default ``true``).
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 from typing import Any, Dict, Optional
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +56,26 @@ MANAGED_GATEWAY_RELAY = "nous managed gateway (server-side)"
 def _is_managed_audio_gateway(base_url: Any) -> bool:
     from tools.managed_tool_gateway import build_vendor_gateway_url
     return str(base_url or "").rstrip("/").startswith(build_vendor_gateway_url("openai-audio").rstrip("/"))
+
+
+def _is_loopback_url(base_url: Any) -> bool:
+    """True when ``base_url``'s host is this machine itself (``localhost``, 127.0.0.0/8, ``::1``).
+
+    A remote client can never reach the gateway host's loopback, so such a URL must not be
+    handed out as client-direct — the host relays instead (#160382). The unspecified
+    addresses (``0.0.0.0``/``::``) count too: dialling one reaches the client's own host,
+    never the gateway's STT server. Private-LAN hosts are deliberately not matched: a
+    client on the same LAN can reach them, unlike the local-or-private classifier in
+    ``speech.transcription.cloud``, which serves another purpose.
+    """
+    host = (urlparse(str(base_url or "")).hostname or "").lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
 
 
 def _relay(reason: str) -> dict[str, Any]:
@@ -150,6 +172,8 @@ def _resolve_stt_client_config() -> dict[str, Any]:
             return _relay(f"openai resolution failed: {exc}")
         if _is_managed_audio_gateway(base_url):
             return _relay(MANAGED_GATEWAY_RELAY)
+        if _is_loopback_url(base_url):
+            return _relay("provider base_url is host-local")
         return direct(STT_WIRE_OPENAI, base_url, api_key, section.get("model") or tc.DEFAULT_STT_MODEL)
     if provider == "xai":
         # API key only: an xAI OAuth bearer refreshes server-side mid-session and

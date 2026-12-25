@@ -248,6 +248,25 @@ def test_direct_stt_carries_the_label_relay_errors_use(voice_home, monkeypatch):
     assert stt["label"] == stt_provider_label("groq") == "Groq"
 
 
+def test_openai_stt_loopback_base_url_relays_instead_of_direct(voice_home, monkeypatch):
+    """Regression for #160382: a host-local STT ``base_url`` handed verbatim to a remote
+    desktop client can never be reached, so the host must relay instead. Private-LAN and
+    cloud ``base_url`` values stay direct — a client on the same LAN reaches them."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk_direct789")
+    for base_url in ("http://127.0.0.1:8010/v1", "http://localhost:8010/v1", "http://[::1]:8010/v1",
+                     "http://0.0.0.0:8010/v1", "http://[::]:8010/v1", "http://localhost.:8010/v1"):
+        voice_home({"stt": {"provider": "openai", "openai": {"base_url": base_url}}})
+        stt = _resolve()["stt"]
+        assert stt["mode"] == "relay", base_url
+        assert "api_key" not in stt
+        assert "base_url" not in stt
+    for base_url in ("http://192.168.1.10:8010/v1", "https://api.openai.com/v1"):
+        voice_home({"stt": {"provider": "openai", "openai": {"base_url": base_url}}})
+        stt = _resolve()["stt"]
+        assert stt["mode"] == "direct", base_url
+        assert stt["base_url"] == base_url
+
+
 def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatch):
     # The setup wizard, the config defaults and the relay path all key this
     # ``model_id``; client-direct must read the same key or a pinned model is

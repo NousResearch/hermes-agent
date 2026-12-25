@@ -1849,13 +1849,8 @@ def _output_option_write_findings(command: str):
         name = os.path.basename(_deobfuscate_shell_word_for_detection(word)).lower()
         if name not in OUTPUT_OPTION_TOOLS:
             continue
-        args, skip = [], False
-        # redirections are the redirect rule's; drop operator + its word
-        for token in (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]:
-            if skip or _SHELL_REDIRECTION_RE.fullmatch(token):
-                skip = not skip
-                continue
-            args.append(token)
+        # Redirections stay in as inert operands: a quoted `sort -t '>'` separator looks the same here.
+        args = (_shell_segment_tokens(_shell_command_segment(command, start), 0) or [])[1:]
         for path, is_dir in output_operands(name, args):
             # Fold again: a home glued to its option letter (`-C/root/.ssh`) had no boundary to fold at.
             path = _rewrite_resolved_user_home(_rewrite_resolved_hermes_home(path))

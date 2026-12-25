@@ -103,3 +103,21 @@ def test_ws_unframeable_message_closes_the_socket(holds_lease):
             reset_lease()
     assert ws.closed is True
     assert got == _HANDSHAKE
+
+
+@pytest.mark.parametrize("holds_lease", [False, True])
+def test_ws_handshake_below_37_keeps_the_gate_aligned(holds_lease):
+    """A client that answers RFB 3.3 sends ClientInit right after the version, 13 bytes. Through the
+    real bridge the watcher's KeyEvent is dropped whole and the holder's arrives unchanged: none of
+    its bytes is taken for the handshake, and the fence behind it is still framed."""
+    handshake_33 = b"RFB 003.003\n\x01"
+    reset_lease()
+    with tempfile.TemporaryDirectory() as home:
+        if holds_lease:
+            lease.acquire("desk-1", profile_key=home)
+        try:
+            ws = _SendingWs([handshake_33 + _KEY_EVENT + fence()])
+            got = asyncio.run(_bridge_capture(home, ws))
+        finally:
+            reset_lease()
+    assert got == handshake_33 + (_KEY_EVENT if holds_lease else b"") + fence()

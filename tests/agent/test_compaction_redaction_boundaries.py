@@ -261,3 +261,12 @@ def test_a_private_key_in_a_quoted_user_message_is_redacted(head, lines, tail, b
     )
     assert not [line for line in _KEY_LINES if line in section]
     assert "Use this key:" in section and "Then deploy." in section
+
+
+def test_a_long_pasted_key_leaves_no_line_in_the_built_summary():
+    """The same through the summary the compressor builds when no summarizer model answers."""
+    key = f"-----BEGIN PGP {_PRIVATE} BLOCK-----\n\n" + "\n".join(_KEY_LINES) + f"\n-----END PGP {_PRIVATE} BLOCK-----"
+    turns = [{"role": "user", "content": f"Use this key:\n{key}\nThen deploy."}, {"role": "assistant", "content": "ok"}]
+    summary = _compressor()._build_static_fallback_summary(turns, reason="test outage")
+    assert "## User Messages" in summary and "> Then deploy." in summary
+    assert not [line for line in _KEY_LINES if line in summary]

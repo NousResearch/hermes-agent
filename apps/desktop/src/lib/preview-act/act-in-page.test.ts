@@ -1289,6 +1289,17 @@ describe('open shadow roots', () => {
     }
   })
 
+  it('does not move a handle to another field that repeats its shadow id', () => {
+    const { holder, root } = embed('<input id="input" placeholder="Email" />')
+    const [email] = inventory(holder).elements!
+
+    root.innerHTML = '<input id="input" placeholder="Phone" />'
+    inventory(holder)
+
+    expect(actInPage(document, holder, { kind: 'type', ref: email.ref, text: 'a@b.test' }).success).toBe(false)
+    expect(root.querySelector('input')!.value).toBe('')
+  })
+
   it('still answers a click that removed a control named by aria-labelledby', () => {
     const holder = page('<span id="t">Dismiss</span><button id="x" aria-labelledby="t"></button>')
     const button = document.getElementById('x')!

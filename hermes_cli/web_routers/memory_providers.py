@@ -540,6 +540,11 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
     def _run():
         if body.values:
             config_write_allowed_or_409(f"save memory provider {name} configuration")
+        # plugins.disabled parks the provider's code. Setup would still install its Python
+        # dependencies and run the install commands of its manifest in a shell.
+        from plugins.memory import parked_provider_notice
+        if parked := parked_provider_notice(name):
+            raise HTTPException(status_code=409, detail=parked)
         provider = _load_memory_provider(name)
         if provider is None and not _memory_provider_manifest(name):
             # No discoverable plugin directory -> no manifest that could declare

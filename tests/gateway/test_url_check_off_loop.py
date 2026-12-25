@@ -160,3 +160,38 @@ async def test_url_check_never_runs_on_the_event_loop(drive, checks, monkeypatch
         await asyncio.wait_for(drive(), 30)
     assert len(ran_on) >= checks
     assert loop_thread not in ran_on
+
+
+def _telegram():
+    from gateway.config import PlatformConfig
+    from plugins.platforms.telegram.adapter import TelegramAdapter
+    return TelegramAdapter(PlatformConfig(enabled=True, token="tok-TEST")), "_bot"
+
+
+def _discord():
+    from gateway.config import PlatformConfig
+    from plugins.platforms.discord.adapter import DiscordAdapter
+    return DiscordAdapter(PlatformConfig(enabled=True, token="tok-TEST")), "_client"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("make", [_telegram, _discord])
+@pytest.mark.parametrize("connected_at_start", [True, False])
+@pytest.mark.parametrize("safe", [True, False])
+async def test_a_disconnect_around_the_url_check_reports_not_connected(monkeypatch, make, connected_at_start, safe):
+    """The check yields to the loop, so a disconnect can land in it: no download, and no URL sent as text."""
+    adapter, connection = make()
+    setattr(adapter, connection, MagicMock() if connected_at_start else None)
+    adapter.send = AsyncMock()
+    downloads = []
+
+    def check(_url):
+        setattr(adapter, connection, None)  # what disconnect() leaves behind
+        return safe
+
+    monkeypatch.setattr(url_safety, "is_safe_url", check)
+    monkeypatch.setattr("plugins.platforms.discord.adapter.is_safe_url", check)
+    monkeypatch.setattr(url_safety, "create_ssrf_safe_async_client", lambda **_kw: downloads.append(1))
+    result = await adapter.send_image("1", URL)
+    assert (result.success, result.error, downloads) == (False, "Not connected", [])
+    adapter.send.assert_not_awaited()

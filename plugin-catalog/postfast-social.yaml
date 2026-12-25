@@ -1,0 +1,20 @@
+name: postfast-social
+title: Postfast Social
+repo: https://github.com/go-brand/postfast-plugin
+sha: 8b20c5cf88e2a5f19839c678b84ef11dd98659b4
+subdir: postfast-hermes
+version: "0.2.9"
+description: "Draft, preview, schedule and publish social posts to X, LinkedIn, Bluesky, TikTok, Pinterest, Telegram, Discord and more. Postfast shows the exact post, channels and time before anything goes public. Runs through Postfast's hosted MCP server (https://api.post.fast/mcp, OAuth sign-in, no keys in config) and bundles one skill; configuration only, no code. Disclosure: every tool call goes to Postfast's hosted server (api.post.fast) and acts on the workspace the user chooses at sign-in; the tool set is served by that server at runtime and is not covered by the pinned sha. Published and scheduled posts go out publicly to the user's connected social accounts; other tools can set up rules that send private Instagram messages to people who comment, ask teammates for reviews, and delete posts, comments, campaigns, tags and channel groups in Postfast. Sign-in is Hermes's own MCP OAuth (hermes mcp login postfast), so Hermes stores the token. The package marks the server untrusted, so Hermes asks before each tool call and refuses them in unattended runs."
+maintainer: Go Brand LLC
+tier: community
+category: tools
+docs_url: https://github.com/go-brand/postfast-plugin/tree/main/postfast-hermes#readme
+image: https://raw.githubusercontent.com/go-brand/postfast-plugin/8b20c5cf88e2a5f19839c678b84ef11dd98659b4/postfast-hermes/assets/catalog.png
+readme: true
+requires_hermes: ">=1.1.1"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

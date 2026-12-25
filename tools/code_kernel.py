@@ -41,7 +41,7 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
-from tools.context import prompt_callback_accessors
+from tools.context import prompt_callback_accessors, script_stop_scope
 from tools.results import truncation_notice
 from tools.terminal_tool_result import _cwd_fallback_note
 
@@ -1178,6 +1178,7 @@ def _cwd_fallback_fields(missing_cwd: str, *ran_in: Any) -> dict[str, str]:
     return {"cwd_fallback": note} if note else {}
 
 
+@script_stop_scope()
 def execute_in_session_kernel(
     code: str, *, task_id: str, mode: str, child_python: str, child_cwd: str,
     sandbox_tools: frozenset, timeout: int, max_tool_calls: int, reset: bool, is_interrupted,

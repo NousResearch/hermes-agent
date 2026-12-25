@@ -44,7 +44,7 @@ from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
-from tools.context import clear_current_thread_interrupt
+from tools.context import clear_current_thread_interrupt, hard_stop_pending
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -1038,6 +1038,9 @@ def _no_code_error(code: str) -> Optional[str]:
     return None
 
 
+_STOPPED_BEFORE_START = "browser_exec did not run: a stop was requested before it started."
+
+
 def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                   task_id: Optional[str]) -> tuple[Optional[str], Optional[dict[str, Optional[str]]]]:
     """``(refusal, pins)``: the tool error refusing ``code`` (a blocked URL, an unshowable workspace file, or no
@@ -1065,7 +1068,8 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
                           user_summary=guard.get("user_summary")), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
-        clear_current_thread_interrupt()
+        if not clear_current_thread_interrupt():  # an explicit stop is not stale
+            return tool_error(_STOPPED_BEFORE_START), None
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as
     # they were: no pin.
     reviewed = shown is not None and (guard.get("user_approved") or guard.get("smart_approved"))
@@ -1162,6 +1166,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             from agent.periodic_scheduler import schedule
             owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
             try:
+                # Browser setup can take seconds, and the CLI never polls the interrupt once started.
+                if hard_stop_pending():
+                    return {"error_result": tool_error(_STOPPED_BEFORE_START)}
                 return {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)}
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(

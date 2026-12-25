@@ -32,7 +32,9 @@ from agent.display import (
     get_tool_emoji as _get_tool_emoji, redact_tool_args_for_display as _redact_tool_args_for_display,
     tool_row_emoji as _tool_row_emoji,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
+from agent.interrupt_control import (
+    _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, inherit_pending_stop, interrupt_skip_wording,
+)
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -562,6 +564,7 @@ def _registered_tool_worker(agent):
     with agent._tool_worker_threads_lock:
         agent._tool_worker_threads.add(tid)
     try:
+        inherit_pending_stop(agent, tid)
         yield tid
     finally:
         with agent._tool_worker_threads_lock:

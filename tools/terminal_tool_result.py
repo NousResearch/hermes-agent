@@ -175,6 +175,21 @@ def _truncate_head_tail(output: str) -> str:
     return truncate_head_tail(output, get_max_bytes())
 
 
+def _error_json(error: str, *, exit_code: int = -1, status: Optional[str] = None, **extra) -> str:
+    """The terminal error envelope: ``output``/``exit_code``/``error`` (+ ``status``, extras)."""
+    body: dict[str, Any] = {"output": "", "exit_code": exit_code, "error": error}
+    if status is not None:
+        body["status"] = status
+    body.update(extra)
+    return json.dumps(body, ensure_ascii=False)
+
+
+def _stopped_before_start() -> str:
+    """Result for an approved command that an explicit stop reached before it started."""
+    return _error_json("The command did not run: a stop was requested before it started.",
+                       exit_code=130, status="interrupted", executed=False)
+
+
 def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Optional[str]:
     """Recovery hints for well-known failure shapes (tools/terminal_hints.py);
     on rc=0, warn when a pipeline tail / `|| echo` may mask an upstream

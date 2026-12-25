@@ -65,23 +65,30 @@ def test_undo_preserves_patch_warning_after_external_edit(skill, monkeypatch):
     assert "modified since" in result.get("_warning", ""), result
 
 
-@pytest.mark.parametrize("ordinal", [1, -1], ids=["rewound", "refused"])
-def test_tui(skill, ordinal):
+@pytest.mark.parametrize("cut", ["rewind", "submit"])
+@pytest.mark.parametrize("refused", [False, True], ids=["cut", "refused"])
+def test_tui(skill, cut, refused):
     from persistence_assembly import open_persistence, profile_scope
-    from tui_gateway.server import _rewind_active_session_history
+    from tui_gateway.server import _rewind_active_session_history, _truncate_history_for_submit
     with open_persistence(profile_scope(home=skill)) as store:
         seed_session(store, "s", "cli")
         seed_messages(store, "s", *TURNS)
-        warm = conversation(store, "s")
+        warm = [{**m, "_row_id": row["id"]} for m, row in zip(conversation(store, "s"), transcript_rows(store, "s"))]
         session = {"agent": SimpleNamespace(_session_messages=warm, session_id="s"), "history": list(warm),
                    "history_lock": threading.Lock(), "history_version": 0, "session_key": "s"}
         _viewed("s")
-        if ordinal < 0:  # nothing was removed: the stub is still right
+        if cut == "submit":  # prompt.submit's own cut (edit / regenerate)
+            err, _ = _truncate_history_for_submit("r", "s", session, {
+                "truncate_before_row_id": warm[2]["_row_id"], "confirm_truncate": not refused}, None)
+            assert bool(err) is refused
+        elif refused:
             with pytest.raises(ValueError):
-                _rewind_active_session_history(session, ordinal)
-            assert _view("s")["dedup"] is True
+                _rewind_active_session_history(session, -1)
         else:
-            _rewind_active_session_history(session, ordinal)
+            _rewind_active_session_history(session, 1)
+        if refused:  # nothing was removed: the stub is still right
+            assert len(session["history"]) == 4 and _view("s")["dedup"] is True
+        else:
             assert "GUIDE TEXT" in _view("s").get("content", "")
 
 

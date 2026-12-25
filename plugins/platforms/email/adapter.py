@@ -445,7 +445,11 @@ def _extract_attachments(msg: email_lib.message.Message, skip_attachments: bool 
                 logger.debug("Skipping non-image attachment %s (invalid magic bytes)", filename)
                 continue
         else:
-            cached_path, kind = cache_document_from_bytes(payload, filename), "document"
+            try:
+                cached_path, kind = cache_document_from_bytes(payload, filename), "document"
+            except ValueError as exc:  # over the inbound cap: drop the attachment, keep the mail
+                logger.warning("[Email] Skipping attachment: %s", exc)
+                continue
         attachments.append({"path": cached_path, "filename": filename, "type": kind, "media_type": content_type})
     return attachments
 

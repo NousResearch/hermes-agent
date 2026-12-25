@@ -34,6 +34,16 @@ Only when something should be told does Hermes run its main model to write the m
 
 Alerts pause from 22:00 to 07:00 and stop after 12 in one day. What they would have said goes into the summary at 07:30.
 
+To change this, edit `~/.hermes/config.yaml`:
+
+```yaml
+awareness:
+  quiet_start: "22:00"
+  quiet_end: "07:00"
+  digest_at: "07:30"
+  max_alerts_per_day: 12
+```
+
 Messages go to your Inbox, and to your home channel if you set one.
 
 ## Good to know

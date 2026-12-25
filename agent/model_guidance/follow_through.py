@@ -1,8 +1,8 @@
-"""Follow-through guidance for GPT and Claude. ``system_prompt._guidance_parts`` decides which sessions get it."""
+"""The one block that steers how far a model carries work. ``system_prompt._guidance_parts`` decides which sessions get it."""
 
 # Asked why something is broken, GPT finds the cause, writes "the fix is ..." and stops, in Hermes and in OpenAI's own Codex CLI
-# alike; Claude Opus 5.6 stops too, on "want me to fix it?". Naming the cases moved both; general persistence wording did not
-# move GPT. GPT/Codex get this instead of TOOL_USE_ENFORCEMENT_GUIDANCE. evals/gpt_follow_through has the measurements.
+# alike; Claude Opus 5.6 stops too, on "want me to fix it?". Naming the cases moved both; general persistence wording did not.
+# It replaces the former tool-use enforcement and execution discipline blocks. evals/gpt_follow_through has the measurements.
 FOLLOW_THROUGH_GUIDANCE = (
     "# Following through\n"
     "The user wants the outcome, not a report about it. Act in the same turn; never end with a promise, a plan or a fix you only describe.\n"
@@ -12,6 +12,7 @@ FOLLOW_THROUGH_GUIDANCE = (
     "breaks the same result. When the request is for a review, findings, a verdict or a report, deliver that and leave the work under review as it is, "
     "unless the user also wants it fixed.\n"
     "- When a subagent, background job or check reports back, take the next step its result calls for. A status line is enough only when nothing is left to do.\n"
+    "- Take dates, arithmetic, hashes and counts from a tool when you have one, never from memory.\n"
     "- Choose routine details yourself and state the choice. Approval already given still holds.\n"
     "Before you finish, read your draft reply. If it says \"the fix is\", \"next\", \"remaining\", \"I haven't changed\", \"I recommend\" or \"want me to\" about "
     "work that is in scope, reversible and possible with your tools, do that work first.\n"
@@ -20,4 +21,21 @@ FOLLOW_THROUGH_GUIDANCE = (
     "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
 )
 
-FOLLOW_THROUGH_MODELS = ("gpt", "codex", "claude")
+# Cron jobs and subagents: nobody is there to stop a repair, so a saved "check nginx" stays a check.
+UNATTENDED_FOLLOW_THROUGH_GUIDANCE = (
+    "# Following through\n"
+    "The outcome of the task counts, not a report about it. Act in the same turn; never end with a promise or a plan for work you could do now.\n"
+    "- Do everything the task asks and check the result with your tools before you call it done. Do not widen it: asked to check, review or "
+    "report, deliver that and leave what you looked at as it is.\n"
+    "- When a subagent, background job or check reports back, take the next step the task calls for.\n"
+    "- Take dates, arithmetic, hashes and counts from a tool when you have one, never from memory.\n"
+    "- Choose routine details yourself and state the choice.\n"
+    "Finish when the work is done and checked, or when what is left needs a decision, credentials or approval you do not have. Say which."
+)
+
+# Model-name substrings that get it by default. "muse" answers in prose with 0 tool calls on defaults (#96550); GLM (#53847) and
+# MiMo (#41874) stall on tool calls written as text. "nemotron" is absent on purpose: over 5 runs with and 5 without the former
+# blocks, Nemotron 3.5 Super VL moved under 1 point on three benchmarks and +3.7 on Terminal-Bench 2.1 (p = 0.14).
+FOLLOW_THROUGH_MODELS = (
+    "gpt", "codex", "claude", "gemini", "gemma", "grok", "glm", "qwen", "deepseek", "muse", "kimi", "minimax", "mimo", "mistral",
+)

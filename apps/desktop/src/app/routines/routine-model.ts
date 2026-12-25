@@ -30,7 +30,7 @@ function resting(job: CronJob): boolean {
  * flight supersedes the previous result, as it does for the chat sidebar's attention.
  */
 export function routineIssue(job: CronJob, nowMs = Date.now()): null | RoutineIssue {
-  if (jobRunInFlight(job)) {
+  if (jobRunInFlight(job) || routinePaused(job)) {
     return null
   }
 

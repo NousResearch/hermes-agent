@@ -35,6 +35,7 @@ from persistence.authority.coordination import (
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
+from utils import file_signature, mtime_is_racy
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
@@ -108,6 +109,11 @@ _last_orphan_sweep: dict[str, float] = {}
 # handing the copy back would otherwise be re-offered every tick: re-offering touches no ledger
 # column, so each re-offer gets its own ``_CLAIM_LEASE_S`` here, and only the first one warns.
 _reoffered_at: dict[tuple[str, str], float] = {}
+# home key -> (store file signature, monotonic time) of the last read that found nothing the sweep could ever act on
+# (``_nothing_to_sweep``). Any commit moves the signature. The age bounds it for a filesystem that reports an open
+# file's timestamps late.
+_nothing_owed_at: dict[str, tuple[tuple, float]] = {}
+_NOTHING_OWED_MAX_AGE_S = 600.0
 # delegation_id -> number of copies a consumer holds off-queue (``mark_copy_held``). The sweep counts
 # them as live alongside the queued ones, so it never adds a duplicate beside a held copy.
 _held_copies: collections.Counter = collections.Counter()
@@ -525,6 +531,52 @@ def _note_reoffers(home: str, lost: list, now: float) -> None:
         len(lost), ", ".join(lost))
 
 
+def _ledger_signature(location: Path) -> Optional[tuple]:
+    """The store's file and WAL signatures, or None while either is too fresh to rule out a write in the same
+    timestamp tick (``utils.mtime_is_racy``). An empty WAL reads as none: it holds no commit, and a read-only open
+    of a closed store leaves one behind."""
+    signature = []
+    for path in (location, location.with_name(f"{location.name}-wal")):
+        try:
+            st = path.stat()
+        except FileNotFoundError:
+            st = None
+        if st is None or not st.st_size:
+            signature.append(None)
+        elif mtime_is_racy(st.st_mtime_ns):
+            return None
+        else:
+            signature.append(file_signature(st))
+    return tuple(signature)
+
+
+def _nothing_to_sweep(home: str) -> bool:
+    """Whether the current profile's ledger holds no row a sweep could act on now or later: no unit or subagent in
+    flight (its owner may die without another write) and no completion awaiting delivery, however fresh or claimed
+    (it turns stale by the clock alone). Read without the store's writer, and answered from the files' signature
+    while they have not moved since such a read, so an idle profile's sweep opens nothing."""
+    from persistence_assembly import store_location  # health: allow PLC0415 -- measured startup cost (the store layer), deferred as in ``_ledger_reader``
+    location = store_location(_scope())
+    if location is None or not location.exists():
+        return False
+    require_ledger_owner()
+    signature, clock = _ledger_signature(location), time.monotonic()
+    with _orphan_lock:
+        seen = _nothing_owed_at.get(home)
+    if seen is not None and seen[0] == signature and clock - seen[1] < _NOTHING_OWED_MAX_AGE_S:
+        return True
+    with _ledger_reader() as reader:
+        ledger = reader.coordination
+        owed = (ledger.list_orphan_completions(now=float("inf")) or ledger.list_inflight_delegations()
+                or ledger.list_inflight_subagents())
+    with _orphan_lock:
+        if owed or signature is None or signature != _ledger_signature(location):
+            _nothing_owed_at.pop(home, None)
+        else:
+            _nothing_owed_at[home] = (signature, clock)
+    return not owed
+
+
 def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> int:
     """Re-offer this home's pending completions that no live in-memory copy will deliver (#97202, #140718).
 
@@ -549,11 +601,11 @@ def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> 
     deliver twice. Rows past the delivery budget or the replay age converge to ``dropped``. Reads the
     current profile's ledger: callers bind the owning profile first."""
     alive = _owner_liveness()
-    if alive is None or not _ledger_exists():
+    home = hermes_home_key(get_hermes_home())
+    if alive is None or _nothing_to_sweep(home) or not _ledger_exists():
         return 0  # never create a ledger just to sweep it
     recover_abandoned_delegations()
     now = time.time() if now is None else now
-    home = hermes_home_key(get_hermes_home())
     from terminal_backends.process_registry import process_registry
     live = _queued_completion_ids(target_queue, process_registry.completion_queue)
     with _orphan_lock:
@@ -1801,5 +1853,6 @@ def _reset_for_tests() -> None:
         _startup_replayed.clear()
         _last_orphan_sweep.clear()
         _reoffered_at.clear()
+        _nothing_owed_at.clear()
     with _held_lock:
         _held_copies.clear()

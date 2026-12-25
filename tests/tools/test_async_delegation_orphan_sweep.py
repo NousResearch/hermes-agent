@@ -6,6 +6,7 @@ tests produce the orphan with a real owner process against a real temp ``state.d
 (``now=``) or written into the row, never raced against the wall clock.
 """
 
+import json
 import logging
 import os
 import queue
@@ -370,6 +371,110 @@ def test_offer_released_after_a_failed_tui_turn_is_re_offered(tmp_path, monkeypa
         assert (row["delivery_state"], row["delivery_claim"], row["delivery_attempts"]) == ("pending", None, 1)
         assert ad.sweep_orphaned_completions(q, now=row["updated_at"] + ad._ORPHAN_STALE_S + 1) == 1
     assert [e["delegation_id"] for e in _drain(q)] == [delegation_id]
+
+
+# ── An idle profile's sweep ─────────────────────────────────────────────────────────────────────────────────────
+def _settle(home: Path) -> None:
+    """Age the store's files past the same-tick window, as an idle profile's are."""
+    old = time.time() - 60
+    for path in home.glob("state.db*"):
+        os.utime(path, (old, old))
+
+
+@pytest.fixture
+def opens(monkeypatch):
+    """Every ledger handle the sweep opens: ``reader`` or ``writer``."""
+    seen, reader, writer = [], ad._ledger_reader, ad._ledger
+    monkeypatch.setattr(ad, "_ledger_reader", lambda: seen.append("reader") or reader())
+    monkeypatch.setattr(ad, "_ledger", lambda *a: seen.append("writer") or writer(*a))
+    return seen
+
+
+def _idle_home(tmp_path) -> Path:
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    with _Home(home), ad._ledger() as store:
+        store.coordination.list_inflight_delegations()
+    _settle(home)
+    return home
+
+
+def _insert_from_another_process(home: Path, delegation_id: str, **cols) -> None:
+    """A finished row a process that has since died left behind, committed by a real other process."""
+    row = {"delegation_id": delegation_id, "origin_session": "s", "state": "error", "dispatched_at": 1.0,
+           "completed_at": time.time(), "updated_at": time.time(), "delivery_state": "pending", "owner_pid": 2 ** 22 + 7,
+           "owner_started_at": 1, **cols}
+    row.setdefault("event_json", json.dumps({"type": "async_delegation", "delegation_id": delegation_id}))
+    code = ("import sqlite3, sys, json; c = sqlite3.connect(sys.argv[1]); r = json.loads(sys.argv[2]); "
+            "c.execute(f\"INSERT INTO async_delegations ({', '.join(r)}) VALUES ({', '.join('?' * len(r))})\", "
+            "tuple(r.values())); c.commit(); c.close()")
+    subprocess.run([sys.executable, "-c", code, str(home / "state.db"), json.dumps(row)], check=True, timeout=60)
+
+
+def test_an_idle_profile_is_swept_without_its_writer_and_then_without_opening_it(tmp_path, opens):
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        opens.clear()
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert opens == ["reader"]
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert opens == ["reader"]
+
+
+def test_a_row_another_process_writes_after_an_idle_sweep_is_still_offered(tmp_path, opens):
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        assert ad.sweep_orphaned_completions(q) == ad.sweep_orphaned_completions(q) == 0
+        _insert_from_another_process(home, "d-late")
+        # Too fresh to offer now, and nothing will be written again before it is due: seeing it must not read as idle,
+        # even once the files have settled.
+        assert ad.sweep_orphaned_completions(q) == 0
+        _settle(home)
+        assert ad.sweep_orphaned_completions(q) == 0
+        assert ad.sweep_orphaned_completions(q, now=time.time() + ad._ORPHAN_STALE_S + 1) == 1
+        assert [evt["delegation_id"] for evt in _drain(q)] == ["d-late"]
+
+
+@pytest.mark.parametrize("row", [
+    {"state": "running", "completed_at": None, "event_json": None},
+    {"delivery_claim": "tui:1:x", "delivery_claimed_at": 9e9},
+], ids=["running", "claimed"])
+def test_a_row_that_can_come_due_by_the_clock_alone_keeps_the_profile_from_reading_as_idle(tmp_path, opens, row):
+    """A running unit whose owner dies, or a claim whose holder does, writes nothing more."""
+    home, q = _idle_home(tmp_path), queue.Queue()
+    row.setdefault("owner_pid", os.getpid())  # alive now
+    _insert_from_another_process(home, "d-1", **{**row, "owner_started_at": None})
+    _settle(home)
+    with _Home(home):
+        for _ in range(3):
+            opens.clear()
+            assert ad.sweep_orphaned_completions(q) == 0
+            assert opens and not ad._nothing_owed_at
+
+
+def test_a_store_written_in_the_last_moments_is_read_again(tmp_path, opens):
+    """A second commit in the timestamp tick of the first moves no signature, so a fresh one is never trusted."""
+    home, q = _idle_home(tmp_path), queue.Queue()
+    with _Home(home):
+        now = time.time()
+        os.utime(home / "state.db", (now, now))
+        ad.sweep_orphaned_completions(q)
+        ad.sweep_orphaned_completions(q)
+        assert opens.count("reader") == 2 and not ad._nothing_owed_at
+
+
+def test_the_idle_answer_is_per_profile_and_expires(tmp_path, opens, monkeypatch):
+    one, q = _idle_home(tmp_path / "one"), queue.Queue()
+    two = _idle_home(tmp_path / "two")
+    for home in (one, two):
+        with _Home(home):
+            ad.sweep_orphaned_completions(q)
+    assert opens.count("reader") == 2
+    clock = time.monotonic() + ad._NOTHING_OWED_MAX_AGE_S + 1
+    monkeypatch.setattr(ad.time, "monotonic", lambda: clock)
+    with _Home(one):
+        ad.sweep_orphaned_completions(q)
+    assert opens.count("reader") == 3
 
 
 def test_throttle_runs_at_most_one_sweep_per_home_per_interval(tmp_path, monkeypatch):

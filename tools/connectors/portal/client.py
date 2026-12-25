@@ -23,6 +23,7 @@ from tools.connectors.portal.wire import (
     ConnectorPolicyResponse,
     ConnectorPolicyWriteResponse,
     ConnectorToolsListing,
+    ManagedPackagesResponse,
 )
 from tools.managed_gateway_auth import read_nous_access_token
 from tools.managed_gateway_identity import connector_headers, log_connector_outcome, response_request_id
@@ -167,6 +168,13 @@ class PortalConnectorClient:
         response, status, route = self._request("PUT", "/api/v1/connectors/policy", body)
         return self._parse(ConnectorPolicyWriteResponse, response, status, route, PortalConnectorUnavailable, "portal policy unavailable")
 
+    def managed_packages(self) -> ManagedPackagesResponse:
+        """The caller's team package feed (available vs assigned by default). Read-only: nothing here
+        installs, enables or changes a connector grant."""
+        response, status, route = self._request("GET", "/api/v1/managed-packages")
+        return self._parse(ManagedPackagesResponse, response, status, route, PortalConnectorUnavailable,
+                           "portal managed packages unavailable")
+
     def _request(
         self,
         method: str,
@@ -221,7 +229,7 @@ def _route_key(path: str) -> str:
     return ".".join(["portal", *named]) or "portal"
 
 
-_PORTAL_ROUTE_WORDS = frozenset({"connectors", "tools", "catalog", "public", "accounts", "policy"})
+_PORTAL_ROUTE_WORDS = frozenset({"connectors", "tools", "catalog", "public", "accounts", "policy", "managed-packages"})
 
 
 def _safe_json(response: Any) -> Any:

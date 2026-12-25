@@ -1233,6 +1233,10 @@ terminal:
 
 The variable is forwarded into the script's environment with the **owning agent's** value: for a job that belongs to an agent served by a multi-agent gateway or the Desktop/dashboard backend, the value is resolved through that agent's secret scope, never the launch agent's process environment, and that agent's own `.env` credentials never reach another agent's scripts. Hermes-managed provider credentials (`OPENAI_API_KEY`, gateway tokens, …) cannot be declared — the sanitizer rejects them. On a single-agent install the script inherits what the gateway's `.env` put in the process environment, as before. Log presence (`set`/`MISSING`), never the value: script output is delivered verbatim.
 
+#### Which job is running
+
+A `script`, a `monitor_script` and every terminal command of an agent cron run see `HERMES_CRON_SESSION=1` and `HERMES_CRON_JOB_ID=<job id>`, so a script or a tool it calls can tell which job it serves (for example, to look up the job's owner or to tag its own logs). The id is for correlation, not authentication. It is set only for that run: other sessions, later commands and shell snapshots never carry it.
+
 ### The agent sets these up for you
 
 The `cronjob_manage` tool's schema exposes `no_agent` to Hermes directly, so you can describe a watchdog in chat and let the agent wire it up:

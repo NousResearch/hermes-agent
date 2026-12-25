@@ -2204,6 +2204,9 @@ class _CronRunScope:
             record_session_cwd(self.task_id, self.workdir)
         self._cron_session_var = _VAR_MAP["HERMES_CRON_SESSION"]
         self._cron_session_token = None
+        self._job_id = job_id
+        self._cron_job_id_var = _VAR_MAP["HERMES_CRON_JOB_ID"]
+        self._cron_job_id_token = None
         self._non_dispatcher_token = None
         self._spend_token = None
 
@@ -2211,6 +2214,8 @@ class _CronRunScope:
         # Scope cron approval policy; exit() RESETS via token (pinning "" would suppress the legacy
         # os.environ fallback used by standalone entrypoints/tests).
         self._cron_session_token = self._cron_session_var.set("1")
+        # Terminal subprocesses of this run can tell which job they serve.
+        self._cron_job_id_token = self._cron_job_id_var.set(str(self._job_id))
         # Mark NOT the kanban worker: a worker's cronjob(action="run") lands here with
         # HERMES_KANBAN_TASK in env, and an unrelated job could close the worker's task. Must be a
         # ContextVar, NOT an os.environ clear (env is shared with the worker heartbeat and
@@ -2228,6 +2233,8 @@ class _CronRunScope:
         clear_session_vars(self._ctx_tokens)  # also clears _SESSION_CWD
         if self._cron_session_token is not None:
             self._cron_session_var.reset(self._cron_session_token)
+        if self._cron_job_id_token is not None:
+            self._cron_job_id_var.reset(self._cron_job_id_token)
         if self._non_dispatcher_token is not None:
             exit_non_dispatcher_owned_context(self._non_dispatcher_token)
         if self._spend_token is not None:

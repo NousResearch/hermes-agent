@@ -42,6 +42,9 @@ if an existing project fits, use it. A duplicate project is worse than none.
 - The `hermes` CLI on `PATH` (or `HERMES_BIN` set to it). The helper calls `hermes project create`.
 - Python 3.9 or newer. No packages to install.
 - The helper acts on the profile that `HERMES_HOME` names, the same one the session runs in.
+  Profiles on one host share `<root>/projects.db`; the helper lists only the projects attached to
+  the current profile, as `hermes project list` does. Slugs are unique across all of them, so a new
+  slug may get a `-2` suffix. It opens the database read-only and writes through the CLI.
 
 ## How to Run
 
@@ -52,7 +55,8 @@ python3 ~/.hermes/skills/productivity/project-keeper/scripts/project_keeper.py l
 ```
 
 New projects are created under `<HERMES_HOME>/projects/<slug>/`. Pass `--root DIR` before the
-subcommand to keep them somewhere else. The index is `PROJECTS.md` in that root.
+subcommand to keep them somewhere else. The index is `PROJECTS.md` in that root. It also lists this
+profile's projects that live elsewhere (an adopted repo, for one), with their absolute path.
 
 ## Quick Reference
 
@@ -64,7 +68,7 @@ subcommand to keep them somewhere else. The index is `PROJECTS.md` in that root.
 | `log SLUG "what changed"` | Append a dated line to the card |
 | `status SLUG active\|paused\|done` | Set the card status. `done` archives the native project |
 | `sweep` | Register every unfiled folder in the root |
-| `sweep --sandbox` | Same, for a container terminal's `/workspace`, run from the host |
+| `sweep --sandbox` | Same, for a Docker terminal's `/workspace`, run from the host. Its index covers that folder only |
 
 ## Procedure
 
@@ -96,15 +100,22 @@ python3 ~/.hermes/skills/productivity/project-keeper/scripts/project_keeper.py s
 The sweep is plain file and CLI work, with no model call, so a cron entry or a systemd timer every
 few minutes costs nothing.
 
+The workspace is `<sandbox dir>/docker/<task id>/workspace`; the newest non-empty one is swept. The
+sandbox dir is `<HERMES_HOME>/sandboxes`. If you moved it (`TERMINAL_SANDBOX_DIR`, or `sandbox_dir`
+under `terminal` in `config.yaml`), set `TERMINAL_SANDBOX_DIR` in the scheduled job too. Pass
+`--root DIR` before `sweep` to name a workspace yourself.
+
 ## Pitfalls
 
 - An empty folder is not registered. `sweep` waits until it holds a file.
 - An existing `PROJECT.md` is never overwritten. Delete the card yourself to regenerate it.
 - Folders a container wrote as another user may not be writable from the host. The sweep still
   registers them and skips the card.
+- A symlinked `PROJECT.md` or `PROJECTS.md` is never written through, and `sweep --sandbox` skips
+  symlinked folders: a container must not be able to point the host at other files.
 - `status SLUG done` archives the native project and keeps the folder. Nothing is deleted.
 - Cards get pasted and read aloud. Keep secrets, tokens and private messages out of them.
-- `PROJECTS.md` is regenerated on every `list`, `new` and `sweep`. Edit the cards, not the index.
+- `PROJECTS.md` is regenerated on every `list`, `new`, `adopt`, `status` and `sweep`. Edit the cards, not the index.
 
 ## Verification
 

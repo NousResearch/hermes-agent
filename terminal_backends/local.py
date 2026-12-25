@@ -47,7 +47,7 @@ from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
-    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+    _DROP_CONFIRMATION_ALIASES, _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
@@ -1098,6 +1098,15 @@ def _append_dropped_path_entries(cmd_string: str, parent_path: str) -> str:
                'case ":$PATH:" in *":$__hermes_p:"*) ;; *) PATH="${PATH:+$PATH:}$__hermes_p" ;; esac; '
                "done; unset __hermes_p; export PATH")
     return restore + "\n" + cmd_string
+
+
+def _prepare_background_command(cmd_string: str, parent_path: str, shell: str) -> str:
+    """The foreground's PATH and alias repairs for a background login *shell*, which has no snapshot.
+    bash parses line by line and execs the last command in place (the job keeps its own pid and name);
+    zsh parses the whole string first, so only ``eval`` makes it see the repaired aliases."""
+    if os.path.basename(shell) not in ("bash", "bash.exe"):
+        cmd_string = f"eval {shlex.quote(cmd_string)}"
+    return f"{_DROP_CONFIRMATION_ALIASES}; " + (_append_dropped_path_entries("", parent_path) or "\n") + cmd_string
 
 
 # --- Process-group teardown (POSIX) ---

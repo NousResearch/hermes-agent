@@ -18,8 +18,11 @@ def _die(msg: str, code: int = 1, *, err: bool = False) -> NoReturn:
     sys.exit(code)
 
 
-def _confirm(prompt: str) -> bool:
+def _confirm(prompt: str, *, stderr: bool = False) -> bool:
     """y/N prompt; EOF / Ctrl-C count as "no"."""
+    if stderr:
+        print(prompt, end="", file=sys.stderr, flush=True)
+        prompt = ""
     try:
         answer = input(prompt).strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -621,21 +624,21 @@ def _profile_register_bot(args):
     from hermes_cli.profile_bot_registration import BotRegistrationError, register_local_bot, validate_registration
 
     try:
-        title = validate_registration(args.profile_name, args.title)
+        name, title = validate_registration(args.profile_name, args.title)
         if not args.yes and (
             not sys.stdin.isatty()
-            or not _confirm(f"Register {args.profile_name!r} as {title!r} in native Bot Mode? [y/N] ")
+            or not _confirm(f"Register {name!r} as {title!r} in native Bot Mode? [y/N] ", stderr=args.json)
         ):
             _die("Bot registration not approved.", err=True)
-        sid, registered = register_local_bot(args.profile_name, title)
+        sid, registered = register_local_bot(name, title)
     except BotRegistrationError as exc:
         _die(str(exc), err=True)
     except GatewayClientError:
         _die("Gateway did not confirm registration. Inspect the roster before retrying.", err=True)
     if args.json:
-        print(json.dumps({"profile": args.profile_name, "canonical_session_id": sid, "registered": registered}))
+        print(json.dumps({"profile": name, "canonical_session_id": sid, "registered": registered}))
     else:
-        print(f"{args.profile_name}: native Bot Chat verified ({sid}).")
+        print(f"{name}: native Bot Chat verified ({sid}).")
 
 
 # Order mirrors the original if/elif chain; None = bare ``hermes profile``.

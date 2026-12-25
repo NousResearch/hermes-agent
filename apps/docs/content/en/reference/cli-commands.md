@@ -2335,7 +2335,10 @@ the profile. Run it on the host with its Hermes gateway already running. It asks
 for confirmation unless `--yes` is passed, leaves the role, access, accounts, and
 routines unchanged, and makes no model call. Repeating the same registration
 reuses the existing Bot Chat. If another title is already set, the command refuses
-to replace it; manage existing bot settings in Desktop.
+to replace it; manage existing bot settings in Desktop. Profile names follow the
+same rules as other profile commands, including underscores and case normalization.
+With `--json`, the interactive confirmation goes to stderr and the successful
+registration receipt goes to stdout.
 
 ## `hermes completion`
 

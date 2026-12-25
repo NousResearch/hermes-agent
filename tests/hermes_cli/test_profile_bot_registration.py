@@ -2,6 +2,8 @@
 
 import asyncio
 from copy import deepcopy
+import io
+from types import SimpleNamespace
 
 import pytest
 
@@ -9,10 +11,11 @@ from hermes_cli.profile_bot_registration import BotRegistrationError, register_b
 
 
 class Gateway:
-    def __init__(self):
+    def __init__(self, name="editor"):
+        self.name = name
         self.rows = {
             "inventory-brief": {"name": "inventory-brief", "ui_meta": {"other": True}},
-            "editor": {"name": "editor", "description": "Draft notices", "ui_meta_revisions": {}},
+            name: {"name": name, "description": "Draft notices", "ui_meta_revisions": {}},
         }
         self.calls = []
         self.conflict = False
@@ -23,10 +26,10 @@ class Gateway:
         if method == "profiles.list":
             assert args == {"include_sessions": True}
             return {"profiles": deepcopy(list(self.rows.values()))}
-        assert args["profile"] == "editor"
-        row = self.rows["editor"]
+        assert args["profile"] == self.name
+        row = self.rows[self.name]
         if method == "profiles.configure":
-            assert args["name"] == "editor"
+            assert args["name"] == self.name
             assert set(args["ui_meta"]) == {"hermes-bots"}
             assert args["ui_meta_expected_revisions"] == {"hermes-bots": 0}
             if self.conflict:
@@ -34,10 +37,10 @@ class Gateway:
             row.setdefault("ui_meta", {}).update(args["ui_meta"])
             return {"ok": True, "applied": {"ui_meta": True}}
         assert method == "session.create"
-        assert args == {"profile": "editor", "source": "gui", "title": "Bot Chat",
+        assert args == {"profile": self.name, "source": "gui", "title": "Bot Chat",
                         "hidden": True, "follow_profile_config": True}
         if self.persist:
-            row["canonical_session"] = {"id": "canonical-editor", "root_title": "Bot Chat"}
+            row["canonical_session"] = {"id": f"canonical-{self.name}", "root_title": "Bot Chat"}
         return {"session_id": "runtime-is-not-a-receipt"}
 
 
@@ -77,7 +80,7 @@ def test_no_overwrite_of_existing_bot_mode_fields():
     assert [method for method, _ in gateway.calls] == ["profiles.list"]
 
 
-@pytest.mark.parametrize("name", ["default", "../editor", "editor / tmp"])
+@pytest.mark.parametrize("name", ["default", " Default ", "../editor", "editor / tmp"])
 def test_invalid_targets_never_contact_gateway(name):
     gateway = Gateway()
     with pytest.raises(BotRegistrationError, match="existing named profile"):
@@ -145,3 +148,43 @@ def test_just_installed_profile_admitted_without_restarting_host(monkeypatch, tm
     monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.serve_profile_hot", serve)
     assert register_local_bot("editor", "Editor") == ("canonical-editor", True)
     assert admitted == [(root, "editor")]
+
+
+def test_mixed_case_profile_with_underscore_registers_and_reuses_canonical_chat():
+    gateway = Gateway("my_bot")
+    assert asyncio.run(register_bot(gateway, "My_Bot", "My Bot")) == ("canonical-my_bot", True)
+    assert asyncio.run(register_bot(gateway, "my_bot", "My Bot")) == ("canonical-my_bot", False)
+    assert [method for method, _ in gateway.calls].count("profiles.configure") == 1
+    assert [method for method, _ in gateway.calls].count("session.create") == 1
+
+
+@pytest.mark.parametrize("answer", ["yes", "no"])
+def test_cli_json_confirmation_uses_stderr(monkeypatch, capsys, answer):
+    import json
+    from hermes_cli.profile_cmd import cmd_profile
+
+    stdin = io.StringIO(f"{answer}\n")
+    monkeypatch.setattr(stdin, "isatty", lambda: True)
+    monkeypatch.setattr("sys.stdin", stdin)
+    calls = []
+
+    def register(name, title):
+        calls.append((name, title))
+        return "canonical-my_bot", True
+
+    monkeypatch.setattr("hermes_cli.profile_bot_registration.register_local_bot", register)
+    args = SimpleNamespace(profile_action="register-bot", profile_name="My_Bot", title=None, yes=False, json=True)
+    if answer == "yes":
+        cmd_profile(args)
+    else:
+        with pytest.raises(SystemExit) as exc:
+            cmd_profile(args)
+        assert exc.value.code == 1
+    out, err = capsys.readouterr()
+    assert "Register 'my_bot' as 'my_bot' in native Bot Mode?" in err
+    if answer == "yes":
+        assert json.loads(out) == {"profile": "my_bot", "canonical_session_id": "canonical-my_bot", "registered": True}
+        assert calls == [("my_bot", "my_bot")]
+    else:
+        assert out == ""
+        assert not calls

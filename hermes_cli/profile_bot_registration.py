@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import time
 
 _BOT_KEY = "hermes-bots"
@@ -15,13 +14,20 @@ class BotRegistrationError(ValueError):
     """Registration is refused or cannot be verified."""
 
 
-def validate_registration(name: str, title: str | None) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", name) or name == "default":
+def validate_registration(name: str, title: str | None) -> tuple[str, str]:
+    from hermes_cli.profiles import normalize_profile_name, validate_profile_name
+
+    try:
+        name = normalize_profile_name(name)
+        validate_profile_name(name)
+    except ValueError as exc:
+        raise BotRegistrationError("Choose an existing named profile, not default.") from exc
+    if name == "default":
         raise BotRegistrationError("Choose an existing named profile, not default.")
     title = name if title is None else title.strip()
     if not title or len(title) > 80 or not title.isprintable():
         raise BotRegistrationError("Bot title must be 1 to 80 printable characters.")
-    return title
+    return name, title
 
 
 async def _find_profile(client, name):
@@ -44,7 +50,7 @@ async def register_bot(client, name: str, title: str) -> tuple[str, bool]:
     reused and a different title is never overwritten. A partial registration
     can be resumed without re-installing the profile or creating a second chat.
     """
-    title = validate_registration(name, title)
+    name, title = validate_registration(name, title)
     row = await _find_profile(client, name)
     metadata = row.get("ui_meta") or {}
     revisions = row.get("ui_meta_revisions")
@@ -94,7 +100,7 @@ def register_local_bot(name: str, title: str) -> tuple[str, bool]:
 
     if os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip():
         raise BotRegistrationError("Run this on the host that owns the profile, not through a remote gateway override.")
-    title = validate_registration(name, title)
+    name, title = validate_registration(name, title)
     try:
         target = get_profile_dir(name)
     except ValueError as exc:

@@ -17,6 +17,7 @@ class FakeApps:
     def __init__(self):
         self.mail: dict[str, list[dict]] = {}
         self.down: set[str] = set()
+        self.signed_out: set[str] = set()
         self.calls: list[tuple] = []
 
     def add(self, message_id, source="mcp:mail", **mail):
@@ -25,6 +26,8 @@ class FakeApps:
 
     def read(self, source, tool, arguments, *, timeout, account=None):
         self.calls.append((source, tool, account))
+        if source in self.signed_out:
+            raise ConnectorReadError("AUTH_REQUIRED", "Run `hermes mcp login mail`.", sign_in=True)
         if source in self.down:
             raise ConnectorReadError("MCP_ERROR", "The server is down.")
         box = self.mail.get(source, [])

@@ -20,6 +20,8 @@ class AwarenessAccount(Result):
     last_ok_at: str | None = None
     # Why the last check failed; None while checks work.
     error: str | None = None
+    # The last check failed because a person must sign in to the account again.
+    sign_in: bool = False
     # The job that checks accounts is paused or gone; turning the account on again starts it.
     paused: bool
 

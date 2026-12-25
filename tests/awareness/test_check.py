@@ -130,6 +130,19 @@ def test_a_slow_account_neither_starves_nor_breaks_the_others(apps, verdicts, fi
     assert store.account_row("mcp:mail2")["failures"] == store.account_row("mcp:mail")["failures"] == 0
 
 
+def test_status_tells_a_lapsed_sign_in_from_another_failure(apps, verdicts, fire):
+    from awareness.status import status
+
+    consent.set_watching("mcp:mail", True)
+    seen = []
+    for signed_out, down in (({"mcp:mail"}, set()), (set(), {"mcp:mail"}), (set(), set())):
+        apps.signed_out, apps.down = signed_out, down
+        fire()
+        row = status()["accounts"][0]
+        seen.append((row["sign_in"], bool(row["error"])))
+    assert seen == [(True, True), (False, True), (False, False)]
+
+
 def test_text_that_reads_like_instructions_is_left_out(apps, verdicts, fire):
     """Cron refuses a whole prompt its scan flags, so one hostile mail would silence every other alert."""
     consent.set_watching("mcp:mail", True)

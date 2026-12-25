@@ -78,11 +78,12 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
             return
         row = rows[account.key]
         page = error = None
+        sign_in = False
         try:
             page = poll(Reader(account.app or account.key, account.connection_id, stop), account.app or row.get("app"),
                         row.get("cursor"), row.get("last_ok_at") or time.time())
         except ConnectorReadError as exc:
-            error = str(exc)
+            error, sign_in = str(exc), exc.sign_in
         except Exception as exc:  # health: allow BLE001 -- one account's odd answer must not stop the others
             logger.exception("Watched accounts: reading %s failed", account.label)
             error = f"Hermes could not read this account ({type(exc).__name__})."
@@ -97,7 +98,7 @@ def _read_accounts(accounts: list[consent.Account], stop: Callable[[], bool], ca
             elif stop():
                 store.note_cut_short(account.key)
             else:
-                store.record_failure(account.key, error or "")
+                store.record_failure(account.key, error or "", sign_in)
 
 
 def _sort_new(now: datetime, day: str) -> None:

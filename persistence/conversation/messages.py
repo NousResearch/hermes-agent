@@ -1343,12 +1343,12 @@ class MessageRepository(Protocol):
         ...
 
     def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
-        """First recallable id after the missing anchor, otherwise the last recallable id."""
+        """First id after the missing ``anchor`` that an ``exclude_rewound`` read shows, otherwise the last one; ``None`` when there is none."""
         ...
 
     def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
                     exclude_rewound: bool = False) -> AnchoredWindow:
-        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). When requested, exclude undone rows before counting but keep originals with a later surviving copy. Missing or excluded anchors give empty windows."""
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). ``exclude_rewound`` leaves out, before counting, every message whose newest stored copy was undone; an original that compaction replaced with a later copy stays. Missing or excluded anchors give empty windows."""
         ...
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),

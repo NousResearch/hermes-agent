@@ -102,6 +102,11 @@ def test_rewound_turn_not_in_recall(db, persistence, mode):
     raw = session_search(persistence=persistence, current_session_id="other", **args)
     assert "Choose marigold" not in raw and "Old confirmation" not in raw
     assert "Choose cyan" in raw and json.loads(raw)["success"]
+    if mode == "undone_anchor":  # named through the compression parent, the id still scrolls its own session
+        seed_session(db, "before", "cli")
+        raw_holder(db)._execute_write(lambda conn: conn.execute("UPDATE sessions SET parent_session_id = 'before' WHERE id = ?", (sid,)))
+        by_parent = json.loads(session_search(persistence=persistence, session_id="before", around_message_id=undone))
+        assert (by_parent["session_id"], by_parent["around_message_id"]) == (sid, anchor)
 
 
 def test_recall_keeps_original_ids_across_carried_tail(db, persistence):

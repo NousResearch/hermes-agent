@@ -20,7 +20,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import RECALL_VISIBLE_SQL, SUPERSEDED_ORIGINAL_SQL, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -193,6 +193,15 @@ def _displayed(where: list[str]) -> bool:
     return "(m.active = 1 OR m.compacted = 1)" in where
 
 
+# A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
+# content; a demoted tool result's stub), live or archived by a later compaction. Undo rows and verbatim carried
+# copies have no such twin.
+SUPERSEDED_ORIGINAL_SQL = (
+    "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
+    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+
+
 def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
@@ -241,9 +250,10 @@ def _search_filter_clauses(
 
 def _one_copy_terms(where: list[str], conn) -> list[str]:
     """The one-hit-per-message filter for the scope *where* selects; applied before LIMIT so copies can't fill it."""
-    if _displayed(where):
-        return [search_representative_sql(conn)]
-    return [search_representative_sql(conn, left_live=True)] if any(SUPERSEDED_ORIGINAL_SQL in term for term in where) else []
+    if not (shown := _displayed(where)) and not any(SUPERSEDED_ORIGINAL_SQL in term for term in where):
+        return []
+    # An undone message's archived copies are no hits either; without the uid index that check would rescan the session per match.
+    return [search_representative_sql(conn, left_live=not shown), *([recall_visible_sql(conn)] if has_uid_index(conn) else [])]
 
 
 _SEARCH_MESSAGE_RESULT_FIELDS = (
@@ -353,10 +363,11 @@ def get_anchored_view(
     bookend_start_rows: list[Any] = []
     bookend_end_rows: list[Any] = []
     if bookend > 0:
-        visible = f" AND {RECALL_VISIBLE_SQL}" if exclude_rewound else ""
         role_clause = "" if keep_roles is None else f" AND role IN ({','.join('?' for _ in keep_roles)})"
         role_params = [] if keep_roles is None else list(keep_roles)
         with holder._read_ctx() as conn:
+            visible = f" AND {recall_visible_sql(conn)}" if exclude_rewound else ""
+
             def _bookend(op: str, boundary_id: int, order: str):
                 return conn.execute(
                     f"SELECT m.* FROM messages m "

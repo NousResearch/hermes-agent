@@ -1952,10 +1952,10 @@ def _init_usage_state(agent):
 _USAGE_STATE: dict[str, Any] = {
     "_user_turn_count": 0,
     "_is_user_initiated_turn": False,  # first API call of a user turn (provider request_headers attribution)
-    # Usage anchors (agent/usage_anchor.py): last response's exact usage + transcript
-    # snapshot; invalidated on compaction/session switch so stale anchors never suppress compression.
+    # Usage anchors (agent/usage_anchor.py); invalidated on compaction/session switch.
     "_usage_anchor": None,
     "_turn_base_usage_anchor": None,
+    "_turn_preflight_display_snapshot": None,
     "_request_pressure_anchored": False,  # whether the last pressure figure came from the anchor
     # Cumulative token usage for the session
     "session_prompt_tokens": 0,

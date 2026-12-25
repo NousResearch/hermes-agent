@@ -554,7 +554,7 @@ def _repriced_anchors(agent: Any, anchor: Any, before: list, after: list) -> tup
     from agent.usage_anchor import repriced_usage_anchor
 
     usage = repriced_usage_anchor(anchor, before, after) if anchor is not None else None
-    turn_base = getattr(agent, "_turn_base_usage_anchor", None)
+    turn_base = agent._turn_base_usage_anchor
     if turn_base is anchor and usage is not None:
         return usage, usage
     if isinstance(turn_base, dict) and turn_base is not anchor:
@@ -567,6 +567,7 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
     install the re-priced anchors, let the engine roll back a speculative seed and credit its real readings by
     the provider count the anchor lost (the gap kept), and move the interrupted-turn display snapshot along so
     a Stop before any response cannot restore a pre-projection count."""
+    from agent.context_compressor_prune import ProactivePruneMixin
     from agent.usage_anchor import set_usage_anchor
 
     credit = 0
@@ -575,11 +576,10 @@ def _commit_projected_sizes(agent: Any, compressor: Any, anchor: Any, usage: Opt
         set_usage_anchor(agent, usage, turn_base=turn_base is usage, reading=False)
     if turn_base is not usage:
         agent._turn_base_usage_anchor = turn_base
-    note = getattr(compressor, "note_projection_committed", None)
-    if not callable(note):
+    if not isinstance(compressor, ProactivePruneMixin):
         return
-    note(credit)
-    snapshot = getattr(agent, "_turn_preflight_display_snapshot", None)
+    compressor.note_projection_committed(credit)
+    snapshot = agent._turn_preflight_display_snapshot
     if isinstance(snapshot, int) and not isinstance(snapshot, bool):
         agent._turn_preflight_display_snapshot = compressor.last_prompt_tokens
 

@@ -1122,10 +1122,8 @@ from tools.terminal_tool_guards import (
     gateway_lifecycle_block, locked_skill_block, malformed_command_error, self_repo_block,
     trailing_amp_background_command,
 )
-from tools.terminal_tool_background import foreground_yield_kwargs, spawn_background_process, yielded_note
-from tools.terminal_tool_result import (
-    _cwd_fallback_note, _error_json, _stopped_before_start, finalize_foreground_result, yielded_output,
-)
+from tools.terminal_tool_background import foreground_yield_kwargs, spawn_background_process, yielded_result
+from tools.terminal_tool_result import _error_json, _stopped_before_start, finalize_foreground_result
 
 
 def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patterns, background: bool) -> tuple:
@@ -1607,12 +1605,7 @@ def _run_foreground(
             return _error_json(_redact_terminal_error_text(f"Command execution failed: {type(e).__name__}: {e}"))
 
     if result.get("yielded_session_id"):  # handed to the background: no exit status yet
-        return json.dumps({
-            "output": yielded_output(command, result, eff, env_type), "exit_code": None, "error": None,
-            "status": "yielded_to_background", "session_id": result["yielded_session_id"],
-            "pid": result.get("pid"), "notify_on_complete": True, "note": yielded_note(result, effective_timeout),
-            **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
-        }, ensure_ascii=False)
+        return yielded_result(command, result, timeout=effective_timeout, effective_task_id=eff, env_type=env_type)
     if metered:
         record_terminal_outcome(command, env_type, result)
     return finalize_foreground_result(

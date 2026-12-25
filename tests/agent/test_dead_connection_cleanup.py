@@ -1,9 +1,16 @@
 """Regression tests for stale provider sockets in agent-owned client pools."""
 
+import socket
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-from agent.agent_runtime_helpers_dead_connections import cleanup_dead_connections
+import pytest
+
+from agent.agent_runtime_helpers_dead_connections import (
+    _socket_is_dead,
+    cleanup_dead_connections,
+)
 
 
 class _ProbeSocket:
@@ -63,3 +70,25 @@ def test_cleanup_rebuilds_dead_primary_client():
         reason="dead_connection_cleanup"
     )
     agent._close_cached_request_openai_client.assert_not_called()
+
+
+@pytest.mark.platforms("windows")
+def test_socket_is_dead_reads_a_closed_peer_without_msg_dontwait():
+    """Windows lacks socket.MSG_DONTWAIT: the non-blocking peek must still report a closed peer."""
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    client = socket.socket()
+    client.connect(listener.getsockname())
+    peer, _addr = listener.accept()
+    try:
+        assert _socket_is_dead(client) is False  # peer is open, nothing to read yet
+        peer.close()
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and not _socket_is_dead(client):
+            time.sleep(0.05)
+        assert _socket_is_dead(client) is True
+    finally:
+        client.close()
+        peer.close()
+        listener.close()

@@ -1567,6 +1567,7 @@ Subcommands:
 | `check` | Check installed hub skills for upstream updates. |
 | `update` | Reinstall hub skills with upstream changes when available. |
 | `audit` | Re-scan installed hub skills. |
+| `validate` | Check bundled skill references and shell examples with `--bundled`. |
 | `uninstall` | Remove a hub-installed skill. |
 | `list-modified` | List bundled skills you have edited (which `hermes update` keeps). |
 | `diff <name>` | Print a unified diff between your copy of a bundled skill and the current stock version, so you can see what changed before running `reset`. |
@@ -1595,6 +1596,8 @@ hermes skills install anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
 hermes skills check
+hermes skills validate --bundled --json
+hermes skills validate --bundled --check related-skills
 hermes skills update
 hermes skills config
 hermes skills reset himalaya

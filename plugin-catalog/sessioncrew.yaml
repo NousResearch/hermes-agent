@@ -1,26 +1,34 @@
 name: sessioncrew
 title: SessionCrew
 repo: https://github.com/harukaxxxx/hermes-session-crew
-sha: "6f9dd99d7963c9b8a8c3da5c6cc80d08bbe71719"
-version: "0.4.0"
-description: "Browse sessions and related projects across profiles in a Hermes Desktop side panel, with observed activity, completion reminders, and project management. Disclosure — the backend reads every profile under the Hermes data root, not only profiles that enabled the plugin: profile.yaml display fields, gateway_state.json, processes.json and each state.db opened read-only (session, turn-lease, admission, worker and delegation metadata plus token/cost aggregates; only the profile label is kept from delegation task JSON; no conversation message bodies). Project actions can rename or change appearance and delete a project record and its folder associations, but not folders or conversations. Folder browsing, folder creation and non-overwriting IDEA.md writes run on the gateway filesystem from the user's own dialog and are not confined to the Hermes root (the Hermes root and common credential directories are refused). Creating sessions or generating a project idea runs on the selected profile and sends the project name to that profile's configured model provider. On POSIX systems a liveness fallback may run `ps -o state= -p <pid>` without a shell. No credential-store reads, telemetry, self-updater or separate listener."
+sha: "a81481513323657c402d7e5063d683c11aade2be"
+version: "0.5.0"
+description: "Browse sessions and related projects across profiles in a Hermes Desktop side panel, with observed activity, completion reminders, and project management. Disclosure — the backend reads every profile under the Hermes data root, not only profiles that enabled the plugin: profile.yaml display fields, two SessionCrew switches in config.yaml, gateway liveness records, processes.json and, through Hermes's read-only persistence reader, session, turn-lease and delegation metadata (no conversation message bodies). It also checks whether recorded background processes are still alive. Status observation is off by default and set per profile (`observe_status`); when on, eight hooks write session IDs, hashed identifiers, event kinds, outcomes and timestamps to a journal in that profile's plugin-data, never prompts, tool arguments or model output. Project actions can rename or change appearance and delete a project record and its folder associations, but not folders or conversations. Folder browsing, folder creation and non-overwriting IDEA.md writes run on the gateway filesystem from the user's own dialog and are not confined to the Hermes root (the Hermes root and common credential directories are refused). Creating sessions or generating a project idea runs on the selected profile and sends the project name to that profile's configured model provider. No shell commands, credential-store reads, telemetry, self-updater or separate listener."
 maintainer: harukaxxxx
 tier: community
 category: desktop
-requires_hermes: ">=0.23.0"
+requires_hermes: ">=1.0.8"
 platforms: [linux, macos]
-docs_url: https://github.com/harukaxxxx/hermes-session-crew/blob/6f9dd99d7963c9b8a8c3da5c6cc80d08bbe71719/README.md
-image: https://raw.githubusercontent.com/harukaxxxx/hermes-session-crew/6f9dd99d7963c9b8a8c3da5c6cc80d08bbe71719/assets/sessioncrew-hero.png
+docs_url: https://github.com/harukaxxxx/hermes-session-crew/blob/a81481513323657c402d7e5063d683c11aade2be/README.md
+image: https://raw.githubusercontent.com/harukaxxxx/hermes-session-crew/a81481513323657c402d7e5063d683c11aade2be/assets/sessioncrew-hero.png
 screenshots:
-  - https://raw.githubusercontent.com/harukaxxxx/hermes-session-crew/6f9dd99d7963c9b8a8c3da5c6cc80d08bbe71719/assets/sessioncrew-webapp.png
+  - https://raw.githubusercontent.com/harukaxxxx/hermes-session-crew/a81481513323657c402d7e5063d683c11aade2be/assets/sessioncrew-webapp.png
 readme: true
 known_issues:
   - "Status and completion coverage is bounded; interrupted or incomplete sources may miss completions."
   - "Gateway folder operations currently support POSIX paths only."
-  - "Controlled compatibility tests use Hermes 0.23.0 source; final-pin live owner RPC/REST routing acceptance remains incomplete."
-  - "Screenshot uses synthetic demonstration data in the real Webapp, from the pre-submission demo installation; it is not final-pin live acceptance evidence."
+  - "Controlled tests ran on Hermes 1.0.8 and 1.1.1 source; live owner RPC/REST routing across connections remains unverified."
+  - "Screenshot shows 0.5.0 in the real Hermes 1.1.1 Webapp with synthetic profiles, chats and status events; it is not evidence of live inference."
 capabilities:
   provides_tools: []
-  provides_hooks: []
+  provides_hooks:
+    - pre_llm_call
+    - on_session_end
+    - on_session_prompt
+    - on_session_prompt_settled
+    - on_human_input_request
+    - on_human_input_resolved
+    - subagent_start
+    - subagent_stop
   provides_middleware: []
   requires_env: []

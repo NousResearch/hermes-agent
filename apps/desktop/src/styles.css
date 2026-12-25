@@ -1224,6 +1224,10 @@
   --scroll-fade-size: 1.25rem;
   --scroll-fade-pad: 0px;
 
+  /* Chromium 124-136 (fixed by 139) paints the mask itself, a black box over the list, once a child
+     gets its own compositor layer (`will-change`, a running animation) and the scroller does not
+     contain its layout (#175915). */
+  contain: layout;
   mask-image: linear-gradient(
     to bottom,
     transparent calc(var(--scroll-fade-pad) * var(--scroll-fade-top)),

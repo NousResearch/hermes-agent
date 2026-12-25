@@ -332,12 +332,12 @@ class TestNormalizeCommandSTTInput:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_not_called()
         assert result["success"] is True
-        assert Path(result["transcript"]) == audio
+        assert Path(result["transcript"]).name == "input.wav"
 
     def test_normalize_true_passes_transcoded_file(self, tmp_path):
         import speech.transcription.command as mod
 
-        audio = _make_silent_wav(tmp_path / "input.wav")
+        audio = _make_silent_wav(tmp_path / "voice memo.wav")
         converted = tmp_path / "converted" / "input-stt.m4a"
         converted.parent.mkdir()
         converted.write_bytes(b"fake m4a")
@@ -350,6 +350,8 @@ class TestNormalizeCommandSTTInput:
                           return_value=(str(converted), None)) as transcode:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_called_once()
+        # The transcoder reads the staged file, so its output name is Hermes-chosen as well.
+        assert Path(transcode.call_args.args[0]).name == "input.wav"
         assert result["success"] is True
         assert Path(result["transcript"]) == converted
         # The original file is never modified.
@@ -384,7 +386,55 @@ class TestNormalizeCommandSTTInput:
             result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
         transcode.assert_not_called()
         assert result["success"] is True
-        assert Path(result["transcript"]) == audio
+        assert Path(result["transcript"]).name == "input.wav"
+
+
+class TestCommandSTTInputName:
+    """``{input_path}`` is a Hermes-named file in the command's temp dir. Only the content and a
+    known audio extension of the received file reach the command, never the file's own name
+    (messaging platforms pass along names their users chose)."""
+
+    def _received(self, tmp_path, audio: Path) -> tuple[Path, bytes]:
+        """Run a command provider on *audio*; return the path it was given and the bytes it read."""
+        received_copy = tmp_path / "received.bin"
+        cfg = {"provider": "fake-cli", "providers": {"fake-cli": {
+            "type": "command", "command": _python_copy_input_command(f'"{received_copy}"')}}}
+        with patch("speech.transcription.transcriber._load_stt_config", return_value=cfg):
+            result = transcribe_audio(str(audio))
+        assert result["success"] is True, result
+        return Path(result["transcript"]), received_copy.read_bytes()
+
+    def test_command_receives_content_under_a_hermes_chosen_name(self, tmp_path):
+        audio = _make_silent_wav(tmp_path / "cache" / "doc_1a2b3c_Team call (final) v2.wav")
+        received, content = self._received(tmp_path, audio)
+        assert received.name == "input.wav"
+        assert received.parent != audio.parent
+        assert content == audio.read_bytes()
+        assert not received.exists()  # staged in the run's temp dir, removed with it
+        assert audio.exists()
+
+    def test_extension_is_lowercased(self, tmp_path):
+        audio = _make_silent_wav(tmp_path / "Voice Memo.WAV")
+        received, content = self._received(tmp_path, audio)
+        assert received.name == "input.wav"
+        assert content == audio.read_bytes()
+
+    def test_unknown_extension_is_dropped(self, tmp_path):
+        """A direct caller (chunked upload parts, tests) may pass any file: an extension outside
+        the supported audio set is not carried into the command line."""
+        audio = _make_silent_wav(tmp_path / "clip.wav").rename(tmp_path / "clip.wav copy 2")
+        cfg = {"type": "command", "command": _python_echo_input_command()}
+        result = _transcribe_command_stt(str(audio), "fake-cli", cfg, {})
+        assert result["success"] is True, result
+        assert Path(result["transcript"]).name == "input"
+
+    def test_copies_when_the_host_refuses_links(self, tmp_path):
+        audio = _make_silent_wav(tmp_path / "voice note.wav")
+        with patch.object(Path, "symlink_to", side_effect=OSError("links unavailable")):
+            received, content = self._received(tmp_path, audio)
+        assert received.name == "input.wav"
+        assert content == audio.read_bytes()
+        assert audio.exists()
 
 
 _HAS_FFMPEG = bool(shutil.which("ffmpeg")) and bool(shutil.which("ffprobe"))

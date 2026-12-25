@@ -9,6 +9,7 @@ is read lazily from ``speech.transcription.transcriber``.
 from __future__ import annotations
 
 import logging
+import shutil
 import subprocess
 import tempfile
 from functools import partial
@@ -23,7 +24,7 @@ from speech.command_provider import (
     run_command_provider as _run_command_stt)
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.settings import (
-    BUILTIN_STT_PROVIDERS, _error_result, _log_prompt_unsupported, _ok_result)
+    BUILTIN_STT_PROVIDERS, SUPPORTED_FORMATS, _error_result, _log_prompt_unsupported, _ok_result)
 from utils import is_truthy_value
 
 # Log-record parity with the origin module.
@@ -67,6 +68,21 @@ def _read_command_stt_output(output_path: Path, stdout: str, fmt: str) -> str:
     raise RuntimeError(f"Command STT provider wrote no output file at {output_path} and produced no stdout")
 
 
+def _stage_command_stt_input(audio: Path, tmpdir: str) -> str:
+    """Give the command a Hermes-named stand-in for *audio* inside its temp dir. The source's
+    own name can come from outside Hermes (a file name a chat platform passed along), and
+    quoting cannot protect a template that re-parses its placeholders, so only the extension
+    survives, and only when it is a known audio one. A link where the host allows it, else a copy."""
+    suffix = audio.suffix.lower()
+    staged = Path(tmpdir) / f"input{suffix if suffix in SUPPORTED_FORMATS else ''}"
+    source = audio.resolve()
+    try:
+        staged.symlink_to(source)
+    except OSError:  # e.g. Windows without the symlink privilege
+        shutil.copyfile(source, staged)
+    return str(staged)
+
+
 def _normalize_command_stt_input(audio: Path, tmpdir: str, provider_name: str,
                                  config: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     """Resolve the file handed to a command STT provider. ``stt.providers.<name>.normalize``
@@ -75,9 +91,10 @@ def _normalize_command_stt_input(audio: Path, tmpdir: str, provider_name: str,
     reject the raw container. Failure is an error, not a silent pass-through: the user
     opted into normalization, so feeding the raw file would reproduce the bug. Returns
     ``(input_path, None)`` or ``(None, error)``."""
+    staged = _stage_command_stt_input(audio, tmpdir)
     if not is_truthy_value(config.get("normalize"), default=False):
-        return str(audio.resolve()), None
-    converted_path, transcode_error = _transcode_audio_for_stt(str(audio.resolve()), tmpdir)
+        return staged, None
+    converted_path, transcode_error = _transcode_audio_for_stt(staged, tmpdir)
     if transcode_error or not converted_path:
         return None, (f"stt.providers.{provider_name}.normalize: true but the audio could not be "
                       f"normalized for the command provider: {transcode_error or 'unknown ffmpeg failure'}")
@@ -91,8 +108,8 @@ def _transcribe_command_stt(
     model_override: Optional[str] = None, language_override: Optional[str] = None,
     prompt: Optional[str] = None) -> dict[str, Any]:
     """Transcribe via a user-declared ``stt.providers.<name>: type: command``. Placeholders
-    (shell-quote-aware; ``{{``/``}}`` stay literal): ``{input_path}`` (the original file, or a
-    16 kHz mono m4a when ``normalize: true``), ``{output_path}`` (transcript file),
+    (shell-quote-aware; ``{{``/``}}`` stay literal): ``{input_path}`` (the audio under a Hermes-chosen
+    name in the command's temp dir, or a 16 kHz mono m4a when ``normalize: true``), ``{output_path}`` (transcript file),
     ``{output_dir}``, ``{format}`` txt/json/srt/vtt, ``{language}`` (default ``en``),
     ``{model}`` (empty when unset)."""
     from speech.transcription.transcriber import _resolve_stt_language

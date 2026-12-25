@@ -640,7 +640,7 @@ Your command template can reference these placeholders. Hermes substitutes them 
 
 | Placeholder       | Meaning                                                              |
 |-------------------|----------------------------------------------------------------------|
-| `{input_path}`    | Absolute path to the input audio file (original location, read-only; a 16 kHz mono m4a when `normalize: true`) |
+| `{input_path}`    | Absolute path to the input audio, named `input.<ext>` inside the command's temporary directory (a link to the received file, or a copy where links are unavailable; a 16 kHz mono m4a when `normalize: true`). It is no longer the file's original cache path, and it is gone when the command exits. |
 | `{output_path}`   | Absolute path the command should write the transcript to             |
 | `{output_dir}`    | Parent directory of `{output_path}` (handy for whisper-style tools)  |
 | `{format}`        | Configured output format: `txt` / `json` / `srt` / `vtt`             |

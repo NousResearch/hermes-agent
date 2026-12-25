@@ -869,7 +869,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
         the summariser what to preserve. Flags/positional forms are parsed by the shared core."""
-        from agent.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
+        from agent.compaction.conversation_compression_manual import MIN_MESSAGES, parse_compress_args
 
         source = event.source
         session_entry = await self.async_session_store.get_or_create_session(source)
@@ -902,7 +902,7 @@ class GatewaySessionCommandsMixin:
                                               session_agent=None) -> ManualCompressionOutcome:
         """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import compress_now, render_compress_result
+        from agent.compaction.conversation_compression_manual import compress_now, render_compress_result
         from gateway.run import _platform_config_key
 
         session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin

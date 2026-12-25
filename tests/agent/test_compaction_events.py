@@ -19,7 +19,7 @@ import pytest
 from agent.compaction import compaction_events
 from agent.context_compressor import ContextCompressor
 from agent.conversation_compression import CompressionCommitFence, compress_context
-from agent.conversation_compression_checkpoint import CompressionCheckpointUnavailable
+from agent.compaction.conversation_compression_checkpoint import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle

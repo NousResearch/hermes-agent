@@ -463,7 +463,7 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
 def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
     from agent import conversation_compression, sleep_clock
     from agent.conversation_compression import CompressionCommitFence
-    from agent.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
+    from agent.compaction.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
 
     now, awake = 1000.0, 1000.0
     fake = SimpleNamespace(monotonic=lambda: now)

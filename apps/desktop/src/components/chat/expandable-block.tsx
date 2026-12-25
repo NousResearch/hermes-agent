@@ -91,7 +91,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           // code block AND the block's last line), so making it clickable killed
           // both sideways scrolling and text selection. Keep the fade
           // `pointer-events-none` and pin the only clickable target — a compact
-          // toggle — to the right edge, clear of the draggable scrollbar track.
+          // toggle — to the left edge, clear of the draggable scrollbar track.
           //
           // The gradient itself only belongs there while content is clipped below
           // it: scrolled to the last line of the 7.5rem preview, there is nothing
@@ -99,7 +99,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
           // expand toggle stays. An expanded block renders no fade at all.
           <div
             className={cn(
-              'pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-end',
+              'pointer-events-none absolute inset-x-0 bottom-0 flex h-7 justify-start',
               !verticalAtEnd &&
                 'bg-linear-to-t from-[var(--expandable-fade-from,var(--ui-chat-surface-background))] to-transparent'
             )}
@@ -121,7 +121,7 @@ export function ExpandableBlock({ children, className }: ExpandableBlockProps) {
         // Expanded content is at natural height: a bottom overlay or fade would
         // sit on the final line. The collapse control sits below the relative
         // wrapper so the sideways fade's `inset-y-0` never stretches over it.
-        <div className="flex justify-end" data-slot="expandable-expanded-toggle">
+        <div className="flex justify-start" data-slot="expandable-expanded-toggle">
           <button
             aria-expanded={expanded}
             aria-label={toggleLabel}

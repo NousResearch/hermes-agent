@@ -1456,11 +1456,7 @@ def compression_blocked_transiently(agent: Any) -> bool:
     genuinely incompressible session must still be able to exhaust.
     """
     _sig = getattr(agent, "_compression_blocked_transient", None)
-    if isinstance(_sig, str) and bool(_sig):
-        return True
-    # A transient summary network failure (backend restart / blip) must defer compression,
-    # not escalate to ``compression_exhausted`` and auto-reset a healthy session (#176344).
-    return getattr(getattr(agent, "context_compressor", None), "_last_summary_network_failure", False) is True
+    return isinstance(_sig, str) and bool(_sig)
 
 
 def _mark_compression_blocked_transient(agent: Any, compressor: Any, reason: str) -> None:

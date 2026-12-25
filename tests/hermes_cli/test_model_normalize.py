@@ -174,6 +174,25 @@ def test_agent_sends_ollama_prefix_only_to_a_proxy(model, base_url, wire):
     assert agent.model == wire
 
 
+@pytest.mark.parametrize("base_url, active, applies", [
+    ("http://127.0.0.1:11434/v1", "ollama/muse:latest", True),
+    ("http://127.0.0.1:11434/v1", "muse:latest", True),
+    ("http://127.0.0.1:11434/v1", "ollama/other:4b", False),
+    ("https://proxy.example.com/v1", "ollama/muse:latest", True),
+    ("https://proxy.example.com/v1", "muse:latest", False),
+])
+def test_context_pin_written_for_an_ollama_name_follows_the_model(base_url, active, applies):
+    """``model.context_length`` beside ``default: ollama/<model>`` holds for either spelling on an Ollama
+    endpoint, when a saved chat is read and when ``/model`` rewrites the config."""
+    from gateway.session_mutation_compress import _configured_context_length
+    from hermes_cli.model_switch import ModelSwitchResult, model_selection_config_updates
+
+    model_cfg = {"default": "ollama/muse:latest", "provider": "custom", "base_url": base_url, "context_length": 96000}
+    picked = ModelSwitchResult(success=True, new_model=active, target_provider="custom", base_url=base_url)
+    assert _configured_context_length({"model": model_cfg}, active, "custom", base_url, []) == (96000 if applies else None)
+    assert ("context_length" not in model_selection_config_updates(picked, model_cfg)) is applies
+
+
 class TestColonProviderPrefixIsStrippedLikeSlash:
     """Issue #64787: ``-m openai-codex:gpt-5.6-sol`` (Hermes's own ``provider:model`` switch syntax)
     reached the Codex wire with the prefix attached and got HTTP 400. A matching ``provider:`` prefix

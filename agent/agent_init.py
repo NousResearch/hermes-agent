@@ -1505,7 +1505,7 @@ def _scope_context_length_to_default_runtime(
             _configured_default_runtime_model = normalize_model_for_provider(
                 strip_ollama_prefix(_configured_default_model, agent.base_url), agent.provider
             )
-            _active_runtime_model = normalize_model_for_provider(agent.model, agent.provider)
+            _active_runtime_model = normalize_model_for_provider(strip_ollama_prefix(agent.model, agent.base_url), agent.provider)
     _configured_base_url = _configured_default_base_url(_agent_cfg, _model_cfg, _custom_providers)
     _active_base_url = _active_route_url(agent, base_url)
     _route_mismatch = _context_route_mismatch(

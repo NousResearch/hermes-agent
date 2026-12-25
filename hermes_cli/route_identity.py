@@ -142,9 +142,12 @@ def should_clear_context_pin(configured_model: Any, active_model: Any, configure
                              configured_provider: Any, active_provider: Any) -> bool:
     """True when a configured ``model.context_length`` pin no longer matches its runtime route.
     Fail-closed: any error during route comparison returns ``True`` (drop the pin) so a stale window
-    never silently inflates the compression threshold."""
-    configured_model = str(configured_model or "").strip()
-    if configured_model and configured_model != str(active_model or "").strip():
+    never silently inflates the compression threshold. On an Ollama address ``ollama/x`` and ``x`` are
+    one model (``strip_ollama_prefix``), so both names are compared as that address serves them."""
+    from hermes_cli.model_normalize import strip_ollama_prefix
+    configured_model, active_model = (
+        strip_ollama_prefix(str(name or "").strip(), active_base_url) for name in (configured_model, active_model))
+    if configured_model and configured_model != active_model:
         return True
     try:
         from agent.agent_init import _context_route_mismatch

@@ -528,6 +528,8 @@ def _capture_file(path, limit, total, references, staged):
         if target.parent.resolve() != target.parent:
             raise AuthorityRefusal('invalid_params')
         reference = {'path': str(target), 'sha256': digest.hexdigest(), 'size': size}
+        with _lease_lock:
+            _drop_misplaced_encode(target.parent)
         if target.exists() or target.is_symlink():
             restore_native_media([reference])
         references.append(reference)
@@ -725,6 +727,15 @@ def _encode_beside(folder):
     return folder.with_name(folder.name + _KEPT_ENCODE_SUFFIX)
 
 
+def _drop_misplaced_encode(folder):
+    """v1.1.1 kept the encode inside the digest folder, under a name an attachment can have. Bytes that are not
+    the folder's are that encode. The caller holds ``_lease_lock``, so no capture publishes in between."""
+    encode = folder / _KEPT_ENCODE_SUFFIX
+    with suppress(OSError, ValueError):
+        if encode.is_file() and _sha256(encode) != folder.name:
+            encode.unlink()
+
+
 def kept_encode_path(path):
     """Where the re-encoded copy sent for a retained video is kept: beside the digest folder, because inside it
     any name can be an attachment's. Every retained name of these bytes shares it, and ``_unlink_unheld`` removes
@@ -751,6 +762,7 @@ def _unlink_unheld(references, held, identities, touched):
                 if alias := short_media_path(path):
                     alias.unlink(missing_ok=True)
                 path.unlink()
+                _drop_misplaced_encode(path.parent)
             released += 1
             path.parent.rmdir()
             _encode_beside(path.parent).unlink(missing_ok=True)

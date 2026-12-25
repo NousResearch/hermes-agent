@@ -17,11 +17,65 @@ def cancel_turn_warmup(runner):
 
 
 def executing_sessions(authority):
+    """The sessions whose turn is running, as (session_id, live, generation).
+
+    ★ ★ ★ A session whose CONVERSATION IS OVER is not live work (#171456). A turn claimed and
+      lost inside one epoch keeps its execution stamp forever: the stamp clears when execution
+      returns, but a gateway that died mid-turn never got there. The leaked stamp then named a
+      dead session as in-flight work on every drain report, so a NORMAL restart waited for it
+      indefinitely (a forced restart was the only way out).
+
+    ★ The end REASON decides, not the mere fact of an end (never-patch-predicates):
+      - a row ended for a DELIBERATE BOUNDARY (a reset, a daily rotation) ends the conversation
+        itself: nothing can continue that turn, so its stamp is stale by construction.
+      - a row ended for an ACCIDENTAL reason (agent_close, ws_orphan_reap) leaves the
+        conversation resumable — the lane's next message reopens it, so its turn may still be
+        the one running.
+      - a COMPRESSION root is ended too, and it is the lineage root every turn's admission binds
+        to ("compression advances the physical transcript, never the admission identity"), so its
+        turn IS live work.
+
+    ★ ★ This predicate feeds ONLY the drain report, the restart wait and ``restart_when_idle`` —
+      the leak's whole blast radius. It touches no mount, no picker and no turn migration.
+    """
+    over = _conversations_over(authority)
     for sid, live in getattr(authority, 'sessions', {}).items():
         execution = getattr(getattr(live, 'event_stream', None), 'execution', None) or {}
         task = live.task
         if execution.get('execution_generation') is not None and task is not None and not task.done():
+            if sid in over:
+                continue  # the conversation is over: this stamp can never be finished
             yield sid, live, execution['execution_generation']
+
+
+def _conversations_over(authority):
+    """The session ids whose conversation is over (a deliberate boundary end).
+
+    ★ The store's single source of the end-reason taxonomy
+    (``BOUNDARY_END_REASONS``) decides — shared with the storage fence
+    (persistence/sqlite/authority/_admission_store.recover_session_inputs) and with
+    ``hermes sessions release``, so the three cannot drift apart.
+
+    ★ A store that cannot be read leaves the set empty: this predicate then reports what it
+    always did, and a leak is fixed by the storage fence instead.
+    """
+    try:
+        from gateway.session_persistence import authority_persistence
+        from persistence.conversation.sessions import BOUNDARY_END_REASONS
+        store = authority_persistence(authority)
+    except Exception:
+        logger.debug('Reading the ended sessions of %s failed',
+                     getattr(authority, 'profile_id', '?'), exc_info=True)
+        return frozenset()
+    over = set()
+    for sid in getattr(authority, 'sessions', {}):
+        try:
+            row = store.sessions.get(sid)
+        except Exception:
+            continue
+        if row is not None and row.ended_at is not None and row.end_reason in BOUNDARY_END_REASONS:
+            over.add(sid)
+    return frozenset(over)
 
 
 def uncounted_runtime_work(runner):

@@ -20,6 +20,12 @@ from persistence.authority.vocabulary import (
 from persistence.authority.admissions import (
     SteerEvidence, SteerTransfers, check_batch, check_return_batch, merged_wait, raise_gate, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
+from persistence.conversation.sessions import BOUNDARY_END_REASONS
+
+#: The deliberate conversation boundaries, as an SQL IN-list. Built from the store's single
+#: source (persistence.conversation.sessions.BOUNDARY_END_REASONS) so the storage fence and
+#: the mount plan (gateway/session_route_recovery._mount_plan) cannot drift apart.
+_BOUNDARY_END_REASONS_SQL = ",".join(f"'{reason}'" for reason in sorted(BOUNDARY_END_REASONS))
 
 from .._schema import _delete_meta, _meta_row
 from ._admission_owner import authorize_admission, close_discarded_turn
@@ -554,7 +560,32 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        # A claim whose session ENDED for a DELIBERATE reason can never be live work: the
+        # conversation is over (a session_reset, a viewer close), so no owner can finish that
+        # turn. Demote it whatever epoch it holds.
+        #
+        # ★ Why the epoch test alone is not enough (#171456): the epoch only advances when a
+        #   DIFFERENT owner takes the store, so a claim made and lost inside ONE epoch (the
+        #   common case: the gateway died mid-turn and restarted) keeps owner_epoch == epoch
+        #   and was never demoted. Its row stayed 'started' forever, which (a) named the dead
+        #   session as in-flight work on every drain report, so a normal restart waited on it
+        #   indefinitely, and (b) blocked every admission queued behind it.
+        #
+        # ★ ★ The end REASON decides, not the mere fact of an end (never-patch-predicates).
+        #   Only a deliberate BOUNDARY (a reset, a rotation, a suspension) ends the
+        #   CONVERSATION, so only such a row's claim is dead work:
+        #     - a row ended for an ACCIDENTAL reason (agent_close, ws_orphan_reap, ...) is
+        #       resumable: the lane's next message reopens that conversation.
+        #     - a COMPRESSION root is ended too, and it is the lineage root every turn's
+        #       admission binds to ("compression advances the physical transcript, never the
+        #       admission identity") — its claim IS live work.
+        #   ★ ONE definition of "the conversation is over", shared with the mount plan
+        #   (gateway/session_route_recovery._mount_plan) and with ``hermes sessions release``.
+        ended = conn.execute(
+            "UPDATE session_admissions SET status='unknown' WHERE status='started'"
+            " AND target_session_id IN (SELECT id FROM sessions WHERE ended_at IS NOT NULL"
+            f" AND end_reason IN ({_BOUNDARY_END_REASONS_SQL}))").rowcount
+        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount + ended
     return holder._execute_write(write)
 
 

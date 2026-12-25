@@ -9,11 +9,14 @@ profiles of one install share the file: a routed profile's settings must see wha
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Container, Iterable, Optional
 
 from hermes_constants import get_default_hermes_root
+from pm.filesystem import lock_path
 from utils import atomic_json_write, read_json_or_empty
 
 logger = logging.getLogger(__name__)
@@ -29,14 +32,22 @@ def migrated_chats() -> dict[str, int]:
 
 
 def remember_migration(old: Any, new: int) -> None:
-    known = migrated_chats()
-    if known.get(str(old)) == new:
+    if migrated_chats().get(str(old)) == new:
         return
     logger.warning("[Telegram] Group %s became supergroup %s; settings under either id apply to it", old, new)
+    path = _path()
     try:
-        atomic_json_write(_path(), {**known, str(old): new})
-    except OSError:  # the running call still goes through; the next refusal teaches it again
-        logger.warning("[Telegram] Could not save the new chat id to %s", _path(), exc_info=True)
+        # Another process (a second gateway, ``hermes send``) may be saving its own pair.
+        fd = lock_path(path.with_suffix(".lock"), timeout=5, create_dir=True)
+        if fd is None:
+            raise TimeoutError(f"{path} is locked")
+        try:
+            known = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            atomic_json_write(path, {**known, str(old): new})
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError):  # the running call still goes through; the next refusal teaches it again
+        logger.warning("[Telegram] Could not save the new chat id to %s", path, exc_info=True)
 
 
 def known_chat_ids(platform: Any, chat_id: Optional[str]) -> tuple:
@@ -46,6 +57,42 @@ def known_chat_ids(platform: Any, chat_id: Optional[str]) -> tuple:
     moved = migrated_chats()
     current = str(moved.get(str(chat_id), chat_id))
     return (current, *(old for old, new in moved.items() if str(new) == current))
+
+
+def conversation_key(source: Any, routes: Container, build: Callable[[Any], str]) -> str:
+    """Session key of *source*. A group that became a supergroup goes on in the conversation it had under
+    the old id, unless this very conversation already runs under the new one (*routes*). Only the key
+    follows the old id: *source* keeps the chat its message ids belong to."""
+    key = build(source)
+    current, *old = known_chat_ids(source.platform, source.chat_id)
+    if not old or source.chat_id != current or key in routes:
+        return key
+    from gateway.session_identity import replace_source
+    return build(replace_source(source, chat_id=old[0]))
+
+
+class MovedMessageId(str):
+    """Id of a message in a supergroup that used to be a group, with the chat it is in. The two chats
+    number their messages separately and a caller may still name the old one, so the id alone could
+    mean another message. ``str()`` keeps the chat; an id that lost it is never followed to the new chat."""
+
+    chat_id: str
+
+    def __new__(cls, value: Any, chat_id: Any) -> MovedMessageId:
+        self = super().__new__(cls, value)
+        self.chat_id = str(chat_id)
+        return self
+
+    def __str__(self) -> str:
+        return self
+
+    def __getnewargs__(self) -> tuple:
+        return (self[:], self.chat_id)
+
+
+def message_chat(chat_id: Any, message_id: Any) -> Any:
+    """The chat *message_id* is in, for a caller that knows it under *chat_id*."""
+    return message_id.chat_id if isinstance(message_id, MovedMessageId) else chat_id
 
 
 def with_known_chat_ids(entries: Iterable[str]) -> set[str]:

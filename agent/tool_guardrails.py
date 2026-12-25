@@ -12,6 +12,7 @@ backstop for a model that ignores it (#96247).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 from collections import deque
@@ -843,3 +844,21 @@ def _sha256(value: str) -> str:
     # surrogatepass: web-scraped results can carry unpaired UTF-16 surrogates; a
     # strict encode would raise and take down the conversation loop.
     return hashlib.sha256(value.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _reset_read_dedup_caches(task_id: str, *, session_id: str = "", agent: Any = None, messages: Any = None) -> None:
+    """Reset file, skill and frame dedup after compaction, retaining mtimes but not stale result references.
+    The first reread can restore missing content; later reads still deduplicate (#84857)."""
+    if agent is not None:
+        with contextlib.suppress(Exception):
+            agent._tool_guardrails.release_dropped_result(messages)
+    with contextlib.suppress(Exception):
+        from tools.builtin.files.tracking import reset_file_dedup
+        reset_file_dedup(task_id)
+    if session_id:
+        with contextlib.suppress(Exception):
+            from tools.computer_use.tool import reset_screenshot_dedup
+            reset_screenshot_dedup(session_id)
+    with contextlib.suppress(Exception):
+        from tools.skills_tool import reset_skill_view_dedup
+        reset_skill_view_dedup(task_id)

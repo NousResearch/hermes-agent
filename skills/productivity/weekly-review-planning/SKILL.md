@@ -43,6 +43,19 @@ Review the task inbox, notes (`obsidian`, Notion), flagged email (`email-inbox-t
 
 For each project identify desired outcome, next action, owner, deadline, blocker, last meaningful activity, and source link. Flag projects with no next action, missed dates, duplicate records, or contradictory status. Done when every active project is actionable or explicitly paused.
 
+### 4a. Reconcile budgets with the status (when a budget workbook is in scope)
+
+Write the selected tasks (each with the workbook's `project_id`) to JSON with `write_file`, ask the user for the date the workbook figures describe, then run with `terminal`:
+
+```bash
+python scripts/project_status.py --workbook budget.xlsx --sheet Budget \
+  --tasks tasks.json --as-of 2026-12-11   # .csv needs no extra packages
+```
+
+`.xlsx` needs `openpyxl`. On private-only work use only an interpreter that already has it (`python -c "import openpyxl"` succeeds) and never run a provisioning command: the microsoft-office Prerequisites block may download packages (`hermes pm environment`, or `pip install` in a sandbox), which is an unplanned network call. If no installed interpreter imports `openpyxl`, ask the user to save the sheet as `.csv` instead. Otherwise load the microsoft-office skill with `skill_view`, run its Prerequisites block in `terminal` to set `$PY`, and run the script with `"$PY"`; never `pip install` or build a venv yourself. Column names default to `Project ID`, `Project`, `Planned`, `Actual` (`--id-col` etc. to override). The script runs offline and joins on the exact project ID only; tasks with no or unknown IDs come back under `unmatched_tasks`, and duplicated IDs under `duplicate_project_ids`. A blank, non-numeric or uncalculated actual stays `unknown` with a reason. Use its `status_draft` verbatim, or quote its figures and cell references exactly; never round, infer, or fill an unknown. Done when every budget sentence in the review names its cell and the as-of date.
+
+**Private-only work:** when the user marks the projects private, read the session's model endpoint with `hermes config get model.base_url` and pass it as `--private-only --route-base-url <url>`. Exit code 3 means the route is not on this machine or a private network (an unset key is never local): stop and tell the user; do not summarise the workbook through that route. If this session's model was switched with `/model`, the config value is not the live route: stop and ask.
+
 ### 5. Review waiting and commitments
 
 Find promises made by the user and items owed by others. Propose follow-ups with dates and channels. Do not infer that silence means completion. Done when each waiting item has an owner and next review/follow-up date.
@@ -72,6 +85,8 @@ Update tasks/projects, create calendar holds, archive processed items, and draft
 - Marking projects active with no next action.
 - Silently deleting or rescheduling personal commitments.
 - Treating silence from others as completion.
+- Matching budget rows by project name: similar names (`Website Redesign` vs `Website Redesign Phase 2`) are different projects.
+- Writing a status amount from memory or a model's estimate instead of the cited cell.
 
 ## Verification
 
@@ -79,3 +94,4 @@ Update tasks/projects, create calendar holds, archive processed items, and draft
 - [ ] Every stalled/waiting flag traces to a specific record, event, or thread.
 - [ ] No task, event, or note was mutated without approval; approved writes were read back.
 - [ ] The plan names what was deferred, not just what was chosen.
+- [ ] Every budget figure in the status matches its cited cell and as-of date; unknown actuals are stated as unknown.

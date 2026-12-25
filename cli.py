@@ -39,7 +39,8 @@ from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
-from hermes_cli.cli_stream_mixin import CLIStreamMixin, worker_output
+from hermes_cli.cli_stream_mixin import CLIStreamMixin
+from hermes_cli.cli_stream_output import worker_output
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin

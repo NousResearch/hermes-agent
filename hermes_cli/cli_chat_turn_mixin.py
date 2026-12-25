@@ -27,6 +27,7 @@ from hermes_cli.cli_abandoned_turn import (
     wait_for_abandoned_turn,
 )
 from hermes_cli.cli_agent_setup_mixin import _retire_agent
+from hermes_cli.cli_stream_output import seal_worker
 
 
 def _program_outcome(result):
@@ -732,7 +733,7 @@ class CLIChatTurnMixin:
         abandoned = getattr(self, "_abandoned_turn", None)
         if abandoned is not None and abandoned.turn is turn:
             # Never waits for the worker: its box closes now, or when the paint it is in the middle of ends.
-            self._seal_stream_writer(abandoned.thread)  # ty: ignore[missing-attribute]
+            seal_worker(self, abandoned.thread)
         else:
             self._flush_stream()  # ty: ignore[missing-attribute]
         if turn.use_streaming_tts and turn.text_queue is not None:

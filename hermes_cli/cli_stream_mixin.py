@@ -7,14 +7,11 @@ never imports ``cli`` at module load time (import cycle).
 
 from __future__ import annotations
 
-import functools
 import json
 import re
 import shutil
 import textwrap
-import threading
 import time
-import weakref
 
 from contextlib import contextmanager
 from io import StringIO
@@ -23,6 +20,7 @@ from rich.markup import escape as _escape
 
 from agent.i18n import t
 from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from hermes_cli.cli_stream_output import worker_output
 
 # Model-generated reasoning tags: suppressed during streaming (they'd display as raw XML;
 # the agent strips them from final_response too) unless show_reasoning routes them to the box.
@@ -70,87 +68,6 @@ def _pop_call_entry(entries_by_name: dict, name, call_id):
     if not entries:
         del entries_by_name[name]
     return value
-
-
-class _StreamOutput:
-    """The one owner of who may paint the reply stream, and change its shared state, right now.
-
-    Every display callback an agent worker calls runs under ``lock`` (re-entrant: ``_stream_delta(None)``
-    and ``_on_tool_gen_start`` flush inside it), and not at all on a thread in ``sealed``: the worker of
-    an interrupted turn the CLI settled without it. Sealing never waits for that worker, which may be
-    stuck: while it holds the lock mid-paint, the settlement's flush is ``owed`` and runs at its
-    outermost release, so the rest of that paint lands in the box above the one footer, and no later
-    turn's reset can come between. ``mutex`` makes seal-try-owe and check-owed-release atomic, so no
-    release slips between a failed try and the owed flag.
-    """
-
-    def __init__(self) -> None:
-        self.lock = threading.RLock()
-        self.mutex = threading.Lock()
-        self.sealed = weakref.WeakSet()
-        self.owed = None  # the settlement flush the lock holder runs before it lets go
-        self.depth = 0  # the holder's nesting; written only while holding ``lock``
-
-    @contextmanager
-    def held(self):
-        self.lock.acquire()
-        self.depth += 1
-        try:
-            yield
-        finally:
-            self.depth -= 1
-            if self.depth:
-                self.lock.release()
-            else:
-                self._release()
-
-    def admits(self) -> bool:
-        return threading.current_thread() not in self.sealed
-
-    def seal(self, thread: threading.Thread, flush) -> None:
-        """Nothing *thread* paints from now on reaches the screen; *flush* closes its box now, or when
-        the paint *thread* is in the middle of ends."""
-        with self.mutex:
-            self.sealed.add(thread)
-            self.owed = flush
-            if not self.lock.acquire(blocking=False):
-                return
-        self._release()
-
-    def _release(self) -> None:
-        """The outermost release: run any owed flush first, still holding the lock."""
-        try:
-            while True:
-                with self.mutex:
-                    owed, self.owed = self.owed, None
-                    if owed is None:
-                        self.lock.release()
-                        return
-                self.depth += 1
-                try:
-                    owed()
-                finally:
-                    self.depth -= 1
-        except BaseException:
-            self.lock.release()
-            raise
-
-
-def _stream_output(cli) -> _StreamOutput:
-    output = cli.__dict__.get("_stream_output")
-    return output if output is not None else cli.__dict__.setdefault("_stream_output", _StreamOutput())
-
-
-def worker_output(paint):
-    """A display callback an agent worker calls: runs under the CLI's ``_StreamOutput`` lock, and not
-    at all on a worker thread the CLI already sealed (``_seal_stream_writer``)."""
-    @functools.wraps(paint)
-    def gated(cli, *args, **kwargs) -> None:
-        output = _stream_output(cli)
-        with output.held():
-            if output.admits():
-                paint(cli, *args, **kwargs)
-    return gated
 
 
 class CLIStreamMixin:
@@ -410,12 +327,6 @@ class CLIStreamMixin:
             _cprint(f"{_DIM}{self._reasoning_buf}{_RST}")
             self._reasoning_buf = ""
 
-    @worker_output
-    def _worker_status_print(self, *args, **kwargs) -> None:
-        """``agent._print_fn``: the agent's own status lines, which a sealed worker no longer paints. Other
-        surfaces' turns (``paint_viewer_turn``) and process notices call ``_agent_status_print`` itself."""
-        self._agent_status_print(*args, **kwargs)
-
     def _agent_status_print(self, *args, **kwargs) -> None:
         """Status lines for the interactive CLI (subagent completion ``✓ [set n · i/N]``,
         background-process notices, spinner ``print_above`` text) arrive from other threads at any moment. While
@@ -427,6 +338,12 @@ class CLIStreamMixin:
             self._held_status_lines = getattr(self, "_held_status_lines", []) + [text]
             return
         _cprint(text)
+
+    @worker_output
+    def _worker_status_print(self, *args, **kwargs) -> None:
+        """``agent._print_fn``: the agent's own status lines, which a sealed worker no longer paints. Other
+        surfaces' turns (``paint_viewer_turn``) and process notices call ``_agent_status_print`` itself."""
+        self._agent_status_print(*args, **kwargs)
 
     def _release_held_status_lines(self) -> None:
         """Print status lines held while a box was open (called right after a box footer)."""
@@ -709,7 +626,7 @@ class CLIStreamMixin:
         self._close_stream_box()
 
     def _close_stream_box(self) -> None:
-        """``_flush_stream``'s body; the caller holds the stream output lock."""
+        """``_flush_stream``'s body; the caller holds the stream output lock (``seal_worker``'s owed flush)."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
@@ -744,12 +661,6 @@ class CLIStreamMixin:
                 _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")
         self._stream_box_live = False
         self._release_held_status_lines()
-
-    def _seal_stream_writer(self, thread: threading.Thread) -> None:
-        """The CLI settles the interrupted turn *thread* runs without it: close that turn's box (now, or
-        when the paint the worker is in the middle of ends) and paint nothing it delivers later, in
-        this turn's box or a later one's. Its queued credit notices wait for the next clean boundary."""
-        _stream_output(self).seal(thread, self._close_stream_box)
 
     @worker_output
     def _print_inline_diff(self, diff: str) -> None:

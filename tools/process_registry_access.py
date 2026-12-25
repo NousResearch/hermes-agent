@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from contextlib import suppress
 
+from hermes_constants import hermes_home_key
+
 
 def caller_session_key() -> str:
     """The current gateway/CLI session key, or "" outside one (#29177)."""
@@ -28,7 +30,16 @@ def session_action_allowed(session, task_id: str, session_key: str) -> bool:
     A caller carrying no identity at all is trusted internal plumbing rather
     than a model call (model calls always pass task_id); a session carrying no
     identity (unowned/detached) has no owner to violate.
+
+    One gateway serves every profile from one registry, and an API client picks its own session
+    id, so the same id can name a conversation in two profiles: the ids below only count within
+    the profile that started the process. A process that recorded no profile (checkpointed by an
+    older release) is judged by them alone.
     """
+    # getattr: a gateway that updated in place may still hold the older ProcessSession class.
+    home = getattr(session, "owner_home", "")
+    if (task_id or session_key) and home and home != hermes_home_key():
+        return False
     owner = session.owner_task_id or session.task_id
     if task_id and task_id == owner:
         return True

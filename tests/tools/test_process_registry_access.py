@@ -6,6 +6,8 @@ its gateway session_key, or is that session_key's compression continuation.
 """
 
 import json
+import shlex
+import sys
 from unittest.mock import MagicMock
 
 import pytest
@@ -224,3 +226,69 @@ def test_unresolved_prefix_is_never_dispatched(reg, monkeypatch):
     out = json.loads(pm._handle_process({"action": "kill", "session_id": "abcd1111"}, task_id="task-a"))
     assert out == pr._not_found("abcd1111")
     assert seen == []
+
+
+_WAITS = f"{shlex.quote(sys.executable)} -c 'import threading; threading.Event().wait()'"
+
+
+@pytest.fixture()
+def two_profiles(tmp_path):
+    """``bound(name)`` runs a block as that profile of one gateway process."""
+    from contextlib import contextmanager
+
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    @contextmanager
+    def bound(name):
+        home = tmp_path / "profiles" / name
+        home.mkdir(parents=True, exist_ok=True)
+        token = set_hermes_home_override(str(home))
+        try:
+            yield home
+        finally:
+            reset_hermes_home_override(token)
+    return bound
+
+
+def test_same_session_id_in_another_profile_is_another_conversation(reg, monkeypatch, two_profiles):
+    """An API client names its own session, so ``main`` can exist in two profiles of one gateway:
+    each sees and controls only the processes its own profile started."""
+    with two_profiles("alice"):
+        sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+    try:
+        with two_profiles("bob"):
+            assert _call(monkeypatch, "list", "main", "main")["processes"] == []
+            for action in pm._SESSION_ACTIONS:
+                out = _call(monkeypatch, action, "main", "main", session_id=sess.id, data="x", timeout=1)
+                assert out == pr._not_found(sess.id), action
+        assert not sess.exited
+        with two_profiles("alice"):
+            assert [p["session_id"] for p in _call(monkeypatch, "list", "main", "main")["processes"]] == [sess.id]
+            assert _call(monkeypatch, "kill", "main", "main", session_id=sess.id)["status"] == "killed"
+    finally:
+        reg.kill_process(sess.id)
+
+
+@pytest.mark.parametrize(("recorded", "visible_to_bob"), [(True, False), (False, True)])
+def test_recovered_process_keeps_the_profile_its_checkpoint_recorded(reg, monkeypatch, two_profiles, recorded,
+                                                                     visible_to_bob):
+    """Every profile's checkpoint carries every live process, so the record itself must say whose it is.
+    One written before the profile was recorded stays reachable by its ids, as before."""
+    with two_profiles("alice"):
+        sess = reg.spawn_local(_WAITS, task_id="main", session_key="main")
+    try:
+        if not recorded:
+            sess.owner_home = ""
+        with two_profiles("bob") as home:
+            reg._write_checkpoint()
+            assert (home / "processes.json").exists()
+            restarted = ProcessRegistry()
+            assert restarted.recover_from_checkpoint() == 1
+            _install(monkeypatch, restarted)
+            found = _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] != "not_found"
+            assert found is visible_to_bob
+            assert bool(_call(monkeypatch, "list", "main", "main")["processes"]) is visible_to_bob
+        with two_profiles("alice"):
+            assert _call(monkeypatch, "poll", "main", "main", session_id=sess.id)["status"] == "running"
+    finally:
+        reg.kill_process(sess.id)

@@ -25,7 +25,7 @@ from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-from hermes_cli.config import get_hermes_home
+from hermes_constants import get_hermes_home, hermes_home_key
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, clean_cut, seal
 from agent.redaction.exact_stream import ExactValueStreamScrubber
 
@@ -124,6 +124,7 @@ class ProcessSession:
                                                 # checks must use this, not task_id
     sandbox_key: str = ""                       # hosted agent whose sandbox it runs in ("" = local activity);
                                                 # only that agent's scope can see it (sandbox_scope)
+    owner_home: str = ""                        # hermes_home_key() of the profile that started it ("" = not recorded)
     session_key: str = ""                       # Gateway session key (reset protection)
     pid: Optional[int] = None
     process: Optional[subprocess.Popen] = None  # Popen handle (local only)
@@ -239,7 +240,7 @@ _WATCHER_ROUTE_KEYS = ("platform", "chat_id", "user_id", "user_name", "thread_id
 # Session fields persisted verbatim in the crash-recovery checkpoint (plus ``session_id``; ``command`` is redacted, ``owner_task_id`` defaulted).
 _CHECKPOINT_FIELDS = (
     "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
-    "started_at", "task_id", "owner_task_id", "session_key",
+    "started_at", "task_id", "owner_task_id", "owner_home", "session_key",
     *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
     "parent_session_id", "notify_on_complete", "completion_output_chars", "watch_patterns",
     "heartbeat_seconds", "persist_on_release", "output_log")
@@ -681,9 +682,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}", command=command, task_id=task_id,
             owner_task_id=owner_task_id, session_key=session_key, cwd=cwd, sandbox_key=current_sandbox_key(),
-            parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
-            wsl_chain=_is_wsl_launcher_command(command),
-            started_at=time.time(), **extra)
+            owner_home=hermes_home_key(), parent_session_id=get_session_env("HERMES_SESSION_ID", ""),
+            wsl_chain=_is_wsl_launcher_command(command), started_at=time.time(), **extra)
 
     @staticmethod
     def _env_temp_dir(env: Any) -> str:
@@ -1860,8 +1860,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def list_sessions(self, task_id: str | None = None, session_key: str | None = None, *, include_retained: bool = False) -> list:
         """Processes spawned by ``task_id`` or sharing ``session_key``; with both given,
         another task's entry under the same key carries ``"session_scoped": true``.
-        Explicit tool lists also follow a retained receipt's verified parent across
-        compression. Status bars and gateway liveness scans stay in memory.
+        Explicit tool lists keep to the caller's profile and also follow a retained receipt's
+        verified parent across compression. Status bars and gateway liveness scans stay in memory.
         """
         retained = load_completed_results() if include_retained else {}
         with self._lock:
@@ -1874,10 +1874,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         ]
         if task_id or session_key:
             all_sessions = [
-                s for s in all_sessions
-                if (task_id and s.owner_task_id == task_id)
-                or (session_key and s.session_key == session_key)
-                or (retained and continued_result(retained.get(s.id), s, task_id, session_key))
+                s for s in all_sessions if (not include_retained or s.owner_home in ("", hermes_home_key())) and (
+                    (task_id and s.owner_task_id == task_id)
+                    or (session_key and s.session_key == session_key)
+                    or (retained and continued_result(retained.get(s.id), s, task_id, session_key)))
             ]
         result = []
         for s in all_sessions:

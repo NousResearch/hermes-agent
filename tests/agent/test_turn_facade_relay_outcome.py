@@ -28,6 +28,10 @@ RESULTS = {
     "max_iteration_handoff": ({"final_response": "summary", "completed": False,
                                "turn_exit_reason": "max_iterations_reached(90/90)"}, "success", False),
     "partial_no_error": ({"final_response": "half", "completed": False, "partial": True}, "success", False),
+    # Transient compression deferrals explicitly set failed=False with retry guidance in error.
+    "compression_deferred": ({"final_response": "retry later", "completed": False, "partial": True,
+                              "failed": False, "compression_deferred": True, "error": "retry later"},
+                             "success", False),
 }
 EXCEPTIONS = {
     "cancelled": (asyncio.CancelledError, "cancelled", False),
@@ -94,3 +98,31 @@ def test_raised_turn_reports_one_verdict_to_relay_scope_and_task(monkeypatch, ca
     logical, ended, failed = _run_facade(monkeypatch, exc=exc)
 
     assert (logical, ended, failed) == ([scope_outcome], [scope_outcome], task_failed)
+
+
+def test_codex_empty_exception_message_reports_failed_to_relay(monkeypatch):
+    from agent import codex_runtime
+
+    fake_session = MagicMock()
+    fake_session.run_turn.side_effect = TimeoutError()
+    codex_agent = SimpleNamespace(
+        compression_checkpoint_required=False,
+        _codex_session=fake_session,
+        _codex_session_model_provider="openai-codex",
+    )
+    monkeypatch.setattr(codex_runtime, "_ensure_codex_session", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_runtime, "_start_codex_thread", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_runtime, "_codex_wire_model", lambda *_a, **_kw: "gpt-5")
+    monkeypatch.setattr(codex_runtime, "_codex_turn_effort", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_runtime, "_codex_turn_service_tier", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_runtime, "_close_codex_session", lambda *_a, **_kw: None)
+    monkeypatch.setattr(codex_runtime, "_consume_user_interrupt", lambda *_a, **_kw: (False, None))
+
+    result = codex_runtime.run_codex_app_server_turn(
+        codex_agent, user_message="hi", original_user_message="hi",
+        messages=[{"role": "user", "content": "hi"}], effective_task_id="task-1",
+    )
+    assert result["error"] == "TimeoutError"
+
+    logical, ended, failed = _run_facade(monkeypatch, result=result)
+    assert (logical, ended, failed) == (["failed"], ["failed"], True)

@@ -282,7 +282,11 @@ def _pull_into(client: ConnectorClient, items: list[wire.DeliveredFile], dest: D
         if dest:
             require_target(dest.folder, directory=directory)
         if directory:
-            os.replace(tmp, _in(opened, folder.name)[0], src_dir_fd=tmp_fd, dst_dir_fd=tmp_fd)
+            target = _in(opened, folder.name)[0]
+            os.replace(tmp, target, src_dir_fd=tmp_fd, dst_dir_fd=tmp_fd)
+            # A rename takes the staging folder by name, so it moves whatever holds that name by then.
+            if _PINNED and not os.path.samestat(os.stat(target, dir_fd=opened, follow_symlinks=False), os.fstat(staging)):
+                raise ToolGatewayError("The downloaded folder was replaced before it was saved.", code="DOWNLOAD_FAILED")
         else:
             names = _publish_attachments(staging, opened, names, dest is None)
     finally:

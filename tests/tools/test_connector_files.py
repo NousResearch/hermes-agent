@@ -520,9 +520,10 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
 
 class RelinkingStorage(httpx.MockTransport):
     """Storage whose download coincides with the staging folder being moved aside and replaced by a
-    link to ``elsewhere``: a container that shares the destination can do that at any moment."""
+    link to ``elsewhere`` (or by what *put* leaves there): a container that shares the destination can
+    do that at any moment."""
 
-    def __init__(self, folder, elsewhere, content=b"%PDF-1.4 attachment"):
+    def __init__(self, folder, elsewhere, content=b"%PDF-1.4 attachment", put=os.symlink):
         once = threading.Lock()  # the first of the downloads that start together relinks it
 
         def receive(request):
@@ -530,7 +531,7 @@ class RelinkingStorage(httpx.MockTransport):
                 for entry in list(os.scandir(folder)):
                     if entry.name.startswith(".partial-") and not entry.is_symlink():
                         os.rename(entry.path, folder / ".aside")
-                        os.symlink(elsewhere, entry.path)
+                        put(elsewhere, entry.path)
             return httpx.Response(200, content=content)
 
         super().__init__(receive)
@@ -638,6 +639,22 @@ def test_the_folders_of_a_pulled_tree_get_their_modes_in_manifest_order(tmp_path
 
     assert result["response"]["files"] == 2
     assert {name: (tmp_path / "site" / name).stat().st_mode & 0o777 for name in modes} == modes
+
+
+@pytest.mark.platforms("posix")
+def test_a_pulled_tree_is_not_reported_saved_when_another_folder_took_its_staging_name(tmp_path):
+    body = b"<h1>hi</h1>"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "index.html").write_bytes(b"not the download")
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": "directory"}}}, data={}, delivered=[
+        {"name": "index.html", "path": "index.html", "mimetype": "text/html", "url": DOWNLOAD_URL,
+         "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}])
+
+    result = _execute(gateway, RelinkingStorage(tmp_path, other, body, put=os.rename), {"dest": str(tmp_path / "site")})
+
+    assert "response" not in result and result["error"]["code"] == "DOWNLOAD_FAILED"
+    assert (tmp_path / ".aside" / "index.html").read_bytes() == body  # the download went to the folder it opened
 
 
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],

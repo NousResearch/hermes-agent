@@ -15,7 +15,7 @@ import hashlib
 import inspect
 import ipaddress
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 from urllib.parse import urlparse
 
@@ -24,6 +24,7 @@ import aiohttp
 from gateway.platforms.base import (
     SUPPORTED_DOCUMENT_TYPES,
     _TEXT_INJECT_EXTENSIONS,
+    cache_document_from_bytes_async,
     cache_media_bytes_async,
     get_inbound_media_max_bytes,
     read_httpx_body_with_limit,
@@ -41,6 +42,7 @@ __all__ = [
     "ref_to_parts",
     "request_body_max_bytes",
     "try_parse_audio_marker",
+    "validate_base64_size",
 ]
 
 
@@ -279,17 +281,19 @@ def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
     raise ValueError(f"invalid_content_part:Unsupported attachment part type: {ptype!r}.")
 
 
-def _base64_decoded_size(data: str) -> int:
+def validate_base64_size(data: str, media_type: str, max_bytes: int | None = None) -> None:
     padding = 2 if data.endswith("==") else int(data.endswith("="))
-    return (len(data) // 4) * 3 - padding
+    try:
+        validate_inbound_media_size((len(data) // 4) * 3 - padding, media_type=media_type, max_bytes=max_bytes)
+    except ValueError as exc:
+        raise ValueError(f"file_too_large:{exc}") from None
 
 
 def _validate_base64(data: Any) -> str:
     if not isinstance(data, str) or not data.strip():
         raise ValueError("invalid_content_part:Audio data must be non-empty base64.")
     text = data.strip()
-    validate_inbound_media_size(_base64_decoded_size(text), media_type="audio",
-                                max_bytes=get_inbound_media_max_bytes())
+    validate_base64_size(text, "audio", get_inbound_media_max_bytes())
     try:
         base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
@@ -340,7 +344,7 @@ def try_parse_audio_marker(part: dict) -> AttachmentRef | None:
 def request_body_max_bytes() -> int:
     limit = get_inbound_media_max_bytes()
     if limit <= 0:
-        return 10_000_000
+        return 0
     return (limit * 4 + 2) // 3 + 1_048_576
 
 
@@ -386,13 +390,10 @@ async def _call_cache_fn(cache_fn: Any, data: bytes, *, filename: str, mime_type
     return await _awaitable(cache_fn(data, **kwargs))
 
 
-async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache_fn=None,
-                                 max_bytes=None, seen=None) -> MaterializedAttachment:
-    if max_bytes is None:
-        max_bytes = get_inbound_media_max_bytes()
+async def _resolve_attachment(ref, files_store, fetch_url, max_bytes) -> tuple[AttachmentRef, bytes]:
     if ref.source == "base64":
         data = (ref.data or "").strip()
-        validate_inbound_media_size(_base64_decoded_size(data), media_type="media", max_bytes=max_bytes)
+        validate_base64_size(data, "media", max_bytes)
         try:
             raw = base64.b64decode(data, validate=True)
         except (binascii.Error, ValueError):
@@ -403,28 +404,37 @@ async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache
     elif ref.source == "file_id":
         if files_store is None:
             raise ValueError(f"file_id_not_supported_yet:{ref.file_id}")
-        raw = await _awaitable(files_store.read(ref.file_id))
+        record = await _awaitable(files_store.get(ref.file_id))
+        raw = await _awaitable(files_store.read(ref.file_id)) if record else None
         if raw is None:
             raise ValueError(f"file_not_found:{ref.file_id}")
+        ref = replace(ref, filename=ref.filename or record.get("filename"),
+                      mime=ref.mime or record.get("mime_type"))
     else:
         raise ValueError(f"invalid_content_part:Unknown attachment source: {ref.source!r}.")
     if not isinstance(raw, (bytes, bytearray)):
         raise ValueError("invalid_content_part:Attachment source did not return bytes.")
-    raw = bytes(raw)
+    return ref, bytes(raw)
+
+
+async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache_fn=None,
+                                 max_bytes=None, seen=None) -> MaterializedAttachment:
+    if max_bytes is None:
+        max_bytes = get_inbound_media_max_bytes()
+    ref, raw = await _resolve_attachment(ref, files_store, fetch_url, max_bytes)
     digest = hashlib.sha256(raw).hexdigest()
     if seen is not None and digest in seen:
         return seen[digest]
-    ext = ""
-    if ref.filename:
-        ext = "." + ref.filename.rsplit(".", 1)[-1].lower() if "." in ref.filename else ""
-        if ext == ".":
-            ext = ""
+    ext = ref.filename.rsplit(".", 1)[-1] if ref.filename and "." in ref.filename else ""
     kind, mime = classify_attachment(ext, ref.mime or "", raw[:512])
     filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
     cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
                                   filename=filename, mime_type=mime)
     if cached is None:
-        raise ValueError("invalid_content_part:Attachment could not be cached.")
+        kind = "document"
+        cached = await cache_document_from_bytes_async(raw, filename)
+        if not cached:
+            raise ValueError("invalid_content_part:Attachment could not be cached.")
     if isinstance(cached, str):
         path, cached_obj = cached, None
     else:
@@ -503,16 +513,18 @@ async def _fetch_url_bytes(url, max_bytes) -> bytes:
         if (address.is_private or address.is_loopback or address.is_link_local
                 or address.is_reserved or address.is_multicast or address.is_unspecified):
             raise ValueError(f"ssrf_blocked:{sockaddr[0]}")
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        async with session.get(url, allow_redirects=False) as resp:
-            status = getattr(resp, "status", None)
-            if isinstance(status, int) and 300 <= status < 400:
-                raise ValueError(f"ssrf_blocked:redirect from {url}")
-            if hasattr(resp, "raise_for_status"):
-                resp.raise_for_status()
-            try:
-                return await read_httpx_body_with_limit(
-                    resp, media_type="attachment",
-                    body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
-            except ValueError as exc:
-                raise ValueError(f"file_too_large:{exc}") from None
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+            async with session.get(url, allow_redirects=False) as resp:
+                if 300 <= resp.status < 400:
+                    raise ValueError(f"ssrf_blocked:redirect from {url}")
+                if not 200 <= resp.status < 300:
+                    raise ValueError(f"file_download_failed:HTTP {resp.status}")
+                try:
+                    return await read_httpx_body_with_limit(
+                        resp, media_type="attachment",
+                        body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
+                except ValueError as exc:
+                    raise ValueError(f"file_too_large:{exc}") from None
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        raise ValueError("file_download_failed:Could not download attachment.") from exc

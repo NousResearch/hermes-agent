@@ -43,7 +43,7 @@ async def _handle_upload_file(adapter, request: web.Request) -> web.Response:
     total = 0
     async for chunk in request.content.iter_chunked(64 * 1024):
         total += len(chunk)
-        if total > limit:
+        if limit and total > limit:
             return _error_response("Request body too large.", 413, code="body_too_large")
         chunks.append(chunk)
     try:

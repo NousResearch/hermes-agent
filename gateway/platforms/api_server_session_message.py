@@ -18,7 +18,7 @@ def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") 
     if not _content_has_visible_payload(user_message):
         return None, _error_response("Missing 'message' field", 400, code="missing_message")
     try:
-        return _normalize_multimodal_content(user_message), None
+        return _normalize_multimodal_content(user_message, allow_audio=True), None
     except ValueError as exc:
         return None, _multimodal_validation_error(exc, param=param)
 
@@ -36,7 +36,7 @@ async def _session_chat_user_message_async(body: dict[str, Any], *, param: str =
     from gateway.platforms.api_server_attachments import materialize_content
     from gateway.platforms.api_server_files_store import FilesStore
     try:
-        return await materialize_content(content, role="user", files_store=FilesStore()), None
+        return await materialize_content(content, role="user", files_store=FilesStore(), seen={}), None
     except ValueError as exc:
         return None, _multimodal_validation_error(exc, param=param)
 

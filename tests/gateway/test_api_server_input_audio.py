@@ -39,6 +39,19 @@ async def _post(path, body, *, native):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("part", [CORE, {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{WAV}"}}])
+async def test_inline_media_decoded_size_boundary(monkeypatch, part):
+    size = len(base64.b64decode(WAV))
+    body = {"model": "hermes-agent", "messages": [{"role": "user", "content": [part]}]}
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: size)
+    status, _, _ = await _post("/v1/chat/completions", body, native=True)
+    assert status == 200
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes", lambda: size - 1)
+    status, err, captured = await _post("/v1/chat/completions", body, native=True)
+    assert status == 400 and err["error"]["code"] == "file_too_large" and not captured
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("path,body", [
     ("/v1/chat/completions", {"model": "hermes-agent", "messages": [{"role": "user", "content": [
         {"type": "text", "text": "beeps?"}, {"type": "input_audio", "input_audio": {"data": WAV, "format": "wav"}}]}]}),

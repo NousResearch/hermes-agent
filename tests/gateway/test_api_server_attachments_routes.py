@@ -3,7 +3,7 @@ plus the /v1/files store routes. Stub pattern follows
 ``test_api_server_input_audio.py``: real handlers, patched ``_run_agent``."""
 
 import base64
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -82,7 +82,7 @@ async def test_chat_file_part_seeded_file_id_inlines(tmp_path, monkeypatch):
     status, _, captured = await _post("/v1/chat/completions", {
         "model": "hermes-agent",
         "messages": [{"role": "user", "content": [
-            {"type": "file", "file": {"file_id": record["id"], "filename": "note.txt"}}]}]})
+            {"type": "file", "file": {"file_id": record["id"]}}]}]})
     assert status == 200
     assert "[Content of note.txt]:" in repr(captured["user_message"])
     assert "seeded note body" in repr(captured["user_message"])
@@ -122,8 +122,45 @@ async def test_responses_input_file_oversized_base64_is_400(monkeypatch):
              "filename": "note.txt"}]}]})
     assert status == 400
     assert err["error"]["type"] == "invalid_request_error"
-    assert err["error"].get("code") in {"file_too_large", "invalid_content_part"}
+    assert err["error"]["code"] == "file_too_large"
     assert not captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [True, False])
+async def test_prepare_session_chat_audio_requires_native_model(native):
+    adapter = APIServerAdapter(PlatformConfig(enabled=True))
+    audio = {"type": "input_audio", "input_audio": {"data": _b64(b"RIFF"), "format": "wav"}}
+    request = MagicMock(headers={}, match_info={"session_id": "session-audio"},
+                        json=AsyncMock(return_value={"message": [audio]}))
+    with patch.object(adapter, "_get_existing_session_or_404", return_value=({}, None)), \
+            patch("gateway.platforms.api_server_media_parts.audio_input_native", return_value=native) as gate:
+        ctx, err = await adapter._prepare_session_chat(request)
+    assert gate.call_args.kwargs["session_key"] == "session-audio"
+    if native:
+        assert err is None and ctx["run_kwargs"]["user_message"] == [audio]
+    else:
+        assert ctx is None and err.status == 400 and "unsupported_content_type" in err.text
+
+
+@pytest.mark.asyncio
+async def test_session_chat_duplicate_files_cached_once():
+    part = {"type": "file", "file": {"file_data": _b64(b"hello"), "filename": "note.txt"}}
+    with patch("gateway.platforms.api_server_attachments.cache_media_bytes_async", return_value="/cache/note.txt") as cache:
+        content, err = await _session_chat_user_message_async({"message": [part, part]})
+    assert err is None and len(content) == 2
+    cache.assert_awaited_once()
+
+
+def test_responses_history_omits_only_inline_images():
+    from session_rules.api_payloads import history_without_audio
+
+    keep = [{"type": "text", "text": "caption"}, {"type": "image_url", "image_url": {"url": "https://example.com/a"}}]
+    parts = [*keep, {"type": "image_url", "image_url": {"url": "data:image/png;base64,YQ=="}}]
+    history = history_without_audio([{"content": parts, "api_content": parts}])
+    expected = [*keep, {"type": "text", "text": "[image omitted: not kept after the request settled]"}]
+    assert history == [{"content": expected, "api_content": expected}]
+    assert "data:" not in repr(history) and "data:" in repr(parts)
 
 
 @pytest.mark.asyncio

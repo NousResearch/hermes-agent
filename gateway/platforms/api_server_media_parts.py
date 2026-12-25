@@ -12,6 +12,8 @@ import binascii
 import logging
 from typing import Any, Optional
 
+from gateway.platforms.api_server_attachments import validate_base64_size
+
 logger = logging.getLogger(__name__)
 AUDIO_PART_TYPE = "input_audio"
 # Formats the core ``input_audio`` part carries (Chat ``format`` / Responses data-URL MIME).
@@ -38,6 +40,7 @@ def normalize_image_part(part: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(
                 "unsupported_content_type:Only image data URLs are supported. "
                 "Non-image data payloads are not supported.")
+        validate_base64_size(url_value.partition(",")[2], "image")
     elif not (lowered.startswith("http://") or lowered.startswith("https://")):
         raise ValueError(
             "invalid_image_url:Image inputs must use http(s) URLs or data:image/... URLs.")
@@ -66,6 +69,7 @@ def normalize_audio_part(part: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("unsupported_content_type:Audio must be wav or mp3.")
     if not isinstance(data, str) or not data.strip():
         raise ValueError("invalid_content_part:Audio parts must include non-empty base64 data.")
+    validate_base64_size(data.strip(), "audio")
     try:
         base64.b64decode(data.strip(), validate=True)
     except (binascii.Error, ValueError):

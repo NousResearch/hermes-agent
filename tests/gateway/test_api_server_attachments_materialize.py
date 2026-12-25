@@ -6,6 +6,7 @@ All I/O is injected: fake ``cache_fn``/``fetch_url``/file stores and a fake
 import base64
 import socket
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -58,6 +59,10 @@ class FakeStore:
 
     def read(self, file_id):
         return self._files.get(file_id)
+
+    def get(self, file_id):
+        if file_id in self._files:
+            return {"filename": "stored", "mime_type": "text/csv"}
 
 
 def _patch_dns(monkeypatch, address):
@@ -168,6 +173,25 @@ async def test_file_id_from_fake_store():
 
 
 @pytest.mark.asyncio
+async def test_file_id_uses_upload_metadata():
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="file_id", file_id="file_1"),
+        files_store=FakeStore({"file_1": b"a,b"}), cache_fn=FakeCache())
+    assert (result.filename, result.mime) == ("stored", "text/csv")
+
+
+@pytest.mark.asyncio
+async def test_unsupported_image_cached_as_document(monkeypatch):
+    fallback = Mock(return_value="/cache/image.svg")
+    monkeypatch.setattr("gateway.platforms.base.cache_document_from_bytes", fallback)
+    result = await materialize_attachment(
+        AttachmentRef(kind_hint=None, source="base64", data=_b64(b"<svg/>"), filename="image.svg"),
+        cache_fn=lambda data: None)
+    fallback.assert_called_once_with(b"<svg/>", "image.svg")
+    assert (result.kind, result.data_url, result.path) == ("document", None, "/cache/image.svg")
+
+
+@pytest.mark.asyncio
 async def test_file_id_unknown_raises_file_not_found():
     with pytest.raises(ValueError, match="file_not_found"):
         await materialize_attachment(
@@ -253,16 +277,32 @@ async def test_url_private_ip_rejected_as_ssrf(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", [None, 500, 302])
+async def test_url_transport_and_status_errors(monkeypatch, status):
+    _patch_dns(monkeypatch, "93.184.216.34")
+
+    class Session(_FakeAioSession):
+        def get(self, url, allow_redirects=True):
+            if status is None:
+                raise mod.aiohttp.ClientConnectionError()
+            response = _FakeAioResponse([])
+            response.status = status
+            return response
+
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", Session)
+    code = "ssrf_blocked" if status == 302 else "file_download_failed"
+    with pytest.raises(ValueError, match=f"^{code}:"):
+        await mod._fetch_url_bytes("https://example.com/file", 100)
+
+
+@pytest.mark.asyncio
 async def test_url_streaming_cap_via_default_fetch(monkeypatch):
     # 6 + 6 bytes across chunks, cap 10: each chunk passes on its own, so only
     # the cumulative total exceeds the cap. The streaming read must reject it
     # (not just a Content-Length check), remapped to file_too_large.
     _patch_dns(monkeypatch, "93.184.216.34")
     monkeypatch.setattr(_FakeAioSession, "chunks", [b"hello ", b"world!"])
-    monkeypatch.setattr(
-        mod, "aiohttp",
-        SimpleNamespace(ClientSession=_FakeAioSession,
-                        ClientTimeout=lambda total: ("timeout", total)))
+    monkeypatch.setattr(mod.aiohttp, "ClientSession", _FakeAioSession)
     with pytest.raises(ValueError, match="file_too_large"):
         await materialize_attachment(
             AttachmentRef(kind_hint=None, source="url",
@@ -334,6 +374,6 @@ def test_request_body_max_bytes_scales_with_limit(monkeypatch):
     assert request_body_max_bytes() == (300 * 4 + 2) // 3 + 1_048_576
 
 
-def test_request_body_max_bytes_zero_limit_is_default(monkeypatch):
+def test_request_body_max_bytes_zero_limit_is_unlimited(monkeypatch):
     monkeypatch.setattr(mod, "get_inbound_media_max_bytes", lambda: 0)
-    assert request_body_max_bytes() == 10_000_000
+    assert request_body_max_bytes() == 0

@@ -391,14 +391,8 @@ _FILE_PART_TYPES = frozenset({"file", "input_file"})
 
 
 def _normalize_multimodal_content(content: Any, *, allow_audio: bool = False) -> Any:
-    """Validate multimodal content: a plain string when text-only, else canonical ``text`` /
-    ``image_url`` parts (native OpenAI vision shape; Anthropic conversion happens downstream).
-    ``allow_audio`` also keeps ``input_audio`` parts (core Chat shape; a native-audio model only).
-    ``file``/``input_file`` (and ``file_id`` ``input_image``) parts become ``__attachment__``
-    markers for async materialization; non-canonical ``input_audio`` parts do the same.
-
-    Raises ``ValueError("<code>:<message>")`` with codes ``unsupported_content_type`` (non-image
-    data URLs, unknown types), ``invalid_image_url``, ``invalid_content_part``.
+    """Return plain text or canonical Chat parts; files and noncanonical audio become async markers.
+    Callers enabling audio must check native support after routing. Errors use ``ValueError("code:message")``.
     """
     if content is None:
         return ""
@@ -614,9 +608,9 @@ if AIOHTTP_AVAILABLE:
         if request.method in {"POST", "PUT", "PATCH"}:
             from gateway.platforms.api_server_attachments import request_body_max_bytes
             cl = request.headers.get("Content-Length")
-            if cl is not None:
+            if cl is not None and (limit := request_body_max_bytes()):
                 try:
-                    if int(cl) > request_body_max_bytes():
+                    if int(cl) > limit:
                         return _error_response("Request body too large.", 413, code="body_too_large")
                 except ValueError:
                     return _error_response("Invalid Content-Length header.", 400, code="invalid_content_length")
@@ -2693,10 +2687,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         return web.json_response({"object": "hermes.session", "session": self._session_response(fork)}, status=201)
 
     async def _prepare_session_chat(self, request: web.Request) -> tuple:
-        """Shared prelude for /api/sessions/{id}/chat[/stream]: header/body validation, then
-        runtime selection — a Browser model lock (body ``require_model_lock`` or a confirmed
-        persisted lock) wins; else the session-persisted model routes via model_routes when an
-        alias or threads through as ``session_model`` when raw, then body values.
+        """Validate session chat and select its runtime before audio admission.
+        A requested or confirmed model lock wins, then a stored alias or raw model, then body values.
         Returns ``(ctx, None)`` or ``(None, error)``; ``ctx["run_kwargs"]`` feeds ``_run_agent``."""
         gateway_session_key, key_err = self._parse_session_key_header(request)
         if key_err is not None:
@@ -2748,6 +2740,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 requested_provider=agent_overrides.get("requested_provider"), route=route)
             if selection_error:
                 return None, _error_response(selection_error, 400)
+        from gateway.platforms.api_server_media_parts import audio_refusal
+        refused = await audio_refusal(
+            self, [{"role": "user", "content": user_message}],
+            lambda: _error_response("Audio input requires a native-audio model.", 400,
+                                    code="unsupported_content_type"),
+            route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)
+        if refused is not None:
+            return None, refused
         run_kwargs = dict(
             user_message=user_message, ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, route=route, session_model=session_model,

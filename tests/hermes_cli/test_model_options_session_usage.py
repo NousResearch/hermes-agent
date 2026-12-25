@@ -129,7 +129,7 @@ def test_codex_and_anthropic_explicit_routes_never_use_an_ambient_login(calls, m
     assert row(B, MIRROR, "openai-codex")["windows"][0]["used_percent"] == 48
     assert seen == [(MIRROR + "/api/codex/usage", "B")]
     monkeypatch.setattr(account_usage, "_get_anthropic_usage_payload", lambda token: seen.append(token[-1:]) or {
-        "five_hour": {"utilization": 0.23}})
+        "five_hour": {"utilization": 23.0}})
     oauth = "sk-ant-oat01-synthetic-B"
     assert not row(oauth, MIRROR, "anthropic")
     assert not row("sk-ant-api03-test", "https://api.anthropic.com", "anthropic")

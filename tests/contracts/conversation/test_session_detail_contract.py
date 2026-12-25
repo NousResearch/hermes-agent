@@ -13,7 +13,7 @@ import pytest
 from persistence import SessionId
 from persistence.authority.coordination import HandoffStatus
 from persistence.conversation.messages import NewMessage
-from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery, SessionWindow
+from persistence.conversation.sessions import NewSession, SessionOrder, SessionQuery, SessionWindow, TitleSource
 
 T0 = datetime(2026, 9, 23, 12, 0, 0, tzinfo=UTC)
 
@@ -170,6 +170,33 @@ def test_window_without_pins_is_the_plain_slice(backend, scope_a):
     served = store_a.sessions.list_sessions(SessionQuery(), SessionWindow(limit=2, offset=1))
     assert list(served) == listed[1:3]
     assert store_a.sessions.list_sessions(SessionQuery(), SessionWindow(limit=0)) == ()
+
+
+def test_draft_exception_is_opt_in_and_scoped_to_source_and_search(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    for key in ("pinned", "named", "generated", "blank", "other"):
+        sessions.create(NewSession(session_id=SessionId(key), source="cli" if key == "other" else "tui"))
+    sessions.set_pinned(SessionId("pinned"), True)
+    sessions.set_pinned(SessionId("other"), True)
+    sessions.set_title(SessionId("named"), "Tomorrow")
+    sessions.set_auto_title(SessionId("generated"), "Automatic", source=TitleSource.DERIVED)
+    normal = SessionQuery(min_message_count=1, order=SessionOrder.LAST_ACTIVE)
+    picker = replace(normal, keep_empty_drafts_from=("tui",))
+
+    def ids(query):
+        return {entry.session.session_id for entry in _rows(backend, scope_a, query)}
+
+    assert ids(normal) == set()
+    assert ids(picker) == {"named", "pinned"}
+    assert ids(replace(picker, search_text="bla")) == set()
+    assert ids(replace(picker, search_text="BLANK")) == {"blank"}
+    assert ids(replace(picker, search_text="other")) == set()
+    assert ids(replace(picker, min_message_count=2)) == set()
+    sessions.set_hidden(SessionId("named"), True)
+    sessions.set_archived(SessionId("pinned"), True)
+    assert ids(picker) == set()
+    assert ids(replace(picker, search_text="named")) == set()
+    assert ids(replace(picker, search_text="pinned")) == set()
 
 
 def test_archived_view_admits_hidden_rows(backend, scope_a):

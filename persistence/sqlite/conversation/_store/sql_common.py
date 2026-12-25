@@ -262,6 +262,54 @@ def launch_stub_filter_sql(db) -> str:
     return "s.message_count > 0"
 
 
+def _voice_chat_sql(model_config: str) -> str:
+    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
+    are client display rows, never messages): a chat the user had, though it holds no message."""
+    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
+
+
+# The message floor counts the whole compression lineage: a root that rotated before its first
+# message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
+# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
+# chat clears the ordinary one-message floor with none (a higher floor still needs its messages).
+_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
+    OR (s.end_reason = 'compression' AND EXISTS (
+    WITH RECURSIVE _lin(id) AS (
+        SELECT s.id
+        UNION
+        SELECT child.id FROM _lin
+        JOIN sessions parent ON parent.id = _lin.id
+        JOIN sessions child ON child.parent_session_id = parent.id
+        WHERE parent.end_reason = 'compression'
+          AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
+          AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
+          AND NOT ({_RESET_CHILD_SQL.format(a='child')})
+          AND COALESCE(child.source, '') != 'tool'
+    )
+    SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
+
+
+def _message_floor_clause(minimum: int, end_reasons: tuple[str, ...],
+                          draft_sources: tuple[str, ...], searched_id: str | None) -> tuple[str, list]:
+    """Only the listed row can qualify for an exception to the lineage message floor."""
+    if minimum <= 0:
+        return "", []
+    clauses = [_LINEAGE_MESSAGE_FLOOR_SQL]
+    params: list[int | str] = [minimum] * 3
+    if end_reasons:
+        clauses.append(f"s.end_reason IN ({_placeholders(end_reasons)})")
+        params.extend(end_reasons)
+    if minimum == 1 and draft_sources:
+        # An automatic title alone does not distinguish a draft from a launch stub.
+        keep = "s.pinned = 1 OR s.title_source = 'user'"
+        params.extend(draft_sources)
+        if searched_id:
+            keep += " OR lower(s.id) = ?"
+            params.append(searched_id.strip().lower())
+        clauses.append(f"(s.source IN ({_placeholders(draft_sources)}) AND ({keep}))")
+    return (f"({' OR '.join(clauses)})" if len(clauses) > 1 else clauses[0]), params
+
+
 def _source_match_clause(sources, local_created_sources=None) -> tuple[str, list]:
     """``sessions s`` source predicate. With ``local_created_sources``, a ``source='local'`` row
     matches only when ``created_source`` is one of those surfaces; the placeholder ``'unknown'``

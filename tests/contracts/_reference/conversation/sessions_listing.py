@@ -49,6 +49,7 @@ from persistence.conversation.sessions import (
     SessionRecord,
     SessionWindow,
     SkillScaffoldedSession,
+    TitleSource,
 )
 from session_rules.legacy_local import same_owner
 
@@ -199,6 +200,15 @@ class SessionListingMixin:
             return bool(row["archived"])
         return query.include_archived or not row["archived"]
 
+    @staticmethod
+    def _kept_draft(row: Mapping[str, Any], query: SessionQuery | SessionCountQuery) -> bool:
+        if (not isinstance(query, SessionQuery) or query.min_message_count != 1
+                or row["source"] not in query.keep_empty_drafts_from):
+            return False
+        needle = (query.search_text or "").strip().lower()
+        exact = query.order is SessionOrder.LAST_ACTIVE and ascii_lower(row["session_id"]) == needle
+        return bool(row["pinned"] or row["title_source"] is TitleSource.USER or exact)
+
     def _matches_filters(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: Any, exclude_children: bool) -> bool:
         """The store's shared listing and count filters over a :class:`SessionQuery` or :class:`SessionCountQuery`."""
         if exclude_children and not self._admitted_child(table, row, query.include_subagents):
@@ -217,7 +227,8 @@ class SessionListingMixin:
             return False
         if query.min_message_count > 0 and not any(  # the floor counts the compression lineage, not one segment
                 self._counter(scope, sid) >= query.min_message_count for sid in self._chain_members(table, row["session_id"])):
-            return False
+            if row.get("end_reason") not in getattr(query, "keep_empty_end_reasons", ()) and not self._kept_draft(row, query):
+                return False
         return self._archive_admits(row, query)
 
     def _local_lineage_index(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], dict[str, list[str]]]:

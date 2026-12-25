@@ -20,7 +20,8 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, _message_floor_clause,
+    _voice_chat_sql, launch_stub_filter_sql,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -107,39 +108,14 @@ def _where_sql(clauses: list[str], lead: str = "") -> str:
     return f"{lead}WHERE {' AND '.join(clauses)}" if clauses else ""
 
 
-def _voice_chat_sql(model_config: str) -> str:
-    """A voice-only chat's row (``_voice_chat``: a Desktop call the live voice answered itself, whose spoken lines
-    are client display rows, never messages): a chat the user had, though it holds no message."""
-    return f"({_sql_json_extract(model_config, '$._voice_chat')} IS 1)"
-
-
-# The message floor counts the whole compression lineage: a root that rotated before its first
-# message flushed is empty, but the thread it lists as (its tip) is not. Same continuation edge
-# as the list CTE; the recursive walk only runs for compression-ended rows under the floor. A voice-only
-# chat clears the ordinary one-message floor with none (a higher floor still needs its messages).
-_LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_chat_sql('s.model_config')})
-    OR (s.end_reason = 'compression' AND EXISTS (
-    WITH RECURSIVE _lin(id) AS (
-        SELECT s.id
-        UNION
-        SELECT child.id FROM _lin
-        JOIN sessions parent ON parent.id = _lin.id
-        JOIN sessions child ON child.parent_session_id = parent.id
-        WHERE parent.end_reason = 'compression'
-          AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
-          AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
-          AND NOT ({_RESET_CHILD_SQL.format(a='child')})
-          AND COALESCE(child.source, '') != 'tool'
-    )
-    SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
-
-
 def _session_filter_where(
     *, exclude_children: bool = False, source: str | None = None, sources: list[str] | None = None,
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_hidden: bool = True,
+    keep_empty_end_reasons: tuple[str, ...] = (), keep_empty_drafts_from: tuple[str, ...] = (),
+    searched_id: str | None = None,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -167,7 +143,7 @@ def _session_filter_where(
         (f"s.source NOT IN ({_session_ids_placeholders(exclude_sources or ())})", exclude_sources or []),
         (_cwd_prefix_clause(cwd_prefix) if cwd_prefix else ("", [])),
         (_workspace_key_clause(workspace_key) if workspace_key else ("", [])),
-        (_LINEAGE_MESSAGE_FLOOR_SQL, [min_message_count] * 3 if min_message_count > 0 else []),
+        _message_floor_clause(min_message_count, keep_empty_end_reasons, keep_empty_drafts_from, searched_id),
     ):
         if values:
             where.append(clause)
@@ -1318,6 +1294,7 @@ def list_sessions_rich(
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_preview: bool = True,
+    keep_empty_end_reasons: tuple[str, ...] = (), keep_empty_drafts_from: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1331,6 +1308,8 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
+        keep_empty_end_reasons=keep_empty_end_reasons, keep_empty_drafts_from=keep_empty_drafts_from,
+        searched_id=search_query if order_by_last_active else None,
     )
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
@@ -1443,6 +1422,7 @@ def list_sessions_rich(
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
+            keep_empty_end_reasons=keep_empty_end_reasons, keep_empty_drafts_from=keep_empty_drafts_from,
         )
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)

@@ -18,6 +18,7 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+from tools.context import CallIds
 from tools.registry import tool_error
 from tools.user_device.dispatch import routes_device
 
@@ -42,9 +43,12 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     # and which tool a name resolves to depends on the cell's profile.
     if (isinstance(tool_args, dict) and tool_args.get("device") not in (None, "", "agent")
             and routes_device(tool_name)):
-        return tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
-                          "calls there always use the agent's own terminal backend. Call the tool directly to "
-                          "use another device.")
+        result = tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                            "calls there always use the agent's own terminal backend. Call the tool directly to "
+                            "use another device.")
+        # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
+        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        return result
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)

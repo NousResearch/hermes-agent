@@ -186,8 +186,9 @@ loudly and ignored — it never blocks startup, but the admin should check
 - **Variables the managed config names as credentials stay out of the agent's
   commands.** A variable that the managed `config.yaml` uses as a credential
   (`key_env`, a field such as `api_key: ${VAR}`, a remote MCP server header) is
-  withheld from terminal commands and MCP servers in every profile, the same as
-  one named by a profile's own `config.yaml`.
+  not inherited by terminal commands or stdio MCP servers in any profile, the
+  same as one named by a profile's own `config.yaml`. A stdio MCP server still
+  gets a variable its own `env:` block names.
 
 The following are intentionally **out of scope for v1** and may come later:
 

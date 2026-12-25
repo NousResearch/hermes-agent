@@ -16,7 +16,7 @@ import pytest
 from hermes_cli.config import custom_endpoint_key_env
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from tests.tools._child_env_fixtures import observe_child, observe_terminal
-from terminal_backends import local
+from terminal_backends import local, local_env_policy
 from terminal_backends.local_env_policy import _is_provider_env_blocklisted
 
 
@@ -348,3 +348,59 @@ def test_managed_config_names_follow_edits_and_survive_a_broken_file(managed_con
     monkeypatch.setenv("MANAGED_KEY_SLOT", MANAGED_REFS[1])
     _write_managed(managed_config, 'providers:\n  pointer:\n    key_env: "${MANAGED_KEY_SLOT}"\n', 4)
     assert kept() == {MANAGED_REFS[0], MANAGED_REFS[2]}
+
+
+def test_broken_managed_file_keeps_the_names_of_its_newest_readable_version(managed_config, monkeypatch):
+    """Two threads refresh at once: the one that read the older file must not publish over the one
+    that read the newer file, or a file that then stops parsing would give back the newer names."""
+    import threading
+
+    from hermes_cli import managed_scope
+
+    for name in MANAGED_REFS[:2]:
+        monkeypatch.setenv(name, SECRET)
+
+    def kept() -> set:
+        return set(MANAGED_REFS[:2]) & set(local._sanitize_subprocess_env(dict(os.environ)))
+
+    one = f"providers:\n  corp:\n    api_key: ${{{MANAGED_REFS[0]}}}\n"
+    _write_managed(managed_config, one, 1)
+    assert kept() == {MANAGED_REFS[1]}
+    real_load, has_read, release = managed_scope.load_managed_config, threading.Event(), threading.Event()
+
+    def slow_first_load(**kwargs):
+        loaded = real_load(**kwargs)
+        if not has_read.is_set():
+            has_read.set()
+            release.wait(10)
+        return loaded
+
+    monkeypatch.setattr(managed_scope, "load_managed_config", slow_first_load)
+    _write_managed(managed_config, one + "# edited\n", 2)
+    slow = threading.Thread(target=local_env_policy._home_declared_key_env)  # one read, the last of its command
+    slow.start()
+    assert has_read.wait(10)
+    _write_managed(managed_config, one + f"    key_env: {MANAGED_REFS[1]}\n", 3)
+    newer = threading.Thread(target=local_env_policy._home_declared_key_env)
+    newer.start()
+    newer.join(0.5)  # finishes here only if it did not wait for the older refresh
+    release.set()
+    slow.join(10)
+    newer.join(10)
+    assert not slow.is_alive() and not newer.is_alive()
+    _write_managed(managed_config, "providers: [unclosed\n", 4)
+    assert kept() == set()
+
+
+def test_managed_names_apply_only_while_the_config_backend_uses_the_managed_file(managed_config, monkeypatch):
+    """Under a backend that takes config from elsewhere the managed file is not part of the
+    config, so the names it declares are ordinary variables, also after it was read once."""
+    from types import SimpleNamespace
+
+    for name in MANAGED_REFS:
+        monkeypatch.setenv(name, SECRET)
+    _write_managed(managed_config, _MANAGED_BODY, 1)
+    assert not set(MANAGED_REFS) & set(local._sanitize_subprocess_env(dict(os.environ)))
+    monkeypatch.setattr(local_env_policy, "get_config_backend",
+                        lambda: SimpleNamespace(honors_managed_config=lambda: False))
+    assert set(MANAGED_REFS) <= set(local._sanitize_subprocess_env(dict(os.environ)))

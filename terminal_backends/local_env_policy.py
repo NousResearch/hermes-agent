@@ -14,6 +14,7 @@ from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
 from hermes_cli import managed_scope
 from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+from hermes_cli.config_backend import get_config_backend
 from hermes_constants import hermes_home_key
 from utils import file_cache_version
 
@@ -304,31 +305,34 @@ def _home_declared_key_env() -> frozenset:
 
 
 _MANAGED_DECLARED_KEY_ENV_CACHE: dict[str, tuple] = {}
+_MANAGED_DECLARED_KEY_ENV_LOCK = threading.Lock()
 
 
 def _managed_declared_key_env() -> tuple[frozenset, frozenset]:
     """``(names, pointer templates)`` the managed-scope config.yaml points a credential at, read as
     :func:`_home_declared_key_env` reads the profile's own file: an administrator's
     ``api_key: ${VAR}``, ``key_env`` or remote MCP header is merged into every profile's config, so
-    its variable is a Hermes credential in every profile. Re-read when the file changes; a file that
-    then yields nothing (unreadable, unparseable, emptied) keeps the names it already declared withheld."""
+    its variable is a Hermes credential in every profile. Nothing under a config backend that does
+    not apply the managed file. Re-read when the file changes; a file that then yields nothing
+    (unreadable, unparseable, emptied) keeps the names it already declared withheld."""
     managed_dir = managed_scope.get_managed_dir()
-    if managed_dir is None:
+    if managed_dir is None or not get_config_backend().honors_managed_config():
         return frozenset(), frozenset()
     path = managed_dir / "config.yaml"
-    try:
-        version: Optional[tuple] = file_cache_version(path)
-    except OSError:  # absent or unreadable
-        version = None
-    cached = _MANAGED_DECLARED_KEY_ENV_CACHE.get(str(path))
-    if cached is None or cached[0] != version:
-        source = managed_scope.load_managed_config()  # {} for a file it cannot read or parse
-        pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
-        names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
-        templates = frozenset(p for p in pointers if "${" in p)
-        if not source and cached is not None:
-            names, templates = names | cached[1], templates | cached[2]
-        cached = _MANAGED_DECLARED_KEY_ENV_CACHE[str(path)] = (version, names, templates)
+    with _MANAGED_DECLARED_KEY_ENV_LOCK:  # one refresh at a time: a slow one must not undo a newer one
+        try:
+            version: Optional[tuple] = file_cache_version(path)
+        except OSError:  # absent or unreadable
+            version = None
+        cached = _MANAGED_DECLARED_KEY_ENV_CACHE.get(str(path))
+        if cached is None or cached[0] != version:
+            source = managed_scope.load_managed_config()  # {} for a file it cannot read or parse
+            pointers = _config_declared_key_envs({k: v for k, v in source.items() if k != "mcp_servers"})
+            names = frozenset(n.upper() for n in pointers | _config_credential_env_refs(source))
+            templates = frozenset(p for p in pointers if "${" in p)
+            if not source and cached is not None:
+                names, templates = names | cached[1], templates | cached[2]
+            cached = _MANAGED_DECLARED_KEY_ENV_CACHE[str(path)] = (version, names, templates)
     return cached[1], cached[2]
 
 

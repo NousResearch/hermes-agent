@@ -2425,7 +2425,7 @@ Differences from `agent.service_tier`: the tier is always on for that provider (
 
 ## Tool-Use Enforcement
 
-Some models occasionally describe intended actions as text instead of making tool calls ("I would run the tests..." instead of actually calling the terminal). Tool-use enforcement injects system prompt guidance that steers the model back to actually calling tools.
+Models tend to stop short in the same way: asked why something is broken, they find the cause and then describe the fix, or ask whether to make it. Hermes adds one "Following through" block to the system prompt that steers them to finish.
 
 ```yaml
 agent:
@@ -2434,56 +2434,24 @@ agent:
 
 | Value | Behavior |
 |-------|----------|
-| `"auto"` (default) | Enabled for models matching: `gpt`, `codex`, `gemini`, `gemma`, `grok`, `glm`, `qwen`, `deepseek`, `muse`. Disabled for all others (e.g. Claude). |
-| `true` | Always enabled, regardless of model. Useful if you notice your current model describing actions instead of performing them. |
+| `"auto"` (default) | Enabled for models matching: `gpt`, `codex`, `claude`, `gemini`, `gemma`, `grok`, `glm`, `qwen`, `deepseek`, `muse`, `kimi`, `minimax`, `mimo`, `mistral`. |
+| `true` | Always enabled, regardless of model. |
 | `false` | Always disabled, regardless of model. |
 | `["gpt", "codex", "qwen", "llama"]` | Enabled only when the model name contains one of the listed substrings (case-insensitive). |
 
 ### What it injects
 
-When enabled, two layers of guidance may be added to the system prompt:
+In a session where a person is asking, the block tells the model that a question about something broken is a request to fix it, that looking into a problem includes fixing it, to act on a finished subagent or background job, and to take dates and arithmetic from a tool. Reviews, opinions, planning and questions about how something works still get an answer with nothing changed, and destructive, costly or public steps still wait for your approval.
 
-1. **General tool-use enforcement** (all matched models) — instructs the model to make tool calls immediately instead of describing intentions, keep working until the task is complete, and never end a turn with a promise of future action.
+Where no person asked, the block is shorter: finish the task, check the result, and do not widen it, so a saved check does not turn into a repair. That covers cron jobs, webhooks, subagents, Kanban cards, `hermes -z`, and runs that Hermes itself launched. With `"auto"`, Claude gets no block there; `true` or a matching list turns it on.
 
-2. **Google operational guidance** (Gemini and Gemma models only) — conciseness, absolute paths, parallel tool calls, and verify-before-edit patterns.
+Gemini and Gemma also get **Google operational guidance**: conciseness, absolute paths and verify-before-edit patterns.
 
-These are transparent to the user and only affect the system prompt. Models that already use tools reliably (like Claude) don't need this guidance, which is why `"auto"` excludes them.
+The block is chosen once at session start from the model name, so the system prompt stays byte-stable and prompt-cache-friendly for the life of the conversation.
 
-### When to turn it on
+### `execution_guidance`
 
-If you're using a model not in the default auto list and notice it frequently describes what it *would* do instead of doing it, set `tool_use_enforcement: true` or add the model substring to the list:
-
-```yaml
-agent:
-  tool_use_enforcement: ["gpt", "codex", "gemini", "grok", "my-custom-model"]
-```
-
-## Execution-Discipline Guidance
-
-Separately from tool-use enforcement, Hermes injects an **execution-discipline** block for model families that share a set of agentic failure modes observed in eval traces: doing arithmetic in prose instead of code, skipping read-back verification after external writes, "repairing" malformed identifiers, claiming completeness despite count mismatches, and declaring "done" without verifying every acceptance criterion.
-
-```yaml
-agent:
-  execution_guidance: "auto"   # "auto" | true | false | ["model-substring", ...]
-```
-
-| Value | Behavior |
-|-------|----------|
-| `"auto"` (default) | Enabled for models matching: `gpt`, `codex`, `grok`, `deepseek`, `kimi`, `qwen`, `glm`, `minimax`, `mimo`, `mistral`, `muse`. |
-| `true` | Always enabled, regardless of model. |
-| `false` | Always disabled, regardless of model. |
-| `["deepseek", "my-custom-model"]` | Enabled only when the model name contains one of the listed substrings (case-insensitive). |
-
-The injected block covers:
-
-- **Tool persistence** — keep calling tools until the task is complete *and* verified; retry empty, partial, or suspiciously narrow lookup results with a broader or different query before concluding.
-- **Mandatory tool use** — arithmetic, hashes, dates, system state, and file facts always come from a tool, never from mental computation.
-- **External-write read-back** — after any state-changing write to an external system, read back the exact target before claiming success (internal file edits a tool already confirmed are not re-verified).
-- **Count reconciliation** — declared totals (`total`, `reply_count`, `has_more`) are hard assertions; on mismatch, re-fetch or parse programmatically.
-- **Literal preservation** — never normalize or "repair" identifiers that fail a stated format; a successful lookup does not validate a malformed source token.
-- **Verification-gated completion** — "done" means every named acceptance criterion is verified, never a plausible subset.
-
-The gate is independent of `tool_use_enforcement` — either can be on without the other. The guidance is chosen once at session start keyed on the model name, so the system prompt stays byte-stable (and prompt-cache-friendly) for the life of the conversation. Gemini/Gemma are excluded from the auto list because they receive the more specific Google operational guidance; Claude is excluded because it doesn't exhibit these failure modes — opt any model in with `true` or a substring list.
+`agent.execution_guidance` used to control a second, separate "execution discipline" block. The one above replaced both. Existing configs keep working: `true`, or a list that matches the model, still turns the guidance on, while `"auto"` and `false` have no effect. To turn the guidance off, use `tool_use_enforcement: false`.
 
 ## Tool-Loop Guardrails
 

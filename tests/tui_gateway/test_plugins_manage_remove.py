@@ -133,12 +133,39 @@ def test_remove_drops_only_the_removed_plugins_tools_from_new_chats(tmp_path, mo
     assert manager._plugins["keep-probe"] is kept
 
 
-@pytest.mark.parametrize("alias", ["a-alias", "z-alias"])
-def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_path, monkeypatch, alias):
-    from hermes_cli.plugins import get_plugin_manager
+@pytest.mark.parametrize("bridge", ["remove-probe", "__bridge__"])
+def test_remove_category_breaks_an_indirect_link_to_a_surviving_checkout(tmp_path, monkeypatch, bridge):
+    from hermes_cli.plugins import discover_plugins
     from tools.registry import registry
 
-    plugin = tmp_path / "plugins" / "remove-probe"
+    plugins = tmp_path / "plugins"
+    target = plugins / "__checkout__" / "remove-probe"
+    _write_tool_plugin(target, "remove-probe", "removed_probe_tool")
+    middle = plugins / "group" / bridge
+    middle.parent.mkdir()
+    middle.symlink_to(target, target_is_directory=True)
+    install = plugins / "remove-probe"
+    install.symlink_to(middle, target_is_directory=True)
+    new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
+    assert "removed_probe_tool" in new_chat_tools()
+
+    assert _remove("group")["result"]["ok"]
+    assert target.is_dir() and install.is_symlink() and not install.exists()
+    assert registry.get_entry("removed_probe_tool") is None
+    assert "removed_probe_tool" not in new_chat_tools()
+    discover_plugins(force=True)
+    assert "removed_probe_tool" not in new_chat_tools()
+
+
+@pytest.mark.parametrize("folder,alias", [
+    ("remove-probe", "a-alias"), ("remove-probe", "z-alias"), ("a-backup", "remove-probe"),
+])
+def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_path, monkeypatch, folder, alias):
+    from hermes_cli.config import load_config
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.registry import registry
+
+    plugin = tmp_path / "plugins" / folder
     _write_tool_plugin(plugin, "remove-probe", "removed_probe_tool")
     (plugin.parent / alias).symlink_to(plugin, target_is_directory=True)
     new_chat_tools = _start_gateway(tmp_path, monkeypatch, ["remove-probe"])
@@ -152,6 +179,9 @@ def test_unlink_preserves_the_installation_regardless_of_discovery_order(tmp_pat
     entry = registry.get_entry("removed_probe_tool")
     assert entry is not None
     assert entry.handler({}) == "{}"
+    assert "remove-probe" in load_config()["plugins"]["enabled"]
+    discover_plugins(force=True)
+    assert "removed_probe_tool" in new_chat_tools()
     assert _remove(plugin.name)["result"]["ok"]
     assert "removed_probe_tool" not in new_chat_tools()
 

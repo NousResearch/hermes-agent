@@ -331,7 +331,12 @@ def _crop_image_region(
                 offset_out.update(x=cx1, y=cy1, width=cx2 - cx1, height=cy2 - cy1)
             out_path = image_path.with_name(f"{image_path.stem}_region_{uuid.uuid4().hex[:8]}.png")
             if cropped.mode not in ("RGB", "RGBA", "L", "LA", "P"):
-                cropped = cropped.convert("RGB")
+                has_alpha = (
+                    "A" in cropped.getbands()
+                    or "a" in cropped.getbands()
+                    or cropped.info.get("transparency") is not None
+                )
+                cropped = cropped.convert("RGBA" if has_alpha else "RGB")
             cropped.save(out_path, format="PNG")
             return out_path, "image/png", None
     except Exception as exc:

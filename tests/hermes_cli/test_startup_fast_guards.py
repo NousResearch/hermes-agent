@@ -326,3 +326,18 @@ def test_fast_version_reports_openai_sdk_from_hpkg_via_pth(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "OpenAI SDK: 2.54.0" in result.stdout, result.stdout
     assert "OpenAI SDK: Not installed" not in result.stdout, result.stdout
+
+
+def test_missing_state_db_does_not_load_backup_stack(tmp_path):
+    """A fresh profile can complete the boot guard without initializing persistence."""
+    code = """
+import sys
+from hermes_cli.post_update import step_state_db_guard
+
+assert step_state_db_guard() == {"ok": True, "skipped": "no-state-db"}
+assert "hermes_cli.backup" not in sys.modules
+assert "persistence_assembly" not in sys.modules
+"""
+    env = dict(os.environ, HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "profile"),
+               HERMES_RUNTIME_DIR=str(tmp_path / "runtime"), PYTHONPATH=str(REPO_ROOT))
+    subprocess.run([sys.executable, "-c", code], env=env, cwd=tmp_path, check=True)

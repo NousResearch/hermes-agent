@@ -3,6 +3,7 @@ ledger + death-supervisor registration), Streamable HTTP / SSE connect (prefligh
 protocol negotiation and initial tool discovery. Split from tools/mcp/client.py."""
 
 import codecs
+from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import shutil
@@ -20,6 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
 from hermes_constants import get_hermes_home
@@ -27,6 +29,7 @@ from utils import atomic_write_text, normalize_proxy_url
 from agent.deadline import clamp_timeout
 from agent.proxy_bypass import is_loopback_host, should_bypass_proxy
 from agent import runtime_cwd as _runtime_cwd
+from gateway import systemd_scope
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
     NonMcpEndpointError,
@@ -225,6 +228,28 @@ def _connect_inputs(server_name: str, config: dict) -> tuple[list, set]:
         configured_header_names = {key.lower() for key in headers}
         return [url, _apply_identity_header(server_name, config, headers)], configured_header_names
     return list(_stdio_launch(config)), set()
+
+
+def _should_scope_stdio(is_linux: bool, environ: Mapping[str, str]) -> bool:
+    """Gateway workers inherit the launch markers but do not own the gateway PID file.
+    Desktop terminals can also have INVOCATION_ID, so systemd alone is insufficient."""
+    return bool(is_linux and environ.get("INVOCATION_ID") and (
+        environ.get("_HERMES_GATEWAY") == "1" or environ.get("HERMES_SUPERVISED_CHILD")
+    ))
+
+
+def _scope_stdio_argv(argv: list[str], safe_env: dict) -> tuple[list[str], dict, str | None]:
+    """Use the same memory limit and OOM preference as background workers (#159117)."""
+    if systemd_scope._systemd_run_user_scope_available():
+        suffix = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        scoped = systemd_scope._build_systemd_scope_argv(argv, suffix, prefix="hermes-mcp")
+        if scoped != argv:
+            return scoped, systemd_scope.systemd_user_bus_env(safe_env), f"hermes-mcp-{suffix}.scope"
+    systemd_scope._warn_scope_degraded_once(
+        "systemd-run --user --scope is unavailable",
+        consequence="stdio MCP servers share their parent's memory budget. Check the gateway user's systemd session.",
+    )
+    return argv, safe_env, None
 
 
 def _track_spawned_children(server_name: str, new_pids: set[int]) -> None:

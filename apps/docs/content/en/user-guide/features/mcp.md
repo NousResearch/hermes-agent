@@ -446,6 +446,11 @@ mcp_servers:
 
 ### Recycling memory-heavy stdio servers
 
+On Linux systemd gateways, each stdio server runs in its own transient scope with
+the [worker memory limit and OOM priority](../configuration.mdx#memory-limits-for-commands-and-workers).
+If the user systemd session is unavailable, Hermes logs a warning and starts the
+server in its parent's cgroup.
+
 Browser-based MCP servers (e.g. `@playwright/mcp`) keep a full Chromium
 resident after their first tool call — hundreds of MB that never get
 released. Opt in to automatic recycling and the server is torn down after

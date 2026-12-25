@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextvars
 import importlib
 import importlib.util
@@ -13,11 +14,13 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
 import psutil
 
 from agent.secret_scope import reset_secret_scope
+from gateway import systemd_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
@@ -1248,6 +1251,11 @@ class MCPServerTask:
         self._resolved_identity = _registration._identity_digest(inputs)
         command, safe_env, stdio_cwd = inputs
         command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        # The connection digest and package preflight must both see the unwrapped command.
+        unit = None
+        if _transport._should_scope_stdio(systemd_scope._IS_LINUX, os.environ):
+            argv, safe_env, unit = await asyncio.to_thread(_transport._scope_stdio_argv, [command, *args], safe_env)
+            command, args = argv[0], argv[1:]
         server_params = StdioServerParameters(
             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
         )
@@ -1261,6 +1269,11 @@ class MCPServerTask:
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
+        # A short-lived worker can exit without shutting down its MCP loop. Each connection
+        # owns only its own callback, even across profiles with identically named servers.
+        stop_scope = partial(systemd_scope._stop_systemd_unit, unit, no_block=True) if unit else None
+        if stop_scope:
+            atexit.register(stop_scope)
         try:
             async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
                 new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
@@ -1271,6 +1284,8 @@ class MCPServerTask:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
                     return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
         except Exception as exc:
+            if unit and self.session is None:
+                await asyncio.to_thread(systemd_scope.scoped_spawn_lost_user_bus, safe_env)
             abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
             if abi_error is not None:
                 raise abi_error from exc
@@ -1279,6 +1294,10 @@ class MCPServerTask:
             stderr.close(timeout=0)
             if new_pids:
                 _release_spawned_children(self.name, new_pids)
+            # Let the SDK close the parent first, then reap even setsid() descendants.
+            # Leave the exit hook armed if the user bus disappeared during teardown.
+            if stop_scope and await asyncio.to_thread(stop_scope):
+                atexit.unregister(stop_scope)
 
     async def _run_http(self, config: dict):
         if not _ensure_mcp_sdk():

@@ -20,8 +20,8 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from agent import turn_compaction_guard as guard_mod
-from agent.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
+from agent.compaction import turn_compaction_guard as guard_mod
+from agent.compaction.turn_compaction_guard import PAUSE_STRIKES, TurnCompactionGuard
 from agent.turn_preflight import PreflightGateVerdict, compress_after_tool_results, run_preflight_compression
 from tests.fakes.fake_llm_provider import MODEL_ID, Error, FakeLLMServer, Text, ToolCall
 

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 from ruamel.yaml.error import YAMLError
 
 from agent.interrupt_compat import _accepts_keyword
-from agent.native_compaction import apply_live_compaction_settings
+from agent.compaction.native_compaction import apply_live_compaction_settings
 from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths

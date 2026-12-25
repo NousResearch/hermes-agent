@@ -6,7 +6,7 @@ of calls. Three such marginal, immediate refills pause elective compaction with 
 warning; provider-proven overflow recovery still runs, and a refill driven by one large
 new input (an attachment) never trips the guard.
 """
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.context_compressor import ContextCompressor
 from agent.status_output import StatusOutputMixin
 

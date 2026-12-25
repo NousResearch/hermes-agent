@@ -17,7 +17,7 @@ These tests drive ``run_conversation()`` through real tool iterations and pin:
 
 from __future__ import annotations
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import json
 import os
 import time

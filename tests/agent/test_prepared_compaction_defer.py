@@ -2,7 +2,7 @@
 prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
 from __future__ import annotations
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import threading
 from pathlib import Path
 from types import SimpleNamespace

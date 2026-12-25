@@ -1,4 +1,4 @@
-from agent.native_compaction import resolve_native_compaction_capabilities
+from agent.compaction.native_compaction import resolve_native_compaction_capabilities
 
 
 def test_trusted_destination_capabilities_are_explicitly_enabled():

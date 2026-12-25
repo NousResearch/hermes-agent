@@ -648,7 +648,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
         # auto: official Codex subscription only. True also opts in on other eligible
-        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        # Responses routes. False keeps Hermes summaries; see agent.compaction.native_compaction.
         "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.

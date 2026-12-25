@@ -79,7 +79,7 @@ def session(tmp_path):
 
 def test_host_timeout_stamp_is_durable_inside_persist_window(session):
     """Host compression timeout must not leave 'in progress' in the durable projection."""
-    from agent.compression_facade import _report_compression_timeout
+    from agent.compaction.compression_facade import _report_compression_timeout
 
     _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
 

@@ -370,7 +370,7 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     """
     from types import SimpleNamespace
 
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
 
     def agent(checkpoint_required):
         return SimpleNamespace(

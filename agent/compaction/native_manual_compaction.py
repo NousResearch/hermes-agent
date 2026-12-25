@@ -16,7 +16,7 @@ import logging
 import threading
 from typing import Any, Callable, Optional
 
-from agent.native_compaction import native_compaction_context_management
+from agent.compaction.native_compaction import native_compaction_context_management
 from session_rules.checkpoints import is_compaction_item, is_usable_checkpoint
 
 logger = logging.getLogger(__name__)

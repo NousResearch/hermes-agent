@@ -999,7 +999,7 @@ def _chat_messages_to_responses_input(
     # produced (#90976).
     if not native_compaction_eligible:
         return items
-    from agent.native_compaction import prune_pre_checkpoint_items
+    from agent.compaction.native_compaction import prune_pre_checkpoint_items
     return prune_pre_checkpoint_items(items, item_sources=item_sources)
 
 
@@ -1047,7 +1047,7 @@ def native_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
     if getattr(agent, "api_mode", None) != "codex_responses":
         return None
     route = classify_responses_route(agent)._asdict()
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
     from agent.fast_mode import effective_request_overrides
     if not native_compaction_context_management(agent, **route):
         return None
@@ -1322,7 +1322,7 @@ _PREFLIGHT_OPTIONAL_FIELDS: tuple[tuple[str, Callable[[Any], bool], Optional[Cal
         (key, lambda v: v is not None, None)
         for key in ("tool_choice", "parallel_tool_calls", "prompt_cache_key", "prompt_cache_retention")
     ),
-    # Native compaction directive; eligibility is resolved in agent/native_compaction.py.
+    # Native compaction directive; eligibility is resolved in agent/compaction/native_compaction.py.
     ("context_management", lambda v: isinstance(v, list) and bool(v), None),
 )
 

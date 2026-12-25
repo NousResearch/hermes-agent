@@ -11,7 +11,7 @@ import os
 import queue
 import threading
 import time
-from agent.compression_lock_attestation import deferred_session, is_in_place_fenced
+from agent.compaction.compression_lock_attestation import deferred_session, is_in_place_fenced
 from agent.i18n import t
 from agent.prepared_compaction import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.codex_responses_adapter import ResponsesEndpointQuirks
-from agent.native_compaction import (
+from agent.compaction.native_compaction import (
     DEFAULT_COMPACT_THRESHOLD,
     is_direct_openai_route,
     is_native_compaction_model,
@@ -458,13 +458,13 @@ class TestPrunePreCheckpointItems:
         ]
 
     def test_no_checkpoint_is_identity(self):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         items = [i for i in self._items() if i.get("type") != "compaction"]
         assert prune_pre_checkpoint_items(list(items)) == items
 
     def test_checkpoint_leads_and_pre_history_dropped(self):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         out = prune_pre_checkpoint_items(self._items())
         assert out[0] == {"type": "compaction", "encrypted_content": "blobA"}
@@ -475,7 +475,7 @@ class TestPrunePreCheckpointItems:
         assert out[-2:] == self._items()[-2:]
 
     def test_pre_checkpoint_user_messages_retained_in_order(self):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         out = prune_pre_checkpoint_items(self._items())
         users = [i["content"] for i in out if i.get("role") == "user"]
@@ -488,7 +488,7 @@ class TestPrunePreCheckpointItems:
         assert out.index({"role": "user", "content": "goal: build the runner"}) == 1
 
     def test_newest_checkpoint_run_wins(self):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         items = [
             {"type": "compaction", "encrypted_content": "old"},
@@ -511,7 +511,7 @@ class TestPrunePreCheckpointItems:
         [("x", 400), ("ж", 200), ("中", 100)],
     )
     def test_retention_budget_newest_first_with_truncation(self, char, kept_chars):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         old = {"role": "user", "content": char * 4000}
         newer = {"role": "user", "content": "y" * 2000}  # ~500 tokens
@@ -525,7 +525,7 @@ class TestPrunePreCheckpointItems:
         assert out[0]["type"] == "compaction"
 
     def test_zero_budget_keeps_only_post_tail(self):
-        from agent.native_compaction import prune_pre_checkpoint_items
+        from agent.compaction.native_compaction import prune_pre_checkpoint_items
 
         out = prune_pre_checkpoint_items(self._items(), retained_user_token_budget=0)
         users = [i["content"] for i in out if i.get("role") == "user"]

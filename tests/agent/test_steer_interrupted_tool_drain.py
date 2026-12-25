@@ -10,7 +10,7 @@ transcript, so the re-run is not a duplicate); once dispatched it is never hande
 
 from __future__ import annotations
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 

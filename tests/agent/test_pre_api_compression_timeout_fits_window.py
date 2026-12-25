@@ -8,7 +8,7 @@ sends a fitting request after a timeout (#113646, #114594); the pre-API gate mus
 
 from __future__ import annotations
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 

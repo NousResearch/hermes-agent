@@ -24,7 +24,7 @@ def _make_runner():
 
 
 def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path, monkeypatch):
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
     from gateway.run_turn_runner import TurnRunner
     from gateway.session_policy import build_policy, policy_scope
 

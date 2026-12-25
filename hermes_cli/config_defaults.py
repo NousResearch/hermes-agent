@@ -1756,6 +1756,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             # silent, no-push deliveries.
             "notify": True,
         },
+        # Optional post-send command, run once after a queued cron delivery settles (delivered,
+        # failed or unknown). It gets one JSON payload on stdin (job_id, job_name, execution_id,
+        # execution_started_at, outcome, finished_at) and is best-effort bookkeeping: a missing or
+        # failing command never changes the recorded outcome. String or argv list, or a dict
+        # {"command": ..., "timeout_seconds": 10}. None disables it. See cron/delivery_hook.py.
+        "delivery_hook": None,
         # Make cron deliveries CONTINUABLE (user can reply to a brief with it in context). False
         # keeps deliveries isolated to the job's session; per-job `attach_to_session` overrides.
         # Thread-capable platforms (Telegram topics, Discord/Slack threads) get a seeded thread per

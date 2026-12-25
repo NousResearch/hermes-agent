@@ -327,9 +327,25 @@ def settle_queued_delivery(job_id: Optional[str], execution_id: Optional[str]) -
         return False
     from cron.executions import settle_delivery_outcome
 
-    settle_delivery_outcome(str(execution_id), terminal[0])
+    transitioned = settle_delivery_outcome(str(execution_id), terminal[0])
     _settle_job_record(str(job_id), str(execution_id), terminal[1])
+    if transitioned:
+        _fire_delivery_hook(str(job_id), str(execution_id), terminal[0])
     return True
+
+
+def _fire_delivery_hook(job_id: str, execution_id: str, ledger_outcome: str) -> None:
+    """Notify the optional post-send hook once, after the outcome is recorded.
+
+    The hook is bookkeeping, not delivery: nothing it does may undo the terminal
+    send or change what the ledger already says.
+    """
+    try:
+        from cron.delivery_hook import notify_delivery
+
+        notify_delivery(job_id, execution_id, ledger_outcome)
+    except Exception:
+        logger.warning("Cron delivery %s: post-send hook failed", execution_id, exc_info=True)
 
 
 def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:

@@ -986,6 +986,26 @@ cron:
 The flag rides both the text send and any media attachments, so a run never
 pushes for one and stays silent for the other.
 
+### Post-send hook (`cron.delivery_hook`)
+
+For consumers that keep their own delivery ledger, an optional command runs once
+after a queued cron delivery settles (delivered, failed, or unknown):
+
+```yaml
+# ~/.hermes/config.yaml
+cron:
+  delivery_hook:
+    command: /path/to/hook     # string or argv list
+    timeout_seconds: 10        # optional, 1-60
+```
+
+The command receives one JSON payload on stdin with `job_id`, `job_name`,
+`execution_id`, `execution_started_at`, `outcome`, and `finished_at`. It fires
+once per execution, from the same settlement point that writes the real outcome
+back onto the run. It is best-effort bookkeeping: a missing, failing, or slow
+command is logged and never changes the recorded delivery outcome. Suppressed
+deliveries do not invoke it; `unknown` stays distinct from `failed`.
+
 ### Delivery confirmation and the `UNVERIFIED` state
 
 A live-adapter delivery is logged as delivered only on positive evidence from

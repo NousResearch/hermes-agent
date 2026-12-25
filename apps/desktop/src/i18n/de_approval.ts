@@ -61,6 +61,14 @@ export const deApproval: Partial<ApprovalCopy> = {
     timedOutSystemLine:
       'Zeit für die Freigabe abgelaufen — der Job wurde nicht erstellt. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
     editTitle: 'Diesen Job ändern?',
+    editBefore: 'Vorher',
+    editAfter: 'Nachher',
+    editSchedule: 'Zeitplan',
+    editTimeZone: 'Zeitzone',
+    editNextRun: 'Nächste Ausführung',
+    editRequest: 'Deine Nachricht',
+    editSuggested: 'Hermes hat das vorgeschlagen. Du hast in dieser Nachricht keinen Auftrag angefordert.',
+    editFullRequest: 'Vollständige Anfrage',
     editTimedOutSystemLine:
       'Zeit für die Freigabe abgelaufen — der Job wurde nicht geändert. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
     batchTitle: 'Diese Jobs planen?',

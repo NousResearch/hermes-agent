@@ -395,6 +395,14 @@ export const zhHantAssistant = {
         timedOutSystemLine:
           '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
         editTitle: '修改此工作？',
+        editBefore: '變更前',
+        editAfter: '變更後',
+        editSchedule: '排程',
+        editTimeZone: '時區',
+        editNextRun: '下次執行',
+        editRequest: '你的訊息',
+        editSuggested: '這是 Hermes 的建議。你在這一輪對話中沒有要求排定工作。',
+        editFullRequest: '完整要求',
         editTimedOutSystemLine:
           '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
         batchTitle: '排定這些工作？',

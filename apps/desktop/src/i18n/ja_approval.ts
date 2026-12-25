@@ -57,6 +57,14 @@ export const jaApproval: Partial<ApprovalCopy> = {
     timedOutSystemLine:
       '承認がタイムアウトしました — ジョブは作成されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
     editTitle: 'このジョブを変更しますか？',
+    editBefore: '変更前',
+    editAfter: '変更後',
+    editSchedule: 'スケジュール',
+    editTimeZone: 'タイムゾーン',
+    editNextRun: '次回の実行',
+    editRequest: 'メッセージ',
+    editSuggested: 'Hermes からの提案です。今回のメッセージではジョブを依頼していません。',
+    editFullRequest: '変更リクエストの全文',
     editTimedOutSystemLine:
       '承認がタイムアウトしました — ジョブは変更されませんでした。Hermes にもう一度依頼するか、設定 → 安全 → 承認タイムアウトで上限を引き上げてください。',
     batchTitle: 'これらのジョブをスケジュールしますか？',

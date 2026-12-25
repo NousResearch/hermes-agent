@@ -53,6 +53,14 @@ export const zhApproval: Partial<ApprovalCopy> = {
     timedOutSystemLine:
       '审批已超时 — 任务未创建。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
     editTitle: '修改此任务？',
+    editBefore: '更改前',
+    editAfter: '更改后',
+    editSchedule: '计划',
+    editTimeZone: '时区',
+    editNextRun: '下次运行',
+    editRequest: '你的消息',
+    editSuggested: '这是 Hermes 的建议。你在本轮对话中没有要求安排任务。',
+    editFullRequest: '完整请求',
     editTimedOutSystemLine:
       '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
     batchTitle: '安排这些任务？',

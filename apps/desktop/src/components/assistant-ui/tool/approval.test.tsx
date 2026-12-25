@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { canonicalPromptParams } from '@/api/canonical-protocol'
 import { RICH_INPUT_SLOT } from '@/app/chat/composer/rich-editor'
 import type { HermesGateway } from '@/hermes'
+import { I18nProvider, registerAppLocale } from '@/i18n'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { $gateway } from '@/store/gateway'
 import { respondToApprovalAction } from '@/store/native-notifications'
@@ -603,6 +604,137 @@ describe('schedule approval card', () => {
     expect(container.querySelector('[data-approval-kind="schedule"] .codicon-watch')).not.toBeNull()
     expect(container.querySelector('[data-approval-deny]')?.textContent).toBe('Deny')
     expect(screen.queryByText(/cronjob_manage|Always allow/)).toBeNull()
+  })
+
+  it('compares a single schedule edit in the selected language without changing the answer', async () => {
+    mockGateway()
+    const respond = liveApproval()
+    const description =
+      'Change "Digest": schedule: every 2h -> every 3h; next run Mon Jan 05 09:00 UTC\nWhy: you said "Less often"'
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      choices: ['once', 'deny'],
+      command: '<cronjob_manage> (change "Digest")',
+      description,
+      kind: 'schedule_edit',
+      requestId: 'apr-edit',
+      serverRequestId: 'srq-approval',
+      sessionId: 'sess-1'
+    })
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="ja">
+        <PendingApprovalStack />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('変更前')).toBeTruthy()
+    expect(screen.getByText('変更後')).toBeTruthy()
+    expect(screen.getByText('every 2h')).toBeTruthy()
+    expect(screen.getByText('every 3h')).toBeTruthy()
+    expect(screen.getByText('Mon Jan 05 09:00 UTC')).toBeTruthy()
+    expect(screen.getByText('Less often')).toBeTruthy()
+    const details = container.querySelector('details')!
+
+    expect(details.open).toBe(false)
+    const summary = details.querySelector('summary')!
+
+    summary.addEventListener('keydown', handleApprovalKey)
+    expect(fireEvent.keyDown(summary, { key: 'Enter' })).toBe(true)
+    fireEvent.click(summary)
+    expect(details.open).toBe(true)
+    expect(details.querySelector('p')?.textContent).toBe(description)
+    expect(respond).not.toHaveBeenCalled()
+    fireEvent.click(container.querySelector('[data-approval-run]')!)
+    await waitFor(() => expect(respond).toHaveBeenCalledWith({ choice: 'once' }))
+  })
+
+  it('uses language-pack labels and keeps changed lines as plain text even with repeated context', () => {
+    const dispose = registerAppLocale(
+      'ko',
+      {
+        endonym: '한국어',
+        translations: { assistant: { approval: { schedule: { editBefore: '변경 전', editAfter: '변경 후' } } } }
+      },
+      'backend'
+    )
+    onTestFinished(dispose)
+    const shared = '공통 설명\n공통 설명\n바꾸지 마세요'
+    const description =
+      'Change "아침 요약": prompt: ' +
+      shared +
+      '\n세 줄로 요약 -> ' +
+      shared +
+      '\n다섯 줄로 요약 <b>간단히</b>\nWhy: you said "요약을 늘려 줘"'
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (change "아침 요약")',
+      description,
+      kind: 'schedule_edit',
+      requestId: 'apr-ko',
+      sessionId: 'sess-1'
+    })
+    const { container } = render(
+      <I18nProvider configClient={null} initialLocale="ko">
+        <PendingApprovalStack />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('변경 전')).toBeTruthy()
+    expect(screen.getByText('변경 후')).toBeTruthy()
+    const values = container.querySelectorAll('dd')
+
+    expect(values[0]?.textContent).toContain('세 줄로 요약')
+    expect(values[1]?.textContent).toContain('다섯 줄로 요약 <b>간단히</b>')
+    expect(values[1]?.textContent).not.toContain('공통 설명')
+    expect(container.querySelector('details p')?.textContent).toBe(description)
+  })
+
+  it('keeps the unsolicited-job notice visible when the edit was suggested by Hermes', () => {
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (change "Digest")',
+      description:
+        'Change "Digest": timezone: UTC -> Asia/Seoul\nWhy: Hermes suggested it; you did not ask for a job this turn',
+      kind: 'schedule_edit',
+      requestId: 'apr-suggestion',
+      sessionId: 'sess-1'
+    })
+    render(<PendingApprovalStack />)
+
+    expect(screen.getByText('Asia/Seoul')).toBeTruthy()
+    expect(screen.getByText(/You didn’t ask for a job/)).toBeTruthy()
+  })
+
+  it.each([
+    'prompt: A -> B -> C',
+    'prompt: A -> -> B',
+    'prompt: A -> A ',
+    'prompt:  -> B',
+    'prompt: A -> B; schedule: daily -> weekly',
+    'prompt: A -> B; next run tomorrow; next run later',
+    'prompt: A -> B; next run right away, once, for the run missed',
+    'prompt: A -> B\nWhy: you said "other"',
+    'prompt: A -> B\nAnswer before the next run',
+    'prompt: A -> \u202eB',
+    'script: A -> B',
+    'state: paused -> active'
+  ])('keeps the complete approval visible when the description is ambiguous or unsupported (%s)', change => {
+    const description = 'Change "Digest": ' + change + '\nWhy: you said "Change it"'
+
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<cronjob_manage> (change "Digest")',
+      description,
+      kind: 'schedule_edit',
+      requestId: 'apr-edit',
+      sessionId: 'sess-1'
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    expect(container.querySelector('details')).toBeNull()
+    expect(container.querySelector('[data-slot="tool-approval-target"]')?.textContent).toBe(description)
   })
 
   it('a batched card starts with every job checked and an allow sends only the ones still checked', async () => {

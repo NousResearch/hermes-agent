@@ -391,6 +391,14 @@ export const arAssistant = {
         timedOutSystemLine:
           'انتهت مهلة الموافقة — لم تُنشأ المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
         editTitle: 'تعديل هذه المهمة؟',
+        editBefore: 'قبل التعديل',
+        editAfter: 'بعد التعديل',
+        editSchedule: 'الجدول الزمني',
+        editTimeZone: 'المنطقة الزمنية',
+        editNextRun: 'التشغيل التالي',
+        editRequest: 'رسالتك',
+        editSuggested: 'اقترح Hermes هذا التعديل. لم تطلب جدولة مهمة في هذه الرسالة.',
+        editFullRequest: 'الطلب الكامل',
         editTimedOutSystemLine:
           'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
         batchTitle: 'جدولة هذه المهام؟',

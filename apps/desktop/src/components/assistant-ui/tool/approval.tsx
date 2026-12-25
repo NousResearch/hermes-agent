@@ -75,6 +75,7 @@ import { ApprovalRunsOn } from './approval-runs-on'
 import { DeviceConsentStack } from './device-consent'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { ScheduleDescription } from './schedule-description'
 
 type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
 // A deny reason is one short line for the agent.
@@ -844,12 +845,7 @@ const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, sta
             {view.body}
           </pre>
         ) : (
-          <p
-            className="m-0 min-w-0 whitespace-pre-wrap px-2.5 py-2 text-xs leading-relaxed text-(--ui-text-primary) [overflow-wrap:anywhere]"
-            data-slot="tool-approval-target"
-          >
-            {view.body}
-          </p>
+          <ScheduleDescription request={request} />
         ))}
       {jobs && <ScheduleJobChecklist busy={busy} jobs={jobs} kept={kept} onToggle={toggleJob} />}
       <ApprovalWhyLine label={copy.openSafetySettings} request={request} />

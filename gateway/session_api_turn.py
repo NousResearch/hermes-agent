@@ -30,6 +30,7 @@ _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provid
                  'model_options', 'route', 'session_model', 'confirmed_runtime_lock',
                  'requested_runtime', 'route_source', 'room_dispatch', 'room_execution_policy',
                  'session_history_delivery')
+_OPTIONAL_SETTING_KEYS = frozenset({'gateway_session_key'})
 _OWNER_SCOPE_RE = re.compile(r'[0-9a-f]{64}')
 
 
@@ -70,7 +71,7 @@ def check_api_turn(authority, ref, payload):
                 or (data['history'] is not None and not isinstance(data['history'], list))
                 or ('run_owner_scope' in data and not _valid_owner_scope(data['run_owner_scope']))):
             raise AuthorityRefusal('invalid_params')
-        if set(data['settings']) - set(_SETTING_KEYS):
+        if set(data['settings']).difference(_SETTING_KEYS, _OPTIONAL_SETTING_KEYS):
             raise AuthorityRefusal('invalid_params')
     settings = payload.get('api_turn_v1', {}).get('settings') or api_settings(authority, ref)
     check_api_settings(adapter, settings)
@@ -164,6 +165,9 @@ def admit_api_steps(adapter, **kwargs):
     sid = authority.logical_owner(sid)
     authority._require_admission_open()
     settings = {key: kwargs.get(key) for key in _SETTING_KEYS}
+    # Keep keyless payloads identical across upgrades for idempotent retries.
+    if gateway_session_key := kwargs.get('gateway_session_key'):
+        settings['gateway_session_key'] = gateway_session_key
     # Route credentials remain in the server's configuration, never admission JSON.
     route = settings.get('route')
     if route and route.get('api_key'):
@@ -547,6 +551,12 @@ def prepare_api_execution(authority, ref, payload):
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
             'live': authority.sessions[ref.session_id]}
+
+
+def api_memory_scope_key() -> str | None:
+    """The client-declared memory identity for this executing turn, when supplied."""
+    current = api_execution.get()
+    return current['settings'].get('gateway_session_key') if current else None
 
 
 def _api_observers(authority, session_id):

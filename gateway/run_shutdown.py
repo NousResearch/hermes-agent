@@ -30,9 +30,7 @@ from gateway.run_common import _UNSET
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units, wedged_managed_turn_count
 from gateway.run_shutdown_home_notice import (
-    HOME_NOTICE_MUTED,
-    GatewayHomeShutdownNoticeMixin,
-    settle_home_online_notice_debt,
+    HOME_NOTICE_MUTED, GatewayHomeShutdownNoticeMixin, lifecycle_metadata, settle_home_online_notice_debt,
 )
 from gateway.run_shutdown_session_end import GatewaySessionEndMixin
 from gateway.shutdown_watchdog import arm_shutdown_watchdog, disarm_after_teardown, resolve_shutdown_watchdog_delay
@@ -947,6 +945,7 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         self, adapter, chat_id: str, msg: str, kind: str, platform_str: str, **send_kwargs
     ) -> bool:
         """Send one shutdown notice; True when delivered. Failures are debug-logged, never raised."""
+        send_kwargs["metadata"] = lifecycle_metadata(platform_str, send_kwargs.get("metadata"))
         where = "home channel " if kind == "home channel" else ""
         fail_fmt = f"Failed to send shutdown notification to {where}%s:%s: %s"
         if not await self._send_notice_logged(adapter, chat_id, msg, platform_str, fail_fmt, **send_kwargs):

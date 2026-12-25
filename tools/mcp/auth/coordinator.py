@@ -43,6 +43,8 @@ _DISCOVERY_CONTEXT_LEAD = "Could not read authorization-server metadata"
 # A set-aside grant is re-checked this long before its access token expires: the check runs before the
 # request waits for the context lock, and the token may expire while it waits.
 _SET_ASIDE_RECHECK_MARGIN_SECONDS = 60.0
+# Longest a token endpoint's Retry-After is honored: a bogus one must not disable refresh for a day.
+_MAX_REFRESH_WAIT_SECONDS = 3600.0
 
 # A concrete Entra tenant endpoint as it appears in an RFC 9207 ``iss``: same front door and ``/v2.0``
 # path shape as the ``{tenantid}`` template, with the tenant spelled out (a GUID on the tenant-specific
@@ -496,8 +498,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
         self._hermes_token_user_agent = token_user_agent
-        # Monotonic time before which a refresh is not retried (the token endpoint answered 429/5xx).
-        self._hermes_refresh_retry_at = 0.0
+        # The refresh token the token endpoint answered 429/5xx for, and the monotonic time before which
+        # it is not presented again.
+        self._hermes_refresh_wait: tuple[str | None, float] = (None, 0.0)
         self._hermes_configured_scope = getattr(self.context.client_metadata, "scope", None) or None
         self._hermes_challenge_scope: str | None = None
         self._hermes_server_name = server_name
@@ -917,10 +920,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         aborted) by one task, and async_auth_flow cannot interleave two
         refreshes inside one process.
         """
-        if time.monotonic() < self._hermes_refresh_retry_at:
-            # A live peer rotation remains usable during this provider's cooldown.
-            if await self._hermes_reload_tokens_after_refresh_failure():
-                raise _RefreshCompletedByPeer
+        waiting, until = self._hermes_refresh_wait
+        if (waiting == getattr(self.context.current_tokens, "refresh_token", None) and time.monotonic() < until
+                and await self._hermes_rotated_candidate() is None):  # another grant on disk does not wait
             raise ConnectionError("MCP OAuth refresh deferred until the retry deadline")
         self._coerce_client_secret_post()
         await self._hermes_acquire_refresh_fence()
@@ -1083,7 +1085,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
 
                 delay = parse_retry_after_seconds(response.headers)
-                self._hermes_refresh_retry_at = time.monotonic() + (delay or 1.0)  # 0 also means a negative or past value
+                self._hermes_refresh_wait = (  # 0 also means a negative or past value
+                    getattr(self.context.current_tokens, "refresh_token", None),
+                    time.monotonic() + min(delay or 1.0, _MAX_REFRESH_WAIT_SECONDS))
                 # False would make the SDK send an anonymous resource request and enter full
                 # authorization; an auth error would park the server until a new sign-in.
                 raise ConnectionError(

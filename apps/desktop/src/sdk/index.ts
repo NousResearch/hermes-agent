@@ -47,6 +47,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
+import { cancelApprovalFocus, requestApprovalFocus } from '@/store/approval-focus'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -214,6 +215,9 @@ let openSessionGeneration = 0
 let gatewaySwapTargetOwnerGeneration: number | null = null
 
 export interface PluginOpenSessionOptions {
+  /** Navigation only: reveal this exact pending approval after opening. Missing/settled requests are ignored. */
+  focus?: 'approval'
+  requestId?: string
   awaitHydration?: boolean
   expectHistory?: boolean
   /** Always request a sequenced session.resume after the open, even when the
@@ -498,6 +502,14 @@ async function awaitProfileActivation(
   // by mutation: removing it changed no test outcome.
 }
 
+function mainSessionHydrated(storedSessionId: string, expectHistory: boolean): boolean {
+  return (
+    $selectedStoredSessionId.get() === storedSessionId &&
+    Boolean($activeSessionId.get()) &&
+    (!expectHistory || $messages.get().length > 0)
+  )
+}
+
 export const host = {
   state: {
     /** Runtime id of the active chat session (null on a fresh draft). */
@@ -775,6 +787,7 @@ export const host = {
    *  and would otherwise look like every session disappeared. Pass false to
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
+    cancelApprovalFocus()
     const generation = ++openSessionGeneration
 
     // A new wake owns the syncing affordance — a lingering badge from an
@@ -998,10 +1011,7 @@ export const host = {
           // The route-resume effect only honors the request while the route
           // points at this session, and consumes it alongside any resume the
           // navigation itself triggers, so a redundant request is a no-op.
-          const surfaceHealthy =
-            $selectedStoredSessionId.get() === storedSessionId &&
-            Boolean($activeSessionId.get()) &&
-            (!expectHistory || $messages.get().length > 0)
+          const surfaceHealthy = mainSessionHydrated(storedSessionId, expectHistory)
 
           // surfaceHealthy trusts ANY non-empty cached transcript, so it
           // cannot distinguish a fresh transcript from a stale snapshot the
@@ -1109,6 +1119,8 @@ export const host = {
         gatewaySwapTargetOwnerGeneration = null
       }
     }
+
+    requestApprovalFocus(storedSessionId, options, openingStillCurrent)
   },
 
   /** Open (or re-front) a plugin-rendered MAIN-AREA workspace tile — the same

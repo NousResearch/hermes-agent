@@ -44,6 +44,8 @@ const inNativeMediaControls = (el: Element | null) => Boolean(el?.closest('audio
  * element's focusin visible to React. Composer editors are excluded, so
  * hover-switching between panes keeps behaving as before (#114245). */
 const keepsOwnFocus = (el: Element | null) =>
+  // An explicit approval deep link owns the keyboard, just like a transcript edit.
+  Boolean(el?.closest('[data-slot="tool-approval-card"]')) ||
   inNativeMediaControls(el) ||
   inInlineEdit(el) ||
   (isEditableTarget(el) && !el?.closest('[data-slot="composer-rich-input"]'))

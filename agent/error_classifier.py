@@ -346,6 +346,9 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     # DashScope / Model Studio: "Range of input length should be [1, 129024]" — `max_tokens` range errors
     # share the "Range of … should be" frame, so the pattern names `input length`.
     "range of input length should be",
+    # OpenCode Go: "Input too long: model context limit 1048576 tokens exceeded" and "This text request
+    # is too large for the model's configured input limit."
+    "input too long: model context limit", "configured input limit",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len",
 )

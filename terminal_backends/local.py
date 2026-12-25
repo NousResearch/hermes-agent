@@ -40,7 +40,7 @@ from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
-    _bootstrap_token_env_now, _is_withheld_credential_name, _per_call_secret_env, _profile_alias_lookup,
+    _bootstrap_token_env_now, _is_withheld_credential_name, _per_call_secret_env, _profile_alias_lookup, _profile_suffixed,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DASHBOARD_LAUNCH_LOGIN_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.plugin_secret_env import plugin_secret_env
@@ -356,7 +356,7 @@ def _filter_secret_env(
             continue
         # The bound profile's ``<NAME>_<PROFILE>`` spelling is its <NAME> credential: withheld with it,
         # and no passthrough or carve-out names the suffixed spelling.
-        if (alias := alias_of(key)) and _is_withheld_credential_name(alias, registered):
+        if (alias := alias_of(key)) and (alias in plugin_strip_folded or _is_withheld_credential_name(alias, registered)):
             continue
         first_party = _is_terminal_first_party_env(key)
         # Tier 1 is stripped here as in hermes_subprocess_env; only the context-gated BUZZ_* carve-out
@@ -400,7 +400,9 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # declared secret again (#114209); _scrub_child_env calls it the same way.
     from terminal_backends.env_passthrough import scoped_passthrough_additions
     strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
-    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k.upper() not in strip_folded)
+    alias_of = _profile_alias_lookup()  # and the profile-suffixed spelling of a strip key, as there
+    out.update((k, v) for k, v in scoped_passthrough_additions(out).items()
+               if k.upper() not in strip_folded and alias_of(k) not in strip_folded)
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
@@ -443,8 +445,9 @@ def hermes_subprocess_env(
     return _finalize_child_env(env)
 
 
-def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
-    """Tier 1 (always) and, unless ``inherit_credentials``, Tier 2 provider/tool credentials, in place."""
+def _scrub_credentials(env: dict, *, inherit_credentials: bool, target_home: str | None = None) -> dict:
+    """Tier 1 (always) and, unless ``inherit_credentials``, Tier 2 provider/tool credentials, in place.
+    *target_home*: the served home the child is for, when it is not the bound one."""
     # Credential names fold to uppercase for membership: on Windows the env block
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
@@ -453,7 +456,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
                     | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
-    alias_of = _profile_alias_lookup()
+    alias_of = _profile_alias_lookup(target_home)
 
     def withheld(key: str) -> bool:
         return (key.upper() in strip_folded or _is_op_vault_auth(key)
@@ -581,7 +584,7 @@ def _profile_child_env(
         apply_scratch_tmp_env(env)  # TMPDIR follows the served home, like HOME does
         if routed:
             strip_launch_profile_env(env, target, routed=True)
-            _scrub_credentials(env, inherit_credentials=False)
+            _scrub_credentials(env, inherit_credentials=False, target_home=target)
     if inherit_credentials:
         if target:
             secrets = build_profile_secret_scope(Path(target), process_home=own_profile, template_env=template_env)
@@ -1531,7 +1534,9 @@ class HostEnvShell(BaseEnvironment):
         """Upper-folded ``(declared, numbered)``: the config-declared key holders, secret-source bootstrap tokens,
         plugin strip keys and plugin secrets, and those of them that a numbered suffix matches too."""
         numbered = _home_declared_key_env() | _bootstrap_token_env_now()
-        return _plugin_terminal_env_strip_folded() | numbered | plugin_secret_env(), numbered
+        withheld = _plugin_terminal_env_strip_folded() | numbered
+        # The profile-suffixed spelling of a withheld name is withheld with it (``_filter_secret_env``).
+        return withheld | _profile_suffixed(withheld) | plugin_secret_env(), numbered
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus
@@ -1542,10 +1547,8 @@ class HostEnvShell(BaseEnvironment):
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
         folded, registered = self._declared_secret_names()
-        alias_of = _profile_alias_lookup()  # the profile-suffixed spelling of a declared name is withheld with it
         live = {n for n in self._captured_env_names()
-                if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered
-                or alias_of(n) in folded}
+                if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
 

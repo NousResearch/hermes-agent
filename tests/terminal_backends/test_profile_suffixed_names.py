@@ -12,6 +12,9 @@ from pathlib import Path
 
 import pytest
 
+from agent import secret_scope
+from agent import terminal_env_registry
+from agent.terminal_env_provider import TerminalEnvironmentProvider
 from tests.tools._child_env_fixtures import child_env as _isolated_child_env
 from tests.tools._child_env_fixtures import observe_child, observe_terminal
 from terminal_backends import local
@@ -137,3 +140,78 @@ def test_suffixed_spelling_of_a_key_declared_mid_session_leaves_the_live_session
         assert observe_terminal(env, [name]) == {name: None}
     finally:
         env.cleanup()
+
+
+def test_suffixed_spelling_of_a_plugin_secret_stays_in_the_live_session(isolated_home, monkeypatch):
+    """A plugin's own secret may be declared for passthrough by name, so its suffixed spelling is an
+    ordinary name: an export of it inside the session is still there on the next command."""
+    _serve_profile(isolated_home, monkeypatch)
+    monkeypatch.setattr(local, "plugin_secret_env", lambda: frozenset({"PROBE_CUSTOM_TOKEN"}))
+    env = local.LocalEnvironment(cwd=str(isolated_home), timeout=30)
+    try:
+        env.execute("export PROBE_CUSTOM_TOKEN_WORK=kept")
+        assert observe_terminal(env, ["PROBE_CUSTOM_TOKEN_WORK"]) == {"PROBE_CUSTOM_TOKEN_WORK": "kept"}
+    finally:
+        env.cleanup()
+
+
+class _StripOnlyBackend(TerminalEnvironmentProvider):
+    """Declares a credential name to strip and provides no backend of its own."""
+
+    name = "acme"
+    display_name = "Acme"
+    is_remote = False
+    is_container = False
+    strip_env_keys = frozenset({"ACME_BACKEND_TOKEN"})
+
+    def is_available(self):
+        return False
+
+    def create_environment(self, **kwargs):
+        raise RuntimeError("strip-only provider: no environment of its own")
+
+
+@pytest.fixture
+def backend_strip_key():
+    terminal_env_registry._reset_for_tests()
+    terminal_env_registry.register_provider(_StripOnlyBackend())
+    try:
+        yield
+    finally:
+        terminal_env_registry._reset_for_tests()
+
+
+def test_suffixed_spelling_of_a_backend_strip_key_is_withheld(isolated_home, monkeypatch, backend_strip_key):
+    _serve_profile(isolated_home, monkeypatch)
+    names = ["ACME_BACKEND_TOKEN_WORK", "ACME_BACKEND_TOKEN_OTHER"]
+    _set(monkeypatch, names)
+    for child in (local._make_run_env({}), local._sanitize_subprocess_env(dict(os.environ)),
+                  local.hermes_subprocess_env()):
+        assert {k: child.get(k) for k in names} == _expected(withheld=names[:1], kept=names[1:])
+
+
+def test_scope_held_suffixed_strip_key_is_not_added_back(isolated_home, monkeypatch, backend_strip_key):
+    """A declared name the profile's own scope holds is added after the filter; the suffixed
+    spelling of a strip key is left out there too."""
+    _serve_profile(isolated_home, monkeypatch)
+    names = ["ACME_BACKEND_TOKEN_WORK", "MY_TOOL_TOKEN_WORK"]
+    register_env_passthrough(names)
+    token = secret_scope.set_secret_scope(dict.fromkeys(names, VALUE))
+    try:
+        child = local._make_run_env({})
+    finally:
+        secret_scope.reset_secret_scope(token)
+    assert {k: child.get(k) for k in names} == _expected(withheld=names[:1], kept=names[1:])
+
+
+@pytest.mark.parametrize("inherit_credentials", [False, True])
+def test_child_of_another_served_agent_gets_no_suffixed_name_from_the_process_env(
+        isolated_home, monkeypatch, inherit_credentials):
+    """The process serves `work` from another launch home without binding it: that agent's child
+    gets its suffixed names from its own `.env` or secret source, never from the launch process."""
+    work = isolated_home / "hermes" / "profiles" / "work"
+    work.mkdir(parents=True)
+    _set(monkeypatch)
+    child = local.served_profile_child_env(target_home=work, inherit_credentials=inherit_credentials)
+    assert observe_child(child, NAMES) == _expected()
+

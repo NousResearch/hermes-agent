@@ -474,6 +474,34 @@ saved; `all` alone is not a Kanban opt-in.
 Dispatcher-owned workers receive their task lifecycle tools automatically.
 `delegate_task` children do not gain permission to mutate the board.
 
+### Keeping chat schemas smaller
+
+If your chat agent mainly creates, lists, shows, links, unblocks, or comments on
+cards, you can defer other Kanban schemas with [Tool Search](./tool-search).
+For example, add these names to `tools.tool_search.defer` in that profile's
+`config.yaml`:
+
+```yaml
+tools:
+  tool_search:
+    defer:
+      - kanban_complete
+      - kanban_block
+      - kanban_heartbeat
+      - kanban_request_review
+      - kanban_request_changes
+      - kanban_attach
+      - kanban_attach_url
+      - kanban_attachments
+```
+
+An explicit `defer` list replaces the shipped defaults, so keep any other names
+you still want deferred. Start a new chat to use the updated list. The tools
+are still discoverable through Tool Search; deferral does not change what a
+chat is allowed to do. Dispatcher-owned workers keep their available Kanban
+tools directly callable even when the same profile lists them in `defer`.
+Disabled tools and worker-only or chat-only restrictions still apply.
+
 ## How workers interact with the board
 
 **Workers do not shell out to `hermes kanban`.** When the dispatcher spawns a worker it sets `HERMES_KANBAN_TASK=t_abcd` in the child's env, and that env var flips on a dedicated **kanban toolset** in the model's schema. The same toolset is also available to orchestrator agents that enable `kanban` in their toolsets config. These tools read and mutate the board directly via the Python `kanban_db` layer, same as the CLI does. A running worker calls these like any other tool; it never sees or needs the `hermes kanban` CLI.

@@ -48,9 +48,10 @@ def _no_token(monkeypatch):
 
 
 @pytest.mark.platforms("macos", "windows")
-def test_no_token_startup_warns_that_every_local_account_is_accepted(monkeypatch, caplog):
+def test_no_token_startup_warns_once_that_every_local_account_is_accepted(monkeypatch, caplog):
     _no_token(monkeypatch)
-    assert any("every account on this machine" in message for message in _startup_warnings(monkeypatch, caplog))
+    warnings = _startup_warnings(monkeypatch, caplog)
+    assert len([message for message in warnings if "every account on this machine" in message]) == 1
 
 
 @pytest.mark.platforms("linux")
@@ -59,7 +60,52 @@ def test_no_token_startup_is_quiet_where_other_accounts_are_refused(monkeypatch,
     assert _startup_warnings(monkeypatch, caplog) == []
 
 
-def test_token_startup_does_not_warn_about_local_accounts(monkeypatch, caplog):
+# The rows below hand the listener and the wizard a stand-in note, so they pin where the note is
+# shown on every host; which hosts get a note is the helper's job, pinned above.
+_STAND_IN = "stand-in note about local accounts"
+
+
+def test_startup_logs_the_note_once_without_a_token(monkeypatch, caplog):
+    _no_token(monkeypatch)
+    monkeypatch.setattr(security, "unchecked_local_callers_note", lambda: _STAND_IN)
+    assert _startup_warnings(monkeypatch, caplog) == [f"A2A: {_STAND_IN}"]
+
+
+def test_startup_does_not_log_the_note_with_a_token(monkeypatch, caplog):
     monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
     monkeypatch.setenv("A2A_PEER_TOKENS", "alice:tok-TEST")
-    assert not any("every account on this machine" in message for message in _startup_warnings(monkeypatch, caplog))
+    monkeypatch.setattr(security, "unchecked_local_callers_note", lambda: _STAND_IN)
+    assert _startup_warnings(monkeypatch, caplog) == []
+
+
+def _wizard_warnings(monkeypatch, *, configure: bool, saved: dict[str, str], typed: str = "") -> list[str]:
+    """Run the setup wizard with scripted answers; return what it printed as warnings."""
+    from hermes_cli import setup
+    from plugins.platforms.a2a import interactive_setup
+
+    env, warnings = dict(saved), []
+    monkeypatch.setattr(security, "unchecked_local_callers_note", lambda: _STAND_IN)
+    monkeypatch.setattr(setup, "get_env_value", lambda name: env.get(name, ""))
+    monkeypatch.setattr(setup, "save_env_value", lambda name, value: env.__setitem__(name, value))
+    monkeypatch.setattr(setup, "prompt", lambda label, **_kw: typed if label.startswith("Shared bearer token") else "")
+    monkeypatch.setattr(setup, "prompt_yes_no", lambda *_a, **_kw: configure)
+    monkeypatch.setattr(setup, "print_warning", warnings.append)
+    interactive_setup()
+    return warnings
+
+
+@pytest.mark.parametrize("configure", [False, True], ids=["declined", "accepted-but-left-blank"])
+def test_wizard_prints_the_note_when_it_ends_without_a_token(monkeypatch, configure):
+    warnings = _wizard_warnings(monkeypatch, configure=configure, saved={})
+    assert warnings[-1] == "Stand-in note about local accounts"
+    assert warnings.count("Stand-in note about local accounts") == 1
+
+
+@pytest.mark.parametrize("configure, saved, typed", [
+    (False, {"A2A_BEARER_TOKEN": "tok-TEST"}, ""),      # declined, a token is already saved
+    (True, {"A2A_PEER_TOKENS": "alice:tok-TEST"}, ""),  # left blank, a token is already saved
+    (True, {}, "tok-TEST"),                               # a token entered now
+], ids=["declined-token-saved", "blank-token-saved", "token-entered"])
+def test_wizard_prints_no_note_when_a_token_is_configured(monkeypatch, configure, saved, typed):
+    warnings = _wizard_warnings(monkeypatch, configure=configure, saved=saved, typed=typed)
+    assert "Stand-in note about local accounts" not in warnings

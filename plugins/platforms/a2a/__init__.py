@@ -92,8 +92,10 @@ def interactive_setup() -> None:
             print_warning("No new tokens saved — the A2A tokens already in .env stay in effect.")
         else:
             print_warning("No tokens entered — staying localhost-only.")
-            if note := unchecked_local_callers_note():
-                print_warning(note[0].upper() + note[1:])
+    # Either exit above can leave no token (the default answer is No).
+    if not (get_env_value("A2A_PEER_TOKENS") or get_env_value("A2A_BEARER_TOKEN")) and (
+            note := unchecked_local_callers_note()):
+        print_warning(note[0].upper() + note[1:])
 
 
 def register(ctx) -> None:

@@ -338,6 +338,46 @@ describe('pending memory dialog', () => {
     expect(screen.getByRole('alert').textContent).toContain('1 change could not be applied')
   })
 
+  it('keeps skipped stale rows visible when Approve all finishes and the follow-up reload fails', async () => {
+    const frozenScope = { connectionId: null, profile: null }
+    const data = queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb', stale: true })])
+    vi.mocked(approvePendingMemoryWrite).mockResolvedValue({
+      ok: true,
+      applied: 1,
+      failed: [],
+      warnings: [],
+      remaining: 1
+    })
+    vi.mocked(getPendingMemoryWrites).mockRejectedValueOnce(new Error('temporary reload failure'))
+
+    renderOpen(data)
+    fireEvent.click(screen.getByRole('button', { name: 'Approve all' }))
+
+    await waitFor(() => expect(approvePendingMemoryWrite).toHaveBeenCalledWith('all', frozenScope, ['aaaaaaaa']))
+    await waitFor(() => expect(screen.queryByTestId('pending-memory-item-aaaaaaaa')).toBeNull())
+    expect(screen.getByTestId('pending-memory-item-bbbbbbbb')).toBeTruthy()
+  })
+
+  it('keeps a row and shows the error banner when discard reports a failure', async () => {
+    const data = queue([item({ id: 'aaaaaaaa' })])
+    vi.mocked(discardPendingMemoryWrite).mockResolvedValue({
+      ok: false,
+      discarded: 0,
+      failed: [{ id: 'aaaaaaaa', error: 'Could not discard pending memory write.' }],
+      remaining: 1
+    })
+    vi.mocked(getPendingMemoryWrites).mockRejectedValueOnce(new Error('reload skipped'))
+
+    renderOpen(data)
+    fireEvent.click(screen.getByRole('button', { name: 'Discard' }))
+
+    expect(await screen.findByRole('alert')).toHaveProperty(
+      'textContent',
+      expect.stringContaining('Could not discard pending memory write.')
+    )
+    expect(screen.getByTestId('pending-memory-item-aaaaaaaa')).toBeTruthy()
+  })
+
   it('shows a read failure in the dialog banner and offers a retry', async () => {
     vi.mocked(getPendingMemoryWrites).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(queue([]))
 

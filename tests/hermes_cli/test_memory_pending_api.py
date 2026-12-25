@@ -331,12 +331,12 @@ def test_discard_single_then_all(client):
 
     r = client.post(f"/api/memory/pending/{first['id']}/discard")
     assert r.status_code == 200, r.text
-    assert r.json() == {"ok": True, "discarded": 1, "remaining": 1}
+    assert r.json() == {"ok": True, "discarded": 1, "failed": [], "remaining": 1}
     assert not wa._pending_path(wa.MEMORY, first["id"]).exists()
     assert wa._pending_path(wa.MEMORY, second["id"]).exists()
 
     assert client.post("/api/memory/pending/ALL/discard").json() == {
-        "ok": True, "discarded": 1, "remaining": 0}
+        "ok": True, "discarded": 1, "failed": [], "remaining": 0}
     assert _items(client) == []
 
 
@@ -346,7 +346,7 @@ def test_discard_all_with_ids_leaves_a_record_staged_since_review_pending(client
 
     r = client.post("/api/memory/pending/all/discard", json={"ids": [shown["id"]]})
     assert r.status_code == 200, r.text
-    assert r.json() == {"ok": True, "discarded": 1, "remaining": 1}
+    assert r.json() == {"ok": True, "discarded": 1, "failed": [], "remaining": 1}
     assert not wa._pending_path(wa.MEMORY, shown["id"]).exists()
     assert wa._pending_path(wa.MEMORY, unseen["id"]).exists()
 
@@ -433,6 +433,41 @@ def test_approve_and_discard_refuse_unnamed_profile_under_multiplex(client, monk
         r = client.post(f"/api/memory/pending/{rec['id']}/{verb}")
         assert r.status_code == 400, (verb, r.text)
         assert "profile" in r.json()["detail"].lower()
+
+
+
+def test_discard_reports_failure_when_pending_file_cannot_be_removed(client, monkeypatch):
+    first = _stage({"action": "add", "target": "memory", "content": "one"})
+    second = _stage({"action": "add", "target": "memory", "content": "two"})
+    monkeypatch.setattr(wa, "discard_pending", lambda _sub, pid: pid == first["id"])
+
+    body = client.post("/api/memory/pending/all/discard", json={"ids": [first["id"], second["id"]]}).json()
+    assert body["ok"] is False
+    assert body["discarded"] == 1
+    assert [f["id"] for f in body["failed"]] == [second["id"]]
+
+
+def test_approve_warns_when_applied_entry_cannot_be_cleared_from_queue(client, monkeypatch):
+    rec = _stage({"action": "add", "target": "memory", "content": "persisted fact"})
+    monkeypatch.setattr(wa, "discard_pending", lambda _sub, _pid: False)
+
+    body = client.post(f"/api/memory/pending/{rec['id']}/approve").json()
+    assert body["ok"] is True
+    assert body["applied"] == 1
+    assert len(body["warnings"]) == 1 and rec["id"] in body["warnings"][0]
+    assert "persisted fact" in _memory_path().read_text(encoding="utf-8")
+
+
+def test_lone_surrogate_in_pending_record_does_not_break_json_serialization(client):
+    rec = _stage({"action": "add", "target": "memory", "content": "bad \ud800 surrogate"})
+    valid = _stage({"action": "add", "target": "memory", "content": "clean entry"})
+
+    r = client.get("/api/memory/pending")
+    assert r.status_code == 200, r.text
+    items = r.json()["items"]
+    assert [item["id"] for item in items] == [rec["id"], valid["id"]]
+    assert items[0]["operations"][0]["after"] == "bad ? surrogate"
+    assert items[1]["operations"][0]["after"] == "clean entry"
 
 # --- /memory pending display -------------------------------------------------
 

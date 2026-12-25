@@ -22,7 +22,6 @@ import { cn } from '@/lib/utils'
 import { refreshMemoryStatus } from '@/store/memory-status'
 import { $pendingMemoryDialog, closePendingMemoryDialog } from '@/store/pending-memory'
 import type {
-  PendingMemoryApproveResponse,
   PendingMemoryItem,
   PendingMemoryOperation,
   PendingMemoryResponse
@@ -367,23 +366,19 @@ const PendingMemoryDialogBody = ({
       .catch(() => undefined)
   }
 
-  const dropItems = (pendingId: string, failed: PendingMemoryApproveResponse['failed'] = []) => {
+  const dropItems = (targetedIds: readonly string[], failed: { id: string; error: string }[] = []) => {
     setData(previous => {
       if (!previous) {
         return previous
       }
 
-      if (pendingId === 'all') {
-        const failedIds = new Set(failed.map(row => row.id))
+      const targeted = new Set(targetedIds)
+      const failedIds = new Set(failed.map(row => row.id))
 
-        return { ...previous, items: previous.items.filter(item => failedIds.has(item.id)) }
+      return {
+        ...previous,
+        items: previous.items.filter(item => !targeted.has(item.id) || failedIds.has(item.id))
       }
-
-      if (failed.some(row => row.id === pendingId)) {
-        return previous
-      }
-
-      return { ...previous, items: previous.items.filter(item => item.id !== pendingId) }
     })
   }
 
@@ -396,6 +391,7 @@ const PendingMemoryDialogBody = ({
     // whatever the backend has staged by the time the POST lands.
     const ids =
       pendingId === 'all' ? items.filter(item => !item.stale && !item.unpinned).map(item => item.id) : undefined
+    const targetedIds = ids ?? [pendingId]
 
     setBusy(`approve:${pendingId}`)
     setError(null)
@@ -405,7 +401,7 @@ const PendingMemoryDialogBody = ({
       const result = await approvePendingMemoryWrite(pendingId, profile, ids)
       refreshMemoryStatus()
       setWarnings(result.warnings)
-      dropItems(pendingId, result.failed)
+      dropItems(targetedIds, result.failed)
 
       if (result.failed.length > 0) {
         setError(
@@ -427,15 +423,24 @@ const PendingMemoryDialogBody = ({
     }
 
     const ids = pendingId === 'all' ? items.map(item => item.id) : undefined
+    const targetedIds = ids ?? [pendingId]
 
     setBusy(`discard:${pendingId}`)
     setError(null)
     setWarnings([])
 
     try {
-      await discardPendingMemoryWrite(pendingId, profile, ids)
+      const result = await discardPendingMemoryWrite(pendingId, profile, ids)
+      const failed = result.failed ?? []
       refreshMemoryStatus()
-      dropItems(pendingId)
+      dropItems(targetedIds, failed)
+
+      if (failed.length > 0) {
+        setError(pendingId === 'all' ? m.partialFailure(failed.length) : failed[0].error || m.discardFailed)
+      } else if (result.ok === false) {
+        setError(m.discardFailed)
+      }
+
       await reload()
     } catch (err) {
       setError(errorMessage(err, m.discardFailed))

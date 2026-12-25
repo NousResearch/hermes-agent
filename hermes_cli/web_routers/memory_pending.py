@@ -170,8 +170,11 @@ async def approve_pending_memory(
             if not ok:  # a stale or unpinned record stays pending for a fresh review
                 failed.append({"id": rec["id"], "error": message})
                 continue
-            wa.discard_pending(wa.MEMORY, rec["id"])
             applied += 1
+            if not wa.discard_pending(wa.MEMORY, rec["id"]):
+                warnings.append(
+                    f"{rec['id']}: Memory change was applied, but the pending entry could not be cleared from the queue."
+                )
             if result.get("cron_warning"):
                 warnings.append(f"{rec['id']}: {result['cron_warning']}")
         return {"ok": not failed, "applied": applied, "failed": failed,
@@ -194,7 +197,12 @@ async def discard_pending_memory(
         from approval import write_approval as wa
 
         records = _pending_targets(target, selected_ids)
-        discarded = sum(1 for rec in records if wa.discard_pending(wa.MEMORY, rec["id"]))
-        return {"ok": True, "discarded": discarded, "remaining": wa.pending_count(wa.MEMORY)}
-
+        discarded, failed = 0, []
+        for rec in records:
+            if wa.discard_pending(wa.MEMORY, rec["id"]):
+                discarded += 1
+            else:
+                failed.append({"id": rec["id"], "error": "Could not discard pending memory write."})
+        return {"ok": not failed, "discarded": discarded, "failed": failed,
+                "remaining": wa.pending_count(wa.MEMORY)}
     return await config_scoped_to_thread(profile, _run)

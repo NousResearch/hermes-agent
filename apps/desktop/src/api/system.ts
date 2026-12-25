@@ -113,9 +113,34 @@ export function getMemoryStatus(profile?: ProfileScope): Promise<MemoryStatusRes
   })
 }
 
-export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingMemoryResponse> {
-  return hermesApi<PendingMemoryResponse>({
+function pendingMemoryApi<T>(
+  profile: ProfileScope | undefined,
+  request: { body?: unknown; method?: 'GET' | 'POST'; path: string }
+): Promise<T> {
+  if (profile && typeof profile === 'object') {
+    // Explicit OwnerScope (including frozen untagged `{ connectionId: null, profile }`):
+    // route via `hermesApiAs` so an untagged half never inherits a newly switched ambient connection.
+    return hermesApiAs<T>(
+      {
+        connectionId: (profile.connectionId ?? '').trim() || null,
+        profile: (profile.profile ?? '').trim() || null
+      },
+      {
+        ...(profile.authHost ? { authHost: true as const } : {}),
+        priority: 'foreground',
+        ...request
+      }
+    )
+  }
+
+  return hermesApi<T>({
     ...capabilityScoped(profile),
+    ...request
+  })
+}
+
+export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingMemoryResponse> {
+  return pendingMemoryApi<PendingMemoryResponse>(profile, {
     path: '/api/memory/pending'
   })
 }
@@ -127,8 +152,7 @@ export function approvePendingMemoryWrite(
   profile?: ProfileScope,
   ids?: string[]
 ): Promise<PendingMemoryApproveResponse> {
-  return hermesApi<PendingMemoryApproveResponse>({
-    ...capabilityScoped(profile),
+  return pendingMemoryApi<PendingMemoryApproveResponse>(profile, {
     body: ids ? { ids } : {},
     method: 'POST',
     path: `/api/memory/pending/${encodeURIComponent(pendingId)}/approve`
@@ -142,8 +166,7 @@ export function discardPendingMemoryWrite(
   profile?: ProfileScope,
   ids?: string[]
 ): Promise<PendingMemoryDiscardResponse> {
-  return hermesApi<PendingMemoryDiscardResponse>({
-    ...capabilityScoped(profile),
+  return pendingMemoryApi<PendingMemoryDiscardResponse>(profile, {
     body: ids ? { ids } : {},
     method: 'POST',
     path: `/api/memory/pending/${encodeURIComponent(pendingId)}/discard`

@@ -32,17 +32,16 @@ def _disk_text(text: str) -> str:
 
 
 def _as_text(value: Any) -> str:
-    """A staged payload field as text. A legacy/malformed record may hold a list or other
-    non-string where the gate expects a string; coerce it instead of raising, so one bad
-    pending record can never crash the review list for the whole queue."""
+    """A staged payload field as text. A legacy/malformed record may hold a list, lone
+    surrogates, or other non-string where the gate expects a string; coerce and sanitize
+    instead of raising, so one bad pending record can never crash the review queue."""
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        return value.encode("utf-8", errors="replace").decode("utf-8")
     if isinstance(value, (list, tuple)):
         return "\n".join(_as_text(item) for item in value)
-    return str(value)
-
+    return str(value).encode("utf-8", errors="replace").decode("utf-8")
 
 def _final_entries(entries: list[str]) -> list[str]:
     return list(dict.fromkeys(map(_disk_text, entries)))

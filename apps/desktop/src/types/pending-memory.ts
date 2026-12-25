@@ -57,5 +57,6 @@ export interface PendingMemoryApproveResponse {
 export interface PendingMemoryDiscardResponse {
   ok: boolean
   discarded: number
+  failed?: { id: string; error: string }[]
   remaining: number
 }

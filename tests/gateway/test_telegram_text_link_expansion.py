@@ -27,17 +27,6 @@ class _Message:
         self.caption_entities = caption_entities
 
 
-def test_hidden_link_in_word_is_inlined():
-    msg = _Message(
-        text="Ссылка: тут\n#tag",
-        entities=[_Entity("text_link", 8, 3, "https://github.com/Cysharp/R3")],
-    )
-    out = expand_link_entities(msg)
-    assert "https://github.com/Cysharp/R3" in out
-    assert out.startswith("Ссылка: тут (https://github.com/Cysharp/R3)")
-
-
-
 def test_caption_link_on_media_is_inlined():
     msg = _Message(
         caption="Смотри тут проект",

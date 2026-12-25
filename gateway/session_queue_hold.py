@@ -112,11 +112,17 @@ async def store_hold(authority, ref, queued=None):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
     from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
-    live, admissions = authority.sessions[ref.session_id], authority_persistence(authority).admissions
+    live = authority.sessions.get(ref.session_id)
+    if live is None or not live.held_requests:
+        return True
+    admissions = authority_persistence(authority).admissions
     pending = {new: principal for new, (old, principal) in live.hold_successors.items() if old in live.held_requests}
     held = frozenset(live.held_requests)
 
     def write():
+        # Skip only if a concurrent Resume/lift cleared the view; restore() only adds to held_requests.
+        if not (held <= live.held_requests):
+            return
         committed = {new for new, principal in pending.items() if admissions.find(
             principal_id=principal, session_id=ref.session_id, request_id=new) is not None}
         admissions.hold_queue(epoch=authority.epoch, session_id=ref.session_id, request_ids=held | committed)

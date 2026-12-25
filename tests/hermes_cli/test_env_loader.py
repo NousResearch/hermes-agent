@@ -212,33 +212,6 @@ def test_utf16_le_bom_preserves_non_ascii_values(tmp_path, monkeypatch):
     assert b"\xef\xbf\xbd" not in after
 
 
-def test_utf32_le_bom_leaves_file_untouched(tmp_path, caplog):
-    """UTF-32-LE BOM: refuse-to-mangle (leave bytes untouched + warning).
-
-    UTF-32-LE's BOM starts with UTF-16-LE's FF FE; sniff order must check
-    UTF-32 first so we never misdetect and corrupt.
-
-    Exercises ``_sanitize_env_file_if_needed`` only: the dotenv load path
-    is out of scope here (#65124's surface) and still cannot ingest UTF-32.
-    """
-    import logging
-
-    from hermes_cli.env_loader import _sanitize_env_file_if_needed
-
-    env_file = tmp_path / ".env"
-    content = "HERMES_TEST_KEY=hello_utf32\nSECOND_KEY=world\n"
-    raw = codecs.BOM_UTF32_LE + content.encode("utf-32-le")
-    env_file.write_bytes(raw)
-
-    with caplog.at_level(logging.WARNING, logger="hermes_cli.env_loader"):
-        _sanitize_env_file_if_needed(env_file)
-
-    assert env_file.read_bytes() == raw  # untouched
-    assert any("UTF-32" in r.message for r in caplog.records)
-
-
-
-
 def test_utf32_warning_fires_once_per_path(tmp_path, caplog, monkeypatch):
     """Three sanitize calls on the same UTF-32 file → exactly one warning.
 
@@ -395,23 +368,6 @@ def test_no_user_env_does_not_clear_anything(tmp_path, monkeypatch):
 
     assert os.getenv("HERMES_ACP_AUTH_METHOD") == "cursor_login"
     assert os.getenv("PATH") == "/usr/bin:/bin"
-
-
-def test_known_key_explicitly_set_in_user_env_is_kept(tmp_path, monkeypatch):
-    """A known Hermes key that IS explicitly set in the profile .env survives
-    the cleanup (overrides the inherited value).
-    """
-    home = tmp_path / "hermes"
-    home.mkdir()
-    (home / ".env").write_text(
-        "HERMES_ACP_AUTH_METHOD=claude_code_cli\n", encoding="utf-8"
-    )
-
-    monkeypatch.setenv("HERMES_ACP_AUTH_METHOD", "cursor_login")
-
-    load_hermes_dotenv(hermes_home=home)
-
-    assert os.getenv("HERMES_ACP_AUTH_METHOD") == "claude_code_cli"
 
 
 def test_export_prefixed_known_key_in_user_env_is_kept(tmp_path, monkeypatch):

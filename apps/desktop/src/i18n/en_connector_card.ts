@@ -4,6 +4,7 @@ export const enConnectorCard: Translations['connectors'] = {
   title: 'Connect your apps',
   connect: 'Connect',
   skip: 'Not now',
+  skipRemaining: 'Skip remaining',
   cancel: 'Stop waiting',
   retry: 'Try again',
   grant: 'Reconnect',

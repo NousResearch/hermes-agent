@@ -304,6 +304,22 @@ def reset_envelope(error: Any, body: Any) -> Any:
     return body
 
 
+def edge_error_page(error: Any) -> bool:
+    """True for Cloudflare's own generated 5xx page: its JSON body says ``cloudflare_error: true`` and
+    always ``retry_after: 60``, echoed in a ``Retry-After`` header. That is boilerplate, not a cooldown
+    the provider chose; a header that differs from the body's value is the origin's and is honoured.
+    A rate limit or overload (429/503/529) is never one, whatever its body says."""
+    source = provider_error_source(error)
+    status = _status_of(source)
+    body = getattr(source, "body", None)
+    if status is None or not 500 <= status < 600 or status in (503, 529):
+        return False
+    if not (isinstance(body, dict) and body.get("cloudflare_error") is True):
+        return False
+    header = parse_retry_after_seconds(getattr(getattr(source, "response", None), "headers", None))
+    return header is None or header == parse_retry_after_seconds(body.get("retry_after"))
+
+
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
     """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
     (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired

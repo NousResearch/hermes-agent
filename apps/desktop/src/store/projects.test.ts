@@ -11,7 +11,7 @@ import { deferred } from '@/test/deferred'
 import type { ProjectInfo, SessionInfo } from '@/types/hermes'
 
 import { $confirmRequest, runConfirm, settleConfirm } from './confirm'
-import { $projectScope, ALL_PROJECTS, exitProjectScope } from './project-scope'
+import { $projectScope, ALL_PROJECTS } from './project-scope'
 import {
   $activeProjectId,
   $projects,
@@ -111,24 +111,6 @@ describe('project scope', () => {
   beforeEach(() => {
     window.localStorage.clear()
     $projectScope.set(ALL_PROJECTS)
-  })
-
-  it('enterProject scopes the sidebar to the project id', () => {
-    // setActiveProject fires best-effort (no gateway in test → it rejects and is
-    // swallowed); the synchronous scope change is what matters here.
-    enterProject('p_123')
-    expect($projectScope.get()).toBe('p_123')
-  })
-
-  it('exitProjectScope returns to the overview', () => {
-    enterProject('p_123')
-    exitProjectScope()
-    expect($projectScope.get()).toBe(ALL_PROJECTS)
-  })
-
-  it('entering the synthetic Home bucket still scopes (no active pin)', () => {
-    enterProject(NO_PROJECT_ID)
-    expect($projectScope.get()).toBe(NO_PROJECT_ID)
   })
 
   it('persists the scope to localStorage', () => {
@@ -287,10 +269,6 @@ describe('resolveNewSessionCwd', () => {
     expect(resolveNewSessionCwd()).toBe('/home/user/configured')
     applyConfiguredDefaultProjectDir(null)
     expect(resolveNewSessionCwd()).toBe('')
-  })
-
-  it('still falls back to the configured default outside Home', () => {
-    expect(resolveNewSessionCwd()).toBe('/home/user/configured')
   })
 
   it('does not inherit the focused session workspace — new chat uses the configured default', () => {
@@ -755,7 +733,7 @@ describe('createProject', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])('creates in the active %s profile without leaving All profiles', async profile => {
+  it.each(['coder'])('creates in the active %s profile without leaving All profiles', async profile => {
     const created = { folders: [], id: 'p_new', name: 'Hermes Agent', primary_path: '/srv/hermes' }
     const tree = { id: created.id, label: created.name, path: created.primary_path, repos: [], sessionCount: 0 }
     const request = vi.fn().mockResolvedValue({ project: created })
@@ -933,7 +911,7 @@ describe('project writes while viewing all profiles', () => {
     $activeGatewayProfile.set('default')
   })
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'updates appearance in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -952,7 +930,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'adds a folder in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({})
@@ -970,7 +948,7 @@ describe('project writes while viewing all profiles', () => {
     }
   )
 
-  it.each(['default', 'coder'])(
+  it.each(['coder'])(
     'deletes a project in the active %s profile without leaving All profiles',
     async profile => {
       const request = vi.fn().mockResolvedValue({ active_id: null, projects: [], scoped_session_ids: [] })

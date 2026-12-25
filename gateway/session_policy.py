@@ -8,6 +8,7 @@ import json
 import logging
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from gateway.session_follow_provider import FOLLOWED, followed_model
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ def secret_skip(policy, live):
     ``mcp_servers`` run as created, so their cached secrets are recovered; a valid ``{}`` drops them."""
     if live is not None:
         return policy.followed_sections
-    return FOLLOW_SECTIONS if policy.follows_profile else ()
+    return policy.unfrozen_sections
 
 
 def unpin_reasoning(config, profile):
@@ -249,7 +250,9 @@ class LocalSessionPolicy:
                     config[key] = live[key]
                 else:
                     config.pop(key, None)
-            if held:
+            if self.follows_provider and (not self.follows_profile or pick == list(profile_target(live))):
+                config['model'], model = followed_model({**config, 'model': frozen}, live, model)
+            elif held:
                 config['model'] = _held_pick(frozen, config.get('model') or {})
             else:
                 from gateway.run import _resolve_gateway_model
@@ -280,6 +283,19 @@ class LocalSessionPolicy:
                                                 or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
+    def follows_provider(self):
+        """Whether the provider settings follow the profile (``session_follow_provider``)."""
+        # The text test spares a chat without the mark the parse.
+        return (not self.ignore_user_config and FOLLOWED in self.config_json
+                and FOLLOWED in json.loads(self.config_json))
+
+    @property
+    def unfrozen_sections(self):
+        """The sections whose private values the profile supplies, whoever reads."""
+        return (FOLLOW_SECTIONS if self.follows_profile else FOLLOW_MODEL_SECTIONS if self.follows_provider
+                else ())
+
+    @cached_property
     def follows_mcp(self):
         """Whether this session re-reads the profile's live toolsets and ``mcp_servers`` each turn:
         a following local-surface session without editor MCP servers or an explicit toolset pick."""
@@ -293,7 +309,7 @@ class LocalSessionPolicy:
         if self.source == 'bot_room' and not self.ignore_user_config:
             return FOLLOW_MODEL_SECTIONS
         if not self.follows_profile:
-            return ()
+            return self.unfrozen_sections
         return (*FOLLOW_SECTIONS, 'mcp_servers') if self.follows_mcp else FOLLOW_SECTIONS
 
     def read_profile(self, authority, *, for_turn=False):

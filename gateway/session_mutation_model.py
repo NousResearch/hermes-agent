@@ -86,6 +86,7 @@ async def prepare_model(authority, live, payload, prepared):
     from hermes_cli.model_switch import apply_model_selection
     from hermes_cli.config import get_compatible_custom_providers
     old = restore_policy(prepared['snapshot']['receipt']['policy'])
+    follows = not old.ignore_user_config and bool(old.unfrozen_sections)
     config, current = _current_route(authority, live, old)
     reset = is_model_reset(payload)
     if reset:
@@ -95,7 +96,7 @@ async def prepare_model(authority, live, payload, prepared):
     # A pick is an explicit user action: it resolves against the owning profile's CURRENT named
     # providers, as CLI/TUI ``/model`` do (#139740). A following session's ``config`` already is
     # the profile's current read; every other session keeps ``config`` for its own route below.
-    resolution = config if old.follows_profile else await asyncio.to_thread(
+    resolution = config if follows else await asyncio.to_thread(
         _provider_resolution_config, authority, config, old.ignore_user_config)
 
     def switch(**kwargs):
@@ -117,9 +118,9 @@ async def prepare_model(authority, live, payload, prepared):
         return refusal
     frozen = old.config()
     # The committed selection freezes the ONE picked endpoint (its key stays a private secret).
-    provider_secrets, retired, moved = ({}, (), {}) if old.follows_profile else _freeze_selected_provider(
+    provider_secrets, retired, moved = ({}, (), {}) if follows else _freeze_selected_provider(
         resolution, frozen, result.target_provider)
-    if old.follows_profile:
+    if follows:
         # A following session switches FROM the profile's current route: measured from its creation
         # endpoint, a pick on the current one read as a route change and dropped its key_env pointer.
         followed = config.get('model') or {}
@@ -165,6 +166,9 @@ async def prepare_model(authority, live, payload, prepared):
         frozen['model'].pop('api_key_from', None)
     # Creation identity (request_json) remains immutable; runtime selection lives in the policy.
     policy = replace(old, model=result.new_model, config_json=json.dumps(frozen))
+    if old.follows_provider:
+        from gateway.session_follow_provider import follow_provider
+        policy = follow_provider(policy, await asyncio.to_thread(old.read_profile, authority), picked=True)
     secrets = recover_config_secrets(authority, old) if old.config_secret_ref else {}
     # The picked entry's private subtree is replaced whole: a key or header its current declaration
     # withdrew must not follow it to the new endpoint.

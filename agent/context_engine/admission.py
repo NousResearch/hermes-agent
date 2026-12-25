@@ -99,6 +99,24 @@ def effective_source_mode(capture: AdmissionSource | None) -> SourceMode:
     return capture.source_mode
 
 
+def trusted_admission_payload(capture: AdmissionSource | None, turn_id: object) -> dict | None:
+    """The host-side half of the producer contract: the ``trusted_admission`` dict the host
+    plugin validates at ITS admission boundary (``select_context(..., trusted_admission=...)``), built
+    ONLY from the bound admission capture and this turn's stable host turn id.
+
+    Fail closed: only a genuine ``AdmissionSource`` at the supported seam version whose effective
+    mode is a proven ``EXPLICIT_TEXT`` or ``VOICE`` (full identity, per ``effective_source_mode``)
+    AND a non-empty string ``turn_id`` yield a payload; absent, unknown, partial identity, an
+    unsupported version or a missing turn id all yield ``None`` — no producer, legacy inline.
+    Trust is never inferred from message text, profile or env."""
+    mode = effective_source_mode(capture)
+    if mode is SourceMode.UNKNOWN:
+        return None
+    if not isinstance(turn_id, str) or not turn_id:
+        return None
+    return {"source_mode": mode.value, "turn_id": turn_id}
+
+
 def with_route_identity(capture: AdmissionSource | None, agent: object) -> AdmissionSource | None:
     """The record delivered to the engine: the boundary capture plus the turn's actual route
     identity, read from the agent at finalization — authoritative for the turn that just ran (a

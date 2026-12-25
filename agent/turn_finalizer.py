@@ -972,6 +972,10 @@ def finalize_turn(
         from gateway.session_admission_source import bound_admission_source
         admission_capture = bound_admission_source(agent)
         agent._admission_source = None
+        # Host adapter supply: this turn's trusted-admission payload for the producer
+        # contract ends with the turn — it never outlives the admission it was
+        # captured for (the next turn re-captures unconditionally at its own boundary).
+        agent._turn_trusted_admission = None
         confirm_turn_finalization(
             getattr(agent, "context_compressor", None), turn_id=turn_id,
             eligible=TurnSnapshot(

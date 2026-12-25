@@ -771,6 +771,24 @@ def _bind_turn_identity(
     return effective_task_id, turn_id
 
 
+def _stash_turn_trusted_admission(agent: Any, turn_id: str) -> None:
+    """Host adapter supply: this admitted turn's ``trusted_admission`` payload for the
+    producer contract (source-mode tri-state + stable turn id), captured HERE at the
+    turn's admission boundary — after the turn identity is bound and well before
+    ``begin_voice_turn_route`` consumes ``_voice_turn_pending``.
+
+    Assigned unconditionally every turn (like ``_turn_auto_recall_skip``): a reused agent never
+    carries an earlier admission's payload, and an absent/unknown/unproven admission stashes
+    ``None`` — no producer, legacy inline. The payload derives ONLY from the active admission
+    scope's bound capture (``bound_admission_source``) and this turn's id — never from message
+    text, profile or env. The turn's finalization clears it, so the supply never outlives the
+    admission it was captured for."""
+    from agent.context_engine.admission import trusted_admission_payload
+    from gateway.session_admission_source import bound_admission_source
+
+    agent._turn_trusted_admission = trusted_admission_payload(bound_admission_source(agent), turn_id)
+
+
 # Per-turn agent state reset at turn start (retry counters, guardrail halt, file-mutation
 # verifier). ``_turns_since_memory`` / ``_iters_since_skill`` are deliberately NOT reset.
 _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
@@ -1618,6 +1636,9 @@ def build_turn_context(
         persist_user_timestamp, persist_user_platform_id,
     )
     _reset_per_turn_agent_state(agent)
+    # The trusted-admission supply for the producer contract, captured at this
+    # turn's admission boundary — before anything consumes _voice_turn_pending.
+    _stash_turn_trusted_admission(agent, turn_id)
 
     _preview_text = summarize_user_message_for_log(user_message)
     _msg_preview = _preview_text[:80] + ("..." if len(_preview_text) > 80 else "")

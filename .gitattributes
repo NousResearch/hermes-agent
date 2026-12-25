@@ -55,6 +55,7 @@ tests/fixtures/prompt_surface/** text eol=lf
 /agent/context_compressor_handoff_drive.py linguist-generated=true
 /agent/conversation_compression_archive.py linguist-generated=true
 /agent/conversation_compression_feasibility.py linguist-generated=true
+/agent/conversation_compression_manual.py linguist-generated=true
 /agent/conversation_compression_reply_anchor.py linguist-generated=true
 /agent/conversation_compression_scaffolding.py linguist-generated=true
 /agent/conversation_compression_store.py linguist-generated=true

@@ -243,6 +243,8 @@ def run_cli(argv: Sequence[str], *, env: dict[str, str], timeout: float, label: 
 # What a vault helper CLI needs from the parent: process location, locale, and
 # the standard proxy/TLS settings. Never a broad *_TOKEN/*_API_KEY pattern; each
 # caller adds its own auth names explicitly so the contract stays reviewable.
+# DBUS_SESSION_BUS_ADDRESS rides along for the Go CLIs (op, bws); the builder
+# below defaults it so they never autolaunch an orphan session bus.
 _PROVIDER_ENV_BASE = (
     "PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "SystemRoot", "APPDATA", "LOCALAPPDATA",
     "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE",
@@ -250,7 +252,21 @@ _PROVIDER_ENV_BASE = (
     "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY",
     "https_proxy", "http_proxy", "all_proxy", "no_proxy",
     "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+    "DBUS_SESSION_BUS_ADDRESS",
 )
+
+# A Go vault CLI (op, bws) links godbus, whose session-bus autolaunch forks a
+# dbus-launch nobody reaps: one orphan dbus-daemon per CLI call in headless
+# runs, each pinning an inotify instance until the uid limit starves the whole
+# process family. An address that never exists turns the autolaunch off; a real
+# parent address (a desktop session) is passed through unchanged.
+DEAD_DBUS_SESSION_BUS_ADDRESS = "unix:path=/nonexistent"
+
+
+def apply_dbus_session_bus_default(env: MutableMapping[str, str]) -> None:
+    """Default the child's session-bus address so a Go CLI never autolaunches one."""
+    if not (env.get("DBUS_SESSION_BUS_ADDRESS") or "").strip():
+        env["DBUS_SESSION_BUS_ADDRESS"] = DEAD_DBUS_SESSION_BUS_ADDRESS
 
 
 def build_minimal_provider_env(source_env: Optional[Mapping[str, str]] = None, *,
@@ -258,11 +274,14 @@ def build_minimal_provider_env(source_env: Optional[Mapping[str, str]] = None, *
                                extra_env: Optional[Mapping[str, str]] = None) -> dict[str, str]:
     """Allowlisted env for a vault helper CLI child (never the full post-dotenv
     ``os.environ``, which holds every provider credential). ``source_env``
-    defaults to the active per-fetch view so multiplex fetches stay profile-local."""
+    defaults to the active per-fetch view so multiplex fetches stay profile-local.
+    A missing/empty ``DBUS_SESSION_BUS_ADDRESS`` becomes a dead address so Go
+    CLIs (op, bws) never autolaunch an orphan session bus."""
     source = source_env if source_env is not None else get_source_environment()
     env = {k: source[k] for k in (*_PROVIDER_ENV_BASE, *allow_env) if k in source}
     if extra_env:
         env.update(extra_env)
+    apply_dbus_session_bus_default(env)
     env["NO_COLOR"] = "1"
     return env
 

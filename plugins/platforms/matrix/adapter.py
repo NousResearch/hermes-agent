@@ -41,6 +41,7 @@ import sys
 import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from html import escape as _html_escape
 from pathlib import Path
@@ -1897,7 +1898,8 @@ class MatrixAdapter(BasePlatformAdapter):
             source_content = content.serialize() if hasattr(content, "serialize") else {}
             msgtype = str(content.msgtype) if hasattr(content, "msgtype") else ""
         relates_to = source_content.get("m.relates_to", {})
-        if relates_to.get("rel_type") == "m.replace":  # skip edits
+        if relates_to.get("rel_type") == "m.replace":  # skip edits (observer hooks may still see them)
+            await self._emit_message_edited(room_id, sender, event_ts, source_content, relates_to)
             return
         # m.notice is the conventional bot-response msgtype; ignoring it prevents bot-to-bot loops.
         if msgtype == "m.notice" and not self._process_notices:
@@ -2336,6 +2338,59 @@ class MatrixAdapter(BasePlatformAdapter):
             schedule_reaction_redaction(self, room_id, eyes_event_id, "processing complete")
         await self._send_reaction(room_id, msg_id, "\u2705" if outcome == ProcessingOutcome.SUCCESS else "\u274c")
 
+    def _platform_events_subscribed(self) -> bool:
+        """True when any plugin registered the ``gateway_platform_event`` observer hook."""
+        try:
+            from hermes_cli.lifecycle import has_hook
+            return has_hook("gateway_platform_event")
+        except Exception:
+            return False
+
+    async def _emit_matrix_platform_event(
+        self, event_type: str, payload: dict[str, Any], *, room_id: str, sender: str,
+        thread_id: Optional[str] = None, message_id: Optional[str] = None) -> None:
+        """Forward one normalized native Matrix event to the gateway's ``gateway_platform_event``
+        boundary (observer-only). The gateway authorizes the source before hooks run; an
+        unsubscribed hook, missing identity or build failure drops the event silently."""
+        handler = getattr(self, "_platform_event_handler", None)
+        if handler is None or not self._platform_events_subscribed():
+            return
+        try:
+            identity = await self._resolve_room_identity(room_id)
+            is_dm = await self._is_dm_room(room_id)
+            source = self.build_source(
+                chat_id=room_id, chat_name=identity.display_name, chat_type="dm" if is_dm else "group",
+                user_id=sender, user_name=await self._get_display_name(room_id, sender), thread_id=thread_id,
+                chat_topic=identity.room_topic, guild_id=identity.server_name,
+                parent_chat_id=room_id if thread_id else None, message_id=message_id)
+        except Exception:
+            logger.debug("Matrix: platform event source build failed", exc_info=True)
+            return
+        event = {"platform": "matrix", "event_type": event_type, "payload": payload}
+        try:
+            await handler(event, source)
+        except Exception:
+            logger.debug("Matrix: platform event dispatch error", exc_info=True)
+
+    async def _emit_message_edited(self, room_id: str, sender: str, event_ts: float,
+                                   source_content: dict[str, Any], relates_to: dict[str, Any]) -> None:
+        """Fire ``message_edited`` for an inbound ``m.replace`` event (observer-only)."""
+        if not self._platform_events_subscribed():
+            return
+        target_id = relates_to.get("event_id")
+        if not target_id:
+            return
+        new_content = source_content.get("m.new_content")
+        new_content = new_content if isinstance(new_content, dict) else source_content
+        raw_text = new_content.get("body")
+        text = raw_text[:8192] if isinstance(raw_text, str) else None
+        edited_at = datetime.fromtimestamp(event_ts, tz=timezone.utc).isoformat() if event_ts else None
+        await self._emit_matrix_platform_event(
+            "message_edited",
+            {"chat_id": room_id, "message_id": str(target_id), "thread_id": None,
+             "text": text, "edited_at": edited_at},
+            room_id=room_id, sender=sender, message_id=str(target_id))
+
     async def _on_reaction(self, event: Any) -> None:
         sender = str(getattr(event, "sender", ""))
         if self._is_self_sender(sender):
@@ -2357,6 +2412,11 @@ class MatrixAdapter(BasePlatformAdapter):
             reacts_to = str(getattr(relates_to, "event_id", ""))
             key = str(getattr(relates_to, "key", ""))
         logger.info("Matrix: reaction %s from %s on %s in %s", key, sender, reacts_to, hash_for_log(room_id))
+        await self._emit_matrix_platform_event(
+            "reaction",
+            {"emojis": [key] if key else [], "custom_emoji_ids": [], "chat_id": room_id,
+             "message_id": str(reacts_to), "thread_id": None},
+            room_id=room_id, sender=sender, message_id=str(reacts_to) or None)
         for handler in (self._handle_approval_reaction, self._handle_model_picker_reaction,
                         self._handle_choice_picker_reaction):
             if await handler(room_id, reacts_to, key, sender):

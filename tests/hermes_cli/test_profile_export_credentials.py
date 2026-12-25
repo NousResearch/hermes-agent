@@ -459,6 +459,17 @@ def test_export_scrubs_a_read_only_file_and_keeps_it_read_only(tmp_path, monkeyp
     assert member.mode & 0o777 == 0o444
 
 
+def test_export_still_packs_a_config_the_round_trip_loader_refuses(tmp_path, monkeypatch):
+    """A config the comment-preserving loader cannot build (an impossible date) is exported
+    through the text pass as before, not refused."""
+    config = "model:\n  default: some-model\nnote: 2025-02-29\n"
+    _scrubme(tmp_path, monkeypatch, config)
+
+    files = _exported_files(export_profile("scrubme", str(tmp_path / "out.tar.gz")))
+
+    assert files["config.yaml"].decode("utf-8") == config
+
+
 @pytest.fixture()
 def profile_env(tmp_path, monkeypatch):
     """Point the home folder and HERMES_HOME into tmp_path, as test_profiles.py does."""

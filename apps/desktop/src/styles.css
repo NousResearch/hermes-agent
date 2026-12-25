@@ -2126,6 +2126,18 @@ body.guest-pointer-lock :is(webview, iframe) {
   overflow-anchor: auto;
 }
 
+/* The dock host is beside composer-bounds, not in the transcript. For a nearest-edge
+   reveal, subtract the space already below the scrollport from the measured dock:
+   100cqh is the pane's full chat height; 100% is the scrollport. */
+:where([data-slot='composer-bounds']:not([data-hud-shell] *):has(+ * [data-slot='composer-dock']:not([data-popped-out]))) {
+  container-type: size;
+
+  [data-slot='aui_thread-viewport'] {
+    --composer-overlap: max(0px, var(--composer-measured-height) + 100% - 100cqh);
+    scroll-padding-block-end: calc(var(--composer-overlap) + min(0.5rem, var(--composer-overlap)));
+  }
+}
+
 [data-slot='aui_thread-content'] {
   max-width: var(--composer-width);
   padding-inline: 1.5rem;
@@ -3640,6 +3652,8 @@ button[data-slot='aui_msg-reactions'] svg {
    consulted, which is why raising the value changed nothing on screen. Masking
    the viewport puts the ramp where the clipping actually happens. */
 [data-hud-shell] [data-slot='aui_thread-viewport'] {
+  /* The HUD's separate transcript band already ends at the composer. */
+  scroll-padding-block-end: 0;
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--hud-top-fade, 3.5rem));
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--hud-top-fade, 3.5rem));
 }

@@ -212,8 +212,34 @@ class TestNonLocalBackendConfinement:
         cached = home / "cache" / "images" / "inbound.png"
         cached.parent.mkdir(parents=True)
         cached.write_bytes(PNG)
-        # No sandbox env needed — a cache path is host-read directly.
+        # No sandbox env — a cache path is host-read directly.
         res = await isrc.resolve_image_source(str(cached), isrc.ResolveContext())
+        assert res.data == PNG
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "backend,visible",
+        [
+            ("docker", "/root/.hermes/cache/images/inbound.png"),
+            ("modal", "/root/.hermes/cache/images/inbound.png"),
+            ("ssh", "~/.hermes/cache/images/inbound.png"),
+            ("daytona", "~/.hermes/cache/images/inbound.png"),
+            ("vercel_sandbox", "~/.hermes/cache/images/inbound.png"),
+        ],
+    )
+    async def test_agent_visible_cache_path_host_read_without_sandbox(
+        self, tmp_path, monkeypatch, backend, visible
+    ):
+        """Gateway injects agent-visible cache paths; from_agent must invert them
+        on every relocated backend so vision host-reads without a warm sandbox."""
+        home = tmp_path / "hermes"
+        isrc = _reload(monkeypatch, home)
+        monkeypatch.setenv("TERMINAL_ENV", backend)
+        cached = home / "cache" / "images" / "inbound.png"
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(PNG)
+        res = await isrc.resolve_image_source(visible, isrc.ResolveContext())
         assert res.data == PNG
         assert res.origin == "file"
 

@@ -1,7 +1,7 @@
 name: horos
 title: Horos
 repo: https://github.com/biondogs/horos
-sha: "787a47c44403679fa1b9f8a8914d3987db879e25"
+sha: "6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6"
 subdir: horos
 description: >-
   Hardware inventory for agents: one YAML register of machines (board, type, lock, contact policy,
@@ -15,18 +15,18 @@ description: >-
   config.yaml through hermes config set; stores vault reference names only, never values; the vault
   session is the bw_session secret setting read through Hermes' secret route; the optional agent daemon
   (installed on a machine only on request, run by systemd or in the background) is Rust source in this
-  repo, built and attested by this repo's public CI and pinned by sha256 at install time.
+  repo that the operator builds and pins by sha256; the plugin ships and downloads no binary.
 maintainer: biondogs
 tier: community
 category: tools
 requires_hermes: ">=1.0.0"
-docs_url: https://github.com/biondogs/horos/blob/787a47c44403679fa1b9f8a8914d3987db879e25/horos/README.md
-version: "2.2.0"
-image: https://raw.githubusercontent.com/biondogs/horos/787a47c44403679fa1b9f8a8914d3987db879e25/docs/media/banner.jpg
+docs_url: https://github.com/biondogs/horos/blob/6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6/horos/README.md
+version: "2.2.1"
+image: https://raw.githubusercontent.com/biondogs/horos/6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6/docs/media/banner.jpg
 screenshots:
-  - https://raw.githubusercontent.com/biondogs/horos/787a47c44403679fa1b9f8a8914d3987db879e25/docs/media/inventory.png
-  - https://raw.githubusercontent.com/biondogs/horos/787a47c44403679fa1b9f8a8914d3987db879e25/docs/media/machine-details.png
-  - https://raw.githubusercontent.com/biondogs/horos/787a47c44403679fa1b9f8a8914d3987db879e25/docs/media/edit-machine.png
+  - https://raw.githubusercontent.com/biondogs/horos/6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6/docs/media/inventory.png
+  - https://raw.githubusercontent.com/biondogs/horos/6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6/docs/media/machine-details.png
+  - https://raw.githubusercontent.com/biondogs/horos/6caeedcf7c78b5b6629317c1ca7e37be9c5d27b6/docs/media/edit-machine.png
 platforms: []
 known_issues:
   - "The remote agent (horos-agentd) runs on Linux machines only; macOS and Windows machines are inventory and ssh Console only."

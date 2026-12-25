@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # still in flight. A refusal hands the session to the nearest earlier command still in flight, which
 # settles it itself, else to the owner's guard under the finished ones: never to a settled command's.
 _replaced_guard: "weakref.WeakKeyDictionary[asyncio.Event, asyncio.Event | None]" = weakref.WeakKeyDictionary()
-_in_flight: "weakref.WeakSet[asyncio.Event]" = weakref.WeakSet()
+_in_flight: "weakref.WeakKeyDictionary[asyncio.Event, object]" = weakref.WeakKeyDictionary()  # -> the command's event
 
 
 def guard_under_commands(guard):
@@ -33,13 +33,21 @@ def command_in_flight(guard) -> bool:
     return guard in _in_flight
 
 
+def interrupts_turn(guard, current_run: bool) -> bool:
+    """True when the session's *guard* tells a turn to stop. An accepted command has ended the turn before it, whose run
+    is then no longer the current one: while it replies its guard stops that turn, never the current one (#176036)."""
+    if guard is None or not guard.is_set():
+        return False
+    return not (current_run and getattr(_in_flight.get(guard), "_interrupt_accepted", False) is True)
+
+
 async def dispatch_active_session_command(adapter, event, session_key: str, cmd: str) -> None:
     """Reply, then cancel + drain if accepted; refused, the owner's turn and held input stay."""
     logger.debug("[%s] Command '/%s' bypassing active-session guard for %s", adapter.name, cmd, session_key)
     current_guard = adapter._active_sessions.get(session_key)
     command_guard = adapter._active_sessions[session_key] = asyncio.Event()
     _replaced_guard[command_guard] = current_guard
-    _in_flight.add(command_guard)
+    _in_flight[command_guard] = event
     if (held := adapter._text_debounce_store().pop(session_key, None)) is not None:
         held.cancel_timer()
     cancelled = False
@@ -50,7 +58,7 @@ async def dispatch_active_session_command(adapter, event, session_key: str, cmd:
             await adapter.cancel_session_processing(session_key, release_guard=False, discard_pending=False)
             cancelled = True
     finally:
-        _in_flight.discard(command_guard)
+        _in_flight.pop(command_guard, None)
         if not cancelled:
             while current_guard in _replaced_guard and current_guard not in _in_flight:
                 current_guard = _replaced_guard[current_guard]

@@ -453,9 +453,9 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
     ``here [N]`` / ``--keep N``). CompressionLockHeld is a clean no-op (skip note returned);
     other errors propagate to the caller, which finalizes the context-engine notification."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.conversation_compression_manual import (
+    from agent.compaction.conversation_compression_manual import (
         AGGRESSIVE_UNSUPPORTED, compress_now, parse_compress_args, render_compress_result)
-    from agent.manual_compression_feedback import describe_compression_lock_skip, summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import describe_compression_lock_skip, summarize_manual_compression
     from agent.model_metadata import estimate_request_tokens_rough
     request = parse_compress_args(arg)
     if request.aggressive:
@@ -494,7 +494,8 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
         _emit("session.info", sid, _session_info(agent, session))
         fb = summarize_manual_compression(
             before_messages, after_messages, before_tokens, after_tokens,
-            compression_state=getattr(agent, "context_compressor", None))
+            compression_state=getattr(agent, "context_compressor", None),
+            outcome=getattr(agent, "_last_compression_outcome", None))
         finalize_context_engine_compression_notification(agent, committed=True)
         return "\n".join(filter(None, [fb["headline"], fb["token_line"], fb.get("note")]))
 

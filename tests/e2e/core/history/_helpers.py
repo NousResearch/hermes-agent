@@ -282,11 +282,16 @@ def assert_inputs_shown_once(inputs: list[str], display: list[dict], model: list
 
 
 def billed_usage(records: list[dict[str, Any]], kind: str = "main") -> dict[str, int]:
-    """What the fake provider reported for completed requests of ``kind``."""
+    """The calls of ``kind`` that answered, and the usage the fake provider reported for them. A reply cut
+    mid-stream is a call whose usage never arrived: it counts, with no tokens (#172478). A request that
+    failed before any output (a 500, a hang) is not a call."""
     tot = {"calls": 0, "prompt": 0, "completion": 0, "cached": 0}
     for r in records:
         u = r.get("usage")
-        if r["kind"] != kind or not u:
+        if r["kind"] != kind:
+            continue
+        if not u:
+            tot["calls"] += r.get("response") == "DropMidStream"
             continue
         tot["calls"] += 1
         tot["prompt"] += u.get("prompt_tokens", 0)
@@ -296,7 +301,7 @@ def billed_usage(records: list[dict[str, Any]], kind: str = "main") -> dict[str,
 
 
 def assert_usage_matches(hermes_home: Path, sids: list[str], records: list[dict[str, Any]], where: str) -> None:
-    """(f) state.db usage equals what the provider billed: main-loop totals on ``sessions`` and in
+    """(f) state.db usage equals what the provider served: main-loop totals on ``sessions`` and in
     the per-model ledger, no double count, no drop; cache reads are split out of input tokens."""
     want = billed_usage(records, "main")
     marks = ",".join("?" * len(sids))
@@ -311,8 +316,8 @@ def assert_usage_matches(hermes_home: Path, sids: list[str], records: list[dict[
     got_s = tuple(int(x or 0) for x in s)
     got_u = tuple(int(x or 0) for x in u)
     cols = "(input, output, cache_read, api_calls)"
-    assert got_s == expect, f"{where}: sessions usage {cols} {got_s} != provider-billed {expect}"
-    assert got_u == expect, f"{where}: session_model_usage main rows {cols} {got_u} != provider-billed {expect}"
+    assert got_s == expect, f"{where}: sessions usage {cols} {got_s} != provider-served {expect}"
+    assert got_u == expect, f"{where}: session_model_usage main rows {cols} {got_u} != provider-served {expect}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -607,7 +612,7 @@ class InProcessSession:
         """Mirror ``hermes_cli.cli_session_mixin`` ``/compress``: install ``after_messages``, follow a
         rotated session id, re-flush the handoff on rotation, finalize the engine notification."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import compress_now, parse_compress_args
+        from agent.compaction.conversation_compression_manual import compress_now, parse_compress_args
 
         before_sid = self.sid
         result = compress_now(self.agent, self.history, parse_compress_args(args), task_id=before_sid)

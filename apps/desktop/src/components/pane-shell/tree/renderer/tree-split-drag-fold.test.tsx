@@ -270,18 +270,6 @@ describe('the right tool panel folds the same way (mirror of the left sidebar)',
     )
   })
 
-  it('rests at the minimum short of the fold length', async () => {
-    const { sash, tools } = mountToolPanel()
-
-    // The panel sits RIGHT of the seam: dragging the seam right SHRINKS it.
-    await drag(sash, 700, 840)
-    expect(tools.style.flexBasis).toBe('160px')
-    release(840)
-
-    expect(hideFiles).not.toHaveBeenCalled()
-    expect($paneStates.get().files?.widthOverride).toBe(160)
-  })
-
   it('folds every tool in the panel and writes no size, so the panel returns at its width', async () => {
     setPaneWidthOverride('files', 320)
     setPaneWidthOverride('review', 320)

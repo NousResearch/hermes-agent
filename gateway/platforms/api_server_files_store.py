@@ -23,9 +23,13 @@ def _load_index(root: Path) -> list[dict]:
     try:
         with open(root / "index.json", encoding="utf-8") as fh:
             records = json.load(fh)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return []
-    return records if isinstance(records, list) else []
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"corrupt files index: {exc}") from exc
+    if not isinstance(records, list):
+        raise ValueError("corrupt files index: expected a JSON list")
+    return records
 
 
 def _write_index(root: Path, records: list[dict]) -> None:
@@ -57,11 +61,19 @@ class FilesStore:
         }
         with _LOCK:
             root = _root()
-            root.mkdir(parents=True, exist_ok=True)
-            (root / file_id).write_bytes(data)
             records = _load_index(root)
-            records.append(record)
-            _write_index(root, records)
+            root.mkdir(parents=True, exist_ok=True)
+            payload = root / file_id
+            try:
+                payload.write_bytes(data)
+                records.append(record)
+                _write_index(root, records)
+            except BaseException:
+                try:
+                    payload.unlink()
+                except OSError:
+                    pass
+                raise
         return dict(record)
 
     def list_files(self) -> list[dict]:
@@ -92,9 +104,9 @@ class FilesStore:
             remaining = [r for r in records if r.get("id") != file_id]
             if len(remaining) == len(records):
                 return False
+            _write_index(root, remaining)
             try:
                 (root / file_id).unlink()
             except FileNotFoundError:
                 pass
-            _write_index(root, remaining)
             return True

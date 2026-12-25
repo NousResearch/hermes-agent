@@ -19,7 +19,7 @@ import tempfile
 import traceback
 import xml.etree.ElementTree as ET
 
-from hermes_cli.update_channel import is_canary_tag
+from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
 from scripts.bundles import release_artifacts
 from scripts.releases import darwin, downloads_page, handoff, linux, r2, stable
 from scripts.releases.channels import R2ChannelStore
@@ -31,11 +31,11 @@ FEEDS: dict[str, tuple[str, ...]] = {
     "windows": (WINDOWS_FEED,),
     "linux": ("releases/linux/light/canary/canary-linux.yml", "releases/linux/light/canary/canary-linux-arm64.yml"),
 }
-# What the canary page offers per platform: (build leg, file suffix).
-DOWNLOADS: dict[str, tuple[tuple[str, str], ...]] = {
-    "macos": (("darwin-arm64", ".dmg"),),
-    "windows": (("windows-universal", "-win-x64.msixbundle"), ("windows-universal", "-win-arm64.msixbundle")),
-    "linux": (("linux-x64", ".AppImage"), ("linux-arm64", ".AppImage")),
+# What the canary page offers per platform, by the end of the package's name.
+DOWNLOADS: dict[str, tuple[str, ...]] = {
+    "macos": ("mac-arm64.dmg",),
+    "windows": ("win-x64.msixbundle", "win-arm64.msixbundle"),
+    "linux": ("linux-x86_64.AppImage", "linux-arm64.AppImage"),
 }
 
 
@@ -93,12 +93,6 @@ def _fetch(claim: Claim, target: str, root: Path, includes: list[str]) -> list[P
 def _sidecar(claim: Claim, target: str, name: str, root: Path) -> str:
     [file] = _fetch(claim, target, root / target, [f"{PREFIX}{name}"])
     return file.read_text(encoding="utf-8-sig")
-
-
-def _staged_key(claim: Claim, target: str, suffix: str) -> str:
-    receipt = handoff.read_receipt(claim.archive, claim.commit, f"{PREFIX}{target}")
-    [name] = [row["path"] for row in receipt["files"] if row["path"].endswith(suffix)]
-    return r2.staging_key_for(claim.archive, name)
 
 
 def _publish_macos(claim: Claim, root: Path) -> None:
@@ -166,14 +160,17 @@ def _serves(claim: Claim, platform: str) -> bool:
 def _list_downloads(claim: Claim, html: str) -> str | None:
     """The canary page with a Light table of every platform this canary is live on.
 
-    A retry renders the page again without Light, so a platform an earlier run published must not
-    depend on this run publishing it again."""
+    A retry renders the page again without Light. What an earlier run published must not depend on
+    this run publishing it again, so only the live feeds and the canary's own tag decide the table."""
     live = [platform for platform in PUBLISHERS if _serves(claim, platform)]
-    if not live:
-        return None
+    version = release_version(claim.tag)
+    if not live or not version:
+        return html
     return downloads_page.insert_light_section_into_channel_page(
-        html, tag=claim.tag, light_keys=[_staged_key(claim, *leg) for platform in live for leg in DOWNLOADS[platform]],
-        windows_appinstaller_key=WINDOWS_FEED if "windows" in live else None, base_url=claim.public_base)
+        html, tag=claim.tag, base_url=claim.public_base,
+        light_keys=[r2.staging_key_for(claim.archive, f"HermesLight-{artifact_version(version)}-{suffix}")
+                    for platform in live for suffix in DOWNLOADS[platform]],
+        windows_appinstaller_key=WINDOWS_FEED if "windows" in live else None)
 
 
 def publish(claim: Claim, ready: Mapping[str, bool]) -> dict:
@@ -212,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     staging.add_argument("--root", type=Path, required=True)
     publishing = commands.add_parser("publish", help="Move the Light feeds of every ready platform")
     publishing.add_argument("--ready", nargs="*", choices=sorted(PUBLISHERS), default=[],
-                            help="Platforms whose Light builds all staged and passed their install smoke")
+                            help="Platforms whose Light builds all staged and passed their install smoke; none only refreshes the page")
     args = parser.parse_args(argv)
     if not (args.tag and args.commit and args.public_base):
         parser.error("--tag, --commit and --public-base are required")

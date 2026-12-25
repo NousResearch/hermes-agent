@@ -1099,8 +1099,7 @@ def _resolve_last_session(source: str | list[str] = "cli", skip: frozenset = fro
     ``hermes -c`` from repo A continues repo A's last session rather than the
     global MRU. Falls back to the unscoped MRU when no session matches the
     current workspace, preserving the old behaviour for fresh directories.
-    ``skip`` ids (open in another live process) are passed over, never the workspace scope. A compressed
-    chat counts by its live tip, which is what a resume opens and what its owner holds.
+    ``skip`` ids (open in another live process) are passed over, never the workspace scope.
     """
     # A finite `hermes -z`/`chat -q` run is CLI history too: `hermes -z … --resume latest` chains on it.
     if source == "cli":
@@ -1111,8 +1110,7 @@ def _resolve_last_session(source: str | list[str] = "cli", skip: frozenset = fro
         for scope in ({"workspace_key": ws_key}, {}) if ws_key else ({},):
             rows = db.search_sessions(source=source, limit=50 if skip else 1, skip_launch_stubs=True, **scope)
             if rows:  # only a workspace with no sessions at all falls back to the global MRU
-                return next((r["id"] for r in rows if not skip or (
-                    r["id"] not in skip and db.persistence.lineage.tip(r["id"]) not in skip)), None)
+                return next((r["id"] for r in rows if r["id"] not in skip), None)
     return None
 
 

@@ -67,12 +67,26 @@ def recreate_resumed_tui_worktree(args) -> None:
         print(f"↪ recreated the session's worktree: {tree}")
 
 
+def _open_conversation_ids(owned: frozenset[str]) -> frozenset[str]:
+    """*owned* plus every segment of the same compressed chats: a lease may name an earlier segment
+    than the one a resume opens."""
+    if not owned:
+        return owned
+    try:
+        from hermes_constants import get_hermes_home
+        from persistence_assembly import open_persistence_reader
+        with open_persistence_reader(get_hermes_home()) as store:
+            return owned.union(*((store.lineage.tip(sid), *store.lineage.lineage(sid)) for sid in owned))
+    except Exception:  # health: allow BLE001 -- an unreadable store: skip by the leased ids alone
+        return owned
+
+
 def latest_free_session_id(latest: Callable[..., str | None], crumb: str | None = None) -> tuple[str | None, bool]:
     """Bare ``-c`` / ``--resume latest``: ``(this terminal's *crumb* or else the MRU session, whichever
     no other live Hermes process holds; every candidate is open elsewhere)``. The second case starts a
     new chat instead of dead-ending on the "open in another terminal" refusal. *latest* is the MRU lookup."""
     from hermes_cli.active_sessions import live_owned_session_ids
-    owned = live_owned_session_ids()
+    owned = _open_conversation_ids(live_owned_session_ids())
     if crumb and crumb not in owned:
         return crumb, False
     last_id = latest(skip=owned)

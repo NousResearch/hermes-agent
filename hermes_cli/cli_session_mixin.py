@@ -947,7 +947,14 @@ class CLISessionMixin:
     def _write_terminal_breadcrumb(self) -> None:
         """Record this terminal's live session for bare ``hermes -c``. Called whenever
         ``self.session_id`` is (re)assigned so a later bare ``-c`` in THIS terminal resumes
-        this conversation's live tip. Best-effort; no-op without a terminal identity."""
+        this conversation's live tip, and one in ANOTHER terminal skips it: the active-session
+        lease moves along. Best-effort; no breadcrumb without a terminal identity."""
+        lease = getattr(self, "_active_session_lease", None)
+        if lease is not None and lease.session_id != self.session_id:
+            with contextlib.suppress(Exception):
+                from hermes_cli.active_sessions import transfer_active_session
+                transfer_active_session(lease, session_id=self.session_id,
+                                        metadata={"live_session_id": str(self.session_id)})
         with contextlib.suppress(Exception):
             from hermes_cli.terminal_breadcrumbs import write_breadcrumb
 

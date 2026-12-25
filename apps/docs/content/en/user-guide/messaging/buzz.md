@@ -59,6 +59,7 @@ BUZZ_PRIVATE_KEY=nsec1...
 | `BUZZ_CLI_PATH` | — | Path to the `buzz` binary (default: `buzz` on PATH, then `~/bin/buzz`) |
 | `BUZZ_CREDENTIALS_FILE` | — | JSON credentials file holding the nsec, used when `BUZZ_PRIVATE_KEY` is unset |
 | `BUZZ_REQUIRE_MENTION` | — | In channels, respond only when addressed (default: `true`; DMs always dispatch) |
+| `BUZZ_THREAD_REQUIRE_MENTION` | — | Require an `@mention` even inside threads the agent already joined (default: `false`; opt-in for multi-agent / utility bots) |
 | `BUZZ_REPLY_TO_MODE` | — | `first` / `all` thread replies, `off` posts flat (default: `first`) |
 | `BUZZ_REPLY_IN_THREAD` | — | `false` posts replies flat at channel level (same as `BUZZ_REPLY_TO_MODE=off`) |
 | `BUZZ_REACTION_ONLY_USERS` | — | Comma-separated npubs or hex pubkeys outside `BUZZ_ALLOWED_USERS` that get a 👀 reaction (but no reply) when they mention the agent |
@@ -106,6 +107,7 @@ gateway:
 ## Mentions, channels, and DMs
 
 - In shared channels the agent only responds when **addressed** — by `@name`, its npub, or its hex pubkey. Everything else is ignored.
+- Once the agent replies inside a channel thread, subsequent follow-ups in that thread dispatch without needing another `@mention` (persisted across restarts in `buzz_threads.json`), unless a follow-up explicitly mentions another member without tagging this agent. Set `thread_require_mention: true` (`BUZZ_THREAD_REQUIRE_MENTION=true`) to require an explicit `@mention` on every in-thread message (useful for multi-agent or utility bots).
 - Direct messages always reach the agent, no mention needed.
 - The agent's own messages are never dispatched back to it (self-echo suppression by pubkey), and every event is de-duplicated by event id against a per-channel high-water mark.
 

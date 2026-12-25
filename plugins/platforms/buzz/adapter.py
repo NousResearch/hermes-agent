@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult, cache_media_bytes_async,
 )
-from gateway.platforms.helpers import cancel_task, authorization_ready
+from gateway.platforms.helpers import ThreadParticipationTracker, cancel_task, authorization_ready
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
@@ -495,11 +495,20 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
     return reply_id or root_id or last_e
 
 
+def _event_kind(event: dict) -> int:
+    raw = event.get("kind")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else (int(raw) if isinstance(raw, str) and raw.isdigit() else 0)
+
+
+def _p_tags(event: dict) -> set[str]:
+    """Lowercased pubkeys carried by NIP-01/NIP-10 ``p`` tags on *event*."""
+    tags = event.get("tags")
+    return {pk for t in tags if isinstance(t, (list, tuple)) and len(t) > 1 and t[0] == "p" and (pk := str(t[1] or "").strip().lower())} if isinstance(tags, list) else set()
+
+
 def _p_tagged(event: dict, pubkey: str) -> bool:
     """True when the event carries a ``p`` tag equal to *pubkey* (case-insensitive)."""
-    tags = event.get("tags")
-    return isinstance(tags, list) and any(
-        isinstance(tag, (list, tuple)) and len(tag) > 1 and tag[0] == "p" and str(tag[1]).lower() == pubkey for tag in tags)
+    return bool(pubkey) and pubkey.lower() in _p_tags(event)
 
 
 # Cap stored parent content snippets (gateway reply injection also clips).
@@ -537,6 +546,8 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         # Channel messages must @mention the agent unless disabled; DMs always dispatch.
         _rm_cfg = _setting_or("BUZZ_REQUIRE_MENTION", extra, "require_mention", True)
         self.require_mention = str(_rm_cfg).strip().lower() not in ("false", "0", "no", "off")
+        _trm_cfg = _setting_or("BUZZ_THREAD_REQUIRE_MENTION", extra, "thread_require_mention", False)
+        self.thread_require_mention = str(_trm_cfg).strip().lower() in ("true", "1", "yes", "on")
         self._reply_to_mode: str = _reply_to_mode(config, extra)
         # Inbound transport: "auto" (WebSocket with poll fallback), "websocket" (required), "poll".
         _transport_raw = _scoped_platform_setting("BUZZ_TRANSPORT", extra, "transport")
@@ -576,6 +587,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         self._profile_name_cache: dict[str, tuple[float, str]] = {}
         # inbound event_id -> thread root (None when top-level), so send() joins the user's thread instead of nesting.
         self._thread_roots: OrderedDict[str, Optional[str]] = OrderedDict()
+        self._threads = ThreadParticipationTracker("buzz")  # persisted roots (<HERMES_HOME>/buzz_threads.json)
 
     @property
     def name(self) -> str:
@@ -824,15 +836,24 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             return SendResult(success=False, error="Empty message")
         # Anchor: metadata.thread_id, then metadata.reply_to_message_id (stream/progress sends), then reply_to.
         meta = metadata or {}
-        args = ["messages", "send", "--channel", str(chat_id), "--content", "-"]
-        args += self._reply_args(meta.get("thread_id") or meta.get("reply_to_message_id") or reply_to)
+        anchor = meta.get("thread_id") or meta.get("reply_to_message_id") or reply_to
+        args = ["messages", "send", "--channel", str(chat_id), "--content", "-"] + self._reply_args(anchor)
         mention_pubkeys = await self._mention_pubkeys_for(chat_id, content)
         code, out, err = await self._run_message_send(args, content, mention_pubkeys)
         result = self._send_result(chat_id, code, out, err)
         if result.success:
             # Record event_meta so a thread reply to this send matches even if the echo never arrives.
             self._remember_event_meta(str(chat_id), result.message_id, self._self_pubkey, content)
+            await self._mark_thread_participated(str(chat_id), anchor)
         return result
+
+    def _is_dm_channel(self, chat_id: str, state: Optional[dict] = None) -> bool:
+        return bool((state or self._channel_state.get(chat_id) or {}).get("chat_type") == "dm" or self._may_reclassify_as_dm(chat_id))
+
+    async def _mark_thread_participated(self, chat_id: str, anchor: Optional[str]) -> None:
+        """Persist non-DM thread participation so follow-ups bypass require_mention."""
+        if (thread_root := self._resolve_reply_anchor(anchor)) and self._reply_to_mode != "off" and not self._is_dm_channel(chat_id):
+            await self._threads.mark_async(str(thread_root))
 
     def _reply_args(self, anchor: Optional[str]) -> list[str]:
         """``--reply-to`` CLI args for *anchor*, honoring ``reply_to_mode``."""
@@ -923,10 +944,13 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         if probe and not local.is_file():
             # Never leak host filesystem paths into chat-visible errors.
             return SendResult(success=False, error="Media file not found")
-        args = ["messages", "send", "--channel", str(chat_id), "--file", str(local), "--content", "-"]
-        args += self._reply_args((metadata or {}).get("thread_id") or reply_to)
+        anchor = (meta := metadata or {}).get("thread_id") or meta.get("reply_to_message_id") or reply_to
+        args = ["messages", "send", "--channel", str(chat_id), "--file", str(local), "--content", "-"] + self._reply_args(anchor)
         code, out, err = await self._run_message_send(args, caption or "")
-        return self._send_result(chat_id, code, out, err, redact_path=local)
+        result = self._send_result(chat_id, code, out, err, redact_path=local)
+        if result.success:
+            await self._mark_thread_participated(str(chat_id), anchor)
+        return result
 
     async def send_image_file(
         self, chat_id: str, image_path: str, caption: Optional[str] = None, reply_to: Optional[str] = None,
@@ -1267,6 +1291,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             # See #75826.
             self._remember_event(state, event)
             self._maybe_latch_dm(channel_id, state, event)
+            await self._record_own_thread_event(channel_id, state, event)
         self._trim_seen(state)
 
     async def _discover_dms(self, *, seed: bool) -> None:
@@ -1449,7 +1474,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             return
         state["seen"][event_id] = None
         state["last_ts"] = max(state["last_ts"], created_at)
-        if int(event.get("kind") or 0) not in _DISPATCH_KINDS:
+        if _event_kind(event) not in _DISPATCH_KINDS:
             return
         pubkey = str(event.get("pubkey") or "").lower()
         content = event.get("content")
@@ -1460,6 +1485,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         self._remember_event(state, event)
         # See #75826.
         if pubkey == self._self_pubkey:
+            await self._record_own_thread_event(channel_id, state, event)
             return
         # Reclassify a leaked DM before gating so its first un-mentioned message both latches and dispatches.
         self._maybe_latch_dm(channel_id, state, event)
@@ -1467,9 +1493,10 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         reply_parent_id = _event_reply_parent_id(event)
         reply_meta = self._lookup_event_meta(state, reply_parent_id) if reply_parent_id else None
         reply_to_is_own = bool(reply_meta is not None and reply_meta[0] == self._self_pubkey)
-        # Channels dispatch only when addressed (@mention or p-tag) or replying to us (Signal/WhatsApp parity),
-        # unless require_mention is off. DMs always dispatch.
-        if not is_dm and self.require_mention and not self._is_addressed(event) and not reply_to_is_own:
+        thread_id = self._extract_thread_root(event)
+        # Channels dispatch when addressed (@mention or p-tag), or via reply-to-own (#75826) / participated-thread
+        # follow-up when no other member is explicitly p-tagged. DMs always dispatch.
+        if not is_dm and self.require_mention and not self._is_addressed(event) and not self._unmentioned_reply_allowed(event, pubkey, reply_to_is_own, thread_id):
             return
         # Adapter-level allow-list (gateway also applies it centrally); empty = no filter.
         if self._allowed_pubkeys and pubkey not in self._allowed_pubkeys:
@@ -1480,7 +1507,6 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         # Strip a leading @mention (DMs often open with one too) so "@Chip /whoami" is recognized as a command.
         dispatch_text = self._strip_mention(content)
         # NIP-10 root scopes the session; remember it so our reply joins the SAME thread instead of nesting.
-        thread_id = self._extract_thread_root(event)
         self._record_thread_root(event_id, event)
         # Attachment fetch spends credentials: only the gateway's explicit ``True`` permits it (else fail closed).
         # The message still dispatches so GatewayRunner can apply denial/pairing.
@@ -1529,7 +1555,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         pubkey = str(event.get("pubkey") or "").lower()
         content = event.get("content")
         return bool(
-            self._self_pubkey and self._may_reclassify_as_dm(channel_id) and int(event.get("kind") or 0) == _CHAT_KIND
+            self._self_pubkey and self._may_reclassify_as_dm(channel_id) and _event_kind(event) == _CHAT_KIND
             and pubkey and pubkey != self._self_pubkey and self._p_tagged_to_self(event)
             and isinstance(content, str) and not self._is_mentioned(content)
         )
@@ -1558,6 +1584,13 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         """True when a group event carries an explicit text or p-tag address."""
         content = event.get("content")
         return isinstance(content, str) and (self._is_mentioned(content) or self._p_tagged_to_self(event))
+
+    async def _record_own_thread_event(self, channel_id: str, state: dict, event: dict) -> None:
+        if _event_kind(event) in _DISPATCH_KINDS and not self._is_dm_channel(channel_id, state) and str(event.get("pubkey") or "").lower() == self._self_pubkey and (root := self._extract_thread_root(event)):
+            await self._threads.mark_async(root)
+
+    def _unmentioned_reply_allowed(self, event: dict, author_pubkey: str, reply_to_is_own: bool, thread_id: Optional[str]) -> bool:
+        return not (_p_tags(event) - {self._self_pubkey, author_pubkey}) and (reply_to_is_own or bool(thread_id and not self.thread_require_mention and thread_id in self._threads))
 
     def _strip_mention(self, content: str) -> str:
         """Strip a LEADING @mention of this agent so ``is_command()`` sees "/whoami"; mid-sentence mentions stay."""
@@ -1819,7 +1852,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("channels", "BUZZ_CHANNELS", "csv"), ("allowed_users", "BUZZ_ALLOWED_USERS", "csv"),
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),
-    ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
+    ("thread_require_mention", "BUZZ_THREAD_REQUIRE_MENTION", "lower"), ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
 )
 
 

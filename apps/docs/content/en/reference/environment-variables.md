@@ -999,6 +999,7 @@ These entries depend on the installed plugin or service. For ordinary setup, use
 | `BLUEBUBBLES_SEND_READ_RECEIPTS` | Mark inbound messages read by default; requires the Private API helper. |
 | `BLUEBUBBLES_WEBHOOK_PATH` | Listener path, normally `/bluebubbles-webhook`. |
 | `BUZZ_REPLY_IN_THREAD` | Reply in the triggering thread by default; `false` posts to the channel timeline. |
+| `BUZZ_THREAD_REQUIRE_MENTION` | Require an `@mention` even inside Buzz threads the agent already joined (default: `false`). Equivalent to `buzz.extra.thread_require_mention`. |
 | `PHOTON_NODE_BIN` | Override the Node executable for the Photon sidecar. |
 | `PHOTON_SIDECAR_TOKEN` | Local sidecar credential. Normally generated afresh at startup. |
 | `QQBOT_HOME_CHANNEL_THREAD_ID` | Thread ID when the QQ delivery target is a thread. |

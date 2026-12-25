@@ -404,9 +404,9 @@ def _apply_profile_override() -> None:
     if profile_name is None:
         return
     try:
-        from hermes_cli.profiles import resolve_profile_env
-
-        hermes_home = resolve_profile_env(profile_name)
+        if (hermes_home := _startup_fast.live_profile_home(profile_name)) is None:
+            from hermes_cli.profiles import resolve_profile_env
+            hermes_home = resolve_profile_env(profile_name)
     except FileNotFoundError as exc:
         hermes_home = _resolve_sudo_user_profile_env(profile_name)
         error = str(exc)

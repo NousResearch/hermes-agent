@@ -124,4 +124,7 @@ MOVES: dict[str, str] = {
     "agent.relay_compaction": "agent.compaction.relay_compaction",
     "agent.agent_init_compression_notice": "agent.compaction.agent_init_compression_notice",
     "agent.conversation_compression_feasibility": "agent.compaction.conversation_compression_feasibility",
+    "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
+    "agent.compression_marker": "agent.compaction.compression_marker",
+    "agent.native_compaction": "agent.compaction.native_compaction",
 }

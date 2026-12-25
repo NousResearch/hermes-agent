@@ -50,7 +50,7 @@ import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-st
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { useWindowControlsOverlap, useWindowControlsRect, windowControlsDragOverlap } from '../../geometry'
+import { type Rect, windowControlsDragOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
 import {
   hiddenPaneProps,
@@ -113,7 +113,7 @@ import { usePanelTitlebar } from './panel-titlebar'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
-import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
+import { useZoneFrameAttrs, useZoneWindowControls, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
 
@@ -667,7 +667,7 @@ function beginOrTapTabDrag(params: {
   }
 }
 
-function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
+function WindowControlsDragSpacer({ overlap }: { overlap: Rect | null }) {
   const drag = windowControlsDragOverlap(overlap)
 
   return drag ? (
@@ -809,9 +809,6 @@ export function TreeGroup({
   const dragging = useStore($treeDragging)
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
-  const controlsRect = useWindowControlsRect()
-  const wcOverlap = useWindowControlsOverlap(ref, portal || !topEdge, portal)
-  const controlsAtEnd = Boolean(controlsRect && controlsRect.x > 0)
   const edges = { left: leftEdge, right: rightEdge, top: topEdge }
   const hiddenPanes = useStore($hiddenTreePanes)
   const narrow = useStore($narrowViewport)
@@ -941,7 +938,7 @@ export function TreeGroup({
   const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
   const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
   const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
-  const controlsOverlapEnd = portal && topEdge && !verticalCollapse && Boolean(wcOverlap) && controlsAtEnd
+  const { controlsOverlapEnd, wcOverlap } = useZoneWindowControls(ref, { portal, topEdge, verticalCollapse })
   const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {

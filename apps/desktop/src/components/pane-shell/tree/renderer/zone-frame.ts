@@ -1,9 +1,9 @@
-import type { CSSProperties } from 'react'
+import type { CSSProperties, RefObject } from 'react'
 
 import type { Contribution } from '@/contrib/types'
 import { useRootAttribute } from '@/lib/root-attribute'
 
-import type { Rect } from '../../geometry'
+import { type Rect, useWindowControlsOverlap, useWindowControlsRect } from '../../geometry'
 
 import { paneChrome } from './track-model'
 
@@ -70,6 +70,29 @@ export function useZoneFrameAttrs(input: ZoneFrameAttrsInput) {
   useRootAttribute('data-sessions-docked', portal && !isEmpty && activeId === 'sessions' && edges.left)
 
   return zoneFrameAttrs(input)
+}
+
+interface ZoneWindowControlsInput {
+  portal: boolean
+  topEdge: boolean
+  verticalCollapse: boolean
+}
+
+/** Window-controls overlap measurement for a zone root. On Portal top edges,
+ *  non-minimized zones reserve inline-end clearance for trailing controls while
+ *  minimized vertical rails shift down below controls on either side. */
+export function useZoneWindowControls(
+  ref: RefObject<HTMLElement | null>,
+  { portal, topEdge, verticalCollapse }: ZoneWindowControlsInput
+): { controlsOverlapEnd: boolean; wcOverlap: null | Rect } {
+  const controlsRect = useWindowControlsRect()
+  const wcOverlap = useWindowControlsOverlap(ref, portal || !topEdge, portal)
+  const controlsAtEnd = Boolean(controlsRect && controlsRect.x > 0)
+
+  return {
+    controlsOverlapEnd: portal && topEdge && !verticalCollapse && Boolean(wcOverlap) && controlsAtEnd,
+    wcOverlap
+  }
 }
 
 interface ZoneFrameStyleInput {

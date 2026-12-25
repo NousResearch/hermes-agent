@@ -220,6 +220,7 @@ function sameRect(a: Rect | null, b: Rect | null) {
 // chrome — republishing once on release is visually identical.
 let sashDragDepth = 0
 let onSashDragEnd: null | (() => void) = null
+const sashDragEndListeners = new Set<() => void>()
 
 export function beginSashDrag() {
   sashDragDepth += 1
@@ -230,6 +231,10 @@ export function endSashDrag() {
 
   if (sashDragDepth === 0) {
     onSashDragEnd?.()
+
+    for (const listener of sashDragEndListeners) {
+      listener()
+    }
   }
 }
 
@@ -358,12 +363,14 @@ export function publishWorkspaceGeometry(): () => void {
  * frame (6px inset + 1px stroke, spanning the 3rem chat bar), so prefer its
  * measured rect and fall back to the rem-scaled portal formula when unmeasured.
  */
-function resolveWindowControlsRect(fallback: Rect | null, portal: boolean): Rect | null {
+function resolveWindowControlsRect(
+  fallback: Rect | null,
+  portal: boolean,
+  cluster: HTMLElement | null
+): Rect | null {
   if (!portal || !fallback || !windowControlsAreCustom($connection.get())) {
     return fallback
   }
-
-  const cluster = document.querySelector<HTMLElement>('[data-window-controls]')
 
   if (cluster) {
     const r = cluster.getBoundingClientRect()
@@ -386,6 +393,39 @@ function resolveWindowControlsRect(fallback: Rect | null, portal: boolean): Rect
     y: inset,
     width: clusterWidth,
     height: Math.max(clusterHeight, PORTAL_CHAT_BAR_HEIGHT * (rootPx / DEFAULT_ROOT_FONT_PX))
+  }
+}
+
+function collectOverlapTargets(el: HTMLElement, cluster: HTMLElement | null): Set<Element> {
+  const targets = new Set<Element>([el])
+  const parentSplit = el.parentElement?.parentElement
+
+  if (parentSplit?.hasAttribute('data-tree-split')) {
+    for (const child of parentSplit.children) {
+      targets.add(child)
+    }
+  }
+
+  if (cluster) {
+    targets.add(cluster)
+  }
+
+  return targets
+}
+
+function syncObservedTargets(ro: ResizeObserver, observed: Set<Element>, next: Set<Element>) {
+  for (const target of observed) {
+    if (!next.has(target)) {
+      ro.unobserve(target)
+      observed.delete(target)
+    }
+  }
+
+  for (const target of next) {
+    if (!observed.has(target)) {
+      ro.observe(target)
+      observed.add(target)
+    }
   }
 }
 
@@ -413,9 +453,26 @@ export function useWindowControlsOverlap(
     }
 
     let frame = 0
+    let cluster: HTMLElement | null = null
+    const observed = new Set<Element>()
+    const ro = new ResizeObserver(update)
 
-    const update = () => {
-      const targetControls = resolveWindowControlsRect(controls, portal)
+    const resolveCluster = () => {
+      if (!portal) {
+        cluster = null
+      } else if (!cluster?.isConnected) {
+        cluster = document.querySelector<HTMLElement>('[data-window-controls]')
+      }
+
+      return cluster
+    }
+
+    const syncTargets = () => {
+      syncObservedTargets(ro, observed, collectOverlapTargets(el, resolveCluster()))
+    }
+
+    function update() {
+      const targetControls = resolveWindowControlsRect(controls, portal, resolveCluster())
 
       if (!targetControls) {
         setOverlap(null)
@@ -423,46 +480,40 @@ export function useWindowControlsOverlap(
         return
       }
 
-      const r = el.getBoundingClientRect()
+      const r = el!.getBoundingClientRect()
       const hit = intersect(targetControls, { x: r.x, y: r.y, width: r.width, height: r.height })
       const local = hit ? { x: hit.x - r.x, y: hit.y - r.y, width: hit.width, height: hit.height } : null
 
       setOverlap(prev => (sameRect(prev, local) ? prev : local))
     }
 
-    const scheduleUpdate = () => {
+    const scheduleSyncAndUpdate = () => {
       cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(update)
+      frame = requestAnimationFrame(() => {
+        syncTargets()
+        update()
+      })
     }
 
-    update()
-
-    // Size changes fire the observer; sibling shifts in the same split move a
-    // fixed-width zone without resizing it, so observe sibling wrappers and
-    // re-measure after layout-tree commits as well.
-    const ro = new ResizeObserver(update)
-    ro.observe(el)
-
-    const parentSplit = el.parentElement?.parentElement
-
-    if (parentSplit?.hasAttribute('data-tree-split')) {
-      for (const child of parentSplit.children) {
-        ro.observe(child)
+    // Sibling ResizeObserver entries already cover same-split sash drags live;
+    // skip per-frame $layoutTree churn until the drag releases.
+    const onTreeChange = () => {
+      if (!sashDragging()) {
+        scheduleSyncAndUpdate()
       }
     }
 
-    const cluster = portal ? document.querySelector<HTMLElement>('[data-window-controls]') : null
+    syncTargets()
+    update()
 
-    if (cluster) {
-      ro.observe(cluster)
-    }
-
-    const unsubTree = $layoutTree.listen(scheduleUpdate)
+    const unsubTree = $layoutTree.listen(onTreeChange)
+    sashDragEndListeners.add(scheduleSyncAndUpdate)
     window.addEventListener('resize', update)
 
     return () => {
       cancelAnimationFrame(frame)
       unsubTree()
+      sashDragEndListeners.delete(scheduleSyncAndUpdate)
       ro.disconnect()
       window.removeEventListener('resize', update)
     }

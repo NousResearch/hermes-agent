@@ -759,8 +759,9 @@ _URL_USERINFO_RE = re.compile(r"(https?|wss?|ftp)://([^/\s:@]+):([^/\s@]+)@")
 # query/fragment layout is preserved byte-for-byte; the key is decoded
 # separately for classification. Values stop at ``&``/``;`` (both valid). An apostrophe
 # followed by a token character is part of the value (``?token=abc'tail``); one followed by
-# anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays.
-_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-\[\]]+)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
+# anything else closes a quoted URL (``'…?token=abc')``, ``',``, ``'.strip()``) and stays. A key may
+# end in ``[]`` (array form); ``name[0]=`` is left alone, since program text indexes names that way.
+_STRICT_URL_PARAM_RE = re.compile(r"([?#&;])([A-Za-z0-9_.~+%\-]+(?:\[\])*)=([^#&;\s\"'<>]*(?:'[A-Za-z0-9_~+%\-][^#&;\s\"'<>]*)*)")
 
 # Userinfo in absolute and network-path (``//user:pass@host``) references; the
 # authority stops at path/query/fragment delimiters. Anchored on the mandatory
@@ -1201,8 +1202,7 @@ def _decode_url_param_name(name: str) -> str:
         if next_value == decoded:
             break
         decoded = next_value
-    # PHP/Rails-style array keys (``token[]``, ``key[0]``) classify as their base name.
-    return decoded.split("[", 1)[0]
+    return decoded.split("[", 1)[0]  # array keys (``token[]``, ``key%5B0%5D``) classify as their base name
 
 
 def _canonical_url_param_name(name: str) -> str:

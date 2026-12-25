@@ -22,7 +22,7 @@ from hermes_cli.archive_safe import (
 from hermes_cli import config_backend as _config_backend, projects_db
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
-from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
+from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, release_provider_screen, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
     scrub_export_secrets as _scrub_export_secrets)
@@ -1632,18 +1632,9 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
     A failure here is logged, never fatal: the profile op is what the user asked for."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from bots.desktop import lease, runtime
-    token = set_hermes_home_override(profile_dir)
+    token = set_hermes_home_override(profile_dir)  # health: allow HX016 -- existing call, unchanged: the runtime reads this profile's bot-desktop/ state through the home override only; bind_profile_scope would also swap secrets and terminal policy
     try:
-        try:
-            binding = lease.binding()
-        except Exception as exc:
-            logger.warning("Could not inspect the Bot Desktop binding of %s: %s", profile_dir, exc)
-            return
-        if binding is not None:
-            try:
-                lease.unbind_screen()
-            except Exception as exc:
-                logger.warning("Could not drop the Bot Desktop binding of %s: %s", profile_dir, exc)
+        if release_provider_screen(profile_dir):
             return
         if not runtime.is_supported_host():
             return
@@ -1651,7 +1642,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
             print("✓ Bot Desktop stopped")
             lease.release()
     except Exception as e:
-        logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e)
+        logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e, exc_info=True)
     finally:
         reset_hermes_home_override(token)
 

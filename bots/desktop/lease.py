@@ -182,7 +182,7 @@ def binding(profile_key: Optional[str] = None) -> Optional[ScreenBinding]:
 
 
 def _shared_path(name: str) -> Path:
-    from gateway.status import _get_lock_dir
+    from gateway.status import _get_lock_dir  # health: allow PLC0415 -- ~65 ms import (measured) that only a shared screen needs; lease is imported by every browser and tool admission
     key = hashlib.sha256(name.encode("utf-8")).hexdigest()
     return _get_lock_dir() / "bot-screens" / key / "lease.json"
 

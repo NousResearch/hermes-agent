@@ -69,16 +69,12 @@ def _notify_agents_of_screen_change(profile_key: str, payload: dict) -> None:
     agent per turn, so the note is staged on every live session of the profile, not just one.
     ``payload`` is the just-broadcast display.status snapshot (``running``/``display`` and the
     lease's public view), already read under the profile's home override."""
-    from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+    from hermes_constants import hermes_home_key
     try:
         from agent.prompt_builder import bot_screen_note
         from bots.desktop import lease as _bd_lease
-        token = set_hermes_home_override(profile_key)
-        try:
-            if _bd_lease.binding() is not None:
-                return
-        finally:
-            reset_hermes_home_override(token)
+        if _bd_lease.binding(profile_key) is not None:  # the profile's own home, so no home override is needed
+            return
         lease_view = payload.get("lease") if isinstance(payload.get("lease"), dict) else {}
         line = bot_screen_note(bool(payload.get("running")), payload.get("display"),
                                str(lease_view.get("holder") or ""))
@@ -154,7 +150,7 @@ def _poll_lease_files() -> None:
             path = _bd_lease.lease_path(str(home))
             current = (str(path), _bd_lease.get(str(home)).epoch)
         except Exception:
-            logger.debug("lease watcher could not read screen for %s", key, exc_info=True)
+            logger.debug("lease watcher could not read screen for %s", key, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             continue
         previous = _lease_epochs.get(key)
         if previous is None:  # first sighting seeds silently: display.status carries it

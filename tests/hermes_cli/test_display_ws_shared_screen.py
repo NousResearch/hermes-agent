@@ -21,7 +21,7 @@ from tests.bots.desktop.test_bot_desktop_screen_provider import (
 )
 
 
-def test_takeover_by_second_profile_closes_first_viewer_and_gates_input(monkeypatch, tmp_path, webapp):
+def test_takeover_by_second_profile_closes_first_viewer_and_gates_input(monkeypatch, tmp_path, webapp):  # health: allow F811 -- pytest injects the imported webapp fixture by parameter name
     """Fails if the bridge ignores same-screen lease notifications from another profile."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
     from tui_gateway import server

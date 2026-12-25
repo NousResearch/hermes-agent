@@ -913,7 +913,7 @@ def test_the_core_bridge_serves_a_providers_frames_and_keeps_the_lease_authorita
         deadline = time.monotonic() + 3
         while len(seen) < expected and time.monotonic() < deadline:
             await asyncio.sleep(0.02)
-        await asyncio.sleep(0.2)  # a forwarded key event would land in this window
+        await asyncio.sleep(0.2)  # a forwarded key event would land in this window  # health: allow HX013 -- the window IS the behaviour: the test proves a key event is NOT forwarded, so there is no condition to wait for
         assert bytes(seen) == _HANDSHAKE + _SET_PIXEL_FORMAT, "core's filter dropped non-holder input"
 
         # A human takes over: the very next key event crosses, still through core's filter.

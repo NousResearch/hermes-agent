@@ -53,7 +53,7 @@ def _screen_stop(args) -> int:
     try:
         provider = runtime.screen_provider()
         binding = lease.binding()
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- CLI boundary: a provider may raise anything; the reason is printed and the command exits 1
         print(f"Bot Desktop: {exc}")
         return 1
     protected = provider is not None or binding is not None

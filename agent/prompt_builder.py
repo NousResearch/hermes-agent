@@ -1018,14 +1018,12 @@ def bot_screen_note(running: bool, display: str | None, holder: str) -> str:
 def _bot_screen_hint() -> str:
     """One line naming this profile's running Bot Screen (#125830): the display, and who holds it.
 
-    Pure reads (``published_env`` + the lease file); never raises — a missing/unimportable
-    bot_desktop module or an unreadable lease must not break prompt construction. ``""`` when
-    no screen is running, so the block simply drops out of the environment hints."""
+    Pure reads (``published_env`` + the lease file); never raises, so a missing bot_desktop module or an
+    unreadable lease cannot break prompt construction. ``""`` when no screen runs or a plugin serves it."""
     try:
         from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
-        if _bd_lease.binding() is not None:
-            return ""
-        return bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder)
+        return ("" if _bd_lease.binding() is not None else
+                bot_screen_note(True, _bd_runtime.published_env().get("DISPLAY"), _bd_lease.get().holder))
     except Exception:
         return ""
 

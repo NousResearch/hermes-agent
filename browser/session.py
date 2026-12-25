@@ -25,8 +25,8 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
-from bots.desktop import placement, runtime as desktop_runtime
-from browser import lightpanda, session_real_profile
+from bots.desktop import lease as _bd_lease, placement, runtime as desktop_runtime
+from browser import lightpanda, session_cloud, session_real_profile
 from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
@@ -100,8 +100,7 @@ def _visible_on_screen(session_info: dict[str, Any]) -> bool:
     if features.get("real_profile") or features.get("sandbox"):
         return True
     try:
-        from browser.session_cloud import is_headed_mode
-        return bool(is_headed_mode())
+        return bool(session_cloud.is_headed_mode())
     except Exception:
         logger.warning("Could not tell whether the local browser is headed; fencing it", exc_info=True)
         return True
@@ -132,14 +131,13 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     try:
         if not shares_bot_desktop_browser(session_info):
             return False
-        from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
         try:
-            _bd_runtime.screen_provider()  # a profile whose Screen was never opened is bound, so a held VM counts
-        except _bd_runtime.ScreenUnavailable:
+            desktop_runtime.screen_provider()  # a profile whose Screen was never opened is bound, so a held VM counts
+        except desktop_runtime.ScreenUnavailable:
             pass  # a provider that cannot answer is not a human's hold; the records still say who holds
         if _bd_lease.human_holds():  # this profile's screen, private or shared (unreadable counts as held)
             return True
-        if not _bd_runtime.drives_host_screen():
+        if not desktop_runtime.drives_host_screen():
             return False
         try:
             _bd_lease.agent_admission(drives_host=True)  # only the host record can still refuse
@@ -156,9 +154,8 @@ def _epoch_moved(admitted: tuple) -> bool:
     since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
     voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
     provider that failed meanwhile raises ``HumanHasControl`` with its own reason."""
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     try:
-        now = dict(_bd_runtime.agent_admission().epoch)
+        now = dict(desktop_runtime.agent_admission().epoch)
     except _bd_lease.HumanHasControl as e:
         if str(e) != _bd_lease.HUMAN_CONTROL_MESSAGE:
             raise
@@ -176,9 +173,8 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     try:
-        admitted = _bd_runtime.agent_admission()
+        admitted = desktop_runtime.agent_admission()
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
     result = fn()

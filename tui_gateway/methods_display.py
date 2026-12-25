@@ -35,7 +35,7 @@ def _display_snapshot(*, resolve_provider: bool = False) -> dict:
     if resolve_provider:
         try:
             _bd_runtime.screen_provider()
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- the reason is shown to the user as the status blocker, not dropped
             blocker = str(exc)
     st = _bd_runtime.status()
     if blocker:
@@ -54,7 +54,7 @@ def _install_lease_listener() -> None:
         from bots.desktop import lease as _bd_lease
         from .methods_display_watch import _claim_lease_epoch
         source = hermes_home_key(profile_key)
-        for home in [get_hermes_home(), *_served_profile_homes]:
+        for home in [get_hermes_home(), *_served_profile_homes]:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             key = hermes_home_key(home)
             if key != source and not _bd_lease.same_screen(source, key):
                 continue
@@ -280,8 +280,8 @@ def _(rid, params: dict) -> dict:
         _bd_runtime.touch_activity()
         lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
         return _ok(rid, {"lease": _bd_lease.public_view(lease)})
-    except Exception as e:
-        return _err(rid, _DISPLAY_ERR, str(e))
+    except Exception as e:  # health: allow BLE001 -- RPC boundary: any failure is the error response, as in the sibling display handlers
+        return _err(rid, _DISPLAY_ERR, str(e))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 @method("display.lease.release")

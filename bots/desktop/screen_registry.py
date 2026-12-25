@@ -58,5 +58,5 @@ def _label(provider: BotScreenProvider) -> str:
     """The provider's display name for a message; a broken plugin must not break the message."""
     try:
         return str(provider.display_name)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- plugin property: any failure falls back to the class name, so a broken provider cannot break the message
         return type(provider).__name__

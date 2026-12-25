@@ -32,7 +32,8 @@ from typing import Any, Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from bots.desktop import placement
+from bots.desktop import lease, placement, resources, screen_registry
+from bots.desktop.screen_provider import STATUS_FIELDS
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -505,9 +506,8 @@ def _idle_due(launcher: Optional[tuple[int, float]]) -> Optional[float]:
 def _provider_bound() -> bool:
     """Whether the profile is bound to a provider's screen (private or shared), or its binding cannot be
     read. Core's idle time and launcher describe only core's own screen, never that one."""
-    from bots.desktop import lease as _bd_lease
     try:
-        return _bd_lease.binding() is not None
+        return lease.binding() is not None
     except RuntimeError:
         return True
 
@@ -637,7 +637,7 @@ def screen_available() -> bool:
         try:
             return bool(screen[0].status(screen[1]).get("running"))
         except Exception as exc:
-            logger.warning("Bot Screen provider '%s' failed status(): %s", screen[0].name, exc)
+            logger.warning("Bot Screen provider '%s' failed status(): %s", screen[0].name, exc, exc_info=True)
             return False
     return rfb_socket_path() is not None or sandbox_screen_running()
 
@@ -675,7 +675,6 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
 def _unknown_binding_blocker() -> Optional[str]:
     """Why agents are refused when the file saying which screen this profile is on cannot be read, naming
     it so a person can fix or remove it. Core never deletes it by itself."""
-    from bots.desktop import lease
     try:
         lease.binding()
     except RuntimeError as exc:
@@ -684,9 +683,8 @@ def _unknown_binding_blocker() -> Optional[str]:
 
 
 def _core_status(profile: Optional[str]) -> DesktopStatus:
-    from browser import desktop_profile as _bd_browser
-    from bots.desktop import resources
-    from bots.desktop import sandbox_host
+    from browser import desktop_profile as _bd_browser  # health: allow PLC0415 -- browser.desktop_profile imports this module at its top, so a top-level import here is a cycle
+    from bots.desktop import sandbox_host  # health: allow PLC0415 -- moved verbatim from status(); sandbox_host pulls terminal_backends (~600 ms import), which every other use here defers too
     where = placement.resolve()
     if where.where == placement.TERMINAL or sandbox_host._read_marker():
         # A screen already running inside a sandbox is reported (and stoppable) even after the placement
@@ -786,7 +784,6 @@ class ScreenUnavailable(RuntimeError):
 
 
 def _label(provider) -> str:
-    from bots.desktop import screen_registry
     return screen_registry._label(provider)
 
 
@@ -798,9 +795,8 @@ def screen_provider():
     ``profile_key`` is the profile home the answer was judged for, handed back to the provider verbatim.
     With nothing registered this is a registry lookup: it reads and writes no file.
     """
-    from bots.desktop import lease, screen_registry
     try:
-        if not screen_registry.list_providers():
+        if not screen_registry.list_providers():  # ty: ignore[missing-attribute]  # bound by _registry.export(globals())
             return None
     except Exception:
         logger.warning("Bot Screen provider lookup failed; using core behaviour", exc_info=True)
@@ -815,7 +811,7 @@ def screen_provider():
         raise ScreenUnavailable(str(exc)) from exc
     if provider is None:
         # The owner answering False hands the screen back; one that is not registered here keeps it.
-        if bound is not None and screen_registry.get_provider(bound.provider) is not None:
+        if bound is not None and screen_registry.get_provider(bound.provider) is not None:  # ty: ignore[missing-attribute]  # bound by _registry.export(globals())
             try:
                 lease.unbind_screen()
             except (RuntimeError, OSError) as exc:
@@ -849,8 +845,6 @@ def _unavailable(profile: Optional[str], reason: object) -> DesktopStatus:
 
 def _from_provider(screen, profile: Optional[str]) -> DesktopStatus:
     """A provider's status mapping as a :class:`DesktopStatus`, merged over core's defaults."""
-    from bots.desktop.screen_provider import STATUS_FIELDS
-
     provider, profile_key = screen
     try:
         raw = provider.status(profile_key)
@@ -869,7 +863,8 @@ def _from_provider(screen, profile: Optional[str]) -> DesktopStatus:
         fields["running"] = running
         return DesktopStatus(**fields)
     except Exception as exc:
-        logger.warning("Bot Screen provider '%s' failed status(): %s", getattr(provider, "name", "?"), exc)
+        logger.warning("Bot Screen provider '%s' failed status(): %s", getattr(provider, "name", "?"), exc,
+                       exc_info=True)
         return _unavailable(profile, f"{_label(provider)} is unavailable: {exc}")
 
 
@@ -897,7 +892,6 @@ def _provider_stop(screen) -> bool:
 def _leave_unregistered_owner() -> None:
     """Core is about to start its own screen, so a binding left by a provider that is not registered here
     ends first. Refused (nothing started) while the screen is human-held, or when the binding is unreadable."""
-    from bots.desktop import lease
     try:
         try:
             bound = lease.binding()
@@ -925,7 +919,6 @@ def agent_admission():
     Screen pane was never opened is otherwise unbound and would be admitted on a screen another profile's
     human holds. A provider that cannot answer refuses with its own reason; a human's hold wins the
     message. With nothing registered this costs the registry lookup and the lease reads."""
-    from bots.desktop import lease
     try:
         screen_provider()
         unavailable = None
@@ -945,7 +938,6 @@ def agent_admission():
 
 
 def _binding_blocker(exc: Exception) -> str:
-    from bots.desktop import lease
     return (f"{exc}: core cannot tell which screen this profile is on. Fix or remove "
             f"{lease._binding_path(None)}")
 

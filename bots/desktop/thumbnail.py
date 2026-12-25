@@ -37,7 +37,7 @@ def thumbnail_data_url(max_size: tuple[int, int] = THUMB_MAX, quality: int = 72)
                 return provider.thumbnail(max_size, quality)
             return None
         except Exception as exc:
-            logger.warning("Bot Screen provider '%s' failed thumbnail(): %s", provider.name, exc)
+            logger.warning("Bot Screen provider '%s' failed thumbnail(): %s", provider.name, exc, exc_info=True)
             return None
     env = runtime.published_env()
     display = env.get("DISPLAY")

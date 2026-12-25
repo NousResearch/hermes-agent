@@ -335,7 +335,7 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
     from tools.browser_vault_preview import active_page
     if active_page() is not None or not _bot_desktop_browser_session(task_id):
         return None
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime  # health: allow PLC0415 -- the screen runtime loads only for a Bot Desktop browser session, not with the vault tool
     try:
         _bd_runtime.agent_admission()
     except _bd_lease.HumanHasControl as exc:

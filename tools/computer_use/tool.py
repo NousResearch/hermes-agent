@@ -537,7 +537,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime  # health: allow PLC0415 -- the screen runtime loads on first use, not with computer_use (as idle_stop_seconds above)
     from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
         warning = (" Some inputs may already have landed. Re-capture after handback; do not replay the sequence."
@@ -618,7 +618,7 @@ def _epoch_moved(admitted: tuple) -> bool:
     since ``admitted``, so a takeover through another profile on the screen, even one already handed back,
     voids the result. A record that no longer applies is ignored (starting a screen ends the host's). A
     provider that failed meanwhile raises with its own reason."""
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime  # health: allow PLC0415 -- the screen runtime loads on first use, not with computer_use (as idle_stop_seconds above)
     try:
         now = dict(_bd_runtime.agent_admission().epoch)
     except _bd_lease.HumanHasControl as e:

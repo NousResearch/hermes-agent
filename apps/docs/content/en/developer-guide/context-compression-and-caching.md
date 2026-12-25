@@ -267,6 +267,22 @@ text, the focus topic or error messages.
   `aux_fallback_main` (the summary model failed and the main model wrote it),
   `deterministic_fallback` (static anchors summary; `items_dropped` counts the
   replaced messages), `provider` (Codex) or `none`.
+- `summary_output_chars` measures the augmented body from a successful
+  summary call or the prepared body adopted by the attempt. It uses Python
+  string length (Unicode code points, rather than bytes or tokens). The
+  measurement precedes handoff framing and any commit-time salvage trimming,
+  so the final persisted handoff or the summary the session carries can
+  differ in size.
+  - The field is `null` when the record retains the attempt's compressor
+    telemetry and no successful or adopted body was measured, as with a
+    deterministic fallback that reaches the transcript.
+  - The field is omitted from records that bypass the compressor or lack
+    telemetry owned by this attempt. It is also omitted when the attempt
+    did not commit and did not rewrite history, including refused, blocked,
+    aborted or rolled-back attempts that leave history unchanged. A split
+    failure after the rewrite can still report the measurement.
+  - A numeric `0` denotes a measured empty body. It differs from `null`
+    and from an omitted field.
 - `messages_before` / `messages_after` and `tokens_before` / `tokens_after` /
   `tokens_reclaimed` describe the transcript that crossed the commit boundary,
   including retained `/compress here N` tail rows and boundary anchors.

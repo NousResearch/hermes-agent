@@ -1,9 +1,11 @@
 """Windows local search must keep Git Bash's answers and respect backend boundaries."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -11,7 +13,7 @@ import pytest
 from terminal_backends.environment import shell_state_scope
 from terminal_backends.local import LocalEnvironment
 from tools import terminal_tool
-from tools.builtin.files import operations, search
+from tools.builtin.files import native, operations, search
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.tool import clear_file_ops_cache
 from tools.builtin.files.tracking import notify_other_tool_call
@@ -105,6 +107,72 @@ def test_filename_search_uses_managed_binary(workspace, monkeypatch):
     ) as native:
         assert ops.search("*.txt", msys, target="files").to_dict() == expected.to_dict()
         native.assert_called_once()
+
+
+@pytest.fixture
+def folders(workspace):
+    """Folders of distinct ages: nested, hidden, linked by a junction, and named in Arabic."""
+    root, env = workspace
+    for age, name in enumerate(["pkg/needle_a", "pkg/deep/needle_b/needle_c", ".hidden/needle_h", "needle مجلد", "plain"]):
+        (root / name).mkdir(parents=True)
+        (root / name / "needle.txt").write_text("x", encoding="utf-8")
+        for path in (root / name / "needle.txt", root / name):
+            os.utime(path, (1_700_000_000 + age * 100 + path.is_dir(),) * 2)
+    os.utime(root / "pkg/deep/needle_b", (1_700_000_900,) * 2)
+    link = root / "needle_link"
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(root / "pkg")], check=True, capture_output=True, timeout=30)
+    yield root, env
+    link.rmdir()
+
+
+@pytest.mark.parametrize("pattern, below", [
+    ("*needle*", ""), ("*needle*", "pkg"), ("*needle*", ".hidden"), ("needle_?", ""), ("NEEDLE*", ""), ("**/needle_b", ""), ("*", "")])
+def test_filename_search_lists_folders_without_a_shell(folders, monkeypatch, pattern, below):
+    root, env = folders
+    ops = ShellFileOperations(env)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    expected = ops.search(pattern, str(root / below), target="files").to_dict()
+    monkeypatch.delenv("HERMES_NATIVE_FILE_READ")
+    with patch.object(env, "execute", wraps=env.execute) as shell:
+        assert ops.search(pattern, str(root / below), target="files").to_dict() == expected
+        shell.assert_not_called()
+
+
+def test_bracket_pattern_keeps_the_shell(folders, monkeypatch):
+    root, env = folders
+    ops = ShellFileOperations(env)
+    monkeypatch.setenv("HERMES_NATIVE_FILE_READ", "0")
+    expected = ops.search("needle_[ab]", str(root), target="files").to_dict()
+    monkeypatch.delenv("HERMES_NATIVE_FILE_READ")
+    assert ops.search("needle_[ab]", str(root), target="files").to_dict() == expected
+    assert native.find_directories(str(root), "/x", "needle_[ab]", lambda: False) is None
+
+
+def test_git_is_only_skipped_where_no_repository_can_be(workspace, monkeypatch):
+    root, env = workspace
+    searcher = ShellFileOperations(env).searcher
+    env.execute("true")  # the answer needs the shell's snapshot
+    assert searcher._windows_root_outside_git(str(root))
+    snapshot = root.parent / "shell.sh"
+    snapshot.write_text("export GIT_DIR='/c/elsewhere/.git'\n", encoding="utf-8")
+    with monkeypatch.context() as ctx:
+        ctx.setattr(env, "_snapshot_path", str(snapshot))
+        assert not searcher._windows_root_outside_git(str(root))
+    with monkeypatch.context() as ctx:
+        ctx.setitem(env.env, "GIT_DIR", r"C:\elsewhere\.git")
+        assert not searcher._windows_root_outside_git(str(root))
+    (root / "sub").mkdir()
+    (root / ".git").write_text("gitdir: elsewhere", encoding="utf-8")  # a linked worktree's marker is a file
+    assert not searcher._windows_root_outside_git(str(root / "sub"))
+
+
+def test_folder_walk_stops_and_reports_its_time_limit(folders, monkeypatch):
+    root, env = folders
+    searcher = ShellFileOperations(env).searcher
+    assert native.find_directories(str(root), "/x", "*", stop=lambda: True) == []
+    start = [0.0]  # then half a minute later for every other reading, in this module only
+    monkeypatch.setattr(search, "time", SimpleNamespace(monotonic=lambda: start.pop() if start else 31.0))
+    assert searcher._search_directories_with_find("*needle*", str(root), 50) == ([], "search_timeout")
 
 
 def test_shell_configuration_and_unmanaged_binary_stay_on_shell(workspace, monkeypatch):

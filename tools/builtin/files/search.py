@@ -26,11 +26,13 @@ from terminal_backends.environment import _shell_state_chain, env_uses_host_file
 from terminal_backends.local import (
     LocalEnvironment,
     _IS_WINDOWS,
+    _bash_safe_path,
     _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
 )
 from tools import context as tool_interrupt
+from tools.builtin.files import native as _native_io
 from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
 
 if TYPE_CHECKING:
@@ -441,6 +443,7 @@ _RG_IGNORE_ENV_VARS = (
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_NOSYSTEM",
+    "GIT_DIR",  # for the file-name search, which asks git about folders
 )
 _SNAPSHOT_EXPORT_RE = re.compile(
     r"^(?:export|declare\s+-[a-zA-Z]*x[a-zA-Z]*)\s+([A-Za-z_][A-Za-z0-9_]*)=(.*)$",
@@ -1238,13 +1241,23 @@ class Searcher:
             filtered.append(item_path)
         return filtered
 
+    def _windows_root_outside_git(self, root: str) -> bool:
+        """Whether Python alone can tell that no repository covers *root*: no ``.git`` at or above it, and
+        no ``GIT_DIR`` in the process or in the shell snapshot naming one elsewhere."""
+        if not (cwd := _windows_search_cwd(self.shell)) or not (full := _windows_root(root, cwd)):
+            return False
+        if _native_io.may_be_in_git(full):
+            return False
+        run_env = _windows_rg_env(self.shell.env, cwd)
+        return run_env is not None and "GIT_DIR" not in map(str.upper, run_env)
+
     def _filter_gitignored_paths(self, paths: list[str], root: str) -> list[str]:
         """Drop paths ignored by git when *root* is inside a git worktree.
 
         ``-c core.fsmonitor=false`` is a security override, not a preference: git runs
         the program named by the searched repo's own ``core.fsmonitor`` config, and a
         command-line ``-c`` outranks the repo config (#137582)."""
-        if not paths:
+        if not paths or self._windows_root_outside_git(root):
             return paths
 
         escaped_root = self.shell.quote(root)
@@ -1268,6 +1281,10 @@ class Searcher:
         """Sort paths newest-first using metadata from the active backend."""
         if len(paths) < 2:
             return paths
+        if cwd := _windows_search_cwd(self.shell):
+            seconds = {path: _native_io.modified_seconds(full) for path in paths if (full := _windows_root(path, cwd))}
+            if len(seconds) == len(paths):
+                return sorted(paths, key=seconds.__getitem__, reverse=True)
 
         script = (
             'while IFS= read -r item || [ -n "$item" ]; do '
@@ -1305,6 +1322,13 @@ class Searcher:
         the matching directory entries so the tool honours its documented
         ls-replacement contract.
         """
+        if fetch_limit > 0 and (cwd := _windows_search_cwd(self.shell)) and (root := _windows_root(path, cwd)):
+            deadline = time.monotonic() + 30
+            found = _native_io.find_directories(root, _bash_safe_path(path), pattern, stop=lambda: (
+                tool_interrupt.is_interrupted() or time.monotonic() > deadline))
+            if found is not None:
+                limit_reason = "search_timeout" if time.monotonic() > deadline else None
+                return self._visible_directories(found, path)[:fetch_limit], limit_reason
         lookup_cwd = self.shell.lookup_cwd()
         if lookup_cwd and not os.path.isabs(path):
             return [], None  # the session directory vanished after rg ran: never ``find .`` from "/"
@@ -1346,13 +1370,17 @@ class Searcher:
             else:
                 dirs.append(line)
 
+        return self._visible_directories(dirs, path)[:fetch_limit], limit_reason
+
+    def _visible_directories(self, dirs: list[str], path: str) -> list[str]:
+        """The *dirs* below *path* that rg's own rules would show, newest first."""
         if dirs:
             # An explicitly selected hidden root keeps its (hidden) subtree;
             # any other hidden descendants stay invisible, matching rg.
             if self._root_under_hidden_dir(path):
                 dirs = self._filter_hidden_descendants(dirs, Path(path))
             dirs = self._filter_gitignored_paths(dirs, path)
-        return self._sort_paths_by_mtime(dirs)[:fetch_limit], limit_reason
+        return self._sort_paths_by_mtime(dirs)
 
     def _search_files(self, pattern: str, path: str | list[str], limit: int, offset: int,
                       order: str = "discovery") -> SearchResult:

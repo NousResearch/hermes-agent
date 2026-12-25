@@ -6,6 +6,7 @@ from typing import Any, Callable, Optional
 
 import os
 import shlex
+import stat
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_fail, check_info, check_ok, check_warn, doctor_check,
     warn_on_error,
@@ -197,7 +198,7 @@ def _check_env_file(should_fix: bool, f: Finding) -> None:
 
 @doctor_check()
 def _check_secret_file_modes(should_fix: bool, f: Finding) -> None:
-    """Warn when other accounts on the machine can open .env or auth.json (this home and its profiles).
+    """Warn when the mode of .env or auth.json lets group or others in (this home and its profiles).
 
     Hermes creates both 0600 but keeps the mode of a file that already exists, so one written by an editor or
     restored from an archive stays readable. Warn-only: sharing with a group can be deliberate, and an issue
@@ -210,9 +211,11 @@ def _check_secret_file_modes(should_fix: bool, f: Finding) -> None:
     for home in (HERMES_HOME, *sorted((HERMES_HOME / "profiles").glob("*"))):
         for path in (home / ".env", home / "auth.json"):
             with warn_on_error(""):  # absent, or not ours to stat
-                mode = path.stat().st_mode & 0o777
-                if mode & 0o077 and not file_mode_manager(path):
-                    check_warn(f"{_DHH}/{path.relative_to(HERMES_HOME)} is open to other accounts", f"(mode {mode:04o})")
+                mode = path.stat().st_mode
+                # Asked for config.yaml, file_mode_manager answers for this home, not the active one.
+                if stat.S_ISREG(mode) and mode & 0o077 and not file_mode_manager(home / "config.yaml"):
+                    check_warn(f"{_DHH}/{path.relative_to(HERMES_HOME)} allows access by group or others",
+                               f"(mode {mode & 0o777:04o})")
                     check_info(f"Restrict it with: chmod 600 {shlex.quote(str(path))}")
 
 

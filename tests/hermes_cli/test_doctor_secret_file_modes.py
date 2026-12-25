@@ -55,3 +55,25 @@ def test_doctor_is_silent_where_hermes_does_not_own_the_modes(home, monkeypatch,
     assert doctor.run_doctor(SimpleNamespace(fix=False)) == 0
 
     assert "chmod 600" not in capsys.readouterr().out
+
+
+def test_each_profile_home_answers_for_its_own_modes(home, capsys):
+    """A NixOS-managed profile keeps its 0640 quietly; the unmanaged root beside it is still reported."""
+    managed = home / "profiles" / "coder"
+    (managed / ".managed").write_text("nixos\n", encoding="utf-8")
+    _write(managed / ".env", 0o640)
+    _write(home / ".env", 0o640)
+
+    doctor.run_doctor(SimpleNamespace(fix=False))
+
+    out = capsys.readouterr().out
+    assert f"chmod 600 {home / '.env'}" in out
+    assert f"chmod 600 {managed / '.env'}" not in out
+
+
+def test_a_directory_named_like_a_secret_file_gets_no_file_mode_advice(home, capsys):
+    (home / ".env").mkdir(mode=0o755)
+
+    doctor.run_doctor(SimpleNamespace(fix=False))
+
+    assert "chmod 600" not in capsys.readouterr().out

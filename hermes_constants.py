@@ -744,6 +744,8 @@ def get_hermes_dir(new_subpath: str, old_name: str, *, home: Path | None = None)
     """
     home = home or get_hermes_home()
     old_path = home / old_name
+    if old_name == new_subpath:  # both answers name the same directory: skip the content probe
+        return old_path
     return old_path if _legacy_path_has_content(old_path) else home / new_subpath
 
 
@@ -873,8 +875,9 @@ def _legacy_path_has_content(path: Path) -> bool:
         return True
     if not stat.S_ISDIR(st.st_mode):
         return True
-    try:
-        next(path.iterdir())
+    try:  # stop at the first entry: Path.iterdir() lists the whole directory before yielding one
+        with os.scandir(path) as entries:
+            next(entries)
     except StopIteration:
         return False
     except OSError:

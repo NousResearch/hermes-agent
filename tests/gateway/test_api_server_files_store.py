@@ -89,21 +89,28 @@ def test_profile_isolation(tmp_path, monkeypatch):
     home_a = tmp_path / "home_a"
     home_b = tmp_path / "home_b"
 
-    bind_home(monkeypatch, home_a)
-    store_a = FilesStore()
+    # Upload under home B, then discard the instance: what follows must be
+    # profile-scoped persistence on disk, not instance-local state.
     bind_home(monkeypatch, home_b)
-    store_b = FilesStore()
-
-    bind_home(monkeypatch, home_b)
-    record = store_b.upload(
+    record = FilesStore().upload(
         filename="secret.txt", data=b"for b only", mime_type="text/plain"
     )
 
+    # Reopen fresh instances, each bound to its own home.
+    bind_home(monkeypatch, home_b)
+    reopened_b = FilesStore()
     bind_home(monkeypatch, home_a)
-    assert store_a.get(record["id"]) is None
-    assert store_a.read(record["id"]) is None
-    assert store_a.delete(record["id"]) is False
+    reopened_a = FilesStore()
+
+    bind_home(monkeypatch, home_b)
+    assert reopened_b.read(record["id"]) == b"for b only"
+    assert reopened_b.get(record["id"])["filename"] == "secret.txt"
+
+    bind_home(monkeypatch, home_a)
+    assert reopened_a.get(record["id"]) is None
+    assert reopened_a.read(record["id"]) is None
+    assert reopened_a.delete(record["id"]) is False
 
     # The refused delete must not have removed B's copy.
     bind_home(monkeypatch, home_b)
-    assert store_b.read(record["id"]) == b"for b only"
+    assert reopened_b.read(record["id"]) == b"for b only"

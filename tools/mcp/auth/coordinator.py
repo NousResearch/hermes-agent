@@ -1083,7 +1083,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 from agent.retry_utils import parse_retry_after_seconds  # health: allow PLC0415 -- only on a failed refresh
 
                 delay = parse_retry_after_seconds(response.headers)
-                self._hermes_refresh_retry_at = time.monotonic() + (1.0 if delay is None else delay)
+                self._hermes_refresh_retry_at = time.monotonic() + (delay or 1.0)  # 0 also means a negative or past value
                 # False would make the SDK send an anonymous resource request and enter full
                 # authorization; an auth error would park the server until a new sign-in.
                 raise ConnectionError(

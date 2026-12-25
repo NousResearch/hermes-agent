@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -222,6 +223,9 @@ def apply_stop_gates(
         agent._kanban_stop_nudges = getattr(agent, "_kanban_stop_nudges", 0) + 1
         final_msg["finish_reason"] = "kanban_terminal_required"
         final_msg["_kanban_stop_synthetic"] = True
+        if isinstance(final_response, str) and re.match(r"\s*kanban_complete\s*\(", final_response):
+            # Keep the original diagnostic fallback, but avoid demonstrating a text-only handoff again.
+            final_msg = {**final_msg, "content": "The last response was plain text. No handoff was submitted."}
         append_message(messages, final_msg)
         verdict = _continue(_kanban_nudge, "_kanban_stop_synthetic")
         logger.info(

@@ -4649,6 +4649,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       statusDone: string
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
+      mcpAppUnavailable: string
       resultInterrupted: string
       /** A failed app (connector) call that was sent with no answer showing how it ended (`OUTCOME_UNKNOWN`). */
       connectorOutcome: {

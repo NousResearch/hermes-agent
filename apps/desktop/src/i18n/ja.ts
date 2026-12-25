@@ -4134,6 +4134,7 @@ export const jaOverrides = {
       statusRecovered: '回復しました',
       statusDone: '完了',
       resultUnavailable: '結果を取得できません',
+      mcpAppUnavailable: 'このアプリのビューはここでは表示できません。上のテキスト結果がモデルの見た内容です。',
       resultInterrupted: '中断されました',
       connectorOutcome: {
         unknown: '結果不明',

@@ -483,6 +483,7 @@ export const arAssistant = {
       statusRecovered: 'تم الاسترداد',
       statusDone: 'تم',
       resultUnavailable: 'النتيجة غير متاحة',
+      mcpAppUnavailable: 'لا يمكن عرض واجهة هذا التطبيق هنا؛ النتيجة النصية أعلاه هي ما رآه النموذج.',
       resultInterrupted: 'تمت المقاطعة',
       connectorOutcome: {
         unknown: 'النتيجة غير معروفة',

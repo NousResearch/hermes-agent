@@ -67,6 +67,7 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
+from tools.mcp import app_host as _app_host
 from tools.mcp.schema import mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
@@ -1028,6 +1029,7 @@ class MCPServerTask:
 
         kwargs: dict = {
             "client_info": Implementation(name="hermes-agent", version=get_version_info().base_version),
+            "extensions": _app_host.client_extensions(),
             "message_handler": self._make_message_handler(),
             "logging_callback": self._make_logging_callback(),
         }

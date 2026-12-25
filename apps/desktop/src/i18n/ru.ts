@@ -4283,6 +4283,7 @@ export const ruOverrides = {
       statusRecovered: 'Восстановлено',
       statusDone: 'Готово',
       resultUnavailable: 'Результат недоступен',
+      mcpAppUnavailable: 'Это представление приложения нельзя показать здесь; текстовый результат выше — то, что увидела модель.',
       resultInterrupted: 'Прервано',
       connectorOutcome: {
         unknown: 'Результат неизвестен',

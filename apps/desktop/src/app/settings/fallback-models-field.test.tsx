@@ -119,6 +119,24 @@ describe('FallbackModelsField', () => {
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'anthropic', model: 'claude-test-fixture' }, CHAIN[1]])
   })
 
+  it('keeps hand-written routing when a row without a provider gets its first one', async () => {
+    // A hand-written row that lacks `provider` has no previous endpoint to leave:
+    // completing it in the editor keeps what the user wrote.
+    const routed = { model: 'draft', base_url: 'https://fallback-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+    const onChange = renderField([routed, CHAIN[1]])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { ...routed, provider: 'anthropic', model: 'claude-test-fixture' },
+      CHAIN[1]
+    ])
+  })
+
   it('adding a blank row does not persist a partial entry', async () => {
     const onChange = await renderField(CHAIN)
 

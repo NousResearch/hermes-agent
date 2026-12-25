@@ -141,8 +141,9 @@ export function FallbackModelsField({
 
         const entry: FallbackEntry = { ...item.entry, ...patch }
 
-        if (entry.provider !== item.entry.provider) {
-          // These overrides belong to the outgoing endpoint, not the new provider.
+        if (item.entry.provider && entry.provider !== item.entry.provider) {
+          // These overrides belong to the outgoing endpoint, not the new provider. A row that had
+          // no provider yet has no endpoint to leave, so completing it keeps what was written.
           for (const key of ['base_url', 'api_key', 'api', 'key_env', 'api_key_env', 'api_mode', 'transport']) {
             delete entry[key]
           }

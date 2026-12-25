@@ -75,14 +75,15 @@ def _git_binary() -> str | None:
     is loaded early enough that a module-level import would widen the
     boot import graph for a lookup most platforms answer from PATH.
     """
-    try:
-        from pm import installed_package
+    if sys.platform == "win32":  # pm ships no git elsewhere (``pm.packages.Git.gaps``)
+        try:
+            from pm import installed_package
 
-        installed = installed_package("git")
-        if installed is not None and installed.binary is not None:
-            return str(installed.binary)
-    except Exception as exc:
-        logger.debug("pm git lookup failed: %s", exc)
+            installed = installed_package("git")
+            if installed is not None and installed.binary is not None:
+                return str(installed.binary)
+        except Exception as exc:
+            logger.debug("pm git lookup failed: %s", exc)
     try:
         from hermes_platform.resolver.git import resolve_usable_git
     except ModuleNotFoundError as exc:

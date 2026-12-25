@@ -71,6 +71,7 @@ def test_git_selection_uses_pm_public_package_reader(repo, monkeypatch):
         return SimpleNamespace(binary=binary)
 
     monkeypatch.setattr(pm, "installed_package", installed)
+    monkeypatch.setattr("hermes_cli.boot_bootstrap.sys.platform", "win32")  # the one platform pm ships git for
 
     assert read_git_head(repo) == _head_sha(repo)
     assert requests == ["git"]

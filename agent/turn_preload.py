@@ -71,7 +71,7 @@ def preload_first_turn_modules() -> None:
     requests. Each import takes that module's import lock, as two concurrent first turns already do."""
     for name in FIRST_TURN_MODULES:
         try:
-            if name == "nemo_relay":
+            if name == "nemo_relay":  # its native code can crash the process: only this loader checks first
                 from agent.relay_runtime import _load_nemo_relay
 
                 _load_nemo_relay()

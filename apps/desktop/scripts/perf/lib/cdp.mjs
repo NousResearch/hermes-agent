@@ -209,14 +209,23 @@ export class CDP {
   }
 }
 
-/** Assert the renderer has the dev-only `__PERF_DRIVE__` harness attached. */
-export async function requireDriver(cdp) {
-  const ok = await cdp.eval('!!(window.__PERF_DRIVE__ && window.__PERF_DRIVE__.stream)')
+/**
+ * Assert the renderer has the `__PERF_DRIVE__` harness attached, with every method in `methods`.
+ * perf-probe.tsx registers it in a dev renderer and in a production build made with VITE_PERF_PROBE=1
+ * (`--spawn --prod`); a normal production build has none, and a bundle built from an older tree may
+ * lack newer methods. Scenarios call this before touching the app, so either is refused up front.
+ */
+export async function requireDriver(cdp, methods = ['stream']) {
+  const missing = await cdp.eval(`(() => {
+    const d = window.__PERF_DRIVE__
+    return ${JSON.stringify(methods)}.filter(m => !d || typeof d[m] !== 'function')
+  })()`)
 
-  if (!ok) {
+  if (missing.length) {
     throw new Error(
-      '__PERF_DRIVE__ not on window. The perf harness needs a DEV renderer ' +
-        '(perf-probe.tsx is excluded from production builds). Launch with `pnpm run perf:serve`.'
+      `__PERF_DRIVE__ ${missing.length === methods.length ? 'not on window' : `lacks ${missing.join(', ')}`}. The perf harness ` +
+        'needs a renderer built with the perf probe: a dev renderer (`pnpm run perf:serve`) or `--spawn --prod` ' +
+        '(VITE_PERF_PROBE=1) from this tree; a normal production build has none.'
     )
   }
 }

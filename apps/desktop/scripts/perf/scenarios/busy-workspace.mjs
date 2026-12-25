@@ -27,7 +27,7 @@
 // report-only: a busy tail far above the quiet tail is a finding to reproduce before any fix.
 // Nothing from the transcript leaves the page; checks are classified in-page.
 
-import { SELECTORS, sleep } from '../lib/cdp.mjs'
+import { requireDriver, SELECTORS, sleep } from '../lib/cdp.mjs'
 import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
 import { waitIdle } from '../lib/idle.mjs'
 import { handBack, ownerWire, settleOwnedTurn } from '../lib/owned-turn.mjs'
@@ -172,18 +172,16 @@ export function writesShown(text) {
 export const SAMPLE_TERMINALS = `(async () => {
   const pane = window.__BUSY__?.pane
   if (!pane) return null
-  const buffer = await import('/src/app/right-sidebar/terminal/buffer.ts')
   const seen = window.__BUSY__.seen = window.__BUSY__.seen || {}
-  const lines = pane.terminalIds.slice(1).map(id => {
-    buffer.setActiveTerminalId(id)
-    const read = buffer.readActiveTerminal({ start: 0, count: 100000 })
-    if (!read) return -1
+  const ids = pane.terminalIds.slice(1)
+  const texts = window.__PERF_DRIVE__.readTerminals(ids, { start: 0, count: 100000 }, pane.terminalIds.at(-1))
+  const lines = ids.map((id, i) => {
+    if (texts[i] === null) return -1
     const set = seen[id] = seen[id] || new Set()
-    const found = (${writesShown.toString()})(read.text)
+    const found = (${writesShown.toString()})(texts[i])
     for (const n of found) set.add(n)
     return found.length
   })
-  buffer.setActiveTerminalId(pane.terminalIds.at(-1))
   return { written: window.__BUSY__.bgWrites ?? 0, lines, seen: pane.terminalIds.slice(1).map(id => seen[id]?.size ?? -1) }
 })()`
 const TERMINAL_LINES = SAMPLE_TERMINALS
@@ -246,7 +244,7 @@ async function switchProfile(cdp, profile) {
 
   await waitFor(
     cdp,
-    `(async () => (await import('/src/store/focused-agent.ts')).$focusedAgentProfile.get() === ${JSON.stringify(profile)} && !!document.querySelector(${JSON.stringify(SELECTORS.composer)}))()`,
+    `window.__PERF_DRIVE__.focusedAgentProfile() === ${JSON.stringify(profile)} && !!document.querySelector(${JSON.stringify(SELECTORS.composer)})`,
     15000,
     `switch to agent ${profile}`
   )
@@ -259,17 +257,16 @@ async function switchProfile(cdp, profile) {
 async function reopenReview(cdp, reviewCwd, pendingFile) {
   const started = Date.now()
   const result = await cdp.eval(`(async () => {
-    const review = await import('/src/store/review.ts')
-    const session = await import('/src/store/session.ts')
-    session.setCurrentCwdTransient(${JSON.stringify(reviewCwd)})
-    review.closeReview()
+    const drive = window.__PERF_DRIVE__
+    drive.setCwd(${JSON.stringify(reviewCwd)})
+    drive.reviewClose()
     await new Promise(resolve => setTimeout(resolve, 300))
     const listed = () => (document.querySelector('[data-slot="review-pane"]')?.innerText || '').includes(${JSON.stringify(pendingFile)})
     const started = performance.now()
-    review.openReviewFor(null)
+    drive.reviewOpenFor(null)
     while (performance.now() - started < 10000) {
       await new Promise(resolve => requestAnimationFrame(resolve))
-      if (review.$reviewOpen.get() && listed()) return performance.now() - started
+      if (drive.reviewOpen() && listed()) return performance.now() - started
     }
     return null
   })()`)
@@ -479,6 +476,11 @@ export function missingLoad(m) {
   return out
 }
 
+// The __PERF_DRIVE__ methods busy-workspace and the helpers it reaches (composer-ready, idle/cleanup, the
+// right pane, terminal sampling, the profile switch, the review reopen) call.
+export const BUSY_WORKSPACE_DRIVE = ['connected', 'sessionsLoading', 'workingSessions', 'rightPaneSetup', 'rightPaneWrite',
+  'rightPaneReset', 'readTerminals', 'focusedAgentProfile', 'setCwd', 'reviewClose', 'reviewOpenFor', 'reviewOpen']
+
 export default {
   name: 'busy-workspace',
   tier: 'backend',
@@ -494,6 +496,9 @@ export default {
       throw new Error('busy-workspace needs --review-cwd <repo with an uncommitted --pending-file>, --profile <second agent> and --provider-log <rig requests.jsonl>')
     }
 
+    // Everything the page side reads or drives goes through the bundled perf surface (dev and --prod alike);
+    // a renderer without it (a normal production build, an older bundle) is refused before any prompt.
+    await requireDriver(cdp, BUSY_WORKSPACE_DRIVE)
     await cdp.send('Runtime.enable')
 
     const readyTimeoutMs = Number(opts['ready-timeout-ms'] ?? 30000)

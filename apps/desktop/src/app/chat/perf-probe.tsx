@@ -2,6 +2,7 @@ import { Profiler, type ProfilerOnRenderCallback, type ReactNode } from 'react'
 
 import { $terminalTakeover, setTerminalTakeover } from '@/app/right-sidebar/store'
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
+import { readActiveTerminal, setActiveTerminalId, type TerminalReadOptions } from '@/app/right-sidebar/terminal/buffer'
 import {
   $activeTerminalId,
   $terminals,
@@ -11,8 +12,21 @@ import {
   type TerminalEntry
 } from '@/app/right-sidebar/terminal/terminals'
 import { $repoStatusByCwd } from '@/store/coding-status'
+import { $focusedAgentProfile } from '@/store/focused-agent'
 import { $gateway } from '@/store/gateway'
-import { $currentCwd, $freshDraftKey, $messages, setBusy, setCurrentCwdTransient, setMessages } from '@/store/session'
+import { reconnectGateway } from '@/store/gateway-reconnect'
+import { $reviewOpen, closeReview, openReviewFor } from '@/store/review'
+import {
+  $busy,
+  $currentCwd,
+  $freshDraftKey,
+  $messages,
+  $sessionsLoading,
+  setBusy,
+  setCurrentCwdTransient,
+  setMessages
+} from '@/store/session'
+import { $workingSessionIds } from '@/store/session-states'
 
 type Sample = {
   id: string
@@ -66,6 +80,29 @@ declare global {
       snapshotMsgs: () => number
       /** Key rotated by New chat. The nav harness waits for it to change. */
       freshDraftKey: () => string
+      // Read/act on the live app for the timing scenarios (first-progress, busy-workspace). They run in a
+      // production perf build too, where the renderer loads from file:// and `/src/...` modules cannot be
+      // imported from the page; this module is in that build only when VITE_PERF_PROBE=1 (main.tsx).
+      /** Whether the chat in front is mid-turn. */
+      busy: () => boolean
+      /** Call `listener` whenever `busy()` changes; returns the unsubscribe. */
+      onBusy: (listener: () => void) => () => void
+      /** Whether the session list is still loading its first page. */
+      sessionsLoading: () => boolean
+      /** Every session mid-turn (the input of Electron's quit guard). */
+      workingSessions: () => string[]
+      /** Re-dial the gateway the way the Reconnect action does. */
+      reconnect: (opts?: { forceRevalidate?: boolean }) => Promise<void>
+      /** The text each terminal in `ids` holds (null where none is mounted); `activeAfter` is selected again. */
+      readTerminals: (ids: string[], opts: TerminalReadOptions, activeAfter: null | string) => (null | string)[]
+      /** The profile of the agent in front. */
+      focusedAgentProfile: () => null | string
+      /** Point the chat at `cwd` without persisting it (as rightPaneSetup does). */
+      setCwd: (cwd: string) => void
+      reviewClose: () => void
+      /** Open the review the way ⌘G does (`openReviewFor(null)`). */
+      reviewOpenFor: (requester: null | string) => void
+      reviewOpen: () => boolean
     }
   }
 }
@@ -207,6 +244,27 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
   window.__PERF_DRIVE__ = {
     snapshotMsgs: () => $messages.get().length,
     freshDraftKey: () => $freshDraftKey.get(),
+    busy: () => $busy.get() === true,
+    onBusy: listener => $busy.listen(() => listener()),
+    sessionsLoading: () => $sessionsLoading.get(),
+    workingSessions: () => [...$workingSessionIds.get()],
+    reconnect: opts => reconnectGateway(opts),
+    readTerminals: (ids, opts, activeAfter) => {
+      const texts = ids.map(id => {
+        setActiveTerminalId(id)
+
+        return readActiveTerminal(opts)?.text ?? null
+      })
+
+      setActiveTerminalId(activeAfter)
+
+      return texts
+    },
+    focusedAgentProfile: () => $focusedAgentProfile.get() || null,
+    setCwd: cwd => setCurrentCwdTransient(cwd),
+    reviewClose: closeReview,
+    reviewOpenFor: openReviewFor,
+    reviewOpen: () => $reviewOpen.get() === true,
     connected: () => {
       try {
         return $gateway.get()?.connectionState === 'open'

@@ -49,6 +49,12 @@ production renderer *with the probe included* (`VITE_PERF_PROBE=1`) and measure
 minified React — the representative shipped numbers. The committed baseline is
 captured with `--prod`.
 
+A production renderer loads from `file://`, with no Vite server: scenario code that runs in the page
+reaches the app only through `window.__PERF_DRIVE__` (`src/app/chat/perf-probe.tsx`, in the bundle only
+when `VITE_PERF_PROBE=1`), never by importing `/src/...` modules. A scenario checks up front that the
+methods it uses are there and refuses a renderer without them (a normal production build, or one built
+from an older tree) before it types anything.
+
 ## Why isolation matters
 
 The measurement this harness exists to run was historically blocked: a running

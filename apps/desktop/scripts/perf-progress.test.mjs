@@ -1,15 +1,18 @@
 import { Terminal } from '@xterm/xterm'
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 
 import { describe, expect, it, vi } from 'vitest'
 
+import { requireDriver } from './perf/lib/cdp.mjs'
+import { waitIdle } from './perf/lib/idle.mjs'
 import { waitForComposerReady } from './perf/lib/composer-ready.mjs'
 import { progressTimeline } from './perf/lib/progress.mjs'
-import { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
-import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
+import busyWorkspace, { BUSY_WORKSPACE_DRIVE, brokenState, busyToken, missingLoad, SAMPLE_TERMINALS, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
+import firstProgress, { classifyPair, FIRST_PROGRESS_DRIVE, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
 import { turnId } from './perf/lib/turn-log.mjs'
 import { handBack, ownedRun, ownerWire, readOwner, stopFrame } from './perf/lib/owned-turn.mjs'
 import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
@@ -244,6 +247,7 @@ describe('busy workspace typing gate', () => {
   const splashPage = () => {
     const page = { splash: true, composer: '', keys: [] }
     page.eval = async expr => {
+      if (expr.includes('typeof d[m]')) return [] // requireDriver
       if (expr.includes('sessionsSettled')) {
         return { connected: true, sessionsSettled: true, splash: page.splash ? 'first-time' : null, composer: true,
           inert: page.splash, focused: !page.splash }
@@ -511,6 +515,72 @@ describe('owned-turn wire: the page code itself on a scripted socket (Astra r4 #
   })
 })
 
+describe('production perf build: page code only through the bundled __PERF_DRIVE__ (Greptile 5054126428)', () => {
+  // `--spawn --prod` loads the BUILT renderer from file://: a page-side import('/src/...') cannot load there.
+  const here = dirname(fileURLToPath(import.meta.url))
+  const read = rel => readFileSync(join(here, rel), 'utf8')
+  const REACHED = {
+    'first-progress': ['perf/scenarios/first-progress.mjs', 'perf/lib/composer-ready.mjs', 'perf/lib/idle.mjs', 'perf/lib/owned-turn.mjs'],
+    'busy-workspace': ['perf/scenarios/busy-workspace.mjs', 'perf/lib/composer-ready.mjs', 'perf/lib/idle.mjs', 'perf/lib/owned-turn.mjs']
+  }
+  const probe = read('../src/app/chat/perf-probe.tsx')
+  const registered = new Set([...probe.slice(probe.indexOf('window.__PERF_DRIVE__ = {')).matchAll(/^ {4}(\w+)[:,]/gm)].map(m => m[1]))
+  const used = files => new Set(files.flatMap(f => [...read(f).matchAll(/(?:window\.__PERF_DRIVE__|\bdrive)\??\.(\w+)/g)].map(m => m[1])))
+
+  it.each(Object.entries(REACHED))('%s and every helper it reaches import nothing from /src/ in the page', (_, files) => {
+    for (const f of files) {
+      expect(read(f)).not.toMatch(/import\(\s*['"`]\/src\//)
+    }
+  })
+
+  it.each([['first-progress', FIRST_PROGRESS_DRIVE], ['busy-workspace', BUSY_WORKSPACE_DRIVE]])(
+    '%s declares, and perf-probe.tsx registers, every __PERF_DRIVE__ method its page code calls', (name, declared) => {
+      const calls = [...used(REACHED[name])].filter(m => m !== 'stream')
+      for (const m of calls) {
+        expect(registered.has(m), `perf-probe.tsx registers ${m}`).toBe(true)
+      }
+      expect(calls.filter(m => !declared.includes(m))).toEqual([])
+      expect(declared.filter(m => !registered.has(m))).toEqual([])
+    })
+
+  it('requireDriver refuses a page without the surface, or a bundle lacking a method, and names what is missing', async () => {
+    const page = have => ({ eval: async expr => JSON.parse(expr.match(/return (\[.*?\])\.filter/)[1]).filter(m => !have.includes(m)) })
+    await expect(requireDriver(page([]), ['busy', 'onBusy'])).rejects.toThrow(/__PERF_DRIVE__ not on window/)
+    await expect(requireDriver(page(['busy']), ['busy', 'onBusy'])).rejects.toThrow(/__PERF_DRIVE__ lacks onBusy\. .*--spawn --prod/)
+    await expect(requireDriver(page(['busy', 'onBusy']), ['busy', 'onBusy'])).resolves.toBeUndefined()
+  })
+
+  it.each([
+    ['first-progress', () => firstProgress.run, { fixtures: 'cold', rounds: 1 }],
+    ['busy-workspace', () => busyWorkspace.run, { 'review-cwd': '/r', profile: 'second', 'provider-log': '/l' }]
+  ])('%s refuses a renderer without the methods before it types or submits anything', async (_, run, opts) => {
+    const sent = []
+    const page = { eval: async expr => (expr.includes('typeof d[m]') ? ['busy', 'readTerminals'] : true), send: async (...a) => { sent.push(a) } }
+    await expect(run()(page, opts)).rejects.toThrow(/__PERF_DRIVE__ lacks/)
+    expect(sent).toEqual([])
+  })
+
+  it('the idle read (every cleanup) goes through workingSessions, and an unreadable page is never idle', async () => {
+    const seen = []
+    const idle = await waitIdle({ eval: async expr => { seen.push(expr); return true } }, 500)
+    expect([idle, seen]).toEqual([true, ['window.__PERF_DRIVE__.workingSessions().length === 0']])
+    const missing = { eval: async () => { throw new Error("Cannot read properties of undefined (reading 'workingSessions')") } }
+    expect(await waitIdle(missing, 500)).toBe(false)
+  })
+
+  it('the terminal sampler reads each agent terminal through readTerminals and selects the last one again', async () => {
+    const calls = []
+    const text = n => Array.from({ length: n }, (_, i) => `background result ${i + 1} ${'x'.repeat(60)}`).join('\n')
+    const window = {
+      __BUSY__: { pane: { terminalIds: ['t0', 't1', 't2'] }, bgWrites: 3 },
+      __PERF_DRIVE__: { readTerminals: (ids, opts, after) => { calls.push({ ids, opts, after }); return [text(3), null] } }
+    }
+    const result = await runInNewContext(SAMPLE_TERMINALS, { window, Set, Array, String, Number })
+    expect(calls).toEqual([{ ids: ['t1', 't2'], opts: { start: 0, count: 100000 }, after: 't2' }])
+    expect(result).toEqual({ written: 3, lines: [3, -1], seen: [3, -1] })
+  })
+})
+
 describe('first-progress turn exits', () => {
   // A scripted renderer for run(): every turn starts working at Enter; the chat goes idle only after
   // `idleAfterPolls` idle checks (the live turn outlives the timeout). It logs the order of events.
@@ -527,6 +597,7 @@ describe('first-progress turn exits', () => {
   function page({ settles, idleAfterPolls = 3, owner = record(), stopWorks = true, foreignAfterStop = false, successorAfterPolls = null, raceSuccessor = false }) {
     const p = { events: [], working: false, polls: 0, enters: 0, draft: 0, escapes: 0, stops: [], gen: 1, owner }
     p.eval = async expr => {
+      if (expr.includes('typeof d[m]')) return p.lacking ?? [] // requireDriver
       if (expr.includes("'perf-stop-'")) {
         const own = ownedRun(p.owner)
         if (!own.session) return { sent: false, generation: own.generation, reason: own.reason }
@@ -543,7 +614,7 @@ describe('first-progress turn exits', () => {
       if (expr.includes('sessionsSettled')) return { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
       if (expr.includes('holds:')) return { holds: true, composerLength: 1, activeElement: null, splash: null }
       if (expr.includes('querySelectorAll') && expr.endsWith('.length')) return 0
-      if (expr.includes('session-states')) {
+      if (expr.includes('workingSessions()')) {
         p.events.push('idle-check')
         ++p.polls
         if (successorAfterPolls !== null && p.polls === successorAfterPolls && p.gen === 1) {

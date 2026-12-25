@@ -25,7 +25,7 @@
 //
 // Against another backend pass `--prompt`, `--evidence 'a|b'` and `--answer` for its own replay.
 
-import { SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
+import { requireDriver, SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
 import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
 import { handBack, ownerWire, readOwner, settleOwnedTurn } from '../lib/owned-turn.mjs'
 import { progressTimeline } from '../lib/progress.mjs'
@@ -70,7 +70,7 @@ export function classifyPair(pair, { evidence, answer, userSelector }) {
 
 const recorder = (baseTurns, { evidence, answer }) => `(async () => {
   window.__FIRST_PROGRESS__?.stop()
-  const { $busy } = await import('/src/store/session.ts')
+  const drive = window.__PERF_DRIVE__
   const evidence = ${JSON.stringify(evidence)}
   const answer = ${JSON.stringify(answer)}
   const frames = []
@@ -79,7 +79,7 @@ const recorder = (baseTurns, { evidence, answer }) => `(async () => {
     queued = false
     const turns = document.querySelectorAll(${JSON.stringify(SELECTORS.turnPair)})
     const pair = turns.length > ${baseTurns} ? turns[turns.length - 1] : null
-    const f = { at: Date.now(), ...(${classifyPair.toString()})(pair, { evidence, answer, userSelector: ${JSON.stringify(SELECTORS.userMessage)} }), working: $busy.get() === true }
+    const f = { at: Date.now(), ...(${classifyPair.toString()})(pair, { evidence, answer, userSelector: ${JSON.stringify(SELECTORS.userMessage)} }), working: drive.busy() }
     const last = frames[frames.length - 1]
     if (!last || last.shown !== f.shown || last.evidence !== f.evidence || last.final !== f.final || last.working !== f.working) frames.push(f)
   }
@@ -87,7 +87,7 @@ const recorder = (baseTurns, { evidence, answer }) => `(async () => {
     if (!queued) { queued = true; requestAnimationFrame(sample) }
   })
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
-  const unlisten = $busy.listen(() => { if (!queued) { queued = true; requestAnimationFrame(sample) } })
+  const unlisten = drive.onBusy(() => { if (!queued) { queued = true; requestAnimationFrame(sample) } })
   sample()
   const state = { armed: false, frames, stop: () => { state.armed = false; observer.disconnect(); unlisten() } }
   window.__FIRST_PROGRESS__ = state
@@ -234,8 +234,7 @@ async function redial(cdp, { holdMs = 0, answer = '', turnTag = '' } = {}) {
       }
     })
     try {
-      const { reconnectGateway } = await import('/src/store/gateway-reconnect.ts')
-      await reconnectGateway({ forceRevalidate: true })
+      await window.__PERF_DRIVE__.reconnect({ forceRevalidate: true })
       const deadline = performance.now() + 20000
       while (performance.now() < deadline && !window.__PERF_DRIVE__.connected()) {
         await new Promise(resolve => setTimeout(resolve, 100))
@@ -332,6 +331,10 @@ const p50 = (timelines, key) => {
   return values.length ? summarize(values).p50 : null
 }
 
+// The __PERF_DRIVE__ methods first-progress and the helpers it reaches (composer-ready, idle/cleanup,
+// redial, new chat) call.
+export const FIRST_PROGRESS_DRIVE = ['busy', 'onBusy', 'connected', 'freshDraftKey', 'reconnect', 'sessionsLoading', 'workingSessions']
+
 export default {
   name: 'first-progress',
   tier: 'backend',
@@ -349,6 +352,10 @@ export default {
     if (fixtures[0] !== 'cold') {
       throw new Error('fixtures must start with cold: each round opens a new chat first')
     }
+
+    // Everything the page side reads or drives goes through the bundled perf surface (dev and --prod alike);
+    // a renderer without it (a normal production build, an older bundle) is refused before any prompt.
+    await requireDriver(cdp, FIRST_PROGRESS_DRIVE)
 
     if (evidence.some(e => prompt.includes(e))) {
       throw new Error('an evidence marker appears in the prompt; the echo would count as progress')

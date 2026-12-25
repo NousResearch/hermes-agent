@@ -16,11 +16,9 @@ import { SELECTORS, sleep } from './cdp.mjs'
 const POLL_MS = 100
 
 export const readinessProbe = composer => `(async () => {
-  let sessionsSettled = null
-  try {
-    const { $sessionsLoading } = await import('/src/store/session.ts')
-    sessionsSettled = $sessionsLoading.get() === false
-  } catch {}
+  // the bundled perf surface (perf-probe.tsx): a production perf build has no /src/ modules to import
+  const drive = window.__PERF_DRIVE__
+  const sessionsSettled = typeof drive?.sessionsLoading === 'function' ? drive.sessionsLoading() === false : null
   const splash = document.querySelector('[data-slot="discovery-splash"]')
   const el = document.querySelector(${JSON.stringify(composer)})
   const inert = !!el && !!el.closest('[inert]')

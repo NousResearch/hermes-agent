@@ -1390,6 +1390,21 @@ def _consume_ephemeral_max_output(agent):
     return ephemeral_out
 
 
+def _consume_ephemeral_seed(agent):
+    """Pop the one-shot fresh-sampling seed; the request build consumes it exactly once.
+
+    Set by the repetition-loop retry (turn_truncation) so the re-issue draws a genuinely
+    fresh sample — a fixed seed or temperature 0 would otherwise reproduce the same loop.
+    Carried through the one-shot agent field (like _ephemeral_max_output_tokens) because
+    the restart path resets s.api_kwargs and every attempt's request is rebuilt from
+    scratch, so a seed set on the looped attempt's dict never reaches the retried request.
+    """
+    ephemeral_seed = getattr(agent, "_ephemeral_seed", None)
+    if ephemeral_seed is not None:
+        agent._ephemeral_seed = None
+    return ephemeral_seed
+
+
 def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides):
     ctx_len = getattr(agent, "context_compressor", None)
     ephemeral_out = _consume_ephemeral_max_output(agent)
@@ -1522,14 +1537,23 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)
     if agent.api_mode == "anthropic_messages":
-        return _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
-    if agent.api_mode == "bedrock_converse":
-        return _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config)
-    # Rotation-stable logical cache scope shared by every OpenAI-wire branch
-    # (memoized on the agent); anthropic/bedrock above don't use it.
-    cache_scope_id = _prompt_cache_scope_for_agent(agent)
-    builder = _build_codex_kwargs if agent.api_mode == "codex_responses" else _build_chat_completions_kwargs
-    return builder(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id)
+        kwargs = _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config, request_overrides)
+    elif agent.api_mode == "bedrock_converse":
+        kwargs = _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config)
+    else:
+        # Rotation-stable logical cache scope shared by every OpenAI-wire branch
+        # (memoized on the agent); anthropic/bedrock above don't use it.
+        cache_scope_id = _prompt_cache_scope_for_agent(agent)
+        builder = _build_codex_kwargs if agent.api_mode == "codex_responses" else _build_chat_completions_kwargs
+        kwargs = builder(agent, api_messages, tools_for_api, reasoning_config, request_overrides, cache_scope_id)
+    # One-shot fresh-sampling seed for the repetition-loop retry (turn_truncation).
+    # Consumed exactly once on the chat-completions wire: the restart path resets
+    # s.api_kwargs and every attempt's request is rebuilt from scratch, so the seed
+    # must ride on the one-shot agent field to reach the retried request.
+    ephemeral_seed = _consume_ephemeral_seed(agent)
+    if ephemeral_seed is not None and agent.api_mode == "chat_completions":
+        kwargs["seed"] = ephemeral_seed
+    return kwargs
 
 
 def _model_dump_safe(obj):

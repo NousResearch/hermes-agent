@@ -51,6 +51,7 @@ class _FakeEndpoint:
     def __init__(self, channel: str, text: str, *, endless: bool, prefix: str = "") -> None:
         self.channel, self.text, self.endless, self.prefix = channel, text, endless, prefix
         self.requests = 0
+        self.bodies = []
         self._stop = threading.Event()
         endpoint = self
 
@@ -67,7 +68,8 @@ class _FakeEndpoint:
                 self.wfile.write(body)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                endpoint.bodies.append(raw)
                 endpoint.requests += 1
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -208,9 +210,37 @@ def test_looping_stream_is_cut_without_a_stream_callback(endpoint, api_mode, cha
 
     assert (result["completed"], result["failure_reason"]) == (False, "truncated")
     assert "Repetition Detected" in result["final_response"]
-    assert server.requests == 1  # cut once; never continued or retried into the same loop
+    # 1 initial cut + 3 fresh-sampling retries (#runaway-repetition retry): a model that loops on
+    # every attempt is cut after the bounded retries with the clear error, instead of churning the
+    # nested api/stream/continuation loops or resending on every loop (~30 cuts in one session).
+    assert server.requests == 4
     unit = loop.strip()[:40]
     assert not any(unit in json.dumps(m, ensure_ascii=False) for m in result["messages"])
+
+
+def test_retried_requests_carry_a_fresh_seed(endpoint):
+    """The fresh-sampling seed must reach the RETRIED request, not just the looped attempt's dict.
+
+    recover_from_truncation sets agent._ephemeral_seed on a cut; _build_api_kwargs_for_mode
+    consumes it onto the chat-completions request. Before the fix the seed was written to the
+    looped attempt's api_kwargs dict, which is never resent — the restart path resets
+    s.api_kwargs and every attempt's request is rebuilt from scratch — so all four request
+    bodies were identical and none carried a seed. At temperature 0 or with a fixed seed the
+    retry then re-sends the same request and the loop reproduces.
+    """
+    server = endpoint("content", _CYCLE_125650, endless=True, prefix="")
+
+    result = _run_turn(server, "chat_completions")
+
+    assert (result["completed"], result["failure_reason"]) == (False, "truncated")
+    assert len(server.bodies) == 4
+    bodies = [json.loads(b) for b in server.bodies]
+    # The first request loops before any cut fires, so it carries no nudge seed.
+    assert "seed" not in bodies[0]
+    # Each of the three fresh-sampling retries carries a seed, and they differ.
+    seeds = [b.get("seed") for b in bodies[1:]]
+    assert all(s is not None for s in seeds), f"retried requests missing seed: {seeds}"
+    assert len(set(seeds)) == len(seeds), f"retried requests reuse a seed: {seeds}"
 
 
 @pytest.mark.parametrize("text", [_ASKED_FOR_REPEAT, _DISTINCT_ROWS], ids=["asked-for-repeat", "distinct-rows"])

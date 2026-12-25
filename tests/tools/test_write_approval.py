@@ -531,3 +531,40 @@ def test_pending_record_must_match_filename(hermes_home, kind, verb):
 def test_pending_path_requires_eight_lowercase_hex_digits(hermes_home, key):
     with pytest.raises(ValueError):
         wa._pending_path(wa.MEMORY, key)
+
+
+@pytest.mark.parametrize("shape", ["flat", "batch"])
+@pytest.mark.parametrize("change", [
+    {"action": "write_file", "file_content": "new\n"},
+    {"action": "patch", "old_string": "PRIVATE", "new_string": "X"},
+], ids=["write_file", "patch"])
+@pytest.mark.parametrize("spelling", [
+    "traversal", "absolute", pytest.param("link", marks=pytest.mark.platforms("posix"))])
+def test_skills_diff_never_reads_a_target_approval_would_refuse(hermes_home, tmp_path, spelling, change, shape):
+    """Staging precedes the write handler's path check, so /skills diff must apply it before reading:
+    a file outside the skill is reported as refused, never shown."""
+    from pathlib import Path
+    from tools.skill_manager_tool import skill_manage
+
+    references = Path(hermes_home, "skills", "demo", "references")
+    references.mkdir(parents=True)
+    (references.parent / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\n# Demo\n", encoding="utf-8")
+    (references / "notes.md").write_text("PRIVATE to the skill\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("PRIVATE-LINE\n", encoding="utf-8")
+    if spelling == "link":
+        (references / "link.md").symlink_to(outside)
+    target = {"traversal": os.path.relpath(outside, references.parent), "absolute": str(outside),
+              "link": "references/link.md"}[spelling]
+    _set_approval("skills", True)
+
+    def staged_diff(file_path):
+        op = {"name": "demo", "file_path": file_path, **change}
+        staged = json.loads(skill_manage(**op) if shape == "flat"
+                            else skill_manage(action="", name="", operations=[op]))
+        return staged["pending_id"], commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+
+    pending_id, preview = staged_diff(target)
+    assert "PRIVATE-LINE" not in preview and f"({change['action']} would fail: " in preview, preview
+    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", pending_id]).startswith("Approved 0 ")
+    assert "-PRIVATE to the skill" in staged_diff("references/notes.md")[1]  # an accepted target still previews

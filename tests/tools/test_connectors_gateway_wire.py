@@ -115,6 +115,8 @@ def test_every_contract_execute_code_is_classified_for_its_outcome():
     ("OUTCOME_UNKNOWN", "backend", 500, False),
     ("OUTCOME_UNKNOWN", None, None, False),    # a legacy slot saying it does not know
     ("PROVIDER_TIMEOUT", None, 400, False),    # the code wins over a 4xx
+    ("DB_OUTCOME_UNKNOWN", "backend", 422, False),
+    ("FEEDBACK_NOT_CONFIRMED", "backend", 429, False),
     ("NEW_BACKEND_CODE", "backend", None, False),
     ("NEW_BACKEND_CODE", "backend", 409, False),  # accepted, then the service behind the gateway failed
     ("RATE_LIMITED", None, 429, True),         # a 4xx refuses the request itself

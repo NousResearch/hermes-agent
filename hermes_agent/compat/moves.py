@@ -127,4 +127,6 @@ MOVES: dict[str, str] = {
     "agent.compression_lock_attestation": "agent.compaction.compression_lock_attestation",
     "agent.compression_marker": "agent.compaction.compression_marker",
     "agent.native_compaction": "agent.compaction.native_compaction",
+    # Same move; the pinned tldr catalog plugin imports this one.
+    "agent.compaction_display": "agent.compaction.compaction_display",
 }

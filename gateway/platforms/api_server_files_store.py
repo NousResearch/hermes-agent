@@ -6,7 +6,7 @@ import os
 import secrets
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
 
 from gateway.platforms.base import validate_inbound_media_size
@@ -21,7 +21,7 @@ def _root() -> Path:
 
 def _load_index(root: Path) -> list[dict]:
     try:
-        with open(root / "index.json", encoding="utf-8") as fh:
+        with open(root / "index.json", encoding="utf-8-sig") as fh:
             records = json.load(fh)
     except FileNotFoundError:
         return []
@@ -57,7 +57,7 @@ class FilesStore:
             "mime_type": mime_type,
             "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now(UTC).isoformat(),
         }
         with _LOCK:
             root = _root()

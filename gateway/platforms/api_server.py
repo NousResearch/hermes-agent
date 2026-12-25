@@ -113,7 +113,10 @@ except ImportError:
 from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
+    api_server_files_routes as _files_routes,
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
+from gateway.platforms.api_server_session_message import (
+    _request_turn_author, _session_chat_user_message, _session_chat_user_message_async)
 from gateway.platforms import api_server_drain as _api_drain, docker_media_paths as _docker_media
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
@@ -470,12 +473,6 @@ def _multimodal_validation_error(exc: ValueError, *, param: str) -> web.Response
     return _error_response(message, 404 if code == "file_not_found" else 400, code=code, param=param)
 
 
-def _normalize_mime_type(value: Any) -> str:
-    """Bare lowercase media type for stored uploads (``text/plain; charset=utf-8`` → ``text/plain``)."""
-    media_type = str(value or "").split(";", 1)[0].strip().lower()
-    return media_type or "application/octet-stream"
-
-
 def _reap_disconnected_agent_processes(
     agent: Any, *, source: str = "api_server_sse_disconnect") -> None:
     """Reap background processes an abandoned API-server turn created (these turns bypass
@@ -540,45 +537,6 @@ def _clear_turn_process_ownership(agent: Any) -> None:
     agent._gateway_turn_process_task_id = ""
     agent._gateway_turn_process_baseline = frozenset()
     agent._gateway_turn_process_epoch = None
-
-
-def _session_chat_user_message(body: dict[str, Any], *, param: str = "message") -> tuple[Any, Optional[web.Response]]:
-    """Parse and normalize session chat ``message`` / ``input`` like chat completions."""
-    user_message = body.get("message") or body.get("input")
-    if not _content_has_visible_payload(user_message):
-        return None, _error_response("Missing 'message' field", 400, code="missing_message")
-    try:
-        return _normalize_multimodal_content(user_message), None
-    except ValueError as exc:
-        return None, _multimodal_validation_error(exc, param=param)
-
-
-async def _session_chat_user_message_async(body: dict[str, Any], *, param: str = "message") -> tuple[Any, Optional[web.Response]]:
-    """Session-chat message: sync normalize first, then materialize ``__attachment__`` markers.
-
-    The sync parse rejects ``file_id`` (``files_store=None``) before materialization, so
-    session ``file_id`` keeps that phase-1 rejection; inline/URL attachments materialize here.
-    """
-    content, err = _session_chat_user_message(body, param=param)
-    if err is not None:
-        return None, err
-    from gateway.platforms.api_server_attachments import materialize_content
-    from gateway.platforms.api_server_files_store import FilesStore
-    try:
-        return await materialize_content(content, role="user", files_store=FilesStore()), None
-    except ValueError as exc:
-        return None, _multimodal_validation_error(exc, param=param)
-
-
-def _request_turn_author(body: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Normalized body ``author``, None when absent or null, ValueError when not an object. It only labels memory."""
-    raw = body.get("author")
-    if raw is None:
-        return None
-    if not isinstance(raw, dict):
-        raise ValueError("author must be an object")
-    from agent.turn_author import parse_turn_author
-    return parse_turn_author(raw)
 
 
 _USAGE_TOKEN_KEYS = ("input_tokens", "output_tokens", "total_tokens")
@@ -1560,11 +1518,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/sessions/{session_id}/model", self._handle_session_model_lock),
             ("POST", "/v1/chat/completions", self._handle_chat_completions),
             ("POST", "/v1/responses", self._handle_responses),
-            ("POST", "/v1/files", self._handle_upload_file),
-            ("GET", "/v1/files", self._handle_list_files),
-            ("GET", "/v1/files/{file_id}", self._handle_get_file),
-            ("GET", "/v1/files/{file_id}/content", self._handle_get_file_content),
-            ("DELETE", "/v1/files/{file_id}", self._handle_delete_file),
             ("GET", "/v1/responses/{response_id}", self._handle_get_response),
             ("DELETE", "/v1/responses/{response_id}", self._handle_delete_response),
             # Platform event ingress: authenticated by the target adapter's own verifier,
@@ -1578,6 +1531,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("POST", "/api/jobs/{job_id}/pause", self._handle_pause_job),
             ("POST", "/api/jobs/{job_id}/resume", self._handle_resume_job),
             ("POST", "/api/jobs/{job_id}/run", self._handle_run_job)]
+        routes.extend(_files_routes._http_routes(self))
         routes.extend(_room_grants._http_routes(self))
         routes.extend(_api_runs._http_routes(self))
         if _CRON_AVAILABLE:
@@ -2392,61 +2346,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return _error_response("Failed to enumerate toolsets", 500, err_type="server_error")
         return web.json_response({"object": "list", "platform": "api_server", "data": data})
 
-    # -- /v1/files: uploaded attachments referenced by file_id --------------------------
-
-    @_require_auth
-    async def _handle_upload_file(self, request: web.Request) -> web.Response:
-        """POST /v1/files — store raw bytes under ``?filename=`` (default ``"file"``)."""
-        from gateway.platforms.api_server_attachments import request_body_max_bytes
-        from gateway.platforms.api_server_files_store import FilesStore
-        limit = request_body_max_bytes()
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in request.content.iter_chunked(64 * 1024):
-            total += len(chunk)
-            if total > limit:
-                return _error_response("Request body too large.", 413, code="body_too_large")
-            chunks.append(chunk)
-        try:
-            record = FilesStore().upload(b"".join(chunks), request.query.get("filename") or "file",
-                                         _normalize_mime_type(request.headers.get("Content-Type")))
-        except ValueError:
-            return _error_response("File too large.", 400, code="file_too_large")
-        return web.json_response(record)
-
-    @_require_auth
-    async def _handle_list_files(self, request: web.Request) -> web.Response:
-        """GET /v1/files — stored file records."""
-        from gateway.platforms.api_server_files_store import FilesStore
-        return web.json_response({"data": FilesStore().list_files()})
-
-    @_require_auth
-    async def _handle_get_file(self, request: web.Request) -> web.Response:
-        """GET /v1/files/{file_id} — one stored file record."""
-        from gateway.platforms.api_server_files_store import FilesStore
-        record = FilesStore().get(request.match_info["file_id"])
-        if record is None:
-            return _error_response("File not found.", 404, code="file_not_found")
-        return web.json_response(record)
-
-    @_require_auth
-    async def _handle_get_file_content(self, request: web.Request) -> web.Response:
-        """GET /v1/files/{file_id}/content — the stored bytes."""
-        from gateway.platforms.api_server_files_store import FilesStore
-        store = FilesStore()
-        record = store.get(request.match_info["file_id"])
-        data = store.read(request.match_info["file_id"]) if record is not None else None
-        if record is None or data is None:
-            return _error_response("File not found.", 404, code="file_not_found")
-        return web.Response(body=data, content_type=record["mime_type"] or "application/octet-stream")
-
-    @_require_auth
-    async def _handle_delete_file(self, request: web.Request) -> web.Response:
-        """DELETE /v1/files/{file_id} — remove a stored file."""
-        from gateway.platforms.api_server_files_store import FilesStore
-        if not FilesStore().delete(request.match_info["file_id"]):
-            return _error_response("File not found.", 404, code="file_not_found")
-        return web.json_response({"deleted": True})
 
     # -- /api/sessions: thin client/session resource API -------------------------------
 

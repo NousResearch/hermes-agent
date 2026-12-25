@@ -453,7 +453,9 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               <div className="agent-directory-shared-row">
                 <div className="agent-directory-card-copy">
                   <span className="agent-directory-card-name">AI accounts &amp; keys</span>
-                  <span className="agent-directory-card-meta">Shared by all your agents. Managed in Settings.</span>
+                  <span className="agent-directory-card-meta">
+                    Accounts, API keys, and custom endpoints for each agent. Managed in Settings.
+                  </span>
                 </div>
                 <button
                   className="agent-directory-settings-link"

@@ -457,9 +457,10 @@ def propagate_context_to_thread(target: Callable) -> Callable:
     """Wrap *target* to run with the *current* thread's ContextVars, per-thread prompt callbacks
     (approval, sudo, password-manager unlock) and tool whitelist.
 
-    Fail-closed: if callback installation raises they stay ``None`` — dangerous commands are then
-    denied by ``prompt_dangerous_approval`` and the gateway approval queue blocks. The whitelist is the
-    opposite, none allows every tool, so it is carried on its own and *target* does not run without it.
+    Fail-closed: if a callback cannot be carried, a worker with none of its own runs without it —
+    dangerous commands are then denied by ``prompt_dangerous_approval`` and the gateway approval queue
+    blocks. The whitelist is the opposite, none allows every tool, so it is carried on its own and
+    *target* does not run without it.
     """
     ctx = contextvars.copy_context()
     # A background fork's dispatch-side tool whitelist: without it a parallel batch escapes it.

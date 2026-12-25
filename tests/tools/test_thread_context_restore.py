@@ -70,6 +70,12 @@ def test_a_call_whose_whitelist_cannot_be_installed_does_not_run(carry, monkeypa
     assert not ran
 
 
+def test_a_whitelist_that_cannot_be_read_refuses_the_dispatch(carry, monkeypatch):
+    monkeypatch.setattr(context, "_get_tool_whitelist", _broken)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        carry(lambda: None)
+
+
 def test_an_inline_run_leaves_the_capturing_threads_state_as_it_was(carry):
     def approve(*_args, **_kwargs):
         return "deny"

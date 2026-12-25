@@ -4,14 +4,22 @@ On Windows, stat-ing it raises WinError 123. POSIX allows ``:`` in file names, s
 that name in the CWD makes any such read observable there.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import plugin_oauth, plugins_cmd, plugins_discovery, web_server_dashboard
+from hermes_cli import (
+    plugin_oauth,
+    plugins_cmd,
+    plugins_cmd_catalog,
+    plugins_discovery,
+    web_server_dashboard,
+)
 from hermes_cli.plugins_cmd_listing import cmd_list, cmd_show
 from hermes_cli.plugins_settings.cli import cmd_config
+from hermes_cli.web_routers import dashboard_ui
 import tui_gateway.server as tui_server
 
 _TARGET = "demo_plugin:register"
@@ -69,6 +77,7 @@ def _config(capsys):
 def _oauth(capsys):
     assert plugin_oauth._installed_client("ep-demo", "decoy") is None
     assert plugin_oauth._logout_key("ep-demo", "decoy") is None
+    assert plugin_oauth._logout_owned_provider("ep-demo", "decoy") is False
 
 
 def _rpc_rows(capsys):
@@ -92,7 +101,53 @@ def _recall(capsys):
     assert gate.action == "load"
 
 
-_SURFACES = [_hub, _list, _show, _config, _oauth, _rpc_rows, _rpc_settings, _recall]
+def _dashboard_catalog(capsys):
+    result = asyncio.run(dashboard_ui.get_plugins_catalog(SimpleNamespace()))
+    assert isinstance(result, dict)
+
+
+_SURFACES = [_hub, _list, _show, _config, _oauth, _rpc_rows, _rpc_settings, _recall, _dashboard_catalog]
+
+
+def _install_spies(monkeypatch):
+    """Record directory arguments forwarded to manifest, OAuth key, catalog, and recall helpers."""
+    read = []
+    real_read = plugins_cmd._read_manifest
+    monkeypatch.setattr(plugins_cmd, "_read_manifest", lambda d: read.append(str(d)) or real_read(d))
+
+    key_calls = []
+    real_key = plugin_oauth.plugin_key
+    monkeypatch.setattr(plugin_oauth, "plugin_key", lambda d: key_calls.append(str(d)) or real_key(d))
+
+    dir_args = []
+    real_cat_ann = plugins_cmd_catalog.catalog_annotation
+    monkeypatch.setattr(
+        plugins_cmd_catalog,
+        "catalog_annotation",
+        lambda d: (dir_args.append(("catalog_annotation", d)), real_cat_ann(d))[1],
+    )
+    real_rem_ann = plugins_cmd_catalog.removed_annotation
+    monkeypatch.setattr(
+        plugins_cmd_catalog,
+        "removed_annotation",
+        lambda name, d, removed: (dir_args.append(("removed_annotation", d)), real_rem_ann(name, d, removed))[1],
+    )
+    real_removal = plugins_cmd_catalog.installed_plugin_removal
+    monkeypatch.setattr(
+        plugins_cmd_catalog,
+        "installed_plugin_removal",
+        lambda name, d: (dir_args.append(("installed_plugin_removal", d)), real_removal(name, d))[1],
+    )
+    real_catalog_state = plugins_cmd_catalog.installed_catalog_state
+
+    def _spy_catalog_state(installed):
+        for alias, info in installed.items():
+            dir_args.append((f"installed_catalog_state:{alias}", info.get("dir")))
+        return real_catalog_state(installed)
+
+    monkeypatch.setattr(plugins_cmd_catalog, "installed_catalog_state", _spy_catalog_state)
+    monkeypatch.setattr(dashboard_ui, "_require_token", lambda request: None)
+    return read, key_calls, dir_args
 
 
 @pytest.mark.platforms("posix")  # the decoy directory name is illegal on Windows
@@ -107,17 +162,13 @@ def test_entrypoint_identifier_is_never_read_as_a_plugin_dir(surface, monkeypatc
     monkeypatch.chdir(tmp_path)
     row = ("ep-demo", "1.0", "demo", "entrypoint", _TARGET, "ep-demo")
     monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: _FakeInventory([row]))
-    read = []
-    real_read = plugins_cmd._read_manifest
-    monkeypatch.setattr(plugins_cmd, "_read_manifest", lambda d: read.append(str(d)) or real_read(d))
-    key_calls = []
-    real_key = plugin_oauth.plugin_key
-    monkeypatch.setattr(plugin_oauth, "plugin_key", lambda d: key_calls.append(str(d)) or real_key(d))
+    read, key_calls, dir_args = _install_spies(monkeypatch)
 
     surface(capsys)
 
     assert read == []
     assert key_calls == []
+    assert [call for call in dir_args if call[1] == _TARGET] == []
 
 
 @pytest.mark.platforms("windows")
@@ -126,11 +177,10 @@ def test_entrypoint_identifier_does_not_raise_winerror_123(surface, monkeypatch,
     """Native Windows verification: ``demo_plugin:register`` must never hit filesystem probes (#170767)."""
     row = ("ep-demo", "1.0", "demo", "entrypoint", _TARGET, "ep-demo")
     monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: _FakeInventory([row]))
-    key_calls = []
-    real_key = plugin_oauth.plugin_key
-    monkeypatch.setattr(plugin_oauth, "plugin_key", lambda d: key_calls.append(str(d)) or real_key(d))
+    _read, key_calls, dir_args = _install_spies(monkeypatch)
     web_server_dashboard._invalidate_plugins_hub_cache()
 
     surface(capsys)
 
     assert key_calls == []
+    assert [call for call in dir_args if call[1] == _TARGET] == []

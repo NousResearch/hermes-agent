@@ -298,14 +298,15 @@ def _find_skill_path(name: str) -> Optional[Path]:
     return found["path"] if found else None
 
 
-def _refused_target(name: str, file_path: Optional[str]) -> Optional[str]:
-    """Why approval would refuse this supporting-file path, or None. The path is staged before the
+def _refused_target(name: str, action: str, file_path: Optional[str]) -> Optional[str]:
+    """Why approval would refuse this write_file/patch target, or None. The path is staged before the
     write handler checks it, so the preview applies the same check before it reads anything."""
-    manager = _skill_manager()
-    skill_dir = _find_skill_path(name) if file_path else None
+    if action == "patch" and not file_path:
+        return None  # approval patches SKILL.md itself
+    manager, skill_dir = _skill_manager(), _find_skill_path(name)
     if manager is None or skill_dir is None:
         return None  # no installed skill, so the preview reads nothing
-    _target, refusal = manager._resolve_supporting_file(skill_dir, file_path)
+    _target, refusal = manager._resolve_supporting_file(skill_dir, file_path or "")
     return refusal["error"] if refusal else None
 
 
@@ -367,7 +368,7 @@ def _preview_op(payload, staged) -> tuple[str, Optional[str]]:
 
     # patch/write_file target a file inside the skill; edit always targets SKILL.md.
     target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
-    if action != "edit" and (refusal := _refused_target(name, payload.get("file_path"))):
+    if action != "edit" and (refusal := _refused_target(name, action, payload.get("file_path"))):
         return f"({action} would fail: {refusal})", None
     current = _staged_base(name, target_label, staged)
 

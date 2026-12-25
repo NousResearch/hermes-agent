@@ -568,3 +568,20 @@ def test_skills_diff_never_reads_a_target_approval_would_refuse(hermes_home, tmp
     assert "PRIVATE-LINE" not in preview and f"({change['action']} would fail: " in preview, preview
     assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", pending_id]).startswith("Approved 0 ")
     assert "-PRIVATE to the skill" in staged_diff("references/notes.md")[1]  # an accepted target still previews
+
+
+def test_skills_diff_reports_a_write_file_without_a_path(hermes_home):
+    """Approval refuses it, so the preview must not show it as a SKILL.md replacement."""
+    from pathlib import Path
+    from tools.skill_manager_tool import skill_manage
+
+    skill = Path(hermes_home, "skills", "demo")
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: demo\ndescription: d\n---\n\n# Demo\n", encoding="utf-8")
+    _set_approval("skills", True)
+    staged = json.loads(skill_manage(action="write_file", name="demo", file_content="new\n"))
+
+    preview = commands.handle_pending_subcommand(wa.SKILLS, ["diff", staged["pending_id"]])
+
+    assert "(write_file would fail: " in preview and "-# Demo" not in preview, preview
+    assert commands.handle_pending_subcommand(wa.SKILLS, ["approve", staged["pending_id"]]).startswith("Approved 0 ")

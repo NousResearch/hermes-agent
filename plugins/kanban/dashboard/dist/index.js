@@ -619,6 +619,136 @@
   }
 
   // -------------------------------------------------------------------------
+  // Lineage grouping
+  //
+  // Tasks connected through task_links (a task and everything derived from
+  // it, at any depth) form one lineage. The board paints each lineage with a
+  // stable colour, keeps its cards contiguous inside every status column and
+  // wraps them in a tinted band with the root task's title, so it is obvious
+  // which cards were derived together.
+  // -------------------------------------------------------------------------
+
+  // Evenly spaced around the hue wheel by golden angle, so sibling groups on
+  // the same column never share a colour (up to ~360 groups). Colours are
+  // assigned in root-creation order, so a newly derived group lands at the end
+  // and existing groups keep their colour.
+  function lineageColorFor(index) {
+    const hue = Math.round((index * 137.508 + 18) % 360);
+    return `hsl(${hue} 62% 58%)`;
+  }
+
+  function lineageTimestamp(value) {
+    if (typeof value === "number") return value;
+    if (!value) return 0;
+    const parsed = Date.parse(value);
+    return isNaN(parsed) ? 0 : parsed;
+  }
+
+  function buildLineageMap(boardData) {
+    if (!boardData || !boardData.columns) return null;
+    const tasks = [];
+    const byId = {};
+    const cols = Array.isArray(boardData.columns)
+      ? boardData.columns
+      : Object.keys(boardData.columns).map(function (k) {
+          return { tasks: boardData.columns[k] || [] };
+        });
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i] || {};
+      const list = Array.isArray(col) ? col : (col.tasks || []);
+      for (let j = 0; j < list.length; j++) {
+        tasks.push(list[j]);
+        byId[list[j].id] = list[j];
+      }
+    }
+    const parent = {};
+    function find(x) {
+      let r = x;
+      while (parent[r] != null && parent[r] !== r) r = parent[r];
+      let cur = x;
+      while (parent[cur] != null && parent[cur] !== cur) {
+        const nxt = parent[cur];
+        parent[cur] = r;
+        cur = nxt;
+      }
+      return r;
+    }
+    function union(a, b) {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent[ra] = rb;
+    }
+    const linked = {};
+    for (let i = 0; i < tasks.length; i++) {
+      const tk = tasks[i];
+      const l = tk.links;
+      if (!l) continue;
+      const ps = l.parents || [];
+      const cs = l.children || [];
+      for (let j = 0; j < ps.length; j++) {
+        if (byId[ps[j]]) { linked[tk.id] = true; linked[ps[j]] = true; union(tk.id, ps[j]); }
+      }
+      for (let j = 0; j < cs.length; j++) {
+        if (byId[cs[j]]) { linked[tk.id] = true; linked[cs[j]] = true; union(tk.id, cs[j]); }
+      }
+    }
+    const comps = {};
+    for (let i = 0; i < tasks.length; i++) {
+      const tk = tasks[i];
+      if (!linked[tk.id]) continue;
+      const r = find(tk.id);
+      (comps[r] = comps[r] || []).push(tk);
+    }
+    const map = {};
+    const compKeys = Object.keys(comps);
+    const groups = [];
+    for (let i = 0; i < compKeys.length; i++) {
+      const members = comps[compKeys[i]];
+      if (members.length < 2) continue;
+      // The root is the topmost ancestor in the component (no linked parent
+      // present on the board); ties / cycles fall back to the oldest task.
+      let root = null;
+      for (let j = 0; j < members.length; j++) {
+        const tk = members[j];
+        const ps = (tk.links && tk.links.parents) || [];
+        let hasParent = false;
+        for (let k = 0; k < ps.length; k++) {
+          if (byId[ps[k]] && ps[k] !== tk.id) { hasParent = true; break; }
+        }
+        if (hasParent) continue;
+        if (!root ||
+            lineageTimestamp(tk.created_at) < lineageTimestamp(root.created_at) ||
+            (lineageTimestamp(tk.created_at) === lineageTimestamp(root.created_at) && tk.id < root.id)) {
+          root = tk;
+        }
+      }
+      if (!root) {
+        root = members.slice().sort(function (a, b) {
+          return lineageTimestamp(a.created_at) - lineageTimestamp(b.created_at) || (a.id < b.id ? -1 : 1);
+        })[0];
+      }
+      groups.push({ root: root, members: members });
+    }
+    groups.sort(function (a, b) {
+      return lineageTimestamp(a.root.created_at) - lineageTimestamp(b.root.created_at) ||
+        (a.root.id < b.root.id ? -1 : a.root.id > b.root.id ? 1 : 0);
+    });
+    for (let i = 0; i < groups.length; i++) {
+      const root = groups[i].root;
+      const members = groups[i].members;
+      const info = {
+        key: root.id,
+        rootId: root.id,
+        rootTitle: root.title || root.id,
+        color: lineageColorFor(i),
+        size: members.length,
+      };
+      for (let j = 0; j < members.length; j++) map[members[j].id] = info;
+    }
+    return Object.keys(map).length ? map : null;
+  }
+
+  // -------------------------------------------------------------------------
   // Root page
   // -------------------------------------------------------------------------
 
@@ -814,7 +944,11 @@
       };
     }, [!!boardData, board, scheduleReload]);
 
-    // --- filtering ----------------------------------------------------------
+    // --- lineage grouping / filtering ---------------------------------------
+    const lineageByTask = useMemo(function () {
+      return buildLineageMap(boardData);
+    }, [boardData]);
+
     const filteredBoard = useMemo(function () {
       if (!boardData) return null;
       const q = search.trim().toLowerCase();
@@ -829,10 +963,27 @@
       };
       return Object.assign({}, boardData, {
         columns: boardData.columns.map(function (col) {
-          return Object.assign({}, col, { tasks: col.tasks.filter(filterTask) });
+          const mapped = col.tasks.filter(filterTask).map(function (tk) {
+            const lin = lineageByTask && lineageByTask[tk.id];
+            return lin ? Object.assign({}, tk, { _lineage: lin }) : tk;
+          });
+          // Pull every lineage's cards together at the first appearance of
+          // the group; standalone cards keep their relative order.
+          const ordered = [];
+          const placed = {};
+          for (let i = 0; i < mapped.length; i++) {
+            const tk = mapped[i];
+            if (!tk._lineage) { ordered.push(tk); continue; }
+            if (placed[tk._lineage.key]) continue;
+            placed[tk._lineage.key] = true;
+            for (let j = 0; j < mapped.length; j++) {
+              if (mapped[j]._lineage && mapped[j]._lineage.key === tk._lineage.key) ordered.push(mapped[j]);
+            }
+          }
+          return Object.assign({}, col, { tasks: ordered });
         }),
       });
-    }, [boardData, tenantFilter, assigneeFilter, search]);
+    }, [boardData, lineageByTask, tenantFilter, assigneeFilter, search]);
 
     // --- actions ------------------------------------------------------------
     // Performs the actual move (optimistic UI + PATCH) once any required
@@ -3002,6 +3153,61 @@
       });
     }, [props.column, props.laneByProfile]);
 
+    const renderCard = function (tk) {
+      return h(TaskCard, {
+        key: tk.id, task: tk,
+        selected: props.selectedIds.has(tk.id),
+        failed: props.failedIds && props.failedIds.has(tk.id),
+        draggingTaskId: props.draggingTaskId,
+        draggingSource: props.draggingTaskId && props.selectedIds.has(props.draggingTaskId) && props.selectedIds.size > 1 && props.selectedIds.has(tk.id),
+        toggleSelected: props.toggleSelected,
+        toggleRange: props.toggleRange,
+        onOpen: props.onOpen,
+      });
+    };
+
+    // Group contiguous cards that share one lineage into a tinted band with
+    // the root task's title; standalone cards render exactly as before.
+    const renderTaskList = function (tasks) {
+      const blocks = [];
+      for (let i = 0; i < tasks.length; i++) {
+        const tk = tasks[i];
+        const lin = tk._lineage;
+        const last = blocks[blocks.length - 1];
+        if (lin && last && last.type === "group" && last.key === lin.key) {
+          last.tasks.push(tk);
+        } else if (lin) {
+          blocks.push({ type: "group", key: lin.key, info: lin, tasks: [tk] });
+        } else {
+          blocks.push({ type: "single", task: tk });
+        }
+      }
+      return blocks.map(function (block, idx) {
+        if (block.type === "single") return renderCard(block.task);
+        const lin = block.info;
+        const colCount = block.tasks.length;
+        const countLabel = colCount === lin.size ? String(lin.size) : `${colCount}/${lin.size}`;
+        const headTitle = tx(
+          t,
+          "lineageGroupTitle",
+          "Derived group: {root} (root task {id}) · {inColumn} in this column / {total} in group",
+          { root: lin.rootTitle, id: lin.rootId, inColumn: colCount, total: lin.size },
+        );
+        return h("div", {
+          key: "lineage-" + lin.key + "-" + idx,
+          className: "hermes-kanban-lineage",
+          style: { "--lineage-color": lin.color },
+        },
+          h("div", { className: "hermes-kanban-lineage-head", title: headTitle },
+            h("span", { className: "hermes-kanban-lineage-dot" }),
+            h("span", { className: "hermes-kanban-lineage-title" }, "↳ ", lin.rootTitle),
+            h("span", { className: "hermes-kanban-lineage-count" }, countLabel),
+          ),
+          block.tasks.map(renderCard),
+        );
+      });
+    };
+
     const colHelp = getColumnHelp(t, props.column.name);
     const colLabel = getColumnLabel(t, props.column.name);
 
@@ -3063,32 +3269,10 @@
                     h("span", { className: "hermes-kanban-lane-name" }, lane.assignee),
                     h("span", { className: "hermes-kanban-lane-count" }, lane.tasks.length),
                   ),
-                  lane.tasks.map(function (tk) {
-                    return h(TaskCard, {
-                      key: tk.id, task: tk,
-                      selected: props.selectedIds.has(tk.id),
-                      failed: props.failedIds && props.failedIds.has(tk.id),
-                      draggingTaskId: props.draggingTaskId,
-                      draggingSource: props.draggingTaskId && props.selectedIds.has(props.draggingTaskId) && props.selectedIds.size > 1 && props.selectedIds.has(tk.id),
-                      toggleSelected: props.toggleSelected,
-                      toggleRange: props.toggleRange,
-                      onOpen: props.onOpen,
-                    });
-                  }),
+                  renderTaskList(lane.tasks),
                 );
               })
-            : props.column.tasks.map(function (tk) {
-                return h(TaskCard, {
-                  key: tk.id, task: tk,
-                  selected: props.selectedIds.has(tk.id),
-                  failed: props.failedIds && props.failedIds.has(tk.id),
-                  draggingTaskId: props.draggingTaskId,
-                  draggingSource: props.draggingTaskId && props.selectedIds.has(props.draggingTaskId) && props.selectedIds.size > 1 && props.selectedIds.has(tk.id),
-                  toggleSelected: props.toggleSelected,
-                  toggleRange: props.toggleRange,
-                  onOpen: props.onOpen,
-                });
-              }),
+            : renderTaskList(props.column.tasks),
       ),
     );
   }
@@ -3207,6 +3391,18 @@
                 "aria-label": `Select task ${t.id}`,
               }),
             ),
+            t._lineage
+              ? h("span", {
+                  className: "hermes-kanban-lineage-chip",
+                  style: { backgroundColor: t._lineage.color },
+                  title: tx(
+                    i18n,
+                    "lineageChipTitle",
+                    "Derived group: {root} (root task {id}, {total} cards)",
+                    { root: t._lineage.rootTitle, id: t._lineage.rootId, total: t._lineage.size },
+                  ),
+                })
+              : null,
             h("span", { className: "hermes-kanban-card-id",
                         title: `Task id: ${t.id}. Use this id with kanban_show, /kanban show, or hermes kanban show.` }, t.id),
             t.warnings && t.warnings.count > 0

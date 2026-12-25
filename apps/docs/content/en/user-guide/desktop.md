@@ -362,6 +362,14 @@ Provider and model changes remain a local draft until you click **Apply**. **Can
 
 **Inherit from main agent** uses the parent's model and credentials. **Custom model (use parent credentials)** overrides only the model. Existing direct endpoints are shown as **Direct endpoint override**. Applying a different route clears the superseded delegation endpoint, its stored key and its wire protocol together, without removing other request settings. If the catalog is unavailable, use **Custom provider...** and **Custom model…** to enter a route manually, or click **Retry** without losing your draft.
 
+#### Start from an office template
+
+The bundled **Office templates** plugin is off by default; turn it on in **Capabilities ▸ Plugins** once the agent has approved templates. It adds **Start from a template…** to the composer's **+** menu. Pick **Document**, **Spreadsheet** or **Presentation**, then a template card showing its preview, output type and required inputs. A card also says when the template file is missing (it cannot be inserted) or when the office skill helper for that format is not installed (it can be inserted; the note goes into the draft too).
+
+**Insert into draft** adds editable text naming the template, one blank line per input, and the template's notes to your current draft. Nothing is written, run or sent until you send it yourself; **Cancel**, closing the dialog or switching cards changes nothing, and each opening starts with no selection. The gallery and its copy follow the app language.
+
+Templates are per agent: each one is a folder `office-templates/<name>/` in that agent's Hermes home with a `manifest.json` (`version` 1, `title`, `format` `docx`/`xlsx`/`pptx`, `template` file name, `fields`, `instructions`, optional `preview` PNG) next to the template file. Switching agents shows that agent's templates only; an agent without the folder shows an empty gallery that says where to add one.
+
 ### File browser
 
 Explore and preview the working directory without leaving the app — useful for following along as the agent reads, writes, and edits files. Set the initial project directory with `hermes desktop --cwd <path>` (or the `HERMES_DESKTOP_CWD` environment variable).

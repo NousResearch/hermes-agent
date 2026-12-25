@@ -99,6 +99,55 @@ async def test_a_result_the_chat_started_on_the_old_conversation_lands_in_it_onc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('order', [('alpha', 'bravo'), ('bravo', 'alpha')])
+@pytest.mark.parametrize('kind', ['process', 'delegation'])
+async def test_batch_checks_prior_admissions_in_the_detached_conversation(monkeypatch, order, kind):
+    from agent.subagents import background as delegation
+
+    runner, _adapter, authority, _source, sent, ran, _gates, lane, ref_a = await _moved_on(monkeypatch)
+    old = ref_a.session_id
+    current = runner.session_store.peek_session_id(lane)
+    assert await _app_turn(authority, ref_a, 'app on A') == ('terminal', 'completed')
+    chat_before, ran_before = len(sent), len(ran)
+    runner._completion_notification_batch_window = 0
+
+    async def enqueue(name):
+        event = dict(_chat_started(kind, lane, old), session_id=f'proc_{name}', exit_code=7, output=f'RESULT_{name}')
+        return await runner._enqueue_process_completion_notification(f'[finished] RESULT_{name}', event)
+
+    events = {}
+    if kind == 'process':
+        assert await enqueue('alpha') is True
+    else:
+        for name in order:
+            event = dict(_chat_started(kind, lane, old), delegation_id=f'deleg_{name}', summary=f'RESULT_{name}')
+            events[name] = event
+            delegation._persist_dispatch(event)
+            delegation._persist_completion(event, {'status': 'completed', 'summary': event['summary']})
+        with monkeypatch.context() as lost_ack:
+            lost_ack.setattr(runner, '_settle_durable_claim', lambda *args: None)
+            assert await runner._deliver_async_delegation_group([dict(events['alpha'])]) is True
+        monkeypatch.setattr('persistence.sqlite.authority.coordination.DELEGATION_CLAIM_STALE_SECONDS', -1.0)
+    await asyncio.wait_for(authority.sessions[old].task, 10)
+    assert _noted(authority, old, 'RESULT_alpha')
+    runner._completion_deliveries_delivered.clear()
+    if kind == 'process':
+        assert await asyncio.gather(*(enqueue(name) for name in order)) == [True, True]
+    else:
+        assert await runner._deliver_async_delegation_group(list(events.values())) is True
+        for event in events.values():
+            row = delegation.get_durable_delegation(event['delegation_id'])
+            assert row is not None and row['delivery_state'] == 'delivered'
+    await asyncio.wait_for(authority.sessions[old].task, 10)
+    notes = [str(row.get('content')) for row in transcript_rows(authority.persistence, old)]
+    for name in order:
+        assert sum(text.count(f'RESULT_{name}') for text in notes) == 1
+    assert not _noted(authority, current, 'RESULT_')
+    assert runner.session_store.peek_session_id(lane) == current
+    assert (len(sent), len(ran)) == (chat_before, ran_before)
+
+
+@pytest.mark.asyncio
 async def test_a_result_of_the_apps_turn_that_finishes_after_the_chat_resumed_the_conversation_runs_there(monkeypatch):
     """A process the app's turn on A started (on A's own key) finishes after the chat ``/resume``d A:
     it runs as A's turn on the chat's route, never refused for a key that no longer names A."""

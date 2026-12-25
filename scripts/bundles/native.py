@@ -22,8 +22,18 @@ from pm.registry import get_package, walk
 from pm.store import current_target
 from pm.testenv import DEVELOPER_TOOLS
 
-# The browser tool installs it on first use; Squirrel.Mac before Electron 44.7 can't download a 1 GiB update ZIP.
-_FIRST_USE_ON_MACOS = frozenset({"chromium"})
+# Local AI engines (llamacpp-*) and Chromium install into the writable store on
+# demand instead of packing every GPU backend into every desktop installer.
+_FIRST_USE_TOOLS = frozenset({
+    "chromium",
+    "llamacpp-cpu",
+    "llamacpp-cuda",
+    "llamacpp-hip",
+    "llamacpp-metal",
+    "llamacpp-vulkan",
+})
+# Smart App Control blocks the unsigned Chrome for Testing download once its hash lacks cloud reputation; the bundle's signing pass signs this copy.
+_SIGNED_ON_WINDOWS = frozenset({"chromium"})
 # Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing
 # members uncompressed inside .hpkg lets MakeAppx compress 64 KiB blocks natively
 # while collapsing ~33k loose Windows uv-cache entries into one MSIX entry.
@@ -33,7 +43,7 @@ _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 def _bundle_package_names(target: str | None = None) -> list[str]:
     target = current_target() if target is None else target
-    left_out = _FIRST_USE_ON_MACOS if target.startswith("darwin-") else frozenset()
+    left_out = _FIRST_USE_TOOLS - _SIGNED_ON_WINDOWS if target.startswith("win32-") else _FIRST_USE_TOOLS
     names = [
         n
         for n in _lockfile().names()
@@ -249,11 +259,24 @@ def pack_uv_cache_archive(source: Path, archive_path: Path) -> int:
 
 # Audited non-runtime PortableGit trees to trim on Windows payloads:
 #   - usr/share/vim (2,362 Vim runtime/syntax/doc files)
-#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes),
+#   - <mingw>/share/doc/git-doc (1,162 Git .adoc/.html manpages & RelNotes)
+#   - <mingw>/lib/{tcl8.6,tk8.6} and <mingw>/share/{git-gui,gitk} (~1,037 Tcl/Tk GUI files for gitk/git-gui),
 #     where <mingw> is ucrt64 in the x64 build and clangarm64 in the arm64 one
 # Never touches bash.exe, git.exe, sh.exe, ssh.exe, coreutils, zoneinfo, or
 # license files (<mingw>/share/doc/xz/COPYING*, usr/share/licenses/**).
-PORTABLE_GIT_TRIM_SUBDIRS = ("usr/share/vim", "ucrt64/share/doc/git-doc", "clangarm64/share/doc/git-doc")
+PORTABLE_GIT_TRIM_SUBDIRS = (
+    "usr/share/vim",
+    "ucrt64/share/doc/git-doc",
+    "clangarm64/share/doc/git-doc",
+    "ucrt64/lib/tcl8.6",
+    "ucrt64/lib/tk8.6",
+    "ucrt64/share/git-gui",
+    "ucrt64/share/gitk",
+    "clangarm64/lib/tcl8.6",
+    "clangarm64/lib/tk8.6",
+    "clangarm64/share/git-gui",
+    "clangarm64/share/gitk",
+)
 _LICENSE_NAME_TOKENS = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")
 
 

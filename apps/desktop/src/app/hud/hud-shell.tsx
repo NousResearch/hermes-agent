@@ -68,7 +68,7 @@ function useRecentActivity(): [boolean, () => void] {
 
   const bumpRef = useRef(() => {})
 
-  // eslint-disable-next-line no-restricted-syntax -- timer handle, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- timer handle, not an atom mirror
   useEffect(() => {
     let signature = ''
 

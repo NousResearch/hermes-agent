@@ -87,6 +87,31 @@ def _field_type(spec: Mapping[str, Any]) -> str:
     return kind
 
 
+def portable_secret_env(manifest: Any) -> dict[str, bool]:
+    """A `plugin.json` has no `requires_env`: the variables its `config_schema` secrets are stored under
+    (:func:`secret_env_name`), reserved ones left out, each with whether any secret stored there is required."""
+    from hermes_cli.plugins_context import _BLOCKED_SECRET_ENV_VARS
+    from hermes_cli.plugins_manifest import manifest_key
+    if not manifest.portable:
+        return {}
+    names: dict[str, bool] = {}
+    for key, spec in manifest.config_schema.items():
+        name = secret_env_name(manifest_key(manifest), key, spec)
+        if _field_type(spec) == "secret" and name.upper() not in _BLOCKED_SECRET_ENV_VARS:
+            names[name] = names.get(name, False) or spec.get("required") is True
+    return names
+
+
+def declared_env_names(manifest: Any) -> frozenset[str]:
+    """Every env name a loaded manifest declares as its plugin's own: ``requires_env`` / ``optional_env``
+    (a name, or a mapping with ``name``) and a portable package's secrets. Reserved names are left out."""
+    from hermes_cli.plugins_context import _BLOCKED_SECRET_ENV_VARS
+    entries = (e.get("name") if isinstance(e, dict) else e for e in (*manifest.requires_env, *manifest.optional_env))
+    native = {name for name in entries
+              if isinstance(name, str) and name and name.upper() not in _BLOCKED_SECRET_ENV_VARS}
+    return frozenset(native | portable_secret_env(manifest).keys())
+
+
 def plugin_settings_fields(plugin_id: str, plugin_dir: Optional[Path]) -> list[dict[str, Any]]:
     """Renderable settings fields for one plugin: schema + the current value of each key.
 

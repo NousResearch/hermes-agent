@@ -169,8 +169,11 @@ def _cache_dir() -> Optional[Path]:
 
 
 def _load_index() -> dict:
+    d = _cache_dir()
+    if d is None:
+        return {}
     try:
-        data = json.loads((_cache_dir() / _INDEX_FILENAME).read_text(encoding="utf-8-sig"))
+        data = json.loads((d / _INDEX_FILENAME).read_text(encoding="utf-8-sig"))
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
@@ -270,7 +273,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
     try:
         file_path, cache_root = Path(entry["file"]), _cache_dir()
         # The index is plain JSON on disk; never let a tampered entry read outside cache/web.
-        if cache_root.resolve() not in file_path.resolve().parents:
+        if cache_root is None or cache_root.resolve() not in file_path.resolve().parents:
             return None
         content = file_path.read_text(encoding="utf-8-sig")
     except Exception:

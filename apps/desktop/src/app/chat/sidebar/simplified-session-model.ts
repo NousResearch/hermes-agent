@@ -1,14 +1,19 @@
+import { ambientOwnerConnectionId } from '@/api/client'
 import type { SessionInfo } from '@/hermes'
 import { sessionPinId } from '@/store/session'
 
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey } from './simplified-session-identity'
 
-export function ambiguousSessionIds(rows: readonly SessionInfo[]): Set<string> {
+export function ambiguousSessionIds(
+  rows: readonly SessionInfo[],
+  ambient = ambientOwnerConnectionId(),
+  installIdOf?: (connectionId: string) => string | undefined
+): Set<string> {
   const seen = new Map<string, string>()
   const ambiguous = new Set<string>()
 
   for (const row of rows) {
-    const ownerKey = sessionRowKey(row)
+    const ownerKey = sessionOwnerKey(row, row.id, ambient, installIdOf)
 
     if (seen.has(row.id) && seen.get(row.id) !== ownerKey) {
       ambiguous.add(row.id)
@@ -25,14 +30,19 @@ export function simplifiedPins(
   rows: readonly SessionInfo[],
   pinIds: readonly string[],
   pending: ReadonlySet<string>,
-  pinOverride?: (row: SessionInfo) => boolean | undefined
+  pinOverride?: (row: SessionInfo) => boolean | undefined,
+  ambient = ambientOwnerConnectionId(),
+  installIdOf?: (connectionId: string) => string | undefined,
+  pendingApplies?: (row: SessionInfo) => boolean
 ) {
-  const ambiguous = ambiguousSessionIds(rows)
+  const ambiguous = ambiguousSessionIds(rows, ambient, installIdOf)
+  // Rank/containment in one pass: a pin drag re-sorts every row, so an indexOf per row is O(S × P).
+  const rankById = new Map<string, number>()
 
-  const rank = (row: SessionInfo) => {
-    const index = pinIds.indexOf(sessionPinId(row))
-
-    return index < 0 ? pinIds.length : index
+  for (const [index, id] of pinIds.entries()) {
+    if (!rankById.has(id)) {
+      rankById.set(id, index)
+    }
   }
 
   return rows
@@ -43,13 +53,60 @@ export function simplifiedPins(
         return override
       }
 
-      const local = pinIds.includes(sessionPinId(row)) && !ambiguous.has(row.id)
+      const pinId = sessionPinId(row)
+      const local = rankById.has(pinId) && !ambiguous.has(row.id)
+      const isPending = pendingApplies
+        ? pendingApplies(row)
+        : pending.has(row.id) || pending.has(pinId)
 
-      if (pending.has(row.id) || pending.has(sessionPinId(row))) {
-        return local
+      if (isPending) {
+        // When the caller scoped `pendingApplies` to this row's own gateway/profile,
+        // the local pin set is authoritative even when another machine holds a same-ID twin.
+        return pendingApplies ? rankById.has(pinId) : local
       }
 
       return row.pinned === true || (row.pinned === undefined && local)
     })
-    .sort((a, b) => rank(a) - rank(b))
+    .sort(
+      (a, b) =>
+        (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
+    )
+}
+
+/**
+ * One row per chat for Pinned, a flat list across machines. One gateway can be saved twice (a direct
+ * address and an SSH connection), and each connection lists its chats, so every pinned chat showed
+ * twice (HADESK-486). Rows whose connections report the same install id are one chat. The copy kept
+ * is the one that can open it: a copy `openable` accepts (an open tile pins the chat to its route),
+ * then one on a usable connection (reachable and signed in), then the row on `owner` (the window's
+ * own connection), else the first. A connection with no known install id stands for itself. A bare
+ * row belongs to `owner`, as everywhere in the sidebar.
+ */
+export function onePinnedRowPerChat(
+  rows: readonly SessionInfo[],
+  gateway: {
+    installIdOf: (connectionId: string) => string | undefined
+    openable: (row: SessionInfo) => boolean
+    unusable: ReadonlySet<string>
+  },
+  owner: string | null
+): SessionInfo[] {
+  const kept = new Map<string, { rank: number; row: SessionInfo }>()
+
+  for (const row of rows) {
+    const connection = row.connection_id || owner || ''
+    const id = gateway.installIdOf(connection) ?? `connection:${connection}`
+    const key = JSON.stringify([id, row.profile?.trim() || 'default', sessionPinId(row)])
+
+    const rank =
+      (gateway.openable(row) ? 0 : 4) + (gateway.unusable.has(connection) ? 2 : 0) + (connection === owner ? 0 : 1)
+
+    const held = kept.get(key)
+
+    if (!held || rank < held.rank) {
+      kept.set(key, { rank, row })
+    }
+  }
+
+  return [...kept.values()].map(entry => entry.row)
 }

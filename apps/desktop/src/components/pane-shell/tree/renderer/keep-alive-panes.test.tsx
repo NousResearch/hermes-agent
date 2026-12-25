@@ -9,6 +9,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
 import { group, type LayoutNode, split } from '../model'
+import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '../parked-panes'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
@@ -190,6 +191,77 @@ it('keeps a live body continuously connected across replacement IDs, ancestry an
   expect(mounts.get('live')).toBe(1)
   expect(unmounts.get('live') ?? 0).toBe(0)
   expect(disconnected).not.toContain(page)
+})
+
+it('starts only the body asked for off screen, hidden and laid out, and shows that same body later', () => {
+  setTreePaneParked('restored', true)
+  registerPane('restored')
+  startTreePaneOffscreen('live')
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['plain'], { id: 'chat' }))
+  render(<LayoutTreeRoot />)
+
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  expect(page.dataset.visible).toBe('false')
+  expect(host.hasAttribute('inert')).toBe(true)
+  expect(host.style.width).toContain('1280px')
+  // A restored tab parked before it was ever shown still waits to be shown.
+  expect(guest('restored')).toBeNull()
+
+  act(() => setTreePaneParked('live', false))
+  setTree(group(['live'], { id: 'shown' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('restored', false))
+})
+
+it('starts a docked body behind another tab, and keeps it laid out until it is shown', () => {
+  registerPane('files', false)
+  registerPane('live')
+  setTree(group(['files', 'live'], { active: 'files', id: 'side' }))
+  render(<LayoutTreeRoot />)
+  expect(guest()).toBeNull()
+
+  act(() => startTreePaneBody('live'))
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  // The slot reports itself again when the panel changes; still never shown.
+  setTree(group(['files', 'live', 'extra'], { active: 'files', id: 'side-2' }))
+  expect(page.dataset.visible).toBe('false')
+  expect(host.style.width).toContain('1280px')
+
+  setTree(group(['files', 'live'], { active: 'live', id: 'side-2' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('live', false))
+})
+
+it('marks a hidden keep-alive host with data-pane-hidden and clears it when active', () => {
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  render(<LayoutTreeRoot />)
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+
+  // Active: no marker, no inert — CSS pauses nothing and the hidden-pane
+  // document lookups may see this pane's surface.
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'plain' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(true)
+  expect(host.hasAttribute('inert')).toBe(true)
+
+  setTree(group(['live', 'plain'], { id: 'zone', active: 'live' }))
+  expect(guest()).toBe(page)
+  expect(host.hasAttribute('data-pane-hidden')).toBe(false)
+  expect(host.hasAttribute('inert')).toBe(false)
 })
 
 // `inert` does not move focus off an element that already holds it: a hidden

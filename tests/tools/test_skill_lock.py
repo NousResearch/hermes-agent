@@ -25,7 +25,7 @@ def locked_home(tmp_path, monkeypatch):
 
 
 def test_file_tools_refuse_a_locked_skill_and_its_record(locked_home):
-    from tools.file_tools import patch_tool, write_file_tool
+    from tools.builtin.files.tool import patch_tool, write_file_tool
     locked = locked_home / "skills/ops/locked-skill/SKILL.md"
     free = locked_home / "skills/ops/free-skill/SKILL.md"
     before = locked.read_text()
@@ -103,7 +103,7 @@ def unreadable_record(locked_home, request):
 
 def test_a_damaged_lock_record_fails_closed_over_every_skill(unreadable_record):
     """An existing-but-unparsable sidecar means "locks unknown", not "nothing is locked"."""
-    from tools.file_tools import patch_tool, write_file_tool
+    from tools.builtin.files.tool import patch_tool, write_file_tool
 
     home = unreadable_record
     free = home / "skills/ops/free-skill/SKILL.md"
@@ -190,7 +190,7 @@ def test_a_damaged_lock_record_stays_protected_with_no_skills_on_disk(tmp_path, 
 def test_a_locked_skill_behind_a_symlinked_skill_dir_refuses_writes_to_its_real_path(locked_home, tmp_path):
     """A skill linked into a skills dir loads (the loader follows links), so the write guards must
     refuse its real path, not just the link."""
-    from tools.file_tools import patch_tool, write_file_tool
+    from tools.builtin.files.tool import patch_tool, write_file_tool
     from tools.skill_lock import command_refusal
     from tools import skill_usage
 

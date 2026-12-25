@@ -104,12 +104,15 @@ function setup() {
 ```javascript
 function keyPressed() {
   if (key === 'f') {
-    saveFrames('frame', 'png', 10, 30);
-    // 10 seconds, 30 fps → 300 PNG files
+    saveFrames('frame', 'png', 10, 22);
+    // 10 seconds, 22 fps → ~220 PNG files: frame0.png, frame1.png, ... (no padding)
+    // p5.js caps saveFrames() at 22 fps and 15 seconds; higher values are clamped
     // Downloads as individual files (browser may block bulk downloads)
   }
 }
 ```
+
+Encode with the matching rate and pattern: `ffmpeg -framerate 22 -start_number 0 -i frame%d.png -c:v libx264 -pix_fmt yuv420p output.mp4`. For 30/60 fps or longer clips, use the manual export below or `scripts/export-frames.js` (both write `frame-%04d.png`).
 
 ### Manual Frame Export (More Control)
 

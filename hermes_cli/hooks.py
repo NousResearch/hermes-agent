@@ -36,7 +36,7 @@ def _cmd_list(_args) -> None:
     if not specs and not outbound:
         print("No shell hooks or outbound webhooks configured in ~/.hermes/config.yaml.")
         print("See `hermes hooks --help` or")
-        print("    website/docs/user-guide/features/hooks.md")
+        print("    apps/docs/content/en/user-guide/features/hooks.md")
         print("for the config schema and worked examples.")
         return
 
@@ -53,7 +53,8 @@ def _cmd_list(_args) -> None:
             for spec in by_event[event]:
                 is_approved = (spec.event, spec.command) in approved
                 status = "✓ allowed" if is_approved else "✗ not allowlisted"
-                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s, {status})")
+                mode = ", async_rewake" if spec.async_rewake else ""
+                print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s{mode}, {status})")
                 entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
                 if entry and entry.get("approved_at"):
                     print(f"      approved_at: {entry['approved_at']}")
@@ -104,6 +105,10 @@ _DEFAULT_PAYLOADS = {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
     },
+    "on_tool_start": {
+        "tool_name": "terminal", "args": {"command": "echo hello"},
+        "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
+    },
     "post_tool_call": {
         "tool_name": "terminal", "args": {"command": "echo hello"},
         "session_id": "test-session", "task_id": "test-task", "tool_call_id": "test-call",
@@ -125,6 +130,11 @@ _DEFAULT_PAYLOADS = {
         "session_id": "test-session", "task_id": "test-task", "turn_id": "test-turn",
         "completed": True, "failed": False, "interrupted": False,
         "turn_exit_reason": "text_response(stop)", "model": "gpt-4", "platform": "cli",
+        "conversation_id": "test-session",
+    },
+    "on_steer_drained": {
+        "session_id": "test-session", "turn_id": "test-turn", "platform": "cli",
+        "text": "use the staging database", "stage": "after_tools",
     },
     "on_session_finalize": {"session_id": "test-session"},
     "on_session_reset": {"session_id": "test-session"},
@@ -215,7 +225,10 @@ def _cmd_test(args) -> None:
 
     specs = [s for s in shell_hooks.iter_configured_hooks(load_config()) if s.event == event]
     if for_tool:
-        specs = [s for s in specs if s.event not in {"pre_tool_call", "post_tool_call"} or s.matches_tool(for_tool)]
+        specs = [
+            s for s in specs
+            if s.event not in {"pre_tool_call", "on_tool_start", "post_tool_call"} or s.matches_tool(for_tool)
+        ]
     if not specs:
         print(f"No shell hooks configured for event: {event}")
         if for_tool:
@@ -225,6 +238,9 @@ def _cmd_test(args) -> None:
     print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
     for spec in specs:
         print(f"  → {spec.command}")
+        if spec.async_rewake and spec.timeout > shell_hooks.MAX_TIMEOUT_SECONDS:
+            print(f"      (async_rewake: runs in the foreground here, capped at {shell_hooks.MAX_TIMEOUT_SECONDS}s "
+                  f"instead of {spec.timeout}s)")
         _print_run_result(shell_hooks.run_once(spec, payload))
         print()
 
@@ -240,11 +256,15 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(text, 400)}")
-    # run_once always sets ``parsed`` (agent/shell_hooks.py::_evaluate_result), so it is available even
+    # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
     parsed = result.get("parsed")
-    if parsed:
+    if parsed and "wake" in parsed:
+        wake = parsed["wake"]
+        print(f"      wake (async_rewake, exit 2): {_truncate(wake, 400) or '<no output>'}" if wake is not None
+              else "      wake: <none; an async_rewake hook wakes its session only on exit 2>")
+    elif parsed:
         print(f"      parsed (Hermes wire shape): {json.dumps(parsed)}")
     else:
         print("      parsed: <none — hook contributed nothing to the dispatcher>")
@@ -324,6 +344,10 @@ def _doctor_one(spec, shell_hooks) -> int:
         print("      ℹ skipped JSON smoke test — not allowlisted yet. "
               "Approve the hook first (via TTY prompt or --accept-hooks), "
               "then re-run `hermes hooks doctor`.")
+    elif spec.async_rewake:
+        # It may wait for hours by design, and a synthetic firing would reach whatever it waits on.
+        print(f"      ℹ skipped smoke test: async_rewake hook (runs in the background, up to {spec.timeout}s). "
+              f"Fire it with `hermes hooks test {spec.event}` to see the wake it would deliver.")
     elif shell_hooks.script_is_executable(spec.command):
         result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
         if result.get("timed_out"):

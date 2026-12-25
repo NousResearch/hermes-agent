@@ -212,6 +212,7 @@ class SubscriptionStateResult(Result):
 
     ok: bool
     logged_in: bool
+    paid_plan: bool | None = None
     is_admin: bool | None = None
     can_change_plan: bool | None = None
     org_name: str | None = None

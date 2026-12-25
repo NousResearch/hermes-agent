@@ -32,6 +32,7 @@ _DURABLE_VERBS = {
     "patch_session_model_config": ("sessions", "patch_model_config"),
     "record_compression_failure_cooldown": ("messages", "record_compression_cooldown"),
     "clear_compression_failure_cooldown": ("messages", "clear_compression_cooldown"),
+    "get_compression_failure_cooldown_row": ("messages", "read_compression_cooldown_snapshot"),
 }
 
 
@@ -58,17 +59,20 @@ class DurableStateMixin:
     ):
         """Best-effort read of a durable per-session value; ``default`` when unbound/unsupported/failed.
         Returns ``(found, value)``: ``found`` is False when no read happened; ``value`` is None when the
-        row held a non-numeric value. Defaults to the bound session row; pass
+        row held a non-numeric value. ``coerce=None`` returns the stored value as is. Defaults to the bound session row; pass
         ``session_db``/``session_id`` (and the handle beside that store) to read another row (parent lineage)."""
         if session_db is None:
             session_db, persistence = getattr(self, "_session_db", None), getattr(self, "_persistence", None)
         session_id = getattr(self, "_session_id", "") if session_id is None else session_id
         from agent.agent_init_session import writer_interface
-        getter = _durable_verb(writer_interface(persistence, session_db), session_db, method)
-        if not session_id or not callable(getter):
-            return False, default
         try:
+            # Resolving the verb touches the handle, which raises once its owner closed it: still no value.
+            getter = _durable_verb(writer_interface(persistence, session_db), session_db, method)
+            if not session_id or not callable(getter):
+                return False, default
             stored = getter(session_id, *args)
+            if coerce is None:  # a structured value (a JSON object), returned as stored
+                return True, stored
             if isinstance(stored, (int, float, str)):
                 return True, max(default, coerce(stored))
             return True, None
@@ -79,17 +83,19 @@ class DurableStateMixin:
 
     def _durable_write(self, method: str, label: str, *args) -> bool:
         """Best-effort write of a durable per-session value; True only when the write succeeded."""
-        # Class-qualified: tests bind this single method onto a bare stub.
-        setter = _durable_verb(DurableStateMixin._store_interface(self), getattr(self, "_session_db", None), method)
-        if not getattr(self, "_session_id", "") or not callable(setter):
-            return False
-        session_id = self._session_id
         try:
+            # Resolving the verb touches the handle: an engine still bound to a handle its previous owner closed
+            # (a reused plugin engine before agent init rebinds it, #163284) fails this write, not the caller.
+            # Class-qualified: tests bind this single method onto a bare stub.
+            setter = _durable_verb(DurableStateMixin._store_interface(self), getattr(self, "_session_db", None), method)
+            session_id = getattr(self, "_session_id", "")
+            if not session_id or not callable(setter):
+                return False
             setter(session_id, *args)
             return True
         except Exception as exc:  # health: allow BLE001 -- a durable write is best-effort: any failure reports False
             suffix = "" if isinstance(exc, (sqlite3.Error, PersistenceError)) else " (non-sqlite)"
-            logger.debug("%s persist failed%s: %s", label, suffix, exc)
+            logger.info("%s persist failed%s: %s", label, suffix, exc)
         return False
 
     def _load_durable(self, attr: str, method: str, label: str, coerce, default, *args) -> None:
@@ -100,3 +106,14 @@ class DurableStateMixin:
 
     def _load_fallback_compression_streak(self) -> None:
         self._load_durable("_fallback_compression_streak", "get_compression_fallback_streak", "compression fallback streak", int, 0)
+
+    def _persisted_timeout_streak(self) -> int:
+        """1 when the bound row's last failure diagnostic is a timeout-class backoff stamp, else 0.
+
+        ``record_timeout_failure`` persists ``backoff:<kind>:...`` and only a healthy summary clears it, so the
+        stamp outlives its cooldown. A compressor rebuilt for the session (gateway turn, Desktop resume,
+        restart) would otherwise start at zero and never take the deterministic stall fallback that a
+        long-lived agent takes once a summary has burned a full window (#112420)."""
+        found, row = self._durable_read("get_compression_failure_cooldown_row", "compression timeout streak", None, None)
+        error = row.get("error") if isinstance(row, dict) else getattr(row, "error", None)
+        return int(found and isinstance(error, str) and error.startswith("backoff:"))

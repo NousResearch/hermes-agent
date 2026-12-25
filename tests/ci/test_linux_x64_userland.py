@@ -6,13 +6,13 @@ import subprocess
 
 import pytest
 
-from tests.ci.test_desktop_release_tag_admission import _workflow
+from tests.ci.desktop_release_roles import workflow_jobs
 
 
 @pytest.mark.platforms("linux")
 @pytest.mark.parametrize("target", ["linux-x64", "linux-arm64"])
 def test_linux_workflow_shell_selects_the_right_userland(tmp_path, target):
-    job = _workflow()["jobs"][f"build-{target}"]
+    job = workflow_jobs("desktop-release-linux.yml")[f"build-{target}"]
     # GitHub validates step shells before a matrix row exists. The runner passes
     # the step body as a file; it does not expand matrix expressions here.
     for step in job["steps"]:
@@ -96,6 +96,51 @@ def test_build_forwards_r2_public_url_without_leaking_r2_secrets(tmp_path):
     assert "CLOUDFLARE_R2_PUBLIC_URL" in forwarded
     for secret in ("CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID", "CLOUDFLARE_R2_SECRET_ACCESS_KEY"):
         assert all(not entry.startswith(secret) for entry in forwarded), f"secret leaked into x64 container: {secret}"
+
+
+@pytest.mark.platforms("linux")
+def test_build_mounts_the_checkout_object_alternates_read_only(tmp_path):
+    """A borrowed object store must reach the container, or blob reads fetch from the network."""
+    import json
+    import sys
+
+    script = Path(__file__).resolve().parents[2] / "scripts/ci/linux_x64_userland.sh"
+    log = tmp_path / "docker-calls.jsonl"
+    launcher = tmp_path / "docker"
+    launcher.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        "with open(os.environ['DOCKER_LOG'], 'a', encoding='utf-8') as f:\n"
+        "    f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+    )
+    launcher.chmod(0o755)
+    bootstrap_py = tmp_path / "bootstrap-python3"
+    bootstrap_py.write_text("#!/bin/sh\nexit 0\n")
+    bootstrap_py.chmod(0o755)
+    step = tmp_path / "build-step.sh"
+    step.write_text("echo ok\n", encoding="utf-8")
+    workspace = tmp_path / "work"
+    mirror = tmp_path / "mirror.git/objects"
+    shared = tmp_path / "shared.git/objects"
+    for store in (workspace / ".git/objects/info", mirror / "info", shared):
+        store.mkdir(parents=True)
+    # No trailing newline on the last entry; relative and missing stores are not mounted.
+    (workspace / ".git/objects/info/alternates").write_text(
+        f"{mirror}\n../relative/objects\n{tmp_path / 'missing/objects'}", encoding="utf-8")
+    (mirror / "info/alternates").write_text(f"{shared}\n", encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", script, "build", step], capture_output=True, text=True, check=False,
+        env={"GITHUB_WORKSPACE": str(workspace), "GITHUB_PATH": str(tmp_path / "paths"),
+             "GITHUB_ENV": str(tmp_path / "env"), "PATH": f"{tmp_path}:/usr/bin:/bin",
+             "X64_BUILDER_IMAGE": "builder-img", "X64_BOOTSTRAP_PYTHON": str(bootstrap_py),
+             "DOCKER_LOG": str(log)},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv, = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    volumes = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--volume"]
+    stores = [v for v in volumes if v.endswith(":ro")]
+    assert stores == [f"{mirror}:{mirror}:ro", f"{shared}:{shared}:ro"]
 
 
 @pytest.mark.platforms("linux")

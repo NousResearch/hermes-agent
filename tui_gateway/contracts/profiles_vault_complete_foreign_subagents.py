@@ -160,6 +160,7 @@ class ProfileRow(Result):
     provider: str | None = None
     description: str = ""
     display_name: str = ""
+    display_name_from_machine: bool = False
     skill_count: int = 0
     previous_names: list[str] = Field(default_factory=list)
     last_session: ProfileSessionPreview | None = None
@@ -479,6 +480,7 @@ class VaultItem(Result):
     identifier_type: str | None = None
     has_otp: bool | None = None
     allowed_origins: list[str] | None = None
+    revision: int | None = None
     backend: str
 
 
@@ -587,6 +589,28 @@ method("vault.add", params=VaultAddParams, result=VaultAddResult,
        doc="Add a login / payment / address item to the local vault.")
 
 
+class VaultUpdateParams(ProfileParams):
+    """A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the
+    saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field
+    (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result
+    carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to
+    reject outdated edits (5195)."""
+
+    id: str | None = None
+    expected_revision: int | None = None
+    label: str | None = None
+    origin: str | None = None
+    secret: dict[str, JsonValue] | None = None
+
+
+class VaultUpdateResult(Result):
+    id: str
+
+
+method("vault.update", params=VaultUpdateParams, result=VaultUpdateResult,
+       doc="Edit a local vault item in place (fields left out keep their stored values).")
+
+
 class VaultRemoveParams(ProfileParams):
     id: str | None = None
 
@@ -683,6 +707,7 @@ class SubagentSnapshot(Result):
     depth: int | None = None
     goal: str | None = None
     delegation_id: str | None = None
+    task_index: int | None = None
     model: str | None = None
     started_at: float | None = None
     status: SubagentStatus | None = None
@@ -705,21 +730,42 @@ class FailedDelegation(Result):
     completed_at: float | None = None
 
 
+class DelegationOutcome(Result):
+    """``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation."""
+
+    delegation_id: str
+    task_index: int
+    status: str
+
+
 class SubagentListResult(Result):
-    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first."""
+    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first.
+    ``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card
+    settles after a process reload; absent from older backends."""
 
     subagents: list[SubagentSnapshot] = Field(default_factory=list)
     delegations: list[FailedDelegation] = Field(default_factory=list)
+    outcomes: list[DelegationOutcome] = Field(default_factory=list)
 
 
 method("subagent.list", params=SessionParams, result=SubagentListResult,
        doc="Live children owned by this session (other sessions' children never leak).")
 
 
+class SubagentRosterTask(Result):
+    """One live top-level child on ``subagent.roster`` (sidebar hover/focus popover)."""
+
+    subagent_id: str
+    goal: str
+    status: SubagentStatus
+    started_at: float | None
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
     background: int = 0
+    tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):

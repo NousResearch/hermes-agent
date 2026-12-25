@@ -24,6 +24,7 @@ import { PROFILES_ROUTE } from '../routes'
 import { type AgentRouteOwner, agentSettingsKey } from './data'
 import { agentMachine, forgetViewedAgent } from './landing'
 import { useOverviewActionsCopy } from './overview-actions-copy'
+import { useAgentOverviewCopy } from './overview-copy'
 const LazyCreateBotDialog = lazy(async () => ({
   default: (await import('@/plugins/hermes-bots/create-dialog')).CreateAgentDialog
 }))
@@ -84,6 +85,7 @@ interface AgentDialogProps extends AgentDialogsOptions {
 export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
   const { t } = useI18n()
   const c = useOverviewActionsCopy()
+  const overview = useAgentOverviewCopy()
   const navigate = useNavigate()
   const { owner } = target
   const profiles = useQuery({ ...agentProfilesQuery(owner), enabled: !('profile' in target) })
@@ -104,7 +106,7 @@ export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
     forgetViewedAgent(owner)
 
     if (here.current === key) {
-      navigate(PROFILES_ROUTE, { replace: true })
+      void navigate(PROFILES_ROUTE, { replace: true })
     }
 
     await refresh()
@@ -176,6 +178,17 @@ export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
       owner={owner}
     />
   ) : (
-    <DeleteProfileDialog onClose={onClose} onDeleted={leaveDeleted} open owner={owner} profile={profile} />
+    <DeleteProfileDialog
+      copy={{
+        confirmLabel: overview.deleteAgent,
+        description: overview.deleteAgentDescription,
+        title: overview.deleteAgentTitle(profileLabel(profile))
+      }}
+      onClose={onClose}
+      onDeleted={leaveDeleted}
+      open
+      owner={owner}
+      profile={profile}
+    />
   )
 }

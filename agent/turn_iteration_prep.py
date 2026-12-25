@@ -1,7 +1,7 @@
 """Outer-iteration bookkeeping for the conversation turn loop, in call order:
 ``begin_iteration`` (pending redirect, interrupt / review-budget / iteration-budget exits),
 ``prepare_iteration`` (``agent:step`` callback, skill-nudge counter, pre-API ``/steer`` drain as a
-standalone user row after the newest tool result, run-budget wrap-up notice, tool_call
+standalone user row appended after a live tool-result tail, run-budget wrap-up notice, tool_call
 argument sanitization, interrupt-placeholder ghost-row neutralisation, role-alternation repair),
 ``announce_api_call`` (verbose summary / quiet spinner) and, after the retry loop,
 ``apply_retry_restarts`` (consumes the ``TurnRetryState`` restart flags). Nothing here
@@ -17,15 +17,20 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.interrupt_control import hand_back_unapplied_redirect, interrupt_issuer, interrupted_during_api_call_reason
+from agent.route_verdicts import route_visit
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
 logger = logging.getLogger("agent.conversation_loop")
 
 
-def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
-    """True when ``messages[idx]`` is this turn's user row (verbatim, or its user-originated view)."""
+def _anchors_current_turn(messages: Any, idx: Any, user_message: Any, turn_uid: Any = None) -> bool:
+    """True when ``messages[idx]`` is this turn's user row: with a staged ``turn_uid`` the row holding it (-1 once
+    no row does: fails closed), else verbatim, or its user-originated view."""
+    if isinstance(turn_uid, str) and turn_uid:
+        from session_rules.turns import turn_row_index
+        return isinstance(idx, int) and turn_row_index(messages, turn_uid) == idx
     if not isinstance(idx, int) or not 0 <= idx < len(messages):
         return False
     msg = messages[idx]
@@ -108,6 +113,36 @@ class IterationPrep:
     messages: Any
     request_logger: Any
     current_turn_user_idx: Any
+    active_system_prompt: Any = None
+
+
+def _route_prompt_key(agent: Any) -> tuple[Any, ...]:
+    """Stable identity of the active route for binding ``active_system_prompt``."""
+    return (
+        route_visit(agent),
+        agent.model,
+        agent.provider,
+        agent.base_url,
+        agent.api_mode,
+    )
+
+
+def _sync_active_system_prompt_for_route(agent: Any, active_system_prompt: Any, turn_id: Any) -> Any:
+    """Single owner for rebinding the turn loop's ``active_system_prompt`` after a mid-turn route
+    transition. Same-route local overrides (ASCII sanitization, compaction) stay intact; a mid-turn
+    ``None`` cached prompt (wire switch) never clobbers ``active_system_prompt``; a new ``turn_id``
+    binds its initial route key without overwriting the turn's initial prompt."""
+    if turn_id is None:
+        return active_system_prompt
+    route_key = _route_prompt_key(agent)
+    prev = vars(agent).get("_loop_prompt_route_binding")
+    if isinstance(prev, tuple) and len(prev) == 2 and prev[0] == turn_id and prev[1] != route_key:
+        sp = agent._cached_system_prompt
+        if isinstance(sp, str) and sp:
+            active_system_prompt = sp
+    with suppress(Exception):
+        agent._loop_prompt_route_binding = (turn_id, route_key)
+    return active_system_prompt
 
 
 # Retire hidden interrupt placeholders whose text the model echoes on replay
@@ -143,6 +178,7 @@ def _neutralise_replay_echo_ghosts(seq: list[dict[str, Any]]) -> tuple[list[dict
 
 def prepare_iteration(
     agent: Any, *, messages: Any, api_call_count: Any, user_message: Any = None, current_turn_user_idx: Any = None,
+    active_system_prompt: Any = None, turn_id: Any = None,
 ) -> IterationPrep:
     """Prepare ``messages`` for this iteration in the original order. Every mutation here is
     cache-safe by construction: steer text is appended as a new (not yet persisted) user row, the ghost-row
@@ -154,6 +190,8 @@ def prepare_iteration(
     if getattr(agent, "_nous_wire_pending", None):
         from agent.nous_wire import apply_pending_wire_switch
         apply_pending_wire_switch(agent)
+
+    active_system_prompt = _sync_active_system_prompt_for_route(agent, active_system_prompt, turn_id)
 
     # Fire step_callback for gateway hooks (agent:step event).
     if agent.step_callback is not None:
@@ -172,13 +210,11 @@ def prepare_iteration(
     # 401 was a storm, and the pool benched the sole credential for all of them.
     agent._adopt_nous_key_before_expiry()
 
-    # Drain a /steer sent during the last API call so it lands THIS iteration. Delivered as a
-    # standalone user row after the newest tool result (never smeared onto the tool row: that
-    # row is already persisted append-only, so replay would diverge from the live request and
-    # break the prompt cache — same contract as apply_pending_steer_to_tool_results).
-    _pre_api_steer = agent._drain_pending_steer()
-    if _pre_api_steer:
-        _inject_steer_after_newest_tool_result(agent, messages, _pre_api_steer)
+    # Deliver a /steer sent during the last API call THIS iteration, but only when a tool result
+    # is the live tail: it is appended there as a standalone user row (never smeared onto the
+    # tool row, never inserted mid-list). Otherwise it stays buffered for the post-tool drain or
+    # the turn-end hand-back, so no row already sent or persisted is ever reordered.
+    _deliver_pending_steer_at_tool_tail(agent, messages)
 
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
     # newest tool result; off with no budget.
@@ -245,7 +281,8 @@ def prepare_iteration(
     # tool rows: prefix canonicalization then drops the assistant tool_call whose result fell past the
     # split, the orphaned result is sanitized away, and the model silently loses tool output that
     # state.db still holds. A valid index always lands on this turn's user row; re-anchor otherwise.
-    if user_message is not None and not _anchors_current_turn(messages, current_turn_user_idx, user_message):
+    if user_message is not None and not _anchors_current_turn(
+            messages, current_turn_user_idx, user_message, agent._current_turn_message_uid):
         _reanchored_idx = _reanchor(agent, messages, user_message)
         request_logger.info(
             "Re-anchored stale current_turn_user_idx %s -> %s (session=%s)",
@@ -255,6 +292,7 @@ def prepare_iteration(
     return IterationPrep(
         action="fallthrough", messages=messages, request_logger=request_logger,
         current_turn_user_idx=current_turn_user_idx,
+        active_system_prompt=active_system_prompt,
     )
 
 
@@ -281,18 +319,25 @@ def _previous_tool_round(messages: Any) -> list:
     return []
 
 
-def _inject_steer_after_newest_tool_result(agent: Any, messages: Any, steer_text: str) -> None:
-    """Append the steer marker as a standalone user row after the newest tool message; with no
-    tool message, put the text back so the post-tool-execution drain delivers it later."""
-    for _si in range(len(messages) - 1, -1, -1):
-        _sm = messages[_si]
-        if isinstance(_sm, dict) and _sm.get("role") == "tool":
-            from agent.prompt_builder import steer_user_row
-            messages.insert(_si + 1, steer_user_row(steer_text))
-            logger.debug("Pre-API-call steer drain: appended user row after tool msg at index %d", _si)
-            return
-    from agent.agent_runtime_helpers import _requeue_pending_steer
-    _requeue_pending_steer(agent, steer_text)
+def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
+    """Drain the pending steer and append it as a standalone user row, only when
+    ``messages[-1]`` is a tool result (the live tail). Otherwise drain nothing: the steer stays
+    in its buffer, tickets and order untouched, for ``apply_pending_steer_to_tool_results`` or
+    the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
+    earlier turn or were already sent and flushed append-only, so an insert would make the
+    live request differ from every replay of state.db and break the prompt cache."""
+    from session_rules.recovery import trailing_tool_run_has_receipt
+    if not trailing_tool_run_has_receipt(messages):
+        return False
+    steer_text = agent._drain_pending_steer()
+    if not steer_text:
+        return False
+    from agent.interrupt_control import notify_steer_drained
+    from agent.voice_turn_route import spoken_steer_row
+    messages.append(spoken_steer_row(agent, steer_text))
+    logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
+    notify_steer_drained(agent, steer_text, "before_request")
+    return True
 
 
 @dataclass
@@ -369,12 +414,23 @@ def begin_iteration(
 
     _redirect_text = agent._drain_pending_redirect()
     if _redirect_text:
+        # A steer accepted while a tool result is still the tail lands there first; once the
+        # correction rows follow, the tail is no longer a tool result and an insert would bury it.
+        _deliver_pending_steer_at_tool_tail(agent, messages)
         _apply_active_turn_redirect(agent, messages, _redirect_text)
         if isinstance(original_user_message, str):
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"
             )
-        agent._persist_session(messages, conversation_history)
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
+        )
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        try:
+            agent._persist_session(messages, conversation_history)
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
 
     # Reset per-turn checkpoint dedup so each iteration can take one snapshot.
     agent._checkpoint_mgr.new_turn()
@@ -478,9 +534,7 @@ def apply_retry_restarts(
             )
             # The correction that tripped the cap was never applied; hand it back as the
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
-            _unapplied = agent._drain_pending_redirect()
-            if _unapplied:
-                agent.steer(_unapplied)
+            hand_back_unapplied_redirect(agent)
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

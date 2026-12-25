@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { type AgentSettingsLabels, AgentSettingsSectionPicker } from './settings-editor'
+import type { AgentSettingsLabels } from './labels'
+import { AgentSettingsSectionPicker } from './settings-editor'
 import { AGENT_SETTINGS_GROUPS } from './settings-routes'
 
 afterEach(cleanup)

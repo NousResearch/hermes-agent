@@ -54,6 +54,92 @@ class TelegramHeldInboundMixin:
         if getattr(updater, "running", False):
             await _await_with_thread_deadline(updater.stop(), timeout=_UPDATER_STOP_TIMEOUT, label="stop_inbound")
 
+    async def settle_inbound_for_restart(self) -> bool:
+        """Stop polling and drain fetched work, without closing dispatch or egress.
+
+        False means retry at a later idle edge; recovery keeps ownership. On success the
+        caller must either commit the cutover or call resume_inbound_after_restart().
+        Webhooks are not long polls and retain their existing restart behavior.
+        """
+        if self._webhook_mode:
+            return True
+        app = self._app
+        if (self._teardown_started or self.has_fatal_error or self._recovery_in_flight()
+                or not app or not app.running or not app.updater or not app.updater.running):
+            return False
+        progress = (self._polling_generation, self._polling_progress_event, self._polling_progress_accepting)
+        try:
+            # stop_inbound fences recovery synchronously before its first await. In particular,
+            # don't enter it while a recovery owns an Updater.start_polling/stop operation.
+            await self.stop_inbound()
+        except (TimeoutError, asyncio.CancelledError):
+            # PTB's lifecycle lock may still be held. Never reuse an updater with an
+            # abandoned stop; enlist the existing retryable adapter recovery path.
+            await self._recover_after_restart_barrier_failure(app, "updater stop was not confirmed")
+            raise
+        except Exception:
+            if self._app is app and app.updater.running and not self._should_drop_delayed_delivery():
+                # Stop failed before PTB relinquished polling. Restore its generation, not a
+                # second start on top of it. The heartbeat checks for actual progress.
+                self._polling_generation, self._polling_progress_event, self._polling_progress_accepting = progress
+                self._polling_teardown_started = False
+                self._restart_task_attr("_polling_heartbeat_task", self._polling_heartbeat_loop())
+            else:
+                await self._recover_after_restart_barrier_failure(app, "updater stop was not confirmed")
+            raise
+        try:
+            if app.updater.running:
+                raise RuntimeError("Telegram updater did not stop")
+            async with asyncio.timeout(30):
+                await app.settle_fetched_updates()
+                await self._settle_delayed_inbound()
+            if self._app is not app or self._should_drop_delayed_delivery() or not app.running:
+                raise RuntimeError("Telegram adapter changed during restart settlement")
+        except (Exception, asyncio.CancelledError):
+            await self.resume_inbound_after_restart()
+            raise
+        return True
+
+    async def _recover_after_restart_barrier_failure(self, app, reason: str) -> None:
+        if self._app is app and not self._should_drop_delayed_delivery():
+            message = f"Telegram {reason}; recovering without restarting the gateway"
+            await self._go_fatal_network(message, "[%s] %s", self.name, message)
+
+    async def resume_inbound_after_restart(self) -> None:
+        """Undo a successful poll stop when cutover is deferred, preserving the Bot API queue."""
+        app = self._app
+        if self._webhook_mode or not app or self._should_drop_delayed_delivery() or self.has_fatal_error:
+            return
+        self._polling_teardown_started = False
+        self._restart_task_attr("_polling_heartbeat_task", self._polling_heartbeat_loop())
+        try:
+            if not app.updater.running:
+                await self._start_polling_once(app, drop_pending_updates=False, error_callback=self._polling_error_callback_ref)
+        except Exception:
+            if not self._teardown_started:
+                await self._recover_after_restart_barrier_failure(app, "polling could not resume")
+            raise
+
+    async def _settle_delayed_inbound(self) -> None:
+        # Joining the producer isn't enough: a dispatch can hand its event to a debounce
+        # timer, and a timer can pop the event before it finishes the gateway handoff.
+        self._schedule_held_inbound_redispatch()
+        while True:
+            tasks = {task for task in (
+                *self._pending_text_batch_tasks.values(), *self._pending_photo_batch_tasks.values(),
+                *self._media_group_tasks.values(), *self._committed_flush_tasks.values(),
+                self._held_inbound_redispatch_task,
+            ) if task is not None and not task.done()}
+            if not tasks:
+                break
+            done, _ = await asyncio.wait(tasks)
+            for task in done:
+                if task.cancelled():
+                    raise RuntimeError("Telegram delayed inbound dispatch was cancelled during settlement")
+                task.result()
+        if self._pending_text_batches or self.holds_unadmitted_input():
+            raise RuntimeError("Telegram still holds unadmitted input after settlement")
+
     def _schedule_held_inbound_redispatch(self) -> None:
         """Ensure a tracked drain runs when held events exist and delivery is live (no-op while
         down or after permanent fatal; an in-flight drain schedules its own follow-up)."""

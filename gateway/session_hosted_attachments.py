@@ -115,9 +115,9 @@ def prepare_before_submit(prepare):
         permanent = isinstance(exc, (AttachmentError, DriverValidationError)) or (
             isinstance(exc, AuthorityRefusal) and exc.reason in _PERMANENT_FILE_REFUSALS)
         if permanent:
-            exc.refused_before_submit = True
+            exc.__dict__["refused_before_submit"] = True
         else:
-            exc.not_admitted = True
+            exc.__dict__["not_admitted"] = True
         raise
 
 

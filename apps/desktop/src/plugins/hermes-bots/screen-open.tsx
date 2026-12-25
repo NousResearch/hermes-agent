@@ -3,7 +3,7 @@
  * one tab per bot; a second open refocuses the existing tab.
  */
 
-import { host } from '@hermes/plugin-sdk'
+import { Codicon, host } from '@hermes/plugin-sdk'
 
 import { ensureBotMetadata } from './canonical-chat'
 import { botSelectionKey, saveBotMeta } from './data'
@@ -39,7 +39,9 @@ export function openBotScreen(bot: RosterRow, meta?: BotMeta | null): void {
 
   const close = host.openWorkspace(`${ID}:screen:${key}`, {
     title: `${displayName(bot, meta ?? null)} · ${botsText().screen.title}`,
-    minWidth: '28rem',
+    minWidth: '22rem',
+    surface: 'tool-panel',
+    tabLead: () => <Codicon name="hubot" size="0.8125rem" />,
     render: () => <BotScreenPane bot={bot} />,
     onClose: () => {
       openTabs.delete(key)

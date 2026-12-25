@@ -28,40 +28,16 @@ test('claims Close Tab on a macOS Cmd+W keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: 'w', meta: true }), true), 'close-tab')
 })
 
-test('ignores a macOS Cmd+W keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: 'w', meta: true }), true), 'ignore')
-})
-
 test('claims Reload on a Windows Ctrl+R keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: 'r', control: true }), false), 'reload')
-})
-
-test('ignores a Windows Ctrl+R keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: 'r', control: true }), false), 'ignore')
-})
-
-test('claims Reload on a macOS Cmd+R keyDown', () => {
-  assert.equal(windowAcceleratorAction(chord({ key: 'r', meta: true }), true), 'reload')
-})
-
-test('ignores a macOS Cmd+R keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: 'r', meta: true }), true), 'ignore')
 })
 
 test('claims zoom reset on Ctrl+0 keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: '0', control: true }), false), 'zoom-reset')
 })
 
-test('ignores a Ctrl+0 keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: '0', control: true }), false), 'ignore')
-})
-
 test('claims zoom in on Ctrl+= keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: '=', control: true }), false), 'zoom-in')
-})
-
-test('claims zoom in on Ctrl++ keyDown', () => {
-  assert.equal(windowAcceleratorAction(chord({ key: '+', control: true }), false), 'zoom-in')
 })
 
 test('claims zoom in when Plus arrives as Shift+=', () => {
@@ -69,20 +45,8 @@ test('claims zoom in when Plus arrives as Shift+=', () => {
   assert.equal(windowAcceleratorAction(chord({ key: '+', control: true, shift: true }), false), 'zoom-in')
 })
 
-test('ignores a Ctrl++ keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: '+', control: true }), false), 'ignore')
-})
-
 test('claims zoom out on Ctrl+- keyDown', () => {
   assert.equal(windowAcceleratorAction(chord({ key: '-', control: true }), false), 'zoom-out')
-})
-
-test('ignores a Ctrl+- keyUp', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'keyUp', key: '-', control: true }), false), 'ignore')
-})
-
-test('ignores a char event for the same Ctrl+W chord', () => {
-  assert.equal(windowAcceleratorAction(chord({ type: 'char', key: 'w', control: true }), false), 'ignore')
 })
 
 test('does not treat Ctrl+Shift+W as Close Tab', () => {

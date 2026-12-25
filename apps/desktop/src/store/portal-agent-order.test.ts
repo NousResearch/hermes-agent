@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from 'vitest'
 
 // The store is imported dynamically because persistence is only observable by
@@ -82,4 +83,39 @@ it('keys the untagged local pool as the local machine', async () => {
   expect(order.machineOrderKey(null)).toBe('local')
   expect(order.machineOrderKey('')).toBe('local')
   expect(order.machineOrderKey('remote-1')).toBe('remote-1')
+})
+
+it('persists each agent’s project order across reloads and follows a rekey or drop', async () => {
+  let order = await import('./portal-agent-order')
+
+  order.persistProjectOrder('agent-a', ['p1', 'p2'], ['p2', 'p1'])
+
+  vi.resetModules()
+  order = await import('./portal-agent-order')
+
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({ 'agent-a': ['p2', 'p1'] })
+
+  order.rekeyPortalProjectOrder('agent-a', 'agent-b')
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({ 'agent-b': ['p2', 'p1'] })
+
+  order.dropPortalProjectOrder('agent-b')
+  expect(order.$portalProjectOrderByAgent.get()).toEqual({})
+})
+
+it('keeps backend order until projects are custom-ordered, then ignores stale ids', async () => {
+  const order = await import('./portal-agent-order')
+  const projects = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }]
+
+  // No stored order: the backend's input order is untouched.
+  expect(order.sortPortalProjects(projects, undefined).map(project => project.id)).toEqual(['p1', 'p2', 'p3'])
+  expect(order.sortPortalProjects(projects, []).map(project => project.id)).toEqual(['p1', 'p2', 'p3'])
+
+  // A stored order leads; projects without a slot keep their input order after it,
+  // and ids for deleted projects are simply ignored.
+  expect(order.sortPortalProjects(projects, ['deleted', 'p3']).map(project => project.id)).toEqual([
+    'p3',
+    'p1',
+    'p2'
+  ])
+  expect(order.sortPortalProjects(projects, ['p3', 'p1', 'p2']).map(project => project.id)).toEqual(['p3', 'p1', 'p2'])
 })

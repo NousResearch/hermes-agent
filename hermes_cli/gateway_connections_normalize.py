@@ -259,10 +259,60 @@ def _remote_like_clean(clean: dict, entry: dict, kind: str) -> Optional[str]:
         value = js_str(entry.get(field)).strip()
         if kind == "cloud" and value:
             clean[field] = value
+    # Light's Portal pick identifies the agent, but isn't a machine-sync link
+    # and must never create a disconnect tombstone. A complete sync link wins.
+    link = _cloud_machine_fields(entry)
+    agent = entry.get("portalAgentId")
+    if link:
+        clean.update(link)
+    elif kind == "cloud" and isinstance(agent, str) and agent.strip():
+        clean["portalAgentId"] = agent.strip()
     return None
 
 
+def _cloud_machine_fields(entry: dict) -> dict:
+    """The Desktop's machine-sync link, kept only as a complete pair. Only
+    stored rows reach this: a client's save never carries these (``gateway_connections.SERVER_FIELDS``)."""
+    account = js_str(entry.get("cloudAccountId")).strip()
+    machine = js_str(entry.get("cloudMachineId")).strip()
+    if not account or not machine:
+        return {}
+    auto = {"autoDiscovered": True} if entry.get("autoDiscovered") is True else {}
+    return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
+
+
+def _cloud_self_fields(entry: dict) -> dict:
+    """Server-owned auto-label provenance stored atomically on the ``local`` row."""
+    account = js_str(entry.get("cloudSelfAccountId")).strip()
+    label = js_str(entry.get("cloudSelfLabel")).strip()
+    if not account or not label:
+        return {}
+    return {"cloudSelfAccountId": account, "cloudSelfLabel": label}
+
+
+def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
+    """``normalizeDisconnectedCloudMachines``: ``(accountId, machineId)`` pairs the user explicitly
+    disconnected so auto-discovery skips them until reconnected or signed out."""
+    if not isinstance(raw, list):
+        return []
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        raw_account, raw_machine = item.get("accountId"), item.get("machineId")
+        if not isinstance(raw_account, str) or not isinstance(raw_machine, str):
+            continue
+        account_id, machine_id = raw_account.strip(), raw_machine.strip()
+        if not account_id or not machine_id or (account_id, machine_id) in seen:
+            continue
+        seen.add((account_id, machine_id))
+        out.append({"accountId": account_id, "machineId": machine_id})
+    return out
+
+
 _SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+RESERVED_DEVICE_NAMES = frozenset({"agent", "user"})
 
 
 def normalize_ssh_owner_tokens(value: Any) -> Optional[dict]:
@@ -278,6 +328,8 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     if not ssh:
         return "entry-missing-ssh-host"
     clean.update(_ssh_fields(ssh))
+    if entry.get("agentExec") is True:
+        clean["agentExec"] = True
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -334,7 +386,9 @@ class _Normalizer:
         self.ids.add(cid)
         clean = {"id": cid, "kind": kind, "label": label}
         reason = None
-        if kind in ("remote", "cloud"):
+        if kind == "local":
+            clean.update(_cloud_self_fields(entry))
+        elif kind in ("remote", "cloud"):
             reason = _remote_like_clean(clean, entry, kind)
         elif kind == "ssh":
             reason = _ssh_clean(clean, entry)
@@ -372,6 +426,9 @@ def normalize_registry(raw: Any) -> dict:
     }
     if norm.quarantined:
         out["quarantined"] = norm.quarantined
+    disconnected = normalize_disconnected_cloud_machines(parsed.get("disconnectedCloudMachines"))
+    if disconnected:
+        out["disconnectedCloudMachines"] = disconnected
     return out
 
 
@@ -407,6 +464,10 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if c["kind"] == "ssh" and c["id"] != cid and _ssh_key(c) == _ssh_key(fields):
             raise DuplicateConnection(f'A connection to this SSH host already exists ("{c["label"]}").', c["label"])
     entry = {"id": cid, "kind": "ssh", "label": data["_label"], **fields}
+    if data.get("agentExec") is True:
+        if cid in RESERVED_DEVICE_NAMES:
+            raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
+        entry["agentExec"] = True
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -466,7 +527,7 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")
@@ -502,16 +563,25 @@ def upsert_connection(registry: dict, entry: dict) -> dict:
     return {**registry, "connections": connections}
 
 
-def remove_connection(registry: dict, cid: str) -> dict:
+def remove_connection(registry: dict, cid: str, *, suppress_cloud: bool = True) -> dict:
     target = next((c for c in registry["connections"] if c["id"] == cid), None)
     if target is None:
         return registry
     if target["kind"] == "local":
         raise ConnectionStoreError("The local connection cannot be removed.")
     primary = LOCAL_CONNECTION_ID if registry["primary"] == cid else registry["primary"]
-    return {**registry, "primary": primary,
-            "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
-            "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    out = {**registry, "primary": primary,
+           "lastUsed": primary if registry["lastUsed"] == cid else registry["lastUsed"],
+           "connections": [c for c in registry["connections"] if c["id"] != cid]}
+    if suppress_cloud:
+        link = _cloud_machine_fields(target)
+        if link:
+            prior = [*(registry.get("disconnectedCloudMachines") or ()), {
+                "accountId": link["cloudAccountId"],
+                "machineId": link["cloudMachineId"],
+            }]
+            out["disconnectedCloudMachines"] = normalize_disconnected_cloud_machines(prior)
+    return out
 
 
 def _require(registry: dict, cid: str) -> None:

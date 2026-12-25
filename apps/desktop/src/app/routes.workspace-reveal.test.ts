@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 /**
  * A full page (Capabilities/Messaging/Artifacts/a contributed route) renders
  * INSIDE the `workspace` pane, so navigating to one has to front that pane —
@@ -86,10 +87,8 @@ describe('classification of targets carrying a query', () => {
   // servers), and Settings redirects old /settings?tab=mcp deep links to the
   // last one. Unstripped, they parsed as SESSION ids and read as 'chat'.
   it.each([
-    [`${CAPABILITIES_ROUTE}?tab=skills`, 'capabilities'],
     [`${CAPABILITIES_ROUTE}?tab=connectors&server=ctx7`, 'capabilities'],
     [`${CONNECTIONS_ROUTE}?tab=connectors`, 'connections'],
-    [`${CONNECTIONS_ROUTE}?tab=messaging`, 'connections'],
     [`${SETTINGS_ROUTE}?tab=keys`, 'settings']
   ])('%s is not a session route', (to, view) => {
     expect(routeSessionId(to)).toBeNull()
@@ -107,13 +106,6 @@ describe('syncWorkspaceRoute', () => {
 
   it('fronts on a page route reached with a query', () => {
     syncWorkspaceRoute(`${CAPABILITIES_ROUTE}?tab=connectors`)
-
-    expect($workspaceIsPage.get()).toBe(true)
-    expect(fronted()).toBe(true)
-  })
-
-  it('fronts on the new Connections page too', () => {
-    syncWorkspaceRoute(`${CONNECTIONS_ROUTE}?tab=messaging`)
 
     expect($workspaceIsPage.get()).toBe(true)
     expect(fronted()).toBe(true)

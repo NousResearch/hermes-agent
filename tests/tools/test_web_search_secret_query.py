@@ -87,3 +87,28 @@ def test_names_that_start_like_a_key_are_searched(provider, query):
     result = json.loads(registry.dispatch("web_search", {"query": query}))
     assert result["success"] is True
     assert provider.queries == [query]
+
+
+def _assert_refused(provider, query):
+    result = json.loads(registry.dispatch("web_search", {"query": query}))
+    assert provider.queries == []
+    assert "API key or token" in result["error"]
+
+
+@pytest.mark.parametrize("query", [
+    "sk_" + "setSocketDescription",
+    "hf_" + "hubDownloadProgress",
+    "exa_" + "findSimilarAndContents",
+    "openssl sk_" + "CMS_RecipientEncryptedKey_num",
+    "linux-sk-" + "hynix-m15x-abc12345",
+    "backup-sk-" + "learn-pipelines",
+], ids=["socket", "hub", "exa", "openssl", "glued-product", "glued-package"])
+def test_camel_case_and_glued_names_are_searched(provider, query):
+    assert json.loads(registry.dispatch("web_search", {"query": query}))["success"] is True
+    assert provider.queries == [query]
+
+
+def test_a_camel_case_key_the_profile_holds_is_refused(provider, monkeypatch):
+    key = "hf_" + "hubDownloadProgress"
+    monkeypatch.setenv("HF_TOKEN", key)
+    _assert_refused(provider, f"why is {key} rejected")

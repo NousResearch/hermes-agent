@@ -9,6 +9,18 @@ from typing import Optional
 
 META_PREFIX = "\0HERMES_TERMINAL_META:"
 
+# Env vars naming the terminal or multiplexer pane the server was started from; a browser-pane shell
+# runs in neither. Same list as the native Desktop's (electron/terminal-identity-env.ts, which says
+# what breaks when they leak).
+_TERMINAL_IDENTITY_NAMES = frozenset({
+    "LC_TERMINAL", "LC_TERMINAL_VERSION", "STY", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "TERM_SESSION_ID",
+    "TMUX", "TMUX_PANE", "VSCODE_INJECTION", "VSCODE_NONCE", "VSCODE_SHELL_INTEGRATION", "VTE_VERSION",
+    "WT_PROFILE_ID", "WT_SESSION",
+})
+_TERMINAL_IDENTITY_PREFIXES = (
+    "ALACRITTY_", "GHOSTTY_", "ITERM_", "KITTY_", "KONSOLE_", "WARP_", "WEZTERM_", "ZELLIJ",
+)
+
 
 def request_allowed() -> bool:
     """Allow host shells only for Webapp on loopback or behind authentication."""
@@ -140,7 +152,9 @@ def resolve_argv(
     # settings; the user's own shell (and pnpm) must not inherit them. Package
     # managers inject lowercase names: a user's own NPM_CONFIG_REGISTRY stays.
     for key in list(env):
-        if key.startswith(("npm_config_", "npm_package_", "pnpm_config_")):
+        if key in _TERMINAL_IDENTITY_NAMES or key.startswith(
+            ("npm_config_", "npm_package_", "pnpm_config_", *_TERMINAL_IDENTITY_PREFIXES)
+        ):
             env.pop(key, None)
     for key in ("NO_COLOR", "FORCE_COLOR", "COLORFGBG"):
         env.pop(key, None)

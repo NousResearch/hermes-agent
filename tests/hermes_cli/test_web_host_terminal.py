@@ -135,6 +135,27 @@ def test_host_terminal_shell_inherits_no_package_manager_settings(tmp_path, monk
     assert env["TERM"] == "xterm-256color"
 
 
+def test_host_terminal_shell_is_not_the_terminal_the_server_started_in(tmp_path, monkeypatch):
+    """A server started from kitty inside tmux: its browser pane is neither, so `hermes` there must not
+    send kitty images."""
+    from agent.terminal_image import detect_terminal_graphics
+    from hermes_cli import web_host_terminal
+    from hermes_constants import get_hermes_home
+
+    leaked = {"KITTY_WINDOW_ID", "TMUX", "TMUX_PANE", "WEZTERM_PANE", "WT_SESSION"}
+    for name in leaked:
+        monkeypatch.setenv(name, "1")
+    monkeypatch.setenv("VSCODE_GIT_IPC_HANDLE", "kept")
+
+    _argv, _cwd, env, _shell_name = web_host_terminal.resolve_argv(home=get_hermes_home(), requested_cwd=str(tmp_path))
+
+    assert not leaked & set(env)
+    assert env["TERM_PROGRAM"] == "Hermes"
+    assert env["VSCODE_GIT_IPC_HANDLE"] == "kept"
+    monkeypatch.setattr(os, "environ", env)
+    assert detect_terminal_graphics() == "unicode"
+
+
 @pytest.mark.platforms("linux")
 def test_host_terminal_resolver_uses_real_linux_shell(tmp_path, monkeypatch):
     monkeypatch.setenv("SHELL", "/bin/sh")

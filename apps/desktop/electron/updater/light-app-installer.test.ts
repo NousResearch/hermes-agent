@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import { AppInstallerStrategy } from './app-installer'
 import { checkLightPackage, type LightPackageCheckDeps } from './light-app-installer'
 import type { AppInstallerMainEntry } from './msix-stage'
 
@@ -66,5 +67,44 @@ describe('the App Installer check of a Light package', () => {
     })
 
     expect(result).toEqual({ available: null, error: 'timed out' })
+  })
+
+  it('still installs an update it staged when the feed can no longer be reached', async () => {
+    let offline = false
+    let handoff: unknown
+
+    const prepare = async (): Promise<string> => {
+      if (offline) {
+        throw new Error('offline')
+      }
+
+      return 'update.appinstaller'
+    }
+
+    const strategy = new AppInstallerStrategy({
+      checkPackage: async () => (await check({ version: '26.1224.6.4501', source: FEED }, entry(), { prepare })).result,
+      channel: 'canary',
+      light: true,
+      feedBaseUrl: '',
+      appVersion: '26.1224.6.4501',
+      installer: { prepare, open: async () => '' },
+      readDescriptorVersion: async () => entry().version,
+      stagePackage: async () => ({ stagedFullName: 'HermesLight_26.1225', version: entry().version }),
+      teardownBundledBackend: () => {},
+      restoreBundledBackend: async () => {},
+      emitUpdateProgress: () => {},
+      quit: () => {},
+      registerPendingRelaunch: async (_version, staged) => {
+        handoff = staged
+
+        return { automatic: true, cancel: async () => {} }
+      }
+    })
+
+    await strategy.prepare()
+    offline = true
+
+    expect(await strategy.apply()).toMatchObject({ manual: false, handedOff: true })
+    expect(handoff).toMatchObject({ stagedPackageFullName: 'HermesLight_26.1225' })
   })
 })

@@ -38,11 +38,15 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def _hard_stop_event(agent):
+    return getattr(agent, "_hard_interrupt_requested", None)
+
+
 def is_user_stop(agent) -> bool:
     """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
     An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)
     are not a Stop, so they never drop an acknowledged steer."""
-    hard = getattr(agent, "_hard_interrupt_requested", None)
+    hard = _hard_stop_event(agent)
     is_set = getattr(hard, "is_set", None)
     return (
         callable(is_set) and bool(is_set())
@@ -457,9 +461,9 @@ def _ic_abort_active_request(agent, reason: str, failure_log: str) -> None:
 
 def inherit_pending_stop(agent, tid) -> None:
     """Recheck after registration: an earlier hard stop missed this worker, and later ones reach it directly."""
-    hard = getattr(agent, "_hard_interrupt_requested", None)
-    if getattr(agent, "_interrupt_requested", False) is True and hard is not None and hard.is_set() is True:
-        _set_interrupt(True, tid, reason=getattr(agent, "_tool_interrupt_reason", None), hard=True)
+    hard = _hard_stop_event(agent)
+    if hard is not None and hard.is_set() is True and agent._interrupt_requested is True:
+        _set_interrupt(True, tid, reason=_interrupt_reason(agent), hard=True)
 
 
 def _ic_signal_tool_workers(agent, active: bool, **kw) -> None:

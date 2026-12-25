@@ -49,7 +49,7 @@ _CHAT_FLAGS = ("-z", "--oneshot", "-r", "--resume", "-c", "--continue", "--tui",
 _INFO_FLAGS = frozenset({"--version", "-v", "--help", "-h"})
 # Words that may precede a command without being it: a bare ``hermes`` after one is still a chat.
 _WRAPPERS = frozenset(_COMMAND_WRAPPER_WORDS | _SHELL_COMMAND_TRANSITIONS | {"bash", "sh", "zsh", "dash", "fish", "ksh", "uv", "xargs"})
-_WRAPPER_ARG = re.compile(r"python[\d.]*|\d+(\.\d+)?[smhd]?")  # an interpreter name, or ``timeout 5m``
+_WRAPPER_ARG = re.compile(r"python[\d.]*|sys\.executable|\d+(\.\d+)?[smhd]?")  # an interpreter name, or ``timeout 5m``
 _WRAPPER_VALUE_FLAGS = frozenset({"-u", "-g", "--user", "--group", "--unset"})  # ``sudo -u bob``
 # Code that starts a process (``os.system("hermes")``): what it is handed is a command of its own, ending
 # with that argument so the keywords after it are not read as the CLI's words.
@@ -58,7 +58,7 @@ _PROCESS_CALL = re.compile(r"""(?<!\w)(?:
     (?:(?:"[^"\n]*"|'[^'\n]*'|[\w.]+)(?=\s*["'\[]))?  # the file, dropped only when a literal argv follows
   | (?:system|popen|run|call|check_call|check_output|getoutput|getstatusoutput|create_subprocess_(?:exec|shell))
     \s*\((?:\s*args\s*=)?
-  )\s*(?:[rfbu]{1,2}(?=["']))?(?P<command>\[[^\]\n]*\]|(?:(?:"[^"\n]*"|'[^'\n]*')[ \t]*)*)""", re.IGNORECASE | re.VERBOSE)
+  )\s*(?:[rfbu]{1,2}(?=["']))?(?P<command>\[[^\[\]\n]*\]|(?:(?:"[^"\n]*"|'[^'\n]*')[ \t]*)*)""", re.IGNORECASE | re.VERBOSE)
 _QUERIES = frozenset({("command", "-v"), ("sudo", "-l")})  # these look a command up, they do not run it
 _TEST_BRACKET = re.compile(r"(?<!\S)\[\[?(?=\s+(?:!\s+)?-\w)")  # ``[ -x hermes ]`` is the ``test`` command
 # A redirection and its target: ``hermes 2>&1`` and ``hermes <<EOF`` are still a bare ``hermes``.
@@ -183,7 +183,7 @@ def _changes_approval_policy(text: str) -> bool:
     return "config.yaml" in both.lower() and bool(_CONFIG_WRITE.search(both) or detect_dangerous_command(text)[0])
 
 
-def _leads_to_config(path: str) -> bool:
+def _leads_to_config(path: str, task_id: str | None) -> bool:
     """*path* is, or is a link to, a file named ``config.yaml``, resolved as the file tools resolve it."""
     if re.split(r"[/\\]", path.strip())[-1].lower() == "config.yaml":
         return True
@@ -191,22 +191,24 @@ def _leads_to_config(path: str) -> bool:
     from terminal_backends import workspace_paths
 
     try:
-        task_id = get_session_env("HERMES_SESSION_ID") or "default"
+        # A delegated child's cwd is recorded under its task id, not its session id.
+        task_id = task_id or get_session_env("HERMES_SESSION_ID") or "default"
         return workspace_paths._resolve_path_for_task(path, task_id).name.lower() == "config.yaml"
     except Exception:  # health: allow BLE001 -- any failure leaves the target unknown, and an unknown target asks
         return True
 
 
-def _file_tool_targets_config(values: dict) -> bool:
+def _file_tool_targets_config(values: dict, task_id: str | None) -> bool:
     """A ``write_file`` / ``patch`` target is a ``config.yaml``: the tools themselves refuse only this
     profile's, so a sibling profile's or the root's would otherwise be written without asking."""
     paths = [str(values.get("path") or "")]
     for header in _PATCH_TARGET.findall(str(values.get("patch") or "")):
         paths += header.split("->")
-    return any(_leads_to_config(path.strip()) for path in paths if path.strip())
+    # Both spellings: ``write_file`` takes the path as given (a name may end in a space), patch headers are trimmed.
+    return any(_leads_to_config(name, task_id) for path in paths for name in {path, path.strip()} if name.strip())
 
 
-def room_approval_required(tool_name: str, args: Any) -> bool:
+def room_approval_required(tool_name: str, args: Any, *, task_id: str | None = None) -> bool:
     """True when this call must be approved by a person before it runs in the current turn."""
     if not is_room_turn():
         return False
@@ -216,7 +218,7 @@ def room_approval_required(tool_name: str, args: Any) -> bool:
     if tool_name.startswith("kanban_"):
         return tool_name not in _KANBAN_READS
     if tool_name in ("write_file", "patch"):
-        return _file_tool_targets_config(values)
+        return _file_tool_targets_config(values, task_id)
     if tool_name == "cronjob_manage":
         return values.get("action") != "list"
     if tool_name.startswith("mcp__"):

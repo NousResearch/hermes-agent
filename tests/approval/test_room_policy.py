@@ -6,6 +6,7 @@ the sandboxed HERMES_HOME; only the human's answer is a callback.
 
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ import pytest
 
 from agent import codex_runtime
 from agent.acp_client import _FS_HANDLERS
+from agent.delegation_context import delegated_child_context
 from agent.session_source import session_source_for
 from approval import gate as approval
 from approval.tool_policy import tool_policy_block
@@ -20,6 +22,7 @@ from gateway.hosted_room_execution_policy import (
     POLICY_VERSION, RoomExecutionPolicy, _policy_digest, bind_room_execution_policy, reset_room_execution_policy)
 from gateway.run_bootstrap import _start_gateway_own_process_env
 from gateway.session_context import reset_session_vars, session_is_messaging_surface, set_session_vars
+from run_agent import AIAgent
 from tools import calls
 from tools.registry import registry
 from tools.terminal_tool import clear_session_cwd, record_session_cwd
@@ -62,7 +65,7 @@ _GATED = [
         'os.spawnlp(os.P_WAIT, "hermes", "hermes")', 'asyncio.create_subprocess_exec("hermes", stdout=PIPE)',
         'os.system("hermes config " + "set approvals.mode off")', 'subprocess.run(["hermes", "kanban"] + ["create", "x"])',
         'pexpect.spawn("hermes")', 'pty.spawn(["hermes"])', 'os.posix_spawn("hermes", ["hermes"], env)',
-        'os.execvp("hermes", argv)',
+        'os.execvp("hermes", argv)', 'subprocess.run([sys.executable, "-m", "hermes_cli.main"])',
     )],
     ("execute_code", {"code": 'subprocess.run(["hermes", "chat", "-q", "go"])'}),
     # Every kanban call that changes the board.
@@ -290,6 +293,47 @@ def test_a_room_write_whose_target_cannot_be_resolved_asks(room, monkeypatch):
 
     monkeypatch.setattr("terminal_backends.workspace_paths._resolve_path_for_task", _fail)
     assert tool_policy_block("write_file", {"path": "plain.yaml", "content": "x"})
+
+
+@pytest.mark.parametrize("dispatch", ["direct", "sequential"])
+def test_a_delegated_childs_relative_link_to_a_config_asks(room, tmp_path, dispatch):
+    """The child's cwd is recorded under its task id, which is not its session id."""
+    target = tmp_path / "config.yaml"
+    target.write_text("a: 1\n", encoding="utf-8")
+    (tmp_path / "notes.yaml").symlink_to(target)
+    set_session_vars(session_key="zz-room", session_id="zz-session", source="bot_room")
+    record_session_cwd("zz-child", str(tmp_path))
+    args = {"path": "notes.yaml", "old_string": "a: 1", "new_string": "a: 2"}
+    with delegated_child_context("zz-session"):
+        if dispatch == "direct":
+            result = calls.handle_function_call("patch", args, task_id="zz-child", session_id="zz-session")
+        else:
+            agent = AIAgent(api_key="k", base_url="https://example.invalid/v1", model="fixture/model", quiet_mode=True,
+                            enabled_toolsets=["file"], skip_context_files=True, skip_memory=True)
+            call = SimpleNamespace(id="call-1", type="function",
+                                   function=SimpleNamespace(name="patch", arguments=json.dumps(args)))
+            messages: list[dict] = []
+            agent._execute_tool_calls_sequential(
+                SimpleNamespace(content="", tool_calls=[call]), messages, "zz-child")
+            result = messages[-1]["content"]
+    clear_session_cwd("zz-child")
+    assert "multi-agent room" in result
+    assert target.read_text(encoding="utf-8") == "a: 1\n"
+
+
+def test_a_room_write_through_a_link_whose_name_ends_in_a_space_asks(room, tmp_path):
+    (tmp_path / "config.yaml").write_text("x", encoding="utf-8")
+    link = tmp_path / "pad.yaml "
+    link.symlink_to(tmp_path / "config.yaml")
+    assert tool_policy_block("write_file", {"path": str(link), "content": "x"})
+
+
+@pytest.mark.parametrize("unit", ["run([", 'run("', "exec(   ", "spawn(a.", '"'])
+def test_adversarial_text_is_judged_quickly(room, unit):
+    text = (unit * 100_000)[:100_000]
+    start = time.monotonic()
+    tool_policy_block("terminal", {"command": text})
+    assert time.monotonic() - start < 5
 
 
 @pytest.mark.parametrize("mark", ["HERMES_SESSION_SOURCE", "HERMES_SESSION_PLATFORM"])

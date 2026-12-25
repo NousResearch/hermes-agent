@@ -704,7 +704,7 @@ def _dispatch_authorized_once(
         ref.args = state.args = coerce_tool_args(ref.name, ref.args)  # judge exactly what the handler receives
         if receipt := fenced_refusal(_sid, ref.name, ref.args):
             block_body, block_error_type = json.loads(receipt), "effect_fence"
-        elif policy_block := (tool_policy_block(ref.name, ref.args) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args))):
+        elif policy_block := (tool_policy_block(ref.name, ref.args, task_id=ref.task_id) if authorization_gate is None else authorization_gate.run(lambda: tool_policy_block(ref.name, ref.args, task_id=ref.task_id))):
             block_body, block_error_type = {"error": policy_block}, "tool_policy_block"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and

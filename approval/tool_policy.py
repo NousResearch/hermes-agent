@@ -310,7 +310,7 @@ def _ask_room(tool_name: str, args: Any, approval_callback) -> str | None:
     return blocked + (f' Reason given by the user: "{reason}".' if reason else "")
 
 
-def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
+def _evaluate(tool_name: str, args: Any, approval_callback, task_id: str | None) -> str | None:
     try:
         verb, deciding, _ = _evaluate_or_unavailable(tool_name, args)
     except ToolPolicyUnavailable:
@@ -321,21 +321,22 @@ def _evaluate(tool_name: str, args: Any, approval_callback) -> str | None:
                 "(config.yaml). It cannot run, not even with --yolo or approvals.mode: off. Do NOT retry it, "
                 "and do not reach the same target another way.")
     # Before the ask rules: the one-call room answer is the stricter one, and one call asks once.
-    if room_approval_required(tool_name, args):
+    if room_approval_required(tool_name, args, task_id=task_id):
         return _ask_room(tool_name, args, approval_callback)
     if verb is None or verb == "allow":
         return None
     return _ask(tool_name, args, approval_callback, rules)
 
 
-def tool_policy_block(tool_name: str, args: Any, approval_callback=None) -> str | None:
+def tool_policy_block(tool_name: str, args: Any, approval_callback=None, *,
+                      task_id: str | None = None) -> str | None:
     """Block message for this call under ``approvals.tools``, or None when it may run.
 
     Fails closed: any fault while reading the policy or running the ask gate blocks the call, so a
     configured deny/ask never vanishes with the error at either dispatch funnel.
     """
     try:
-        return _evaluate(tool_name, args, approval_callback)
+        return _evaluate(tool_name, args, approval_callback, task_id)
     except Exception as exc:
         logger.warning("approvals.tools could not be evaluated for %r: %s", tool_name, exc, exc_info=True)
         return _unavailable_message(tool_name)

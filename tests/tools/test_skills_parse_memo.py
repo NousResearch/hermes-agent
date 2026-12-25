@@ -72,3 +72,15 @@ def test_memo_served_description_is_isolated_from_caller_mutation(skills_home, m
     st._SKILLS_CACHE.clear()
     assert st.find_all_skills()[0]["description"] == ["initial"]
     assert seen == []  # served from the memo, yet untouched by the earlier caller's mutation
+
+
+def test_memo_holds_a_library_of_thousands_of_skills(skills_home, monkeypatch):
+    _write(skills_home, "cat/target", "target")
+    for i in range(2100):  # two entries per skill (declared name, catalog row)
+        _write(skills_home, f"cat/skill-{i}", f"skill-{i}", desc="bulk")
+    seen = _count_parses(monkeypatch, "description: bulk")
+    _lookup_and_rescan("target")
+    assert seen
+    seen.clear()
+    assert len(_lookup_and_rescan("target")) == 2101
+    assert seen == []

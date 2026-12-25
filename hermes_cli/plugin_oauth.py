@@ -983,7 +983,7 @@ def _logout_owned_provider(plugin: str, oauth_id: str) -> bool:
         from hermes_cli.plugins_cmd import _find_plugin_entry
 
         entry = _find_plugin_entry(plugin)
-        if entry is None or not entry[4] or plugin_key(Path(str(entry[4]))) != oauth_id:
+        if entry is None or entry[3] == "entrypoint" or not entry[4] or plugin_key(Path(str(entry[4]))) != oauth_id:
             return False
     return _remove_owned_provider_grant(oauth_id)
 

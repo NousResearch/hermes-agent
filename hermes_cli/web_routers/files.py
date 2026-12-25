@@ -48,14 +48,14 @@ from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
     _is_unmapped_container_path, _managed_file_entry, _managed_files_policy, _managed_response_meta,
-    _resolve_managed_path, _session_workspace,
+    _resolve_managed_path, _session_workspace, save_text_in_place,
 )
 from hermes_cli.web_models import (
     ChatImageUpload, FileTicketRequest, FsRename, FsWriteText, ManagedDirectoryCreate, ManagedFileDelete,
     ManagedFileUpload,
 )
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
-from utils import atomic_write_bytes, atomic_write_text
+from utils import atomic_write_bytes
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
 # credential_locations existed.
@@ -1513,7 +1513,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
     with _io_errors("File is not writable", "Could not write file"):
-        atomic_write_text(target, text, preserve_mode=True)
+        save_text_in_place(target, text)
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 

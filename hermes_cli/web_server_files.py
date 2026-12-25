@@ -1,17 +1,21 @@
 """Managed-files policy for the dashboard file browser: root resolution, path containment, entry metadata.
 """
 
+import errno
 import logging
 import mimetypes
 import os
 import re
+import secrets
 import stat
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from fastapi import HTTPException, Request
 from pathlib import Path
 from typing import Any, Dict, Iterator, Optional
+
+from utils.files import atomic_write_text, default_new_file_mode
 
 logger = logging.getLogger(__name__)
 
@@ -581,3 +585,75 @@ def _managed_file_entry(
         "mtime": st.st_mtime,
         "mime_type": mime_type,
     }
+
+
+# Search access is all a folder on the way needs, as when it is named in a path (O_PATH is Linux's spelling).
+_FOLDER_FLAGS = (getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)) | getattr(os, "O_DIRECTORY", 0)
+                 | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+
+
+def _open_folder_in_place(folder: Path) -> int:
+    """A descriptor for *folder*, opened one component at a time with no link followed."""
+    root, *parts = folder.parts
+    fd = os.open(root, _FOLDER_FLAGS)
+    try:
+        for part in parts:
+            child = os.open(part, _FOLDER_FLAGS, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def save_text_in_place(target: Path, text: str) -> None:
+    """Save *text* as *target*, a path the caller resolved and checked, in the folder it was checked in.
+
+    A sandbox workspace is a folder its container writes too: it can turn the file, or a folder above
+    it, into a link after the route's checks, and a write that looks the path up again lands where
+    that link leads. So the folder is opened once with no link followed, and the staged file is created
+    and renamed relative to that descriptor: the rename replaces a link instead of following it.
+    Mode and owner of an existing file are kept, as ``atomic_write_text(preserve_mode=True)`` keeps
+    them. Windows has no descriptor-relative calls and keeps that path-based write.
+    """
+    if os.name == "nt":
+        atomic_write_text(target, text, preserve_mode=True)
+        return
+    folder = _open_folder_in_place(target.parent)
+    staged = f".tmp_{secrets.token_hex(8)}.tmp"
+    try:
+        try:
+            kept = os.stat(target.name, dir_fd=folder, follow_symlinks=False)
+        except FileNotFoundError:
+            kept = None
+        if kept is not None and not stat.S_ISREG(kept.st_mode):
+            kept = None  # a link placed since the checks is replaced, and gives the new file nothing
+        mode = stat.S_IMODE(kept.st_mode) if kept else default_new_file_mode()
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as output:
+                if kept is not None:
+                    with suppress(OSError):
+                        os.fchown(fd, kept.st_uid, kept.st_gid)
+                if mode is not None:
+                    os.fchmod(fd, mode)
+                output.write(text)
+                output.flush()
+                os.fsync(fd)
+            try:
+                os.replace(staged, target.name, src_dir_fd=folder, dst_dir_fd=folder)
+            except OSError as exc:
+                if exc.errno not in (errno.EXDEV, errno.EBUSY):
+                    raise
+                # A file that is itself a mount point cannot be renamed over: rewrite it, in the same folder.
+                fd = os.open(target.name, os.O_WRONLY | os.O_TRUNC | os.O_NOFOLLOW, dir_fd=folder)
+                with os.fdopen(fd, "w", encoding="utf-8") as output:
+                    output.write(text)
+                os.unlink(staged, dir_fd=folder)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(staged, dir_fd=folder)
+            raise
+    finally:
+        os.close(folder)

@@ -825,6 +825,22 @@ def test_agent_disabled_toolsets_python_literal_string_form_still_wins():
     assert not (_RECENTLY_SHIPPED_TOOLSETS & enabled)
 
 
+def test_agent_disabled_toolsets_comma_string_removes_every_named_toolset(monkeypatch):
+    """``"file,terminal"`` names two toolsets; read as one unknown name it left both on, without a warning."""
+    from hermes_cli import gateway_chat_listing
+    from tools.toolsets import _select_tool_names, resolve_toolset
+
+    config = {"platform_toolsets": {"cli": ["hermes-cli"]}, "agent": {"disabled_toolsets": "file, terminal"}}
+
+    assert not {"file", "terminal"} & _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: config)
+    enabled, disabled = gateway_chat_listing._selection(SimpleNamespace(toolsets=None))
+    assert disabled == ["file", "terminal"]
+    named = {*resolve_toolset("file"), *resolve_toolset("terminal")}
+    assert named and not named & set(_select_tool_names(enabled, disabled, True))
+
+
 def test_disabled_composite_display_matches_runtime_tool_selection():
     """Display/runtime parity: a toolset is listed as enabled iff the agent keeps
     at least one of its tools after the runtime's tool-level subtraction."""

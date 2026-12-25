@@ -242,6 +242,15 @@ class TestParseConfigStringList:
         # #13026: a scalar string still names a single entry.
         assert parse_config_string_list("skill-a") == ["skill-a"]
 
+    @pytest.mark.parametrize("value, names", [
+        ("file,terminal", ["file", "terminal"]),
+        (" file , terminal ,", ["file", "terminal"]),
+        ('["file","terminal"]', ["file", "terminal"]),
+        ('["file","terminal"', ['["file","terminal"']),
+    ])
+    def test_comma_separated_scalar_means_several_names(self, value, names):
+        assert parse_config_string_list(value) == names
+
     def test_real_list_passes_through(self):
         assert parse_config_string_list(["skill-a", "skill-b"]) == [
             "skill-a",
@@ -262,6 +271,14 @@ class TestParseConfigStringList:
 class TestDisabledSkillsJsonArrayString:
     """The skills.disabled setting must honor a JSON-array string form, not
     treat the whole string as one dead skill name (#86661)."""
+
+    def test_scalar_skill_name_with_a_comma_stays_disabled(self, tmp_path, monkeypatch):
+        # Skill names are free text, so the comma is part of the name here, unlike for toolsets.
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        (hermes_home / "config.yaml").write_text("skills:\n  disabled: 'plan, then build'\n", encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        assert get_disabled_skill_names() == {"plan, then build"}
 
     def test_get_disabled_skill_names_parses_json_array_string(
         self, tmp_path, monkeypatch

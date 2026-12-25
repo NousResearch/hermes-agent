@@ -382,11 +382,13 @@ def get_disabled_skill_names(platform: str | None = None) -> set[str]:
     return disabled - ESSENTIAL_SKILLS
 
 
-def parse_config_string_list(value) -> list[str]:
+def parse_config_string_list(value, *, split_commas: bool = True) -> list[str]:
     """Normalize a config value that may hold a JSON-array string into a list.
     ``hermes config set`` stores lists as quoted JSON/Python-literal strings;
     treating one as a single name would silently filter nothing. A scalar
-    string still means one name.
+    string means one name, or several when it holds commas (``"file,terminal"``):
+    read whole, such a deny list matches no toolset and disables nothing.
+    ``split_commas=False`` is for names that may contain a comma themselves.
 
     See #13026, #86661.
     """
@@ -398,12 +400,15 @@ def parse_config_string_list(value) -> list[str]:
                 parsed = None
             if isinstance(parsed, list):
                 return [str(item) for item in parsed]
+        elif split_commas and "," in value:
+            return [name.strip() for name in value.split(",") if name.strip()]
         return [value]
     return [str(item) for item in value] if isinstance(value, (list, tuple, set, frozenset)) else []
 
 
 def _normalize_string_set(values) -> set[str]:
-    return {name.strip() for name in parse_config_string_list(values) if name.strip()}
+    # Skill names are free text in frontmatter, so a scalar stays one name even with a comma in it.
+    return {name.strip() for name in parse_config_string_list(values, split_commas=False) if name.strip()}
 
 
 # config identity -> expanded external_dirs entries. Called once per skill during

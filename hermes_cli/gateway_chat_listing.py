@@ -6,6 +6,7 @@ and this profile's CLI toolset selection, so it runs in the client without an ag
 
 
 def _selection(args):
+    from agent.skill_utils import parse_config_string_list
     from hermes_cli.config import load_config
     from tools.toolsets import _get_platform_tools
     requested = getattr(args, "toolsets", None)
@@ -14,8 +15,8 @@ def _selection(args):
     if isinstance(requested, str) and requested.strip():
         return sorted({name.strip() for name in requested.split(",") if name.strip()}), []
     config = load_config()
-    disabled = (config.get("agent") or {}).get("disabled_toolsets") or []
-    return sorted(_get_platform_tools(config, "cli")), list(disabled)
+    disabled = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
+    return sorted(_get_platform_tools(config, "cli")), disabled
 
 
 def print_tool_listing(args) -> int:

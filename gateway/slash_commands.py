@@ -1063,8 +1063,10 @@ class GatewaySlashCommandsMixin(
             target_hash = resolve_checkpoint_ref(checkpoints, arg)
         except ValueError:
             return t("gateway.rollback.invalid_number", max=len(checkpoints))
-        # A cancelled await leaves the worker to finish: the restore runs once and frees the lock itself.
-        result = await asyncio.to_thread(mgr.restore, cwd, target_hash, safe=not restore_all)
+        # Cancelling cannot stop the worker's checkout, so an accepted /stop or /new holds this chat
+        # until it returns: nothing queued may run on, or write under, a half-restored tree.
+        from gateway.platforms.base_session_command import run_to_completion
+        result = await run_to_completion(mgr.restore, cwd, target_hash, safe=not restore_all)
         if not result["success"]:
             return t("gateway.rollback.restore_failed", error=result["error"])
         msg = t("gateway.rollback.restored", hash=result["restored_to"], reason=result["reason"])

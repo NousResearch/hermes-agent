@@ -3,7 +3,7 @@
 An explicit rollback waits up to the git timeout for another session's snapshot to release the
 checkpoint store lock. Every chat shares the gateway's loop, so that wait (and the restore's git work)
 must run on a worker thread: here a second chat's step has to run while the store lock is still held,
-and a cancelled ``/rollback`` must still restore exactly once and leave the lock free.
+and a cancelled ``/rollback`` keeps its task (so its chat) until it restored exactly once and freed the lock.
 """
 
 import asyncio
@@ -101,7 +101,7 @@ async def test_second_chat_runs_while_rollback_waits_for_the_store_lock(project,
 
 
 @pytest.mark.asyncio
-async def test_cancelled_rollback_still_restores_once_and_frees_the_lock(project, lock_waits, monkeypatch):
+async def test_cancelled_rollback_holds_its_task_until_the_one_restore_frees_the_lock(project, lock_waits, monkeypatch):
     restores = []
     real_restore = cpm.CheckpointManager._restore
 
@@ -113,19 +113,18 @@ async def test_cancelled_rollback_still_restores_once_and_frees_the_lock(project
         task = asyncio.create_task(_runner()._handle_rollback_command(_event("/rollback 1 --all")))
         await asyncio.sleep(0)
         assert await asyncio.to_thread(lock_waits.wait, 5)
-        task.cancel()  # /stop while the worker waits: the await ends, the worker cannot be interrupted
-        with pytest.raises(asyncio.CancelledError):
-            await task
+        task.cancel()  # /stop while the worker waits: the worker cannot be interrupted
+        task.cancel()  # a repeated /stop changes nothing
+        for _ in range(3):
+            await asyncio.sleep(0)  # the cancellation is delivered: a plain to_thread await ends here
+        assert not task.done(), "the chat's task ended while its restore worker was still pending"
         holder.release.set()
-    # The worker finishes on its own: exactly one restore, and the lock is free again afterwards.
-    for _ in range(300):
-        if restores and (project / "main.py").read_text(encoding="utf-8") == "before\n":
-            break
-        await asyncio.sleep(0.05)
-    acquired = await asyncio.to_thread(_acquire_store_lock_once)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 30)
+    # The task ends only after the worker: exactly one restore, applied, and the lock is free again.
     assert len(restores) == 1
     assert (project / "main.py").read_text(encoding="utf-8") == "before\n"
-    assert acquired is True
+    assert await asyncio.to_thread(_acquire_store_lock_once) is True
 
 
 def _acquire_store_lock_once() -> bool:

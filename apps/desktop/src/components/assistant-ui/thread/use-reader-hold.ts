@@ -1,5 +1,9 @@
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { type RefObject, useCallback, useMemo, useRef, useState } from 'react'
 import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
+
+import { threadScrollEndTolerance } from '@/store/thread-scroll'
+
+import { threadScrollDistanceFromElement } from './use-thread-bottom-follow'
 
 // The stick library also reports “at bottom” within 70px and re-locks on
 // shrink. Neither means a reader has returned to the end. Gate its target
@@ -61,7 +65,37 @@ export function useReaderHold(
     [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom]
   )
 
-  return { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }
+  const onFoldToggle = useFoldHold(hold, scrollRef)
+
+  return { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }
+}
+
+/**
+ * A reader who opens a "Worked for" line at the end of the chat reads down from it. Following the grown
+ * bottom would scroll the line they pressed out of view, so the view holds, and lets go again when the
+ * line leaves it at the end (it was closed, or its rows fit).
+ */
+function useFoldHold(hold: ReaderHold, scrollRef: RefObject<HTMLElement | null>): (opening: boolean) => void {
+  const held = useRef(false)
+
+  return useCallback(
+    opening => {
+      if (opening && !hold.active) {
+        held.current = true
+        hold.set(true, true)
+      }
+
+      requestAnimationFrame(() => {
+        const el = scrollRef.current
+
+        if (held.current && el && threadScrollDistanceFromElement(el) <= threadScrollEndTolerance()) {
+          held.current = false
+          hold.set(false)
+        }
+      })
+    },
+    [hold, scrollRef]
+  )
 }
 
 export interface ReaderHold {

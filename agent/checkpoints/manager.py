@@ -60,6 +60,14 @@ import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from agent.checkpoints.candidates import count_candidates
+from agent.checkpoints.scope import (
+    check_nested_repos_for_restore,
+    path_in_subdir,
+    resolve_candidate_dir,
+    resolve_checkpoint_scope as _resolve_scope,
+    resolve_subfolder_file_path,
+    scoped_diff_pathspecs,
+)
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -221,6 +229,20 @@ def _project_hash(working_dir: str) -> str:
     """Deterministic per-project hash: sha256(abs_path)[:16]."""
     abs_path = str(_normalize_path(working_dir))
     return hashlib.sha256(abs_path.encode()).hexdigest()[:16]
+
+
+def resolve_checkpoint_scope(working_dir: str) -> tuple[str, Optional[str]]:
+    """Resolve directory *working_dir* to ``(checkpoint_root, subdir_posix)``."""
+    return _resolve_scope(working_dir, _store_path(), _normalize_path, _list_projects)
+
+
+def _commit_has_path(store: Path, abs_dir: str, commit_hash: str, path_posix: str) -> bool:
+    """True when *commit_hash* contains at least one tree entry at or under *path_posix*."""
+    ok, out, _ = _run_git(
+        ["ls-tree", "-r", "--name-only", commit_hash, "--", f":(literal){path_posix}"],
+        store, abs_dir, allowed_returncodes={128},
+    )
+    return ok and bool(out.strip())
 
 
 def _store_path(base: Optional[Path] = None) -> Path:
@@ -1040,14 +1062,17 @@ class CheckpointManager:
         except Exception as exc:
             logger.debug("record_agent_write failed for %s: %s", file_path, exc)
 
-    def _safe_restore_plan(self, working_dir: str, commit_hash: str) -> dict:
+    def _safe_restore_plan(
+        self, working_dir: str, commit_hash: str, *, subdir: Optional[str] = None,
+    ) -> dict:
         """Classify files changed since ``commit_hash`` for a safe restore.
 
         Returns ``{"success", "restore": [rel...], "skipped": [rel...],
         "error"?}`` where ``restore`` lists files whose current content
         still matches what Hermes last wrote (per the agent-write ledger)
         and ``skipped`` lists files the user hand-edited after Hermes'
-        last write or that Hermes never wrote at all.
+        last write or that Hermes never wrote at all. When *subdir* is set,
+        only paths inside that subfolder are considered.
         """
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
@@ -1087,6 +1112,8 @@ class CheckpointManager:
         restore: list[str] = []
         skipped: list[str] = []
         for rel in filter(None, names_out.split("\x00")):
+            if not path_in_subdir(rel, subdir):
+                continue
             abs_path = Path(abs_dir) / rel
             entry = ledger.get(str(abs_path))
             recorded = entry.get("sha256") if isinstance(entry, dict) else None
@@ -1143,7 +1170,7 @@ class CheckpointManager:
 
     def list_checkpoints(self, working_dir: str) -> list[dict]:
         """List available checkpoints for a directory (most recent first)."""
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir = self.resolve_working_dir(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1233,7 +1260,7 @@ class CheckpointManager:
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
+        abs_dir, subdir = resolve_checkpoint_scope(working_dir)
         store = _store_path()
 
         if not (store / "HEAD").exists():
@@ -1253,14 +1280,15 @@ class CheckpointManager:
                  timeout=_GIT_TIMEOUT * 2, index_file=index_file)
 
         # A checkpoint taken before the store was excluded may still contain it; never
-        # report the store as a change against such a checkpoint.
-        store_excludes = _exclude_store_args(store.parent, abs_dir)
+        # report the store as a change against such a checkpoint. When called from a
+        # subfolder, scope the diff to that subfolder.
+        pathspecs = scoped_diff_pathspecs(_exclude_store_args(store.parent, abs_dir), subdir)
         ok_stat, stat_out, _ = _run_git(
-            ["diff", "--stat", commit_hash, "--cached", *store_excludes],
+            ["diff", "--stat", commit_hash, "--cached", *pathspecs],
             store, abs_dir, index_file=index_file,
         )
         ok_diff, diff_out, _ = _run_git(
-            ["diff", commit_hash, "--cached", "--no-color", *store_excludes],
+            ["diff", commit_hash, "--cached", "--no-color", *pathspecs],
             store, abs_dir, index_file=index_file,
         )
 
@@ -1340,15 +1368,31 @@ class CheckpointManager:
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}
 
+    def _restore_file_args(
+        self, store: Path, raw_dir: str, abs_dir: str, subdir: Optional[str],
+        commit_hash: str, file_path: Optional[str],
+    ) -> tuple[Optional[str], str, Optional[str]]:
+        """Map caller *file_path* onto ``(plain_rel_path, git_checkout_spec, error)``."""
+        if not file_path:
+            return None, f":(literal){subdir}" if subdir is not None else ".", None
+        if subdir is None:
+            return file_path, file_path, None
+        plain, spec, err = resolve_subfolder_file_path(
+            file_path, raw_dir, abs_dir, subdir, _validate_file_path,
+            lambda p: _commit_has_path(store, abs_dir, commit_hash, p),
+        )
+        return plain, spec or file_path, err
+
     def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
 
-        abs_dir = str(_normalize_path(working_dir))
+        raw_dir = str(_normalize_path(working_dir))
+        abs_dir, subdir = resolve_checkpoint_scope(working_dir)
 
         if file_path:
-            path_err = _validate_file_path(file_path, abs_dir)
+            path_err = _validate_file_path(file_path, raw_dir)
             if path_err:
                 return {"success": False, "error": path_err}
 
@@ -1364,97 +1408,31 @@ class CheckpointManager:
             return {"success": False, "error": f"Checkpoint '{commit_hash}' not found",
                     "debug": err or None}
 
+        plain_file_path, git_target, rebase_err = self._restore_file_args(
+            store, raw_dir, abs_dir, subdir, commit_hash, file_path,
+        )
+        if rebase_err:
+            return {"success": False, "error": rebase_err}
+
         ok, tree_out, err = _run_git(
             ["ls-tree", "-r", "-z", commit_hash], store, abs_dir,
         )
         if not ok:
             return {"success": False, "error": f"Could not inspect checkpoint: {err}"}
-        nested_repos = _gitlink_paths(tree_out)
-        selected_paths: Optional[list[str]] = None
-        if nested_repos:
-            blocked_repos = nested_repos
-            if file_path:
-                # Select by the path as recorded in the checkpoint, not by
-                # where it points now: a captured file later replaced by a
-                # symlink into a nested repo is still recoverable. Resolved
-                # confinement is enforced separately by _validate_file_path.
-                root_path = Path(abs_dir)
-                requested_path = Path(os.path.normpath(root_path / file_path))
-                try:
-                    requested_rel = requested_path.relative_to(root_path)
-                except ValueError:
-                    requested_rel = Path(file_path)
-                requested_parts = tuple(requested_rel.parts)
-
-                def _scope_intersects_nested_repo(repo_path: str) -> bool:
-                    repo_parts = tuple(PurePosixPath(repo_path).parts)
-                    return (
-                        requested_parts[:len(repo_parts)] == repo_parts
-                        or repo_parts[:len(requested_parts)] == requested_parts
-                    )
-
-                blocked_repos = [
-                    repo for repo in nested_repos
-                    if _scope_intersects_nested_repo(repo)
-                ]
-
-                # Literal paths below a gitlink have no tree entry to match.
-                # Keep the explicit refusal above, but let Git resolve all
-                # other selections exactly as checkout does (glob, icase,
-                # top, exclude, literal, etc.). ls-tree lacks that pathspec
-                # support. A disposable index avoids touching the project's
-                # index, refs or files before we know rollback is possible.
-                if not blocked_repos:
-                    with tempfile.TemporaryDirectory(prefix="restore-inspect-", dir=store) as scratch:
-                        inspect_index = Path(scratch) / "index"
-                        ok, _, err = _run_git(
-                            ["read-tree", commit_hash], store, abs_dir,
-                            index_file=inspect_index,
-                        )
-                        if ok:
-                            ok, selected, err = _run_git(
-                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", file_path],
-                                store, abs_dir, index_file=inspect_index,
-                            )
-                        if not ok:
-                            return {"success": False, "error": f"Could not inspect restore selection: {err}"}
-                    blocked_repos = [
-                        record.split("\t", 1)[1]
-                        for record in selected.split("\x00")
-                        if record.startswith("160000 ") and "\t" in record
-                    ]
-                    store_paths = _store_pathspecs(store.parent, abs_dir)
-                    selected_paths = [
-                        path for record in selected.split("\x00") if "\t" in record
-                        for path in [record.split("\t", 1)[1]]
-                        if not any(path == sp or path.startswith(sp + "/") for sp in store_paths)
-                    ]
-                    if not selected_paths:
-                        # An exclusion-only spec can match nothing. Checkout
-                        # with no paths would switch the store's HEAD instead
-                        # of restoring files, so refuse before the snapshot.
-                        return {
-                            "success": False,
-                            "error": f"Restore selection matched no files in checkpoint: {file_path}",
-                        }
-
-            if blocked_repos:
-                paths = ", ".join(blocked_repos)
-                return {
-                    "success": False,
-                    "error": (
-                        "Checkpoint contains nested git repositories that were not captured "
-                        f"({paths}); rollback was not performed"
-                    ),
-                    "nested_repositories": blocked_repos,
-                }
+        selected_paths, nested_err = check_nested_repos_for_restore(
+            _gitlink_paths(tree_out), store, abs_dir, commit_hash,
+            file_path, plain_file_path, git_target, subdir,
+            _run_git, _store_pathspecs(store.parent, abs_dir),
+        )
+        if nested_err is not None:
+            return nested_err
 
         skipped_user_edits: list[str] = []
         kept_oversize: list[str] = []
         failed_deletes: list[str] = []
         restore_paths: Optional[list[str]] = None
         if safe and not file_path:
-            plan = self._safe_restore_plan(abs_dir, commit_hash)
+            plan = self._safe_restore_plan(abs_dir, commit_hash, subdir=subdir)
             if not plan.get("success"):
                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
             if plan.get("ledger_empty"):
@@ -1474,6 +1452,13 @@ class CheckpointManager:
                         "skipped_user_edits": skipped_user_edits,
                         "skipped_oversize": [],
                     }
+
+        if restore_paths is None and selected_paths is None and not file_path and subdir is not None:
+            if not _commit_has_path(store, abs_dir, commit_hash, subdir):
+                return {
+                    "success": False,
+                    "error": f"No files under '{subdir}' existed in checkpoint '{commit_hash[:8]}'",
+                }
 
         # Take a pre-rollback snapshot so you can undo the undo.  Counted afresh: on a filesystem
         # whose directory timestamps do not move, a remembered refusal would lose the user's edits.
@@ -1549,7 +1534,7 @@ class CheckpointManager:
             # that out over the live store (it would rewind refs to the captured ones).
             store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
             ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", file_path if file_path else ".", *store_excludes],
+                ["checkout", commit_hash, "--", git_target, *store_excludes],
                 store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                 index_file=index_file,
             )
@@ -1594,31 +1579,16 @@ class CheckpointManager:
         """Agent-write ledger key: hash of the marker-walked project dir, for writer and reader alike."""
         return _project_hash(self.get_working_dir_for_path(path))
 
+    def resolve_working_dir(self, working_dir: str) -> str:
+        """Resolve a directory path to its owning checkpoint root."""
+        return resolve_checkpoint_scope(working_dir)[0]
+
     def get_working_dir_for_path(self, file_path: str) -> str:
         """Resolve a file path to its working directory for checkpointing."""
         path = _normalize_path(file_path)
-        if path.is_dir():
-            candidate = path
-        else:
-            candidate = path.parent
-
-        # An explicitly checkpointed root owns its ledger even when an
-        # ancestor carries a project marker. Prefer the nearest owner.
-        roots = [Path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
-        owners = [root for root in roots if candidate.is_relative_to(root)]
-        if owners:
-            return str(max(owners, key=lambda root: len(root.parts)))
-        markers = {".git", "pyproject.toml", "package.json", "Cargo.toml",
-                    "go.mod", "Makefile", "pom.xml", ".hg", "Gemfile"}
-        home = Path.home().resolve()
-        broad = {home, *home.parents}
-        check = candidate
-        while check != check.parent and check not in broad:
-            if any((check / m).exists() for m in markers):
-                return str(check)
-            check = check.parent
-
-        return str(candidate)
+        candidate = path if path.is_dir() else path.parent
+        roots = [_normalize_path(meta["workdir"]) for meta in _list_projects(_store_path()) if meta.get("workdir")]
+        return str(resolve_candidate_dir(candidate, roots))
 
     # ------------------------------------------------------------------
     # Internal

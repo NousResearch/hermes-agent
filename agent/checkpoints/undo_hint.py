@@ -105,9 +105,13 @@ def undo_changed_files(mgr, cwd: str, since, *, task_id: Optional[str] = "defaul
     try:
         if task_id is not None and mgr.unsupported_backend_reason(task_id):
             return []
-        abs_dir = str(cm._normalize_path(cwd))
+        abs_dir, subdir = cm.resolve_checkpoint_scope(cwd)
         tree = _span_base_tree(mgr, abs_dir, since_ts)
-        return (_changed_files(abs_dir, tree) or []) if tree else []
+        files = (_changed_files(abs_dir, tree) or []) if tree else []
+        if subdir is not None:
+            from agent.checkpoints.scope import path_in_subdir
+            files = [p for p in files if path_in_subdir(p, subdir)]
+        return files
     except Exception as exc:  # health: allow BLE001 -- an advisory line must never fail the /undo it follows
         logger.debug("undo rollback hint skipped: %s", exc)
         return []
@@ -139,7 +143,8 @@ def checkpoint_taken_at(cwd: str, commit: str) -> Optional[tuple[float, bool]]:
     store = cm._store_path()
     if cm._validate_commit_hash(commit) or not (store / "HEAD").exists():
         return None
-    ok, out, _ = cm._run_git(["log", "-1", "--format=%at%x00%B", commit], store, str(cm._normalize_path(cwd)),
+    abs_dir, _ = cm.resolve_checkpoint_scope(cwd)
+    ok, out, _ = cm._run_git(["log", "-1", "--format=%at%x00%B", commit], store, abs_dir,
                              allowed_returncodes={128})
     second, _, body = out.partition("\x00") if ok else ("", "", "")
     for line in body.splitlines():

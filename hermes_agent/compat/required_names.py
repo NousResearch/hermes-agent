@@ -53,13 +53,20 @@ REQUIRED_NAMES: dict[str, str] = {
     # Sessions that outlive an update import these compaction modules lazily from code they had
     # already loaded: the compaction package move (#176395) swapped the files underneath them.
     "agent.agent_init_compression_notice": "module",  # v0.22.6..v1.1.0: agent/status_output.py:35@v1.1.0
+    "agent.compaction_display": "module",  # v0.21.6..v1.1.0: hermes_cli/cli_backtrack_browse.py:26@v1.1.0
+    "agent.compaction_events": "module",  # v0.21.6..v1.1.0: agent/turn_preflight.py:507@v1.1.0
     "agent.delegation_context": "module",  # v0.22.7..v0.23.0: tools/environments/local.py:307@v0.23.0
     "agent.compression_automation": "module",  # v2026.9.11..v1.1.0: agent/conversation_compression.py:3065@v1.1.0
     "agent.compression_lock_attestation": "module",  # v0.21.6..v1.1.0: agent/turn_api_request.py:260@v1.1.0
     "agent.compression_marker": "module",  # v0.21.6..v1.1.0: agent/context_compressor_prune.py:172@v1.1.0
+    "agent.conversation_compression_archive": "module",  # v0.21.6..v1.1.0: agent/conversation_compression.py:3470@v1.1.0
     "agent.conversation_compression_feasibility": "module",  # v0.23.0..v1.1.0: agent/agent_runtime_helpers.py:1842@v1.1.0
     "agent.conversation_compression_reply_anchor": "module",  # v2026.9.24..v1.1.0: agent/conversation_compression.py:2284@v1.1.0
+    "agent.conversation_compression_scaffolding": "module",  # v0.21.6..v1.1.0: agent/turn_context.py:1239@v1.1.0
+    "agent.conversation_compression_store": "module",  # v0.21.6..v1.1.0: agent/conversation_compression_manual.py:106@v1.1.0
+    "agent.conversation_compression_watermark": "module",  # v0.21.6..v1.1.0: agent/context_compressor.py:380@v1.1.0
     "agent.context_compressor_handoff_drive": "module",  # v0.23.6..v1.1.0: agent/conversation_loop.py:194@v1.1.0
+    "agent.manual_compression_feedback": "module",  # v0.21.6..v1.1.0: tui_gateway/methods_slash.py:458@v1.1.0
     "agent.native_compaction": "module",  # v0.21.6..v1.1.0: agent/chat_completion_helpers.py:1418@v1.1.0
     "agent.relay_compaction": "module",  # v0.21.7..v1.1.0: agent/compaction_events.py:276@v1.1.0
     "agent.outbound_webhooks": "module",  # v0.21.6..v0.22.6: hermes_cli/plugins.py:1261@v0.22.6

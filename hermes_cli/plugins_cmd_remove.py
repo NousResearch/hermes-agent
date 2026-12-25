@@ -220,19 +220,57 @@ def _removed_web_backends(manifests: list, path: Path, *, unlink: bool) -> set[s
     return names
 
 
-def _backends_no_longer_installed(names: set[str]) -> set[str]:
+def _lost_web_backends(names: set[str], active: set[str]) -> set[str]:
     if not names:
         return names
-    from hermes_cli.plugins_discovery import collect_directory_manifests, resolve_manifest_winners
+    from hermes_cli.plugins_discovery import (
+        _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
+        gate_manifest, resolve_manifest_winners,
+    )
     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 
     # Rescan metadata after removal: a bundled copy may become visible, and a
     # project plugin or another symlink may still supply the selected provider.
     remaining = {NOUS_MANAGED_PROVIDER}
-    for manifest in resolve_manifest_winners(collect_directory_manifests()).values():
-        if manifest.path:
-            remaining.update(_declared_web_backends(Path(manifest.path)))
+    winners = resolve_manifest_winners(collect_directory_manifests())
+    disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
+    keys = frozenset(winners)
+    for manifest in winners.values():
+        if not manifest.path:
+            continue
+        declared = names & _declared_web_backends(Path(manifest.path))
+        # Preserve dormant settings. A disabled duplicate cannot take over a working selection.
+        if declared & active and gate_manifest(manifest, disabled, enabled, keys).action == "placeholder":
+            declared -= active
+        remaining.update(declared)
     return names - remaining
+
+
+def _registered_web_backends(path: Path) -> tuple[set[str], set[str]]:
+    """Split active provider IDs by whether their owner belongs to the removed installation."""
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager, settled_plugin_registrations
+
+    # Entry points and native plugins need not declare their providers. Load only
+    # enabled plugins through normal discovery, including in a fresh CLI process.
+    discover_plugins()
+    removed: set[str] = set()
+    remaining: set[str] = set()
+    with settled_plugin_registrations():
+        manager = get_plugin_manager()
+        for key, registrations in manager._ownership_ledger.items():
+            loaded = manager._plugins.get(key)
+            if loaded is None or not loaded.enabled:
+                continue
+            providers = {reg.key.strip().lower() for reg in registrations
+                         if reg.active and reg.kind == "web_search_provider"}
+            if not providers:
+                continue
+            manifest = loaded.manifest
+            if manifest.source != "entrypoint" and manifest.path and _deleted_with(Path(manifest.path), path):
+                removed.update(providers)
+            else:
+                remaining.update(providers)
+    return removed, remaining
 
 
 def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bool = False) -> dict[str, Any]:
@@ -251,16 +289,21 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     root = plugins_dir.resolve()
     # As discovery spells it: *target* is resolved, but the home may be a link.
     installed = plugins_dir / target.relative_to(root) if target.is_relative_to(root) else target
+    unlink = link.is_symlink()
+    removal_path = link if unlink else installed
     if not force:
-        _refuse_remove_while_running(name, link if link.is_symlink() else installed, entries, manifests)
-    web_backends = _removed_web_backends(
-        manifests, link if link.is_symlink() else installed, unlink=link.is_symlink())
-    if link.is_symlink():
+        _refuse_remove_while_running(name, removal_path, entries, manifests)
+    web_backends = _removed_web_backends(manifests, removal_path, unlink=unlink)
+    active: set[str] = set()
+    if web_backends:
+        active, surviving = _registered_web_backends(removal_path)
+        web_backends -= surviving
+    if unlink:
         remaining = {e[5] for e in entries if not _installed_in(e, link)}
         remaining |= _project_keys(manifests) - {e[5] for e in entries if _installed_in(e, link)}
         link.unlink()
         return {"ok": True, "name": name, **_pc()._forget_plugin_config(
-            {link.name} - remaining, web_backends=_backends_no_longer_installed(web_backends))}
+            {link.name} - remaining, web_backends=_lost_web_backends(web_backends, active))}
     rows = [e for e in entries if e[3] in ("user", "git")]
     # The exact path first: a linked category lists the same tree again under another key.
     entry = next((e for e in rows if Path(str(e[4])) == installed), None) or next(
@@ -296,7 +339,7 @@ def _remove_user_plugin(plugins_dir: Path, name: str, target: Path, *, force: bo
     forget_plugin_grants(grant_key)  # a later plugin installed under the same key must not inherit the sign-in
     return {"ok": True, "name": name, **_pc()._forget_plugin_config(
         aliases, mcp_servers=owned_mcp_servers,
-        web_backends=_backends_no_longer_installed(web_backends))}
+        web_backends=_lost_web_backends(web_backends, active))}
 
 
 def dashboard_remove_user_plugin(name: str, *, force: bool = False) -> dict[str, Any]:

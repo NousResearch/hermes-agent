@@ -698,7 +698,7 @@ def _forget_plugin_config(
     the catalog, silently undoing the uninstall.
     Drop web selections whose declared providers disappeared. Return
     ``{"cleared_memory_provider": True}`` when the memory selection was reset."""
-    from hermes_cli.config import load_config, read_raw_config, save_config
+    from hermes_cli.config import _expand_env_vars, load_config, read_raw_config, save_config
     config = load_config()
     changed = False
     result: dict[str, Any] = {}
@@ -729,7 +729,7 @@ def _forget_plugin_config(
         web_cfg = config.get("web")
         if isinstance(raw_web, dict) and isinstance(web_cfg, dict):
             for key in ("backend", "search_backend", "extract_backend"):
-                if str(raw_web.get(key) or "").strip().lower() in web_backends:
+                if str(_expand_env_vars(raw_web.get(key)) or "").strip().lower() in web_backends:
                     web_cfg.pop(key, None)
                     changed = True
     if changed:

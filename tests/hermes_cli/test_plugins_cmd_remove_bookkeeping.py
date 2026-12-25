@@ -6,6 +6,10 @@ Real removal core against a temp HERMES_HOME; the RPC path goes through ``tui_ga
 
 from __future__ import annotations
 
+import json
+import os
+import sys
+
 import pytest
 import hermes_yaml as yaml
 
@@ -31,6 +35,27 @@ def home(tmp_path, monkeypatch):
 
 def _config(home):
     return yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")) or {}
+
+
+def _write_web_plugin(root, rel, name, provider, *, declare=True):
+    extra = "kind: backend\n"
+    if declare:
+        extra += f"provides_web_providers: [{provider}]\n"
+    plugin = _write_plugin(root, rel, name, extra)
+    (plugin / "__init__.py").write_text(
+        "from agent.web_search_provider import WebSearchProvider\n\n"
+        "class LocalProvider(WebSearchProvider):\n"
+        f"    name = {provider!r}\n"
+        f"    display_name = {provider!r}\n"
+        "    def is_available(self):\n"
+        "        return True\n"
+        "    def search(self, query, limit=5):\n"
+        "        return {'success': True, 'source': self.name, 'data': {'web': []}}\n\n"
+        "def register(ctx):\n"
+        "    ctx.register_web_search_provider(LocalProvider())\n",
+        encoding="utf-8",
+    )
+    return plugin
 
 
 def test_remove_forgets_every_config_trace_and_resets_the_memory_provider(home):
@@ -106,12 +131,15 @@ def test_remove_of_a_symlink_inside_the_plugins_dir_unlinks_only_the_link(home):
          {"backend": "exa"}),
         ({"backend": "test-web", "search_backend": "exa", "extract_backend": "test-extract"},
          {"search_backend": "exa"}),
+        ({"backend": "${TEST_WEB_BACKEND}", "search_backend": "exa", "extract_backend": "${TEST_WEB_BACKEND}"},
+         {"search_backend": "exa"}),
     ],
-    ids=["capability-pins", "shared-and-extract"],
+    ids=["capability-pins", "shared-and-extract", "env-shared-and-extract"],
 )
-def test_remove_clears_only_selections_for_disappearing_web_providers(home, layout, web, expected):
+def test_remove_clears_only_selections_for_disappearing_web_providers(home, monkeypatch, layout, web, expected):
     from tools.tool_backend_helpers import read_web_capability_selection
 
+    monkeypatch.setenv("TEST_WEB_BACKEND", "test-web")
     plugins = home / "plugins"
     linked = layout.endswith("-link")
     category = layout.startswith("category")
@@ -166,11 +194,125 @@ def test_remove_preserves_web_selections_for_remaining_providers(home, tmp_path,
             monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
         _write_plugin(root, other, other, manifest)
     web = dict.fromkeys(("backend", "search_backend", "extract_backend"), provider)
-    (home / "config.yaml").write_text(yaml.safe_dump({"web": {**web, "keyless_fallback": False}}),
-                                      encoding="utf-8")
+    config = {"web": {**web, "keyless_fallback": False}}
+    if remaining == "other-plugin":
+        config["plugins"] = {"enabled": [], "disabled": ["other-plugin"]}
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
 
     assert plugins_cmd.dashboard_remove_user_plugin(name)["ok"] is True
 
     assert _config(home)["web"] == {**web, "keyless_fallback": False}
     assert read_web_capability_selection("search") == provider
     assert read_web_capability_selection("extract") == provider
+    if remaining == "other-plugin":
+        assert _config(home)["plugins"]["enabled"] == []
+        assert _config(home)["plugins"]["disabled"] == ["other-plugin"]
+
+
+@pytest.mark.parametrize("owner", ["entrypoint", "native-without-declarations"])
+@pytest.mark.parametrize("preloaded", [False, True], ids=["fresh-cli", "already-discovered"])
+def test_remove_disabled_duplicate_preserves_another_plugins_registered_web_provider(
+    home, tmp_path, monkeypatch, owner, preloaded,
+):
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.web_tools import web_search_tool
+
+    plugins = home / "plugins"
+    _write_web_plugin(plugins, "probe", "probe", "probe-web")
+    _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
+    module_name = "uninstall_web_provider"
+    if owner == "entrypoint":
+        package = _write_web_plugin(tmp_path / "synthetic", module_name, "alternative", "probe-web")
+        (package / "plugin.yaml").unlink()
+        dist = package.parent / "uninstall_web_provider-1.0.dist-info"
+        dist.mkdir()
+        (dist / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: uninstall-web-provider\nVersion: 1.0\n", encoding="utf-8")
+        (dist / "entry_points.txt").write_text(
+            f"[hermes_agent.plugins]\nalternative = {module_name}:register\n", encoding="utf-8")
+        monkeypatch.syspath_prepend(str(package.parent))
+    else:
+        _write_web_plugin(plugins, "alternative", "alternative", "probe-web", declare=False)
+    web = {"backend": "safe-web", "search_backend": "probe-web", "keyless_fallback": False}
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": {"enabled": ["alternative", "safe-other"], "disabled": ["probe"]},
+        "web": web,
+    }), encoding="utf-8")
+    manager = get_plugin_manager()
+    try:
+        assert not manager._discovered
+        if preloaded:
+            discover_plugins()
+            assert json.loads(web_search_tool("before removing disabled duplicate"))["source"] == "probe-web"
+
+        assert plugins_cmd.dashboard_remove_user_plugin("probe")["ok"] is True
+
+        assert _config(home)["web"] == web
+        assert _config(home)["plugins"]["enabled"] == ["alternative", "safe-other"]
+        assert _config(home)["plugins"]["disabled"] == []
+        assert manager._plugins["alternative"].enabled
+        assert manager._plugins["alternative"].manifest.source == (
+            "entrypoint" if owner == "entrypoint" else "user")
+        assert json.loads(web_search_tool("after removing disabled duplicate"))["source"] == "probe-web"
+        discover_plugins(force=True)
+        assert json.loads(web_search_tool("after rediscovering remaining provider"))["source"] == "probe-web"
+    finally:
+        manager.unload()
+        if owner == "entrypoint":
+            sys.modules.pop(module_name, None)
+
+
+@pytest.mark.parametrize("layout", ["directory", "sole-link", "linked-home", "indirect-link", "disabled-duplicate"])
+@pytest.mark.parametrize("pin", ["probe-web", "${TEST_WEB_BACKEND}"], ids=["literal", "env-reference"])
+def test_remove_clears_web_selection_despite_its_own_active_registration(home, monkeypatch, layout, pin):
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from tools.web_tools import web_search_tool
+
+    plugins = home / "plugins"
+    linked = layout in {"sole-link", "linked-home", "indirect-link"}
+    rel = "__checkouts__/probe" if linked else "probe"
+    target = _write_web_plugin(plugins, rel, "probe", "probe-web")
+    if linked:
+        (plugins / "probe").symlink_to(target, target_is_directory=True)
+    if layout == "indirect-link":
+        (plugins / "z-chain").symlink_to(plugins / "probe", target_is_directory=True)
+    activation = {"enabled": ["probe", "safe-other"]}
+    if layout == "disabled-duplicate":
+        _write_web_plugin(plugins, "alternative", "alternative", "probe-web")
+        activation["disabled"] = ["alternative"]
+    _write_web_plugin(plugins, "safe-other", "safe-other", "safe-web")
+    variables = {"TEST_WEB_BACKEND": "probe-web", "KEEP_WEB_BACKEND": "safe-web", "KEEP_VALUE": "kept"}
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    web = {"backend": "safe-web", "search_backend": pin,
+           "extract_backend": "${KEEP_WEB_BACKEND}", "keyless_fallback": False}
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        "plugins": activation,
+        "web": web, "other_setting": {"keep": "${KEEP_VALUE}"},
+    }), encoding="utf-8")
+    manager = get_plugin_manager()
+    try:
+        discover_plugins()
+        assert manager._plugins["probe"].enabled
+        assert any(registration.kind == "web_search_provider" and registration.active
+                   for registration in manager._ownership_ledger["probe"])
+        if layout == "linked-home":
+            alias = home.parent / "linked-home"
+            alias.symlink_to(home, target_is_directory=True)
+            monkeypatch.setenv("HERMES_HOME", str(alias))
+
+        assert plugins_cmd.dashboard_remove_user_plugin("probe")["ok"] is True
+
+        assert _config(home)["web"] == {key: value for key, value in web.items() if key != "search_backend"}
+        assert _config(home)["other_setting"] == {"keep": "${KEEP_VALUE}"}
+        assert {name: os.environ[name] for name in variables} == variables
+        assert not (plugins / "probe").exists()
+        assert target.exists() is linked
+        if layout == "disabled-duplicate":
+            assert _config(home)["plugins"]["disabled"] == ["alternative"]
+            assert "alternative" not in _config(home)["plugins"]["enabled"]
+        assert json.loads(web_search_tool("after removing the selected provider"))["source"] == "safe-web"
+        discover_plugins(force=True)
+        assert json.loads(web_search_tool("after rediscovering the fallback provider"))["source"] == "safe-web"
+    finally:
+        manager.unload()

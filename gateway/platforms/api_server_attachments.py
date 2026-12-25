@@ -1,0 +1,488 @@
+"""Attachment parsers, classification and materialization for the API server.
+
+Parsers turn Chat/Responses attachment parts into :class:`AttachmentRef`
+values; :func:`materialize_attachment` resolves those refs to cached files
+(or inlined text / image data URLs). Validators raise
+``ValueError("<code>:<message>")``; the routes turn that into a 400/404.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import inspect
+import ipaddress
+import socket
+from dataclasses import dataclass
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+import aiohttp
+
+from gateway.platforms.base import (
+    SUPPORTED_DOCUMENT_TYPES,
+    _TEXT_INJECT_EXTENSIONS,
+    cache_media_bytes_async,
+    get_inbound_media_max_bytes,
+    read_httpx_body_with_limit,
+    validate_inbound_media_size,
+)
+
+__all__ = [
+    "AttachmentRef",
+    "MaterializedAttachment",
+    "classify_attachment",
+    "materialize_attachment",
+    "materialize_content",
+    "parse_chat_part",
+    "parse_responses_part",
+    "ref_to_parts",
+    "request_body_max_bytes",
+    "try_parse_audio_marker",
+]
+
+
+# ---------------------------------------------------------------------------
+# Classification
+# ---------------------------------------------------------------------------
+
+_IMAGE_EXTS = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".gif": "image/gif", ".heic": "image/heic",
+    ".heif": "image/heif", ".avif": "image/avif",
+}
+# Only an image when magic sniffing confirms the container.
+_AMBIGUOUS_IMAGE_EXTS = {
+    ".bmp": "image/bmp", ".svg": "image/svg+xml", ".tiff": "image/tiff",
+}
+_AUDIO_EXTS = {
+    ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/opus",
+    ".mp3": "audio/mpeg", ".mpeg": "audio/mpeg", ".mpga": "audio/mpeg",
+    ".wav": "audio/wav", ".m4a": "audio/m4a", ".flac": "audio/flac",
+    ".m2a": "audio/mpeg", ".aac": "audio/aac", ".amr": "audio/amr",
+    ".caf": "audio/x-caf", ".webm": "audio/webm",
+}
+_VIDEO_EXTS = {
+    ".mp4": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".3gp": "video/3gpp",
+}
+_FORMAT_TO_MIME = {
+    "wav": "audio/wav", "mp3": "audio/mpeg", "ogg": "audio/ogg", "oga": "audio/ogg",
+    "opus": "audio/opus", "m4a": "audio/m4a", "flac": "audio/flac",
+    "aac": "audio/aac", "amr": "audio/amr", "caf": "audio/x-caf",
+    "webm": "audio/webm", "mpeg": "audio/mpeg", "mpga": "audio/mpeg", "m2a": "audio/mpeg",
+}
+# MIME -> extension reverse lookup (first table wins) for unnamed attachments.
+_MIME_TO_EXT: dict[str, str] = {}
+for _table in (_IMAGE_EXTS, _VIDEO_EXTS, _AUDIO_EXTS, SUPPORTED_DOCUMENT_TYPES):
+    for _ext, _mime in _table.items():
+        _MIME_TO_EXT.setdefault(_mime, _ext)
+_DOCUMENT_MIMES = frozenset(SUPPORTED_DOCUMENT_TYPES.values())
+_CANONICAL_AUDIO_MIMES = {"audio/wav", "audio/x-wav", "audio/wave", "audio/mpeg", "audio/mp3"}
+
+
+def _sniff(header: bytes) -> tuple[str, str] | None:
+    if not header:
+        return None
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image", "image/png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image", "image/jpeg"
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return "image", "image/gif"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image", "image/webp"
+    if header.startswith(b"BM"):
+        return "image", "image/bmp"
+    if header.startswith((b"II*\x00", b"MM\x00*")):
+        return "image", "image/tiff"
+    if header.lstrip().startswith(b"<svg") or (
+            header.lstrip().startswith(b"<?xml") and b"<svg" in header[:512].lower()):
+        return "image", "image/svg+xml"
+    if header.startswith(b"%PDF-"):
+        return "document", "application/pdf"
+    if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")):
+        return "document", "application/zip"
+    if header.startswith(b"ID3") or (len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0):
+        return "audio", "audio/mpeg"
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+        return "audio", "audio/wav"
+    if header.startswith(b"OggS"):
+        return "audio", "audio/ogg"
+    if header.startswith(b"fLaC"):
+        return "audio", "audio/flac"
+    if len(header) >= 8 and header[4:8] == b"ftyp":
+        return "video", "video/mp4"
+    return None
+
+
+def classify_attachment(ext: str, mime: str, header: bytes = b"") -> tuple[str, str]:
+    """Return ``(kind, canonical_mime)`` for an attachment.
+
+    Extension first, then declared MIME, then magic sniffing. Extensions
+    that are ambiguous (``.bmp``/``.svg``/``.tiff``) only count as images
+    when the header confirms them.
+    """
+    ext = (ext or "").strip().lower()
+    if ext and not ext.startswith("."):
+        ext = f".{ext}"
+    mime = (mime or "").strip().lower().split(";", 1)[0].strip()
+    if ext in _AMBIGUOUS_IMAGE_EXTS:
+        sniffed = _sniff(header or b"")
+        if sniffed is not None and sniffed[0] == "image":
+            return sniffed
+        return "document", "application/octet-stream"
+    if ext in _IMAGE_EXTS:
+        return "image", _IMAGE_EXTS[ext]
+    if ext == ".webm" and mime.startswith("audio/"):
+        return "audio", _AUDIO_EXTS[ext]
+    if ext in _VIDEO_EXTS:
+        return "video", _VIDEO_EXTS[ext]
+    if ext in _AUDIO_EXTS:
+        return "audio", _AUDIO_EXTS[ext]
+    if ext in SUPPORTED_DOCUMENT_TYPES:
+        return "document", SUPPORTED_DOCUMENT_TYPES[ext]
+    # Unknown / missing extension: declared MIME, then sniffing.
+    if mime.startswith("image/"):
+        return "image", mime
+    if mime.startswith("audio/"):
+        return "audio", mime
+    if mime.startswith("video/"):
+        return "video", mime
+    if mime in _DOCUMENT_MIMES or mime.startswith("text/"):
+        return "document", mime
+    sniffed = _sniff(header or b"")
+    if sniffed is not None:
+        return sniffed
+    return "document", "application/octet-stream"
+
+
+# ---------------------------------------------------------------------------
+# Refs and parsers
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class AttachmentRef:
+    kind_hint: str | None
+    source: Literal["base64", "url", "file_id"]
+    data: str | None = None
+    url: str | None = None
+    file_id: str | None = None
+    filename: str | None = None
+    mime: str | None = None
+    detail: str | None = None
+
+
+def _data_or_base64_ref(value: Any, *, kind_hint: str | None = None,
+                        filename: str | None = None, detail: str | None = None) -> AttachmentRef:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("invalid_content_part:Attachment data must be a non-empty base64 string or data URL.")
+    text = value.strip()
+    if text.lower().startswith("data:"):
+        header, sep, data = text.partition(",")
+        if not sep or ";base64" not in header.lower():
+            raise ValueError("invalid_content_part:Data URL attachments must be base64-encoded.")
+        if not data.strip():
+            raise ValueError("invalid_content_part:Data URL attachments must include data.")
+        mime = header[5:].split(";", 1)[0].strip() or None
+        return AttachmentRef(kind_hint=kind_hint, source="base64", data=data.strip(),
+                             filename=filename, mime=mime, detail=detail)
+    return AttachmentRef(kind_hint=kind_hint, source="base64", data=text,
+                         filename=filename, detail=detail)
+
+
+def _file_id_ref(file_id: Any, *, files_store=None, kind_hint: str | None = None,
+                 filename: str | None = None, detail: str | None = None) -> AttachmentRef:
+    if not isinstance(file_id, str) or not file_id.strip():
+        raise ValueError("invalid_content_part:Attachment file_id must be a non-empty string.")
+    if files_store is None:
+        raise ValueError(f"file_id_not_supported_yet:{file_id}")
+    return AttachmentRef(kind_hint=kind_hint, source="file_id", file_id=file_id,
+                         filename=filename, detail=detail)
+
+
+def parse_chat_part(part: dict, *, files_store=None) -> AttachmentRef:
+    inner = part.get("file") if isinstance(part, dict) else None
+    if not isinstance(inner, dict):
+        inner = part if isinstance(part, dict) else {}
+    filename = inner.get("filename")
+    if inner.get("file_data") is not None:
+        return _data_or_base64_ref(inner["file_data"], filename=filename)
+    if inner.get("file_id"):
+        return _file_id_ref(inner["file_id"], files_store=files_store, filename=filename)
+    raise ValueError("invalid_content_part:File parts must include file_data or file_id.")
+
+
+def parse_responses_part(part: dict, *, files_store=None) -> AttachmentRef:
+    if not isinstance(part, dict):
+        raise ValueError("invalid_content_part:Attachment parts must be objects.")
+    ptype = part.get("type")
+    filename = part.get("filename")
+    detail = part.get("detail")
+    if ptype == "input_file":
+        if part.get("file_data") is not None:
+            return _data_or_base64_ref(part["file_data"], filename=filename, detail=detail)
+        if part.get("file_url"):
+            url = part["file_url"]
+            if not isinstance(url, str) or not url.strip().lower().startswith("https://"):
+                raise ValueError(f"invalid_file_url:{url}")
+            return AttachmentRef(kind_hint=None, source="url", url=url,
+                                 filename=filename, detail=detail)
+        if part.get("file_id"):
+            return _file_id_ref(part["file_id"], files_store=files_store,
+                                filename=filename, detail=detail)
+        raise ValueError("invalid_content_part:input_file parts must include file_data, file_url or file_id.")
+    if ptype == "input_image":
+        if part.get("file_id"):
+            return _file_id_ref(part["file_id"], files_store=files_store, kind_hint="image",
+                                filename=filename, detail=detail)
+        raise ValueError("invalid_content_part:input_image parts must include file_id.")
+    if ptype == "input_audio":
+        if part.get("file_id"):
+            return _file_id_ref(part["file_id"], files_store=files_store, kind_hint="audio",
+                                filename=filename, detail=detail)
+        audio_url = part.get("audio_url")
+        if isinstance(audio_url, str) and audio_url.strip():
+            if audio_url.strip().lower().startswith("data:"):
+                return _data_or_base64_ref(audio_url, kind_hint="audio",
+                                           filename=filename, detail=detail)
+            if audio_url.strip().lower().startswith("https://"):
+                return AttachmentRef(kind_hint="audio", source="url", url=audio_url,
+                                     filename=filename, detail=detail)
+            raise ValueError(f"invalid_file_url:{audio_url}")
+        payload = part.get("input_audio")
+        if isinstance(payload, dict) and payload.get("data") is not None:
+            fmt = str(payload.get("format") or "").strip().lower()
+            return AttachmentRef(kind_hint="audio", source="base64", data=payload["data"],
+                                 filename=filename, mime=_FORMAT_TO_MIME.get(fmt), detail=detail)
+        raise ValueError("invalid_content_part:input_audio parts must include audio_url, input_audio or file_id.")
+    raise ValueError(f"invalid_content_part:Unsupported attachment part type: {ptype!r}.")
+
+
+def _validate_base64(data: Any) -> str:
+    if not isinstance(data, str) or not data.strip():
+        raise ValueError("invalid_content_part:Audio data must be non-empty base64.")
+    try:
+        base64.b64decode(data.strip(), validate=True)
+    except (binascii.Error, ValueError):
+        raise ValueError("invalid_content_part:Audio data must be valid base64.") from None
+    return data.strip()
+
+
+def try_parse_audio_marker(part: dict) -> AttachmentRef | None:
+    """Ref for non-canonical audio, else None (wav/mp3 / non-audio keep old paths)."""
+    if not isinstance(part, dict) or part.get("type") != "input_audio":
+        return None
+    if part.get("file_id"):
+        return None
+    payload = part.get("input_audio")
+    if isinstance(payload, dict) and payload.get("data") is not None:
+        fmt = str(payload.get("format") or "").strip().lower()
+        if fmt in ("wav", "mp3") or not fmt:
+            return None
+        return AttachmentRef(kind_hint="audio", source="base64", data=_validate_base64(payload["data"]),
+                             filename=part.get("filename"), mime=_FORMAT_TO_MIME.get(fmt),
+                             detail=part.get("detail"))
+    audio_url = part.get("audio_url")
+    if not isinstance(audio_url, str) or not audio_url.strip():
+        return None
+    text = audio_url.strip()
+    if text.lower().startswith("data:"):
+        header, sep, data = text.partition(",")
+        if not sep or ";base64" not in header.lower():
+            return None
+        mime = header[5:].split(";", 1)[0].strip().lower()
+        if mime in _CANONICAL_AUDIO_MIMES:
+            return None
+        return AttachmentRef(kind_hint="audio", source="base64", data=_validate_base64(data),
+                             filename=part.get("filename"), mime=mime or None,
+                             detail=part.get("detail"))
+    if text.lower().startswith("https://"):
+        return AttachmentRef(kind_hint="audio", source="url", url=text,
+                             filename=part.get("filename"), detail=part.get("detail"))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Materialization
+# ---------------------------------------------------------------------------
+
+
+def request_body_max_bytes() -> int:
+    limit = get_inbound_media_max_bytes()
+    if limit <= 0:
+        return 10_000_000
+    return (limit * 4 + 2) // 3 + 1_048_576
+
+
+@dataclass
+class MaterializedAttachment:
+    kind: str
+    mime: str
+    filename: str
+    path: str
+    sha256: str
+    data_url: str | None = None
+    text: str | None = None
+    cached: Any = None
+
+
+async def _awaitable(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
+
+
+async def _call_fetch_url(fetch_url: Any, url: str, max_bytes: int) -> bytes:
+    try:
+        params = list(inspect.signature(fetch_url).parameters.values())
+    except (TypeError, ValueError):
+        return await _awaitable(fetch_url(url, max_bytes))
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    has_var = any(p.kind == p.VAR_POSITIONAL for p in params)
+    if has_var or len(positional) >= 2:
+        return await _awaitable(fetch_url(url, max_bytes))
+    if any(p.kind == p.KEYWORD_ONLY and p.name == "max_bytes" for p in params):
+        return await _awaitable(fetch_url(url, max_bytes=max_bytes))
+    return await _awaitable(fetch_url(url))
+
+
+async def _call_cache_fn(cache_fn: Any, data: bytes, *, filename: str, mime_type: str) -> Any:
+    try:
+        params = inspect.signature(cache_fn).parameters
+    except (TypeError, ValueError):
+        return await _awaitable(cache_fn(data, filename=filename, mime_type=mime_type))
+    if any(p.kind == p.VAR_KEYWORD for p in params.values()):
+        return await _awaitable(cache_fn(data, filename=filename, mime_type=mime_type))
+    kwargs = {name: value for name, value in (("filename", filename), ("mime_type", mime_type))
+              if name in params}
+    return await _awaitable(cache_fn(data, **kwargs))
+
+
+async def materialize_attachment(ref, *, files_store=None, fetch_url=None, cache_fn=None,
+                                 max_bytes=None, seen=None) -> MaterializedAttachment:
+    if max_bytes is None:
+        max_bytes = get_inbound_media_max_bytes()
+    if ref.source == "base64":
+        data = ref.data or ""
+        # Pre-decode cap check: estimated decoded size, before touching the payload.
+        validate_inbound_media_size(len(data) * 3 // 4, media_type="media", max_bytes=max_bytes)
+        try:
+            raw = base64.b64decode(data.strip(), validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError("invalid_content_part:Attachment base64 data is malformed.") from None
+        validate_inbound_media_size(len(raw), media_type="media", max_bytes=max_bytes)
+    elif ref.source == "url":
+        raw = await _call_fetch_url(fetch_url or _fetch_url_bytes, ref.url or "", max_bytes)
+    elif ref.source == "file_id":
+        if files_store is None:
+            raise ValueError(f"file_id_not_supported_yet:{ref.file_id}")
+        raw = await _awaitable(files_store.read(ref.file_id))
+        if raw is None:
+            raise ValueError(f"file_not_found:{ref.file_id}")
+    else:
+        raise ValueError(f"invalid_content_part:Unknown attachment source: {ref.source!r}.")
+    if not isinstance(raw, (bytes, bytearray)):
+        raise ValueError("invalid_content_part:Attachment source did not return bytes.")
+    raw = bytes(raw)
+    digest = hashlib.sha256(raw).hexdigest()
+    if seen is not None and digest in seen:
+        return seen[digest]
+    ext = ""
+    if ref.filename:
+        ext = "." + ref.filename.rsplit(".", 1)[-1].lower() if "." in ref.filename else ""
+        if ext == ".":
+            ext = ""
+    kind, mime = classify_attachment(ext, ref.mime or "", raw[:512])
+    filename = ref.filename or f"attachment{_MIME_TO_EXT.get(mime, '')}"
+    cached = await _call_cache_fn(cache_fn or cache_media_bytes_async, raw,
+                                  filename=filename, mime_type=mime)
+    if isinstance(cached, str):
+        path, cached_obj = cached, None
+    else:
+        path, cached_obj = (getattr(cached, "path", "") or ""), cached
+    data_url = (f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+                if kind == "image" else None)
+    text = None
+    file_ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
+    if kind == "document" and file_ext in _TEXT_INJECT_EXTENSIONS and len(raw) <= 100_000:
+        text = raw.decode("utf-8", errors="replace")
+    result = MaterializedAttachment(kind=kind, mime=mime, filename=filename, path=path,
+                                    sha256=digest, data_url=data_url, text=text, cached=cached_obj)
+    if seen is not None:
+        seen[digest] = result
+    return result
+
+
+def ref_to_parts(ref, materialized: MaterializedAttachment) -> list[dict]:
+    if materialized.kind == "image" and materialized.data_url:
+        image_url: dict[str, Any] = {"url": materialized.data_url}
+        if ref.detail:
+            image_url["detail"] = ref.detail
+        return [{"type": "image_url", "image_url": image_url}]
+    if materialized.text is not None:
+        return [{"type": "text", "text": f"[Content of {materialized.filename}]: {materialized.text}"}]
+    if materialized.cached is not None and hasattr(materialized.cached, "context_note"):
+        return [{"type": "text", "text": materialized.cached.context_note()}]
+    return [{"type": "text",
+             "text": f"[Attachment '{materialized.filename}' saved at: {materialized.path}]"}]
+
+
+async def materialize_content(content, *, role, files_store=None, fetch_url=None, cache_fn=None,
+                              max_bytes=None, seen=None) -> Any:
+    if not isinstance(content, list):
+        return content
+    out: list[Any] = []
+    for part in content:
+        if isinstance(part, dict) and part.get("type") == "__attachment__":
+            if role != "user":
+                raise ValueError("invalid_content_part:Attachments are only allowed on user messages.")
+            try:
+                ref = AttachmentRef(**part["attachment"])
+            except (KeyError, TypeError, ValueError):
+                raise ValueError("invalid_content_part:Malformed attachment marker.") from None
+            materialized = await materialize_attachment(
+                ref, files_store=files_store, fetch_url=fetch_url, cache_fn=cache_fn,
+                max_bytes=max_bytes, seen=seen)
+            out.extend(ref_to_parts(ref, materialized))
+        else:
+            out.append(part)
+    return out
+
+
+async def _fetch_url_bytes(url, max_bytes) -> bytes:
+    """Fetch an https URL under the media cap, rejecting private addresses.
+
+    shortcut: DNS resolved once before connect (no rebind pinning), upgrade if SSRF rebinding is reported.
+    """
+    parsed = urlparse(url or "")
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise ValueError(f"ssrf_blocked:{url}")
+    if max_bytes is None:
+        max_bytes = get_inbound_media_max_bytes()
+    try:
+        infos = await asyncio.to_thread(socket.getaddrinfo, parsed.hostname, 443)
+    except OSError:
+        raise ValueError(f"ssrf_blocked:{parsed.hostname}") from None
+    for info in infos:
+        sockaddr = info[4] if len(info) > 4 else ()
+        if not sockaddr:
+            continue
+        try:
+            address = ipaddress.ip_address(str(sockaddr[0]).split("%", 1)[0])
+        except ValueError:
+            raise ValueError(f"ssrf_blocked:{sockaddr[0]}") from None
+        if (address.is_private or address.is_loopback or address.is_link_local
+                or address.is_reserved or address.is_multicast or address.is_unspecified):
+            raise ValueError(f"ssrf_blocked:{sockaddr[0]}")
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        async with session.get(url) as resp:
+            if hasattr(resp, "raise_for_status"):
+                resp.raise_for_status()
+            try:
+                return await read_httpx_body_with_limit(
+                    resp, media_type="attachment",
+                    body=resp.content.iter_chunked(64 * 1024), max_bytes=max_bytes)
+            except ValueError as exc:
+                raise ValueError(f"file_too_large:{exc}") from None

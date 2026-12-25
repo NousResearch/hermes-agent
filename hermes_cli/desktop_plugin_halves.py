@@ -458,6 +458,24 @@ def _homes(hermes_root: Path) -> list[Path]:
     return [home for home in _all_homes(hermes_root) if run_elsewhere_for_home(home) is None]
 
 
+def _home_owners(hermes_root: Path) -> list[tuple[Path, bool]]:
+    """Every home's real folder and whether a plugin runs it elsewhere. A profile home that is itself a
+    link counts here, though the pass lists no package from it: what resolves into it is still its own."""
+    profiles = hermes_root / "profiles"
+    homes = [hermes_root, *(profiles / name for name in _list_dirs(profiles, follow_links=True))]
+    return [(Path(os.path.realpath(home)), run_elsewhere_for_home(home) is not None) for home in homes]
+
+
+def _runs_elsewhere(package_dir: Path, owners: list[tuple[Path, bool]]) -> bool:
+    """True when *package_dir*'s desktop half is held by a home that runs elsewhere, whatever home lists
+    it: another agent's link to the package or to the whole ``plugins/`` folder brings the same files. The
+    innermost home that holds the folder decides (the default home holds every profile's); a link to a
+    checkout outside every home is nobody's."""
+    real = Path(os.path.realpath(desktop_source(package_dir) or package_dir))
+    holders = [(len(home.parts), elsewhere) for home, elsewhere in owners if real.is_relative_to(home)]
+    return max(holders, default=(0, False))[1]
+
+
 def _followed_packages(homes: list[Path], app_root: Path) -> list[tuple[str, Path]]:
     """The package each existing copy was taken from, while it is still installed in one of *homes* with a
     desktop half: the copy keeps following it (Electron's ``followedPackages``), so :func:`adopt_desktop_half`
@@ -485,9 +503,12 @@ def adopt_desktop_half(hermes_root: Path, app_root: Path, profile: str, name: st
     home = hermes_root if profile == "default" else hermes_root / "profiles" / profile
     if not all(part and Path(part).name == part and part not in {".", ".."} for part in (name, profile)):
         raise ValueError(f"Not a plugin package: {profile}/{name}")
-    if home not in _homes(hermes_root):
+    homes = _homes(hermes_root)
+    if home not in homes:
         raise ValueError(f"No local agent named {profile}")
     package_dir = home / "plugins" / name
+    if _runs_elsewhere(package_dir, _home_owners(hermes_root)):
+        raise ValueError(f"{profile}'s {name} is a link into an agent that runs elsewhere")
     if desktop_source(package_dir) is None:
         raise ValueError(f"{profile} has no desktop half of {name}")
     with ROOT_WRITER:
@@ -513,15 +534,23 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
         refused: list[dict[str, str]] = []
         held: set[str] = set()
         homes = _homes(hermes_root)
+        owners = _home_owners(hermes_root)
         followed = _followed_packages(_all_homes(hermes_root), app_root)
         # A copy taken from a profile a plugin runs elsewhere since keeps its name and its bytes: the pass
         # neither refreshes it from that home, nor hands the name to another home's package by itself, nor
         # prunes it while that package still has a desktop half (its recorded layout may have moved).
-        kept = {name for name, package_dir in followed if package_dir.parent.parent not in homes}
+        kept = {
+            name
+            for name, package_dir in followed
+            if package_dir.parent.parent not in homes or _runs_elsewhere(package_dir, owners)
+        }
         seen = set(kept)
         followed = [entry for entry in followed if entry[0] not in kept]
         candidates = followed + [
-            (name, home / "plugins" / name) for home in homes for name in _list_dirs(home / "plugins", follow_links=True)
+            (name, home / "plugins" / name)
+            for home in homes
+            for name in _list_dirs(home / "plugins", follow_links=True)
+            if not _runs_elsewhere(home / "plugins" / name, owners)
         ]
         tried: set[Path] = set()
         for name, package_dir in candidates:

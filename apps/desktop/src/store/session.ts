@@ -319,7 +319,17 @@ export function setRememberedRoute(path: null | string, profile: string): void {
 
 let configuredDefaultProjectDir = ''
 
-function workspaceCwdKey(connection: HermesConnection | null = $connection.get()): string {
+// The agent shown on a republished descriptor, when that names another one: a reconnect publishes the
+// primary's own, also while a second agent rides its socket. What is saved per agent follows the agent shown.
+let shownProfile: string | undefined
+
+function shownConnection(): HermesConnection | null {
+  const connection = $connection.get()
+
+  return connection?.profile && shownProfile ? { ...connection, profile: shownProfile } : connection
+}
+
+function workspaceCwdKey(connection: HermesConnection | null = shownConnection()): string {
   const profile = connection?.profile?.trim() || 'default'
 
   if (connection?.mode !== 'remote') {
@@ -1473,12 +1483,13 @@ function showSavedComposerSelection(): void {
 }
 
 function rescopeComposerSelection(nextScope: string | null, settled = false): void {
-  if (nextScope === composerSelectionScope && !settled) {
-    return
-  }
-
+  // The same saved pick under its other name is the same owner: an open draft keeps what it shows.
+  const [next, current] = [nextScope, composerSelectionScope].map(scope => scope && composerStorageScope(scope))
   composerSelectionScope = nextScope
-  showSavedComposerSelection()
+
+  if (next !== current || settled) {
+    showSavedComposerSelection()
+  }
 }
 
 /** Publish an exact registry route before active-profile effects can persist a
@@ -1493,13 +1504,15 @@ export function clearComposerSelectionOwner(): void {
   rescopeComposerSelection(null)
 }
 
-export const setConnection = (next: Updater<HermesConnection | null>) => {
+/** `shown`: the agent this window keeps showing when `next` only republishes the socket it rides. */
+export const setConnection = (next: Updater<HermesConnection | null>, shown?: string) => {
   updateAtom($connection, next)
+  shownProfile = shown
   // Repoint connection-scoped persistence (pins, manual session order,
   // remembered navigation) at the new backend's storage scope before any
   // consumer reconciles against it. A null descriptor (reconnect blip)
   // keeps the current scope.
-  rescopeConnectionScopedStores($connection.get())
+  rescopeConnectionScopedStores(shownConnection())
 
   // Null descriptor = reconnect blip; keep the last resolved mode (same
   // contract as rescopeConnectionScopedStores above).
@@ -1510,7 +1523,7 @@ export const setConnection = (next: Updater<HermesConnection | null>) => {
   }
 
   const settled = settleLegacyLocalPick($connection.get())
-  rescopeComposerSelection(composerScopeForConnection($connection.get()), settled)
+  rescopeComposerSelection(composerScopeForConnection(shownConnection()), settled)
 }
 
 export const setGatewayState = (next: Updater<ConnectionState>) => updateAtom($gatewayState, next)

@@ -12,6 +12,7 @@ import re
 from typing import Any, Optional
 
 from gateway.platforms.base import SendResult, utf16_len
+from plugins.platforms.telegram.telegram_chat_migration import sent_message_id
 from plugins.platforms.telegram.telegram_chunking import (
     separate_chunk_indicator_from_fence, split_raw_carrying_emphasis)
 from plugins.platforms.telegram.telegram_split import quotable_text, _strip_mdv2
@@ -75,7 +76,7 @@ async def edit_overflow_split(
                 success=False, message_id=prev_id, retryable=True, retry_after=flood and flood.retry_after,
                 error=flood.error if flood else "overflow_continuation_failed", raw_response=raw,
                 continuation_message_ids=tuple(continuation_ids))
-        new_id = str(getattr(sent_msg, "message_id", "")) or prev_id
+        new_id = sent_message_id(sent_msg) if getattr(sent_msg, "message_id", None) else prev_id
         if finalize and new_id != prev_id:
             await adapter._record_sent_text(chat_id, new_id, quotable_text(chunk))
         continuation_ids.append(new_id)

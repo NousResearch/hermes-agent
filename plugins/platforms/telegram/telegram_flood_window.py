@@ -14,6 +14,7 @@ import logging
 from typing import Any, Awaitable, Callable, Optional
 
 from gateway.platforms.base import SendResult, fit_prefix
+from gateway.telegram_identity import message_chat
 from plugins.platforms.telegram.telegram_draft_budget import claim_ai_action
 from plugins.platforms.telegram.telegram_media_flood import _MAX_WINDOW_WAITS, flood_wait_seconds
 
@@ -84,6 +85,7 @@ async def delete_message(adapter: Any, chat_id: str, message_id: str, *, confirm
         if live is None:
             return False
         return await (live.delete_message_confirmed if confirmed else live.delete_message)(chat_id, message_id)
+    chat_id = message_chat(chat_id, message_id)
 
     async def _delete() -> bool:
         try:

@@ -1966,7 +1966,7 @@ from gateway.session import (
 # DeliveryRouter's private-chat reply-anchor requirement. Compute the routed metadata ONCE so both the text
 # send (via DeliveryRouter) and the media send agree.
 from gateway.delivery import DeliveryRouter
-from gateway.telegram_identity import known_chat_ids
+from gateway.telegram_identity import conversation_key, known_chat_ids
 from gateway.turn_lease import SessionTurnLeaseRegistry
 from gateway.session_state import SessionState, legacy_dict_property
 from gateway.authz_mixin import GatewayAuthorizationMixin
@@ -3341,9 +3341,9 @@ class GatewayRunner(
                 except Exception:
                     _profile = None
         from gateway.session_dm_threads import dm_thread_key_source, telegram_extra_for
-        return build_session_key(dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db),
-            group_sessions_per_user=getattr(config, "group_sessions_per_user", True),
-            thread_sessions_per_user=getattr(config, "thread_sessions_per_user", False), profile=_profile)
+        keyed = dm_thread_key_source(source, telegram_extra_for(source, config), self._sync_session_db)
+        return conversation_key(keyed, (), lambda src: build_session_key(
+            src, getattr(config, "group_sessions_per_user", True), getattr(config, "thread_sessions_per_user", False), _profile))
 
     # Telegram General topic in forum-enabled private chats: clients omit message_thread_id or send "1"; both = root.
     _TELEGRAM_GENERAL_TOPIC_IDS = frozenset({"", "1"})

@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from gateway.telegram_identity import known_chat_ids
 from hermes_cli.config import get_hermes_home
 
 logger = logging.getLogger(__name__)
@@ -54,7 +55,8 @@ def mirror_to_session(
     """
     try:
         if not session_id:
-            session_id = _find_session_id(platform, str(chat_id), thread_id=thread_id, user_id=user_id)
+            session_id = next(filter(None, (_find_session_id(platform, known, thread_id=thread_id, user_id=user_id)
+                                            for known in known_chat_ids(platform, str(chat_id)))), None)
         if not session_id:
             logger.warning(
                 "Mirror: no session found for %s:%s thread=%s user=%s (explicit_id=none, origin-scan bailed)",

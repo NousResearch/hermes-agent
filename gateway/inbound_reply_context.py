@@ -12,6 +12,8 @@ import asyncio
 import logging
 from typing import Any, Awaitable, Callable, Optional
 
+from gateway.telegram_identity import message_chat
+
 # The ``cron.wrap_response`` header (cron/scheduler_delivery.py); unwrapped deliveries carry no marker.
 CRON_DELIVERY_PREFIX = "Cronjob Response: "
 # rich_sent_store tag on every message a wrapped delivery was split into: only the first chunk
@@ -40,7 +42,9 @@ def record_cron_delivery(platform: Any, chat_id: Any, text: str, send_result: An
            *(raw.get("message_ids") or ()), raw.get("last_message_id"), *(raw.get("continuation_message_ids") or ()),
            *(raw.get("delivered_message_ids") or ())]
     from gateway import rich_sent_store
-    rich_sent_store.record_marker(_chat_key(platform, chat_id), ids, _CRON_MARKER, text.splitlines()[0])
+    for chat in {message_chat(chat_id, message_id) for message_id in ids if message_id}:
+        rich_sent_store.record_marker(_chat_key(platform, chat), [i for i in ids if message_chat(chat_id, i) == chat],
+                                      _CRON_MARKER, text.splitlines()[0])
 
 
 def record_replayed_cron(row: dict, result: Any) -> None:

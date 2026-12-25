@@ -450,6 +450,7 @@ from agent.file_safety import HOME_CREDENTIAL_FILES, deny_path_under
 from gateway.session import SessionSource, build_session_key
 from gateway.session_dm_threads import dm_thread_batch_suffix, dm_thread_key_source, session_db_for_source
 from gateway.session_transcript import TranscriptReadError
+from gateway.telegram_identity import conversation_key
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_default_hermes_root, get_hermes_dir, get_hermes_home, get_real_home
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 
@@ -1676,13 +1677,13 @@ _RETRYABLE_ERROR_PATTERNS = (
 MessageHandler = Callable[[MessageEvent], Awaitable[Optional[Union[str, "EphemeralReply"]]]]
 
 
-def resolve_channel_prompt(config_extra: dict, *channel_ids: str | None) -> str | None:
-    """Per-channel ephemeral prompt from ``config.extra["channel_prompts"]``: the first of *channel_ids*
-    with one (exact id, then its parent: threads inherit the prompt). Blank prompts count as absent."""
+def resolve_channel_prompt(config_extra: dict, channel_id: str | None, parent_id: str | None = None, *more_ids: str) -> str | None:
+    """Per-channel ephemeral prompt from ``config.extra["channel_prompts"]``: exact *channel_id* first, then
+    *parent_id* (threads inherit the parent prompt), then *more_ids*. Blank prompts count as absent."""
     prompts = config_extra.get("channel_prompts") or {}
     if not isinstance(prompts, dict):
         return None
-    for key in channel_ids:
+    for key in (channel_id, parent_id, *more_ids):
         prompt = prompts.get(key) if key else None
         if prompt is not None and (prompt := str(prompt).strip()):
             return prompt
@@ -2329,9 +2330,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     def _source_session_key(self, source: SessionSource) -> str:
         self._canonicalize(source)  # identity FIRST; no key derivation before it
         extra, store = self.config.extra, getattr(self, "_session_store", None)
-        return build_session_key(
-            dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), group_sessions_per_user=extra.get("group_sessions_per_user", True),
-            thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
+        return conversation_key(dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), getattr(store, "_entries", ()), lambda src: build_session_key(
+            src, extra.get("group_sessions_per_user", True), extra.get("thread_sessions_per_user", False), self._session_key_profile(source)))
 
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Session- and sender-scoped key for text batching (an override keeps the sender in it)."""

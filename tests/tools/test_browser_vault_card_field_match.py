@@ -29,6 +29,12 @@ def _box(index: int, label: str, name: str = "") -> dict:
     return {"autocomplete": "", "formIndex": 0, "index": index, "label": label, "name": name, "type": "text"}
 
 
+def _input(index: int, *, name: str = "", id: str = "", label: str = "", placeholder: str = "") -> dict:
+    """An input as the page inspection reports it: name and label text joined, plus each attribute's own."""
+    return {**_box(index, " ".join([label, "", "", placeholder, ""]), " ".join([name, id])),
+            "texts": [t for t in (name, id, label, placeholder) if t]}
+
+
 class _CheckoutPage:
     """One open tab on the shop: answers origin reads and input inspection, records each fill script's
     targets, and reports every targeted field as kept on the read-back."""
@@ -142,3 +148,80 @@ def test_the_postal_code_of_a_gift_card_form_is_still_an_address_field(fill_card
     out, page, _ = fill_card([_box(0, "Gift card number"), _box(1, "Gift card ZIP code")])
     assert out["success"] is True and out["fields"] == ["postal-code"], out
     assert page.writes == [{1: _CARD["billing_postal_code"]}]
+
+
+@pytest.mark.parametrize("attributes", [
+    {"name": "card_number", "label": "Gift card number"},
+    {"name": "gift_card_number", "label": "Card number"},
+    {"name": "gift_card_cvv", "label": "CVV"},
+    {"label": "Gift card security code (CVV)"},
+    {"label": "Gift card security code", "placeholder": "CVV"},
+    {"label": "Gift card expiry MM/YY"},
+    {"label": "Gift card CVC / security code"},
+    {"label": "Gift card PIN or security code"},
+    {"label": "Gift card PIN / security code"},
+])
+def test_a_gift_card_box_that_words_the_card_value_twice_gets_no_card_value(fill_card, attributes):
+    """A gift-card box often carries a second, plain wording for the same value (a generic field name,
+    a "CVV" hint). One wording that says gift card is enough: the box is not a target."""
+    out, page, backend = fill_card([_input(0, **attributes)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+@pytest.mark.parametrize("attributes", [
+    {"name": "payment[gift_card]", "id": "payment[gift_card]", "label": "Gift card number"},
+    {"id": "payment_giftcard_number", "label": "Gift card number"},
+    {"id": "checkout-payment-gift-card", "label": "Gift card number"},
+    {"id": "cc_gift_card", "label": "Gift card number"},
+    {"id": "payment_loyalty_number", "label": "Loyalty card number"},
+    {"name": "payment[gift_card_number]"},
+    {"label": "Gift card or store credit security code"},
+    {"label": "Store credit / gift card number"},
+])
+def test_a_gift_card_box_in_the_payment_step_gets_no_card_value(fill_card, attributes):
+    """A shop that prefixes the ids of its payment step with "payment", or offers store credit beside
+    the gift card, has not named a payment card: the gift-card box stays a gift-card box."""
+    out, page, backend = fill_card([_input(0, **attributes)])
+    assert out["success"] is False, out
+    assert backend.resolved == 0
+    assert page.writes == []
+
+
+@pytest.mark.parametrize("label", [
+    "Credit card or gift card number", "Debit card or gift card number", "Credit / debit / gift card number",
+    "Payment card or gift card number", "Gift card or credit card number",
+    "Credit card and/or gift card number", "Visa or gift card number",
+])
+def test_a_field_that_takes_a_payment_card_or_a_gift_card_takes_the_card_number(fill_card, label):
+    out, page, _ = fill_card([_input(0, label=label)])
+    assert out["success"] is True and out["fields"] == ["cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"]}]
+
+
+def test_a_word_that_ends_one_attribute_does_not_qualify_the_next(fill_card):
+    """An id ending in "gift" or "promo", or a label ending in "gift", sits next to the field's wording
+    only because the page inspection lists the attributes one after another. The card form fills."""
+    out, page, _ = fill_card([
+        _input(0, id="purchase-gift", label="Card number"),
+        _input(1, label="Send as a gift", placeholder="MM/YY"),
+        _input(2, id="promo", label="CVV"),
+    ])
+    assert out["success"] is True and out["fields"] == ["cc-csc", "cc-exp", "cc-number"], out
+    assert page.writes == [{0: _CARD["card_number"], 1: "07/29", 2: _CARD["cvc"]}]
+
+
+def test_card_wording_split_over_two_attributes_is_read_from_the_joined_text(fill_card):
+    """"Card" in the label and "Number" in the placeholder: no single attribute holds the wording, so
+    the joined text is read, as before. The same split under "Gift card" is still a gift-card box."""
+    out, page, _ = fill_card([_input(0, label="Gift card", placeholder="Number"),
+                              _input(1, id="purchase-gift", label="Card", placeholder="Number")])
+    assert out["success"] is True and out["fields"] == ["cc-number"], out
+    assert page.writes == [{1: _CARD["card_number"]}]
+
+
+def test_an_inspection_answer_without_usable_attribute_texts_is_read_from_name_and_label(fill_card):
+    out, page, _ = fill_card([{**_box(0, "Gift card number"), "texts": "Card number"}, {**_box(1, "CVV"), "texts": 1}])
+    assert out["success"] is True and out["fields"] == ["cc-csc"], out
+    assert page.writes == [{1: _CARD["cvc"]}]

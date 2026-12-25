@@ -120,6 +120,14 @@ turn and reports, per fixture, durations only:
 - `blank_episodes` / `blank_ms` — how often, and for how long in total, the new turn vanished again
   after it was acknowledged.
 
+Only the measured turn is sampled: its chat is the session of the app's own `prompt.submit` carrying
+the turn's generated `[turn:<id>]` tag, its pair is the one whose user message holds that tag, read only
+while that chat is in front, and "working" is that session's own busy state. Another chat in front (even
+one with the same prompt and answer) or a newer pair is never read in its place; switching away shows
+nothing of the turn until it is back in front. `final` is the answer in the assistant's reply text, never
+a tool row, status line or reasoning that happens to hold the same text (that is `evidence`). A tag that
+reached `prompt.submit` more than once or in more than one chat, or two pairs holding it, rejects the turn.
+
 Fixtures: `cold` (a new chat's first turn), `warm`, `reconnect` (right after the Reconnect action's
 re-dial) and opt-in `stalled` (the re-dialled socket holds the turn's own answer frames `--hold-ms`; a
 sample whose hold never fired on that answer is rejected).

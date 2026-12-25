@@ -38,15 +38,24 @@ const REPLAY = {
   answer: 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
 }
 
-// Samples only the NEWEST turn at the animation frame after each DOM change and classifies it in
-// the page: { at, shown, evidence, final, working }. A sample is kept when its class changes.
-// `shown` reads the whole human/assistant pair (the user's own echo is acknowledgement), but evidence
-// and final read only what is NOT the user's message: the echo carries the prompt and the generated
-// [turn:<id>] tag, and a prompt may quote the answer or name an evidence marker.
-// Work text = the visible text of a pair outside its user message(s): innerText (what is painted) of
-// every subtree holding no user message, recursing only into the ones that do.
-// Classifies the newest pair: { shown, evidence, final }. Self-contained: serialized into the page.
-export function classifyPair(pair, { evidence, answer, userSelector }) {
+// Samples the MEASURED turn only, at the animation frame after each DOM change or session change, and
+// classifies it in the page: { at, bound, ambiguous, front, shown, evidence, final, working }. A sample is
+// kept when its class changes.
+// Which turn is measured comes from the app's own send, never from what the screen happens to show:
+//   session : the gateway session of the app's prompt.submit carrying this turn's generated [turn:<id>]
+//             tag (lib/owned-turn.mjs ownerWire, the record cleanup also uses). Unbound until that request
+//             is sent; ambiguous if the tag was submitted more than once or into more than one session.
+//   pair    : read only while that session is the chat in front (`activeSession()`), and only the pair
+//             whose user message holds the tag; two such pairs are ambiguous. Another chat in front, a
+//             newer pair, a completed chat with the same prompt and answer: none is this turn. Before the
+//             send is bound (a new chat creates its session first) the tagged echo counts as `shown` only.
+//   working : that session's own busy state (`sessionBusy`), never the foreground chat's.
+// `shown` reads the whole pair (the user's own echo is acknowledgement). `evidence` reads the work: the
+// pair's text outside its user message(s), so a tool row naming the replayed command counts. `final` reads
+// only what the assistant wrote for the user, its reply text parts (SELECTORS.replyContent inside an
+// assistant message): a tool row, a status line or reasoning that happens to hold the answer text is
+// evidence, never the delivered answer. Self-contained: serialized into the page.
+export function classifyPair(pair, { evidence, answer, userSelector, assistantSelector, replySelector }) {
   if (!pair) {
     return { shown: false, evidence: false, final: false }
   }
@@ -64,33 +73,73 @@ export function classifyPair(pair, { evidence, answer, userSelector }) {
   }
 
   const work = visit(pair)
+  const replies = [...pair.querySelectorAll(assistantSelector)].flatMap(a => [...a.querySelectorAll(replySelector)])
 
-  return { shown: pair.innerText.trim() !== '', evidence: evidence.some(e => work.includes(e)), final: work.includes(answer) }
+  return {
+    shown: pair.innerText.trim() !== '',
+    evidence: evidence.some(e => work.includes(e)),
+    final: replies.some(r => r.innerText.includes(answer))
+  }
 }
 
-export const recorder = (baseTurns, { evidence, answer }) => `(async () => {
+// The measured turn's identity in the page: { bound, ambiguous, session, pair }. Self-contained.
+export function measuredTurn(tag, record, drive, root, { pairSelector, userSelector }) {
+  const tagged = () => [...root.querySelectorAll(pairSelector)].filter(p => [...p.querySelectorAll(userSelector)].some(u => u.innerText.includes(tag)))
+
+  if (!record || record.submits === 0 || record.sessions.length === 0) {
+    // Before the send (a new chat's session is created first) only the echo of the typed prompt can be
+    // painted: the one pair holding this run's tag, read for acknowledgement only.
+    const pairs = tagged()
+
+    return { bound: false, ambiguous: pairs.length > 1, session: null, pair: pairs.length === 1 ? pairs[0] : null }
+  }
+
+  if (record.submits > 1 || record.sessions.length > 1) {
+    return { bound: true, ambiguous: true, session: null, pair: null }
+  }
+
+  const session = record.sessions[0]
+
+  if (drive.activeSession() !== session) {
+    return { bound: true, ambiguous: false, session, pair: null }
+  }
+
+  const pairs = tagged()
+
+  return { bound: true, ambiguous: pairs.length > 1, session, pair: pairs.length === 1 ? pairs[0] : null }
+}
+
+export const recorder = (tag, { evidence, answer }) => `(async () => {
   window.__FIRST_PROGRESS__?.stop()
   const drive = window.__PERF_DRIVE__
-  const evidence = ${JSON.stringify(evidence)}
-  const answer = ${JSON.stringify(answer)}
+  const tag = ${JSON.stringify(tag)}
+  const opts = { evidence: ${JSON.stringify(evidence)}, answer: ${JSON.stringify(answer)}, userSelector: ${JSON.stringify(SELECTORS.userMessage)},
+    assistantSelector: ${JSON.stringify(SELECTORS.assistantMessage)}, replySelector: ${JSON.stringify(SELECTORS.replyContent)}, pairSelector: ${JSON.stringify(SELECTORS.turnPair)} }
+  const classify = ${classifyPair.toString()}
+  const measured = ${measuredTurn.toString()}
   const frames = []
   let queued = false
+  const state = { armed: false, live: true, frames }
   const sample = () => {
     queued = false
-    const turns = document.querySelectorAll(${JSON.stringify(SELECTORS.turnPair)})
-    const pair = turns.length > ${baseTurns} ? turns[turns.length - 1] : null
-    const f = { at: Date.now(), ...(${classifyPair.toString()})(pair, { evidence, answer, userSelector: ${JSON.stringify(SELECTORS.userMessage)} }), working: drive.busy() }
+    // a callback queued before stop() never adds a sample to a stopped recording
+    if (!state.live) return
+    const record = window.__PERF_OWNERS__ && window.__PERF_OWNERS__.tags[tag]
+    const own = measured(tag, record, drive, document, opts)
+    const seen = classify(own.pair, opts)
+    // unbound: the echo acknowledges; evidence and the answer count only once the send is bound
+    const f = { at: Date.now(), bound: own.bound, ambiguous: own.ambiguous, front: own.pair !== null, shown: seen.shown,
+      evidence: own.bound && seen.evidence, final: own.bound && seen.final, working: own.session === null ? true : drive.sessionBusy(own.session) }
     const last = frames[frames.length - 1]
-    if (!last || last.shown !== f.shown || last.evidence !== f.evidence || last.final !== f.final || last.working !== f.working) frames.push(f)
+    if (!last || ['bound', 'ambiguous', 'front', 'shown', 'evidence', 'final', 'working'].some(k => last[k] !== f[k])) frames.push(f)
   }
-  const observer = new MutationObserver(() => {
-    if (!queued) { queued = true; requestAnimationFrame(sample) }
-  })
+  const schedule = () => { if (!queued && state.live) { queued = true; requestAnimationFrame(sample) } }
+  const observer = new MutationObserver(schedule)
   observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true })
-  const unlisten = drive.onBusy(() => { if (!queued) { queued = true; requestAnimationFrame(sample) } })
-  sample()
-  const state = { armed: false, frames, stop: () => { state.armed = false; observer.disconnect(); unlisten() } }
+  const unlisten = drive.onSessionChange(schedule)
+  state.stop = () => { state.armed = false; state.live = false; observer.disconnect(); unlisten() }
   window.__FIRST_PROGRESS__ = state
+  sample()
   return true
 })()`
 
@@ -248,14 +297,13 @@ async function redial(cdp, { holdMs = 0, answer = '', turnTag = '' } = {}) {
 
 async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, readyTimeoutMs }, turnId) {
   const readiness = await waitForComposerReady(cdp, { timeoutMs: readyTimeoutMs })
-  const baseTurns = await cdp.eval(`document.querySelectorAll(${JSON.stringify(SELECTORS.turnPair)}).length`)
   const tag = `[turn:${turnId}]`
   const text = `${tag} ${prompt}`
   await typeIntoComposer(cdp, text, { cps: 120 })
   await assertComposerHolds(cdp, text)
-  await cdp.eval(recorder(baseTurns, { evidence, answer }))
-  // which run this prompt starts, from the app's own wire (lib/owned-turn.mjs)
+  // which run this prompt starts, from the app's own wire (lib/owned-turn.mjs); the recorder samples only it
   await cdp.eval(ownerWire(tag))
+  await cdp.eval(recorder(tag, { evidence, answer }))
   let frames = null
   let settled = false
   let submitAt
@@ -274,8 +322,12 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
       const state = await cdp.eval(`(() => {
         const f = window.__FIRST_PROGRESS__.frames
         const last = f[f.length - 1]
-        return { n: f.length, done: !!last && last.final && !last.working }
+        return { n: f.length, ambiguous: f.some(x => x.ambiguous), done: !!last && last.bound && !last.ambiguous && last.front && last.final && !last.working }
       })()`)
+
+      if (state.ambiguous) {
+        break
+      }
 
       if (state.done) {
         settledSince = settledSince?.n === state.n ? settledSince : { n: state.n, at: Date.now() }
@@ -291,8 +343,12 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
     frames = await cdp.eval('(() => { window.__FIRST_PROGRESS__.stop(); return window.__FIRST_PROGRESS__.frames })()').catch(() => null)
   }
 
+  if (frames?.some(f => f.ambiguous)) {
+    throw new Error(`turn ${turnId}: which run or which pair is this turn's became ambiguous (its tag was submitted more than once or into more than one chat, or two pairs hold it); not measured`)
+  }
+
   if (!settled) {
-    throw new Error(`turn ${turnId} did not settle within ${timeoutMs} ms (answer painted and the chat idle); its timeline is incomplete`)
+    throw new Error(`turn ${turnId} did not settle within ${timeoutMs} ms (its own answer painted in its own chat, in front, and that chat idle); its timeline is incomplete`)
   }
 
   const submits = (await cdp.eval(readOwner(tag)))?.submits ?? 0
@@ -333,7 +389,7 @@ const p50 = (timelines, key) => {
 
 // The __PERF_DRIVE__ methods first-progress and the helpers it reaches (composer-ready, idle/cleanup,
 // redial, new chat) call.
-export const FIRST_PROGRESS_DRIVE = ['busy', 'onBusy', 'connected', 'freshDraftKey', 'reconnect', 'sessionsLoading', 'workingSessions']
+export const FIRST_PROGRESS_DRIVE = ['activeSession', 'sessionBusy', 'onSessionChange', 'connected', 'freshDraftKey', 'reconnect', 'sessionsLoading', 'workingSessions']
 
 export default {
   name: 'first-progress',

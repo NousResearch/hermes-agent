@@ -11,13 +11,14 @@ import {
   selectTerminal,
   type TerminalEntry
 } from '@/app/right-sidebar/terminal/terminals'
+import { isTargetSessionBusy } from '@/app/session/hooks/use-prompt-actions/utils'
 import { $repoStatusByCwd } from '@/store/coding-status'
 import { $focusedAgentProfile } from '@/store/focused-agent'
 import { $gateway } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $reviewOpen, closeReview, openReviewFor } from '@/store/review'
 import {
-  $busy,
+  $activeSessionId,
   $currentCwd,
   $freshDraftKey,
   $messages,
@@ -26,7 +27,7 @@ import {
   setCurrentCwdTransient,
   setMessages
 } from '@/store/session'
-import { $workingSessionIds } from '@/store/session-states'
+import { $sessionStates, $workingSessionIds } from '@/store/session-states'
 
 type Sample = {
   id: string
@@ -83,14 +84,16 @@ declare global {
       // Read/act on the live app for the timing scenarios (first-progress, busy-workspace). They run in a
       // production perf build too, where the renderer loads from file:// and `/src/...` modules cannot be
       // imported from the page; this module is in that build only when VITE_PERF_PROBE=1 (main.tsx).
-      /** Whether the chat in front is mid-turn. */
-      busy: () => boolean
-      /** Call `listener` whenever `busy()` changes; returns the unsubscribe. */
-      onBusy: (listener: () => void) => () => void
       /** Whether the session list is still loading its first page. */
       sessionsLoading: () => boolean
       /** Every session mid-turn (the input of Electron's quit guard). */
       workingSessions: () => string[]
+      /** The gateway session of the chat in front (`prompt.submit`'s `session_id` for a send from it). */
+      activeSession: () => null | string
+      /** Whether that gateway session is mid-turn, wherever it is shown (the send guard's per-session read). */
+      sessionBusy: (sessionId: string) => boolean
+      /** Call `listener` whenever `activeSession()` or any `sessionBusy()` may have changed; returns the unsubscribe. */
+      onSessionChange: (listener: () => void) => () => void
       /** Re-dial the gateway the way the Reconnect action does. */
       reconnect: (opts?: { forceRevalidate?: boolean }) => Promise<void>
       /** The text each terminal in `ids` holds (null where none is mounted); `activeAfter` is selected again. */
@@ -244,10 +247,19 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
   window.__PERF_DRIVE__ = {
     snapshotMsgs: () => $messages.get().length,
     freshDraftKey: () => $freshDraftKey.get(),
-    busy: () => $busy.get() === true,
-    onBusy: listener => $busy.listen(() => listener()),
     sessionsLoading: () => $sessionsLoading.get(),
     workingSessions: () => [...$workingSessionIds.get()],
+    activeSession: () => $activeSessionId.get(),
+    sessionBusy: sessionId => isTargetSessionBusy($sessionStates.get(), sessionId, false),
+    onSessionChange: listener => {
+      const offStates = $sessionStates.listen(() => listener())
+      const offActive = $activeSessionId.listen(() => listener())
+
+      return () => {
+        offStates()
+        offActive()
+      }
+    },
     reconnect: opts => reconnectGateway(opts),
     readTerminals: (ids, opts, activeAfter) => {
       const texts = ids.map(id => {

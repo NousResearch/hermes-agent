@@ -10,6 +10,7 @@ import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
 import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
+import { $timestampHourCycle } from '@/lib/time'
 import type * as Time from '@/lib/time'
 import type * as ComposerStatusStore from '@/store/composer-status'
 import { $sidebarRowMeta } from '@/store/layout'
@@ -262,10 +263,39 @@ describe('SidebarSessionRow', () => {
 describe('SidebarSessionRow keyboard stops', () => {
   const rowMeta = $sidebarRowMeta.get()
   const pullRequests = $pullRequestsByBranch.get()
+  const timestampHourCycle = $timestampHourCycle.get()
 
   afterEach(() => {
     $sidebarRowMeta.set(rowMeta)
     $pullRequestsByBranch.set(pullRequests)
+    $timestampHourCycle.set(timestampHourCycle)
+  })
+
+  it('updates a mounted timestamp when the configured hour cycle changes', () => {
+    $sidebarRowMeta.set(['updated'])
+    $timestampHourCycle.set('h12')
+
+    const timestamp = new Date()
+
+    timestamp.setHours(13, 5, 0, 0)
+
+    const { container } = renderRow(
+      makeSession({ started_at: Math.floor(timestamp.getTime() / 1000), title: 'Clock session' })
+    )
+
+    const time = container.querySelector('time')!
+
+    const expectedClock = (hourCycle: 'h12' | 'h23') =>
+      new Intl.DateTimeFormat(undefined, { hour: 'numeric', hourCycle, minute: '2-digit' }).format(timestamp)
+
+    expect(time.getAttribute('aria-label')).toContain(expectedClock('h12'))
+
+    act(() => {
+      $timestampHourCycle.set('h23')
+    })
+
+    expect(time.getAttribute('aria-label')).toContain(expectedClock('h23'))
+    expect(time.getAttribute('aria-label')).not.toContain(expectedClock('h12'))
   })
 
   it.each([false, true])('keeps timestamp metadata out of keyboard focus (card=%s)', card => {

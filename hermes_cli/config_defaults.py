@@ -141,15 +141,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Responses-only `text.verbosity` (never chat_completions): "" = not sent, or low | medium | high.
         "text_verbosity": "",
         "daybreak": False,  # opt-in; only catalog-listed Codex models (agent/codex_service_tiers.py)
-        # System-prompt guidance telling the model to call tools instead of describing actions.
-        # "auto" = gpt/codex models; true/false = force for all models; or a list of model-name
-        # substrings (e.g. ["gpt", "codex", "gemini", "qwen"]).
+        # "Following through" prompt block: act on a problem instead of describing or offering the fix. "auto" = the model
+        # families in agent/model_guidance/follow_through.py; true/false = force; or a list of model-name substrings.
         "tool_use_enforcement": "auto",
-        # Execution-discipline prompt block (tool persistence, tools for arithmetic/system facts,
-        # read-back after external writes, count reconciliation, literal identifiers,
-        # verification-gated completion). Chosen once per session by model name (byte-stable).
-        # "auto" = gpt/codex/grok/deepseek/kimi/qwen/glm/minimax/mimo/mistral; true/false = force;
-        # or a list of model-name substrings.
+        # Gated a second block that the one above replaced. true or a matching list still opts a model in; auto/false add nothing.
         "execution_guidance": "auto",
         # When the model narrates an action ("I'll go check the logs...") but emits no tool call,
         # inject a "continue now, execute the tools" nudge and loop (max 2 nudges/turn). Corrective
@@ -1308,8 +1303,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
-        "max_tasks_per_call": 0,  # 0 = concurrency limit; raise to queue additional tasks
-        "max_cost_usd_per_call": 0,  # 0 = no cost ceiling for queued starts
         "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
         # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,

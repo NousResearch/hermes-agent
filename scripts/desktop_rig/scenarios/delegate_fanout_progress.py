@@ -2,14 +2,12 @@
 through the last child, plus whether the backend accepted the call at all.
 
 The rig's fake model answers a ``RIGFANOUT <n>`` turn with one ``delegate_task`` call of ``n`` tasks and makes each
-child take ``RIG_CHILD_SECONDS`` (fake_provider.py). ``FANOUT_TASKS`` (default 9) sets ``n``. Legs named in
-``WAVE_LEGS`` (comma list) first get ``delegation: {max_concurrent_children: 2, max_tasks_per_call: n}`` in their
-home config, so a build with rolling waves runs the fan-out two at a time and an older build refuses the oversized
-list (``Too many tasks``); other legs keep the seeded defaults. Give every leg the same input to compare them:
+child take ``RIG_CHILD_SECONDS`` (fake_provider.py). ``FANOUT_TASKS`` (default 9, at most the leg's
+``delegation.max_concurrent_children``) sets ``n``. Give every leg the same input to compare them:
 
-    WAVE_LEGS=main,head just desktop-rig shoot scripts/desktop_rig/scenarios/delegate_fanout_progress.py \\
-        --expect "head.peak_running=2" --expect "head.progress_finished=9 of 9 done" \\
-        --expect "head.progress_end=9 of 9 done" --expect "head.violations=[]" --expect "main.rejected=True"
+    just desktop-rig shoot scripts/desktop_rig/scenarios/delegate_fanout_progress.py \\
+        --expect "head.peak_running=9" --expect "head.progress_finished=9 of 9 done" \\
+        --expect "head.progress_end=9 of 9 done" --expect "head.violations=[]"
 
 A background fan-out ends the parent turn at once and folds the card into the turn's "Worked for" summary; the
 scenario opens it with a real click (``expand_clicks``). It watches the card ``FANOUT_POST_FINISH_S`` (default 10)
@@ -61,17 +59,6 @@ STORE = """(async () => {
 
 def _home(leg):
     return leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes"
-
-
-def _configure(leg, tasks: int) -> bool:
-    if leg.name not in {n.strip() for n in os.environ.get("WAVE_LEGS", "").split(",") if n.strip()}:
-        return False
-    path = _home(leg) / "config.yaml"
-    text = path.read_text(encoding="utf-8-sig")  # accept a BOM a hand edit left; written back as plain utf-8
-    if "\ndelegation:" not in f"\n{text}":  # the seed writes no delegation section; a re-shoot keeps the first
-        path.write_text(f"{text.rstrip()}\ndelegation:\n  max_concurrent_children: 2\n  max_tasks_per_call: {tasks}\n",
-                        encoding="utf-8")
-    return True
 
 
 def _send(leg, text: str) -> None:
@@ -145,7 +132,6 @@ def _encode(leg, concat) -> str | None:
 
 def run(leg):
     tasks = int(os.environ.get("FANOUT_TASKS", "9"))
-    leg.record("waves_config", _configure(leg, tasks))
     leg.assert_redesign_shell(timeout=120)
     frames = leg.out_dir.parent / "video" / leg.name
     shutil.rmtree(frames, ignore_errors=True)

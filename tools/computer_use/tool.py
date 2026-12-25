@@ -726,17 +726,22 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
     _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
 
-def _program_element(e: UIElement) -> dict[str, Any]:
+def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str, Any]:
     row = _element_to_dict(e)
     for key in ("parent_index", "depth"):
         if type(e.attributes.get(key)) is int:
             row[key] = e.attributes[key]
+    if e.attributes.get("enabled") is False:
+        row["enabled"] = False
     frame = e.attributes.get("screenshot_frame")
     if not isinstance(frame, dict):
         return row
     with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
         # click(x,y) uses screenshot coordinates, unlike native bounds on HiDPI or absolute X11 frames.
-        row["center"] = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        center = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        # Never move a clipped control's midpoint onto a different control (e.g. a sticky footer).
+        if (width <= 0 or 0 <= center[0] < width) and (height <= 0 or 0 <= center[1] < height):
+            row["center"] = center
     return row
 
 
@@ -749,7 +754,7 @@ def _remember_capture(backend, cap: CaptureResult) -> None:
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
+    book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
 
 
@@ -993,6 +998,21 @@ def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
     return matches == [label]
 
 
+class _TitleChanged(ValueError):
+    """The bound window kept its identity and input target; only its title differs."""
+
+
+def _title_only_change(anchor, current) -> bool:
+    # The public inventory clips app names at 80 characters; equality at that limit is ambiguous.
+    return bool(anchor and current and 0 < len(anchor.get("app", "")) < 80 and current != anchor
+                and {**current, "title": anchor["title"]} == anchor)
+
+
+def _window_changed(backend, target, anchor, current, message) -> ValueError:
+    same_target = backend._last_target == target
+    return (_TitleChanged if same_target and _title_only_change(anchor, current) else ValueError)(message)
+
+
 def _wait_projection(backend, target, anchor, label, fence):
     # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
     deadline = time.monotonic() + 1.5
@@ -1001,9 +1021,11 @@ def _wait_projection(backend, target, anchor, label, fence):
         fence()
         windows = observation.inventory(backend)
         fence()
-        if backend._last_target != target or lookup(windows, target) != anchor:
+        current = lookup(windows, target)
+        if backend._last_target != target or current != anchor:
+            error = _window_changed(backend, target, anchor, current, "Window changed during control wait")
             backend._clear_active_target()
-            raise ValueError("Window changed during control wait")
+            raise error
         # Require a complete, token-validated walk and keep pixel grounding for the next input.
         cap = backend.read_ax(**target, include_screenshot=True).capture
         fence()
@@ -1025,8 +1047,9 @@ def _live_ax(backend, target, anchor, fence):
     fence()
     windows = observation.inventory(backend)
     fence()
-    if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
-        raise ValueError("Window changed before live refresh")
+    current = lookup(windows, target)
+    if not anchor or current != anchor or backend._last_target != target:
+        raise _window_changed(backend, target, anchor, current, "Window changed before live refresh")
     label = book.runtime.wait_label
     if label is not None:
         windows, cap = _wait_projection(backend, target, anchor, label, fence)
@@ -1050,6 +1073,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
+    landed_output = []
+    confirmed_prefix = True
     report = {"action": "program", "ok": False, "completed": 0, "live_ax_reads": 0, "segments": receipts}
     try:
         while True:
@@ -1077,10 +1102,15 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 receipts.append({key: value for key, value in receipt.items() if key != "meta"})
                 report["completed"] += receipt.get("completed", 0)
                 if not receipt.get("ok", True) or receipt.get("completed") != len(steps):
-                    raise ValueError(receipt.get("error", "Segment stopped; inspect the receipt"))
+                    stop = _TitleChanged if receipt.get("title_changed") else ValueError
+                    raise stop(receipt.get("error", "Segment stopped; inspect the receipt"))
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
+            # Output is cumulative. A wait-only or empty segment did not check the window.
+            confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
+            if confirmed_prefix:
+                landed_output = output
             if not runtime.pending:
                 book.state = state
                 report.update(ok=True, output=output)
@@ -1091,6 +1121,9 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
         fence()
         report.update(error=str(exc), runtime_reset=True, hint="Inspect the result; do not replay input.")
+        # Same window, no refusal or takeover: these reads were already allowed and may be gone from the screen.
+        if isinstance(exc, _TitleChanged) and landed_output:
+            report["partial_output"] = landed_output
     finally:
         if not report["ok"]:
             book.reset_worker()
@@ -1189,8 +1222,11 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             if anchor and step["action"] != "wait":
                 current = lookup(observation.inventory(backend), expected_target)
                 fence()
+                if expected_target != backend._last_target:
+                    return stopped_at(i, error="Target changed. Capture again before continuing.")
                 if current != anchor:
-                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.",
+                                      **({"title_changed": True} if _title_only_change(anchor, current) else {}))
             blocked = getattr(backend, "sequence_blocked", None)
             if expected_target and step["action"] != "wait" and callable(blocked):
                 stop = blocked(expected_target, foreground=step.get("delivery_mode") == "foreground")
@@ -1257,7 +1293,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
     "program": _ActionSpec(_do_program),
     "capture": _ActionSpec(_do_capture),
-    "wait": _ActionSpec(lambda backend, action, args, **_: _text_response(backend.wait(float(args.get("seconds", 1.0))))),
+    "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }
@@ -1325,8 +1361,15 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
         return {"decision": "verify_fresh_state", "hint": (
             "No input was sent: the element changed since the capture. Capture again and act on the new index; "
             "do not retry at the old coordinates or with another delivery mode.")}
+    meta = res.meta if isinstance(res.meta, dict) else {}
+    # Refused before input because of what is at the target point, so the ladder's coordinate retry would click
+    # whatever is there. Linux shares its code with "no bounds, click by pixel", so only this reason counts.
+    if not res.ok and (res.code == "element_not_visible" or (
+            res.code == "element_bounds_unavailable" and meta.get("reason") == "point_owned_by_another_element")):
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the target is covered, moved or out of view. Capture again and clear what the message "
+            "describes first; do not click the old coordinates or only switch delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
-        meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
         if (
             res.action in ("type", "type_text")
@@ -1398,14 +1441,17 @@ def _bounds_unknown(bounds) -> bool:
         return all(int(v) == 0 for v in bounds)
     return False
 
+def _disabled_field(e: UIElement) -> dict[str, bool]:
+    return {"enabled": False} if e.attributes.get("enabled") is False else {}
+
 def _element_to_dict(e: UIElement) -> dict[str, Any]:
     # A zero rect is "geometry unknown", not a position — null it so no coordinate= is ever derived from it (the index still works).
-    return {"index": e.index, "role": e.role, "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
+    return {"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
 def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
-    out = [f"  #{e.index} {e.role} {e.label.replace(chr(10), ' ')[:60]!r} "
+    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:60]!r} "
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
@@ -1679,7 +1725,8 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
-               "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
+               "elements": [{"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label,
+                             "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
     path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
                              "elements_*.json", _MAX_SPILL_FILES,

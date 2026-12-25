@@ -3953,7 +3953,7 @@ tips:
   t235: "delegate_task s acp_command: 'claude' spustí Claude Code jako podřízeného agenta z jakékoli platformy."
   t236: 'Delegování používá vlákno heartbeat: aktivita podagenta se předává nadřazenému agentovi, což brání vypršení časového limitu brány.'
   t237: 'Když poskytovatel vrátí HTTP 402 (payment required), pomocný klient se automaticky přepne na dalšího.'
-  t238: 'agent.tool_use_enforcement usměrňuje modely, které popisují akce místo volání nástrojů — u GPT/Codex je auto.'
+  t238: 'agent.tool_use_enforcement usměrňuje modely, které místo volání nástrojů jen popisují akce. U většiny hlavních rodin modelů se používá režim auto.'
   t239: 'agent.restart_after_turn_timeout umožňuje dokončit běžící tahy, než /restart přejde do stop(); restart_drain_timeout je jen rozpočet pro vynucené přerušení po zahájení stop().'
   t240: 'agent.api_max_retries (výchozí hodnota 3) určuje, kolikrát agent zopakuje neúspěšné volání API, než zobrazí chybu — snižte počet pokusů pro rychlejší přechod na záložní řešení.'
   t241: 'Gateway ukládá instance AIAgent do mezipaměti pro každou relaci — zničení této mezipaměti rozbije prompt caching Anthropic.'

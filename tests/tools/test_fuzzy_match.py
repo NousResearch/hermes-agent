@@ -872,3 +872,41 @@ class TestBackslashDoublingDrift:
         result, count, _strategy, err = self.replace(content, old, new)
         assert count == 1 and err is None
         assert result == "print('hello there')\nrest = 1\n"
+
+
+ROWS = "a = 1{0}b = 2{0}def f():{0}    a = 1{0}    b = 2{0}end{0}"
+
+
+@pytest.mark.parametrize("tail", ["", "\n"])
+def test_crlf_block_binds_like_lf_block(tail):
+    """An indented block does not also match its unindented twin just because the file is CRLF."""
+    for nl in ("\n", "\r\n"):
+        for every in (False, True):
+            got = fuzzy_find_and_replace(ROWS.format(nl), "    a = 1\n    b = 2" + tail, "    a = 9\n    b = 2" + tail,
+                                         every, keep_line_endings=True)
+            assert got == (ROWS.format(nl).replace("    a = 1", "    a = 9"), 1, "exact", None)
+
+
+def test_lf_copy_does_not_hide_crlf_copy():
+    content = "x = 1\ny\nx = 1\r\nz\n"
+    got, count, _, err = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", keep_line_endings=True)
+    assert (got, count) == (content, 0) and "Found 2 matches" in err
+    got = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", True, keep_line_endings=True)
+    assert got[:2] == ("x = 2\ny\nx = 2\r\nz\n", 2)
+    # an explicit CRLF still names the CRLF copy alone
+    got = fuzzy_find_and_replace(content, "x = 1\r\n", "x = 2\r\n", keep_line_endings=True)
+    assert got[:2] == ("x = 1\ny\nx = 2\r\nz\n", 1)
+
+
+@pytest.mark.parametrize(("content", "old", "new", "expected"), [
+    ("folder=C:\\reports\r\n", "folder=C:\\reports\n", "folder=D:\\reports\n", "folder=D:\\reports\r\n"),
+    ("first  \r\nfolder=C:\\reports\r\n", "first\nfolder=C:\\reports", "first\nfolder=D:\\reports",
+     "first\r\nfolder=D:\\reports\r\n"),
+    ("if ready:\r\n    send()\r\n\r\nfinish()\r\n", "send()\n", "prepare()\nsend()\n",
+     "if ready:\r\n    prepare()\r\n    send()\r\n\r\nfinish()\r\n"),
+    ("total = 1  \r\nshow()\r\nsubtotal = 1\r\nshow()\r\n", "total = 1\nshow()", "total = 2\nshow()",
+     "total = 2\r\nshow()\r\nsubtotal = 1\r\nshow()\r\n"),
+])
+def test_crlf_promotion_respects_paths_and_whole_lines(content, old, new, expected):
+    out, count, _, error = fuzzy_find_and_replace(content, old, new, keep_line_endings=True)
+    assert (out, count, error) == (expected, 1, None)

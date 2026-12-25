@@ -221,19 +221,16 @@ def _cached_agent_for_hygiene(gateway, session_key: str):
 
 async def run_codex_hygiene_compaction(
     gateway, session_key: str, session_id: str, *, auto_mode: str, history: list,
-    approx_tokens: int, timeout_seconds: float, failure_cooldown_seconds: float = 300.0) -> str:
-    """Session hygiene for ``codex_app_server`` sessions.
+    approx_tokens: int, timeout_seconds: float, failure_cooldown_seconds: float = 300.0,
+    hard_limit_reached: bool = False) -> str:
+    """Session hygiene for ``codex_app_server`` sessions (#73503).
 
     The real context is the server-side thread; the local transcript is a never-replayed mirror, so rewriting
-    it shrinks nothing and evicting the live agent starts the next turn on an EMPTY thread. So: compact the LIVE
-    agent via ``thread/compact/start``, keep it cached, never build a detached compressor. ``native``/``off``
-    skip without local fallback. Returns ``compacted``, ``skipped:<reason>`` or ``failed:<reason>``.
-
-    See #73503.
-    * Evicting the cached live agent afterwards destroys the only real context: the next turn spawns an
-    EMPTY thread and the model starts blank while Hermes still mirrors a full history (abrupt amnesia — the
-    user-facing damage documented on #73503).
-    """
+    it shrinks nothing, and evicting the live agent starts the next turn on an EMPTY thread (abrupt amnesia).
+    So: compact the LIVE agent via ``thread/compact/start``, keep it cached, never build a detached compressor.
+    ``native``/``off`` skip without local fallback. After a compaction the live compressor's verdict waits for
+    the thread's next real usage (``skipped:awaiting-usage``); only the hard message-count valve overrides it.
+    Returns ``compacted``, ``skipped:<reason>`` or ``failed:<reason>``."""
     mode = str(auto_mode or "native").lower()
     if mode not in {"native", "hermes", "off"}:
         mode = "native"
@@ -249,6 +246,8 @@ async def run_codex_hygiene_compaction(
         return "skipped:no-live-thread"
 
     compressor = getattr(agent, "context_compressor", None)
+    if not hard_limit_reached and getattr(compressor, "awaiting_real_usage_after_compression", False) is True:
+        return "skipped:awaiting-usage"
     count_before = getattr(compressor, "compression_count", 0)
     # copy_context carries profile secret scope / HERMES_HOME override (executors don't propagate ContextVars).
     worker_future = asyncio.get_running_loop().run_in_executor(
@@ -1721,34 +1720,6 @@ def load_gateway_config_for_runner() -> "GatewayConfig":
     return scoped
 
 
-async def _discover_gateway_mcp_tools(config: object) -> None:
-    """Run startup MCP discovery with interactive OAuth suppressed (unattended gateways cannot
-    complete browser OAuth). Single-profile gateways keep the unscoped call; under multiplex, run
-    once per served profile in its ``_profile_runtime_scope`` (#95518), renewing a startup-watchdog
-    progress lease and logging start/end per profile (#160479)."""
-    from hermes_startup_watchdog import report_startup_progress
-    from tools.mcp.auth import suppress_interactive_oauth
-    from tools.mcp.manager import discover_mcp_tools
-    from tools.mcp.runtime import discovery_pass_lease_seconds
-    loop = asyncio.get_running_loop()
-    with suppress_interactive_oauth():
-        if not getattr(config, "multiplex_profiles", False):
-            await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            return
-        lease_s = discovery_pass_lease_seconds()
-        for profile_name, profile_home in _multiplex_profile_homes(config):
-            report_startup_progress(lease_s, phase=f"mcp_discovery:{profile_name}")
-            started = time.monotonic()
-            logger.info("MCP tool discovery starting for profile '%s'", profile_name)
-            try:
-                async with _async_profile_runtime_scope(Path(profile_home)):  # also leaves each scope prepared (#152902)
-                    await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s' after %.2fs", profile_name, time.monotonic() - started, exc_info=True)
-            else:
-                logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
-
-
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:
     """Return True when a token-authenticated platform has a usable bot credential; platforms not using
     ``PlatformConfig.token`` (Signal session paths, port-binding HTTP adapters) always return True."""
@@ -1987,6 +1958,7 @@ from gateway.run_inbound import GatewayInboundMixin
 from gateway.run_inbound_media import observed_media_text
 from gateway.run_goals import GatewayGoalsMixin
 from gateway.run_agent_cache import GatewayAgentCacheMixin
+from gateway.run_mcp_startup import _discover_gateway_mcp_tools
 from gateway.run_profile_reconcile import GatewayProfileReconcileMixin
 from gateway.run_plugin_rewire import GatewayPluginRewireMixin
 from gateway.platforms.base import (
@@ -4220,7 +4192,7 @@ async def _shutdown_mcp_servers_nonblocking(timeout: float = 5.0, config: Any = 
     On timeout shutdown proceeds and the daemon thread is left to finish or die.
 
     Teardown is per served profile, under that profile's runtime scope — the mirror of startup
-    discovery (``_discover_mcp_tools_for_profiles``) and of the periodic reconcile chore. A
+    discovery (``_discover_gateway_mcp_tools``) and of the periodic reconcile chore. A
     server's close path reads its own config/credentials at call time, so an unscoped shutdown on
     a bare thread resolved every served profile's teardown against the LAUNCH home. The trailing
     wildcard call (under the launch profile's own scope) stops the shared loop and reaps anything

@@ -36,7 +36,7 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
@@ -1780,7 +1780,7 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
 def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
-    content = tool_content or ""
+    content = without_loop_text(tool_name, tool_content or "")
     if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
         return refused
     content_len = len(content)
@@ -4501,19 +4501,19 @@ Write only the summary body. Do not include any preamble or prefix."""
             self._summary_has_user_turn = not (summary_body and _NO_USER_TASK_SENTINEL in summary_body)
         scan.summary_indices = {idx for idx, _ in summary_hits}
 
-        # Summary rows are excluded from summarizer input, but a merged handoff carries genuine
-        # prior-tail user content — unwrap it into the window (#47274); standalone ones drop (None).
-        # The newest hit (summary_idx) may itself be a merged handoff — recover its prior tail too.
+        # Unwrap merged prior-tail content, dropping standalone summaries (#47274).
         def _window_row(idx: int, msg: dict[str, Any]):
             if idx not in scan.summary_indices:
                 return msg
             return self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(msg))
 
-        window = [_window_row(idx, msg) for idx, msg in enumerate(messages[compress_start:summary_idx], start=compress_start)]
-        window.append(_window_row(summary_idx, messages[summary_idx]))
+        # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
+        keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
+        window = [_window_row(i, messages[i]) for i in range(compress_start, summary_idx)]
+        if not keeps_calls:
+            window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]
-        if summary_idx >= compress_end:
-            scan.tail_start = summary_idx + 1
+        scan.tail_start = max(compress_end, summary_idx if keeps_calls else summary_idx + 1)
         return scan
 
     def _begin_compress_attempt(self, current_tokens: Optional[int], force: bool) -> dict[str, Any]:
@@ -4657,7 +4657,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         tail_messages: list[dict[str, Any]] = []
         # Start at tail_start, not compress_end: the rehydration scan may have advanced it (#57835).
         for i in range(max(compress_end, tail_start), len(messages)):
-            if i in summary_indices and i >= tail_start:
+            if i in summary_indices and i >= tail_start and not messages[i].get("tool_calls"):
                 continue  # already folded into _previous_summary; don't re-emit
             stripped = self._strip_context_summary_handoff_message(_fresh_compaction_message_copy(messages[i]))
             if stripped is not None:
@@ -4903,10 +4903,10 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
-        summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
+        summarized = messages[compress_start:scan.tail_start]  # what the summary replaces (a handoff can sit past the window): it keeps their data_use
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
-            summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
+            summary_ts = max((float(ts) for m in messages[compress_start:compress_end] if isinstance(m, dict)
                               and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
             compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                                COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),

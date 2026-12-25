@@ -5,8 +5,12 @@ onto server.py's globals (method_ctx.bind_module) and reference them bare."""
 from __future__ import annotations
 
 import contextlib
+from typing import Any
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_adopt_continuation_key: Any
 
 
 def _tui_compression_config_signature(cfg: dict | None) -> tuple:
@@ -338,7 +342,7 @@ def _sync_session_key_after_compress(
             sid, old_key, new_session_id,
         )
     # Even if the approval module fails to import, anchor session_key on the continuation id.
-    session["session_key"] = new_session_id
+    _adopt_continuation_key(session, new_session_id)
     with contextlib.suppress(Exception):
         from approval import gate as approval
         with contextlib.suppress(Exception):

@@ -41,10 +41,10 @@ def test_snapshot_reports_prepare_ahead_and_older_snapshots_still_package(tmp_pa
     assert current["compression_prepare_ahead"] == "on", "absent reads on, as the agent's default"
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
-    # A pre-upgrade row also predates the later group chat counts and hosting.
+    # A pre-upgrade row also predates the later group chat counts, hosting and feature tests.
     before_upgrade = {
         k: v for k, v in current.items()
-        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith("group_chat_")
+        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith(("group_chat_", "experiment_"))
     }
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, before_upgrade, RESOURCE)
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, {**current, "compression_prepare_ahead": "on"}, RESOURCE)

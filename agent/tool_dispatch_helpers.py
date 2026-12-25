@@ -125,7 +125,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:

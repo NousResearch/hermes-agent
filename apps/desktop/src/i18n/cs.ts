@@ -78,7 +78,7 @@ export const csOverrides = {
     collectedModels:
       'Modely, součty tokenů, trasy Welcome nebo Portal, opakování a náhradní trasy. Dále: co spustilo instalace, přerušené úlohy a stav doručení metrik',
     collectedNames:
-      'Funkce: použité vestavěné nástroje, příkazy a oblasti aplikace, změněná nebo vypnutá nastavení. Každodenní uspořádání: klasické nebo předělané rozhraní, uložený styl postranního panelu, hustota rozhraní a hustota seznamu chatů (včetně výchozích hodnot)',
+      'Funkce: použité vestavěné nástroje, příkazy a části aplikace, změněná nebo vypnutá nastavení. Denní přehled rozvržení: klasické nebo nové rozhraní, uložený styl postranního panelu a hustota rozhraní a seznamu chatů včetně výchozích hodnot. Testování funkcí: v nové instalaci se zapnutým sdílením můžete některé funkce získat později než ostatní. Započítává se také, do které ze dvou skupin instalace patří.',
     collectedMilestones: 'Počty související s nastavením, seskupené do pásem',
     collectedReliability:
       'Výsledky a časové údaje aktualizací a instalací (při selhání také důvod z pevně daného seznamu a fáze, ve které k němu došlo; včetně záznamu nové instalace na tomto počítači, který se započítá až po vašem souhlasu), pády, rychlost spuštění a odpovědí a stav platforem pro zasílání zpráv',

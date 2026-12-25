@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Collection, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
@@ -498,14 +498,22 @@ def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[st
 
 
 def _title_match_result(persistence, query: str, current_lineage_root: Optional[str],
-                        scope: Optional[SenderScope] = None) -> Optional[dict[str, Any]]:
-    """Discovery-shaped result when the query matches a session title, else None."""
+                        scope: Optional[SenderScope] = None, excluded_roots: Collection[str] = (),
+                        after_ts: Optional[int] = None, before_ts: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Discovery-shaped result when the query matches a session title, else None. FTS rows are excluded and
+    time-bounded elsewhere; a title match bypasses that query, so both filters apply here, before hydration."""
     title_query = query.strip().strip("`'\"")  # models often quote a remembered title
     session_id = title_query and _quiet(lambda: persistence.sessions.resolve_by_title(title_query), None,
                                         "resolve_session_by_title failed for %r", title_query)
     if not session_id or not _in_scope(persistence, scope, session_id):
         return None
     lineage_root = _resolve_lineage(persistence, session_id)
+    if session_id in excluded_roots or lineage_root in excluded_roots:
+        return None
+    if after_ts is not None or before_ts is not None:
+        root_meta = _get_session_meta(persistence, lineage_root) or _get_session_meta(persistence, session_id)
+        if not _in_time_window(_coerce_started_ts(root_meta.started_at if root_meta else None), after_ts, before_ts):
+            return None
     # Same-lineage title hits are in-context only while the session is live;
     # /new-reset and compression-ended parents are not.
     if current_lineage_root and lineage_root == current_lineage_root and not _session_left_live_context(persistence, session_id):
@@ -515,12 +523,18 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
                           "get_session failed for title match %s", session_id)
     if session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
         return None
-    messages = _quiet(lambda: persistence.messages.read_transcript(session_id), (),
+    def transcript(**page):
+        return _quiet(lambda: persistence.messages.read_transcript(session_id, TranscriptRead(**page)), (),
                       "get_messages failed for title match %s", session_id)
+    # The response shows at most the first five rows and the last three: page them, never the whole session.
+    messages = transcript(limit=5)
     anchor_id = messages[0].id if messages else None
     view = None if anchor_id is None else _quiet(
         lambda: persistence.messages.read_anchored_view(session_id, anchor_id, window=5, bookend=3), None,
         "get_anchored_view failed for title match %s/%s", session_id, anchor_id)
+    if messages and view is None:
+        messages = transcript()  # no view: messages_after is counted from the transcript itself
+    tail = messages[-3:] if view is None or view.bookend_end or len(messages) < 5 else transcript(latest=True, limit=3)
     title = redact_derived_text((session_meta and session_meta.title) or title_query)
     # Same caps as FTS hits (_bookend / _hydrate_hit): a title match is a discovery entry too.
     def shape(rows, fallback, anchor=None, max_content_len=1200):
@@ -535,7 +549,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         snippet=f"Session title matched: {title}",
         bookend_start=shape(view and view.bookend_start, messages[:3]),
         messages=shape(view and view.window, messages[:5], anchor_id, max_content_len=4000),
-        bookend_end=shape(view and view.bookend_end, messages[-3:]), messages_before=view.before if view else 0,
+        bookend_end=shape(view and view.bookend_end, tail), messages_before=view.before if view else 0,
         messages_after=view.after if view else max(len(messages) - 5, 0), detail="full"),
         "_lineage_root": lineage_root}
 
@@ -596,16 +610,16 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
 
 def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str) -> Optional[dict[str, Any]]:
     """Discovery result from a surviving FTS row; None (dropped) if the view can't load."""
-    hit_sid, msg_id = hit.session_id or lineage_root, hit.message_id
+    hit_sid, msg_id, full = hit.session_id or lineage_root, hit.message_id, result_detail == "full"
     try:
-        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3)
+        # A compact result returns no bookends, so it does not read them.
+        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3 if full else 0)
     except Exception as e:
         logging.warning("get_anchored_view failed for %s/%s: %s", hit_sid, msg_id, e, exc_info=True)
         return None
     # Hydrate when/title from the session that owns the hit — a long-lived gateway
     # lineage's root can be months older than the matched conversation (#103184).
-    session_meta, full = (_get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root),
-                          result_detail == "full")
+    session_meta = _get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root)
     anchor = next((m for m in view.window if m.id == msg_id), None)
     return _discovery_entry(
         lineage_root, session_id=hit_sid,
@@ -636,12 +650,29 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     legs = [persistence.search.search_messages(
         query=query, role_filter=group, limit=scan_limit, offset=0, sort=order, fields=_DISCOVER_SEARCH_FIELDS,
         after_ts=after_ts, before_ts=before_ts, **narrow) for group in groups]
-    if order is SearchSort.RELEVANCE:
-        merged = (hit for pair in zip_longest(*legs) for hit in pair if hit is not None)
-    else:
-        merged = heapq.merge(*legs, key=lambda hit: (hit.timestamp or 0.0, hit.message_id),
-                             reverse=order is SearchSort.NEWEST)
-    return list(islice(merged, scan_limit))
+
+    def _merge(legs) -> list[SearchHit]:
+        if order is SearchSort.RELEVANCE:
+            merged = (hit for pair in zip_longest(*legs) for hit in pair if hit is not None)
+        else:
+            merged = heapq.merge(*legs, key=lambda hit: (hit.timestamp or 0.0, hit.message_id),
+                                 reverse=order is SearchSort.NEWEST)
+        return list(islice(merged, scan_limit))
+    if isinstance(owners := narrow.get("compacted_in_session"), list):  # one page per session, joined in order
+        pages = {sid: [[] for _ in legs] for sid in owners}
+        for i, leg in enumerate(legs):
+            for hit in leg:
+                pages[hit.session_id][i].append(hit)
+        return [hit for page in pages.values() for hit in _merge(page)]
+    return _merge(legs)
+
+
+def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
+    # A stale index uses substring search even for user rows; never erase exclusions.
+    if "tool" in (roles or ()) or not query.rstrip().endswith("?") or re.search(r'[*"`]|\b(?:AND|OR|(?i:not))\b|(?:^|\s)-', query):
+        return None
+    cleaned = re.sub(r'(?<=\w)\.(?=\s|\?)|(?<!\S)or(?=\s)', ' ', query)
+    return cleaned if cleaned != query else None
 
 
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
@@ -649,19 +680,10 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
               exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
               scope: Optional[SenderScope] = None) -> str:
-    """Discovery shape: FTS5 plus adaptive or full result hydration. ``relaxed_from`` is set on the
-    one any-term retry and names the query that matched only rows already in context."""
+    """Discover sessions, retaining the original query on a single any-term retry."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root, scope)
-    # FTS rows are time-bounded in SQL (_search_filter_clauses); the title match bypasses that
-    # query, so it is the one place the window is re-checked in Python.
-    if title_result:
-        title_sid, title_root = title_result["session_id"], title_result.get("_lineage_root") or title_result["session_id"]
-        title_meta = _get_session_meta(persistence, title_root) or _get_session_meta(persistence, title_sid)
-        title_started = _coerce_started_ts(title_meta.started_at if title_meta else None)
-        if {title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts):
-            title_result = None
+    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
         exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")
@@ -671,13 +693,6 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
-    # See #19434.
-    if not raw_results and not title_result:
-        return _discover_payload(persistence, query, detail, [], message=(
-            "No matching sessions found. FTS5 ANDs all terms by default — "
-            "broaden with OR (`alpha OR beta`), exact-match with quoted "
-            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
-            **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     seen_sessions: dict[str, Optional[SearchHit]] = {}
     results = [title_result] if title_result else []
     if title_result and (title_lineage := title_result.pop("_lineage_root", None)):
@@ -688,9 +703,6 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     hidden_rows, hidden_sessions = 0, {}
     # Dedupe by lineage (lineage_root -> first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
-    # Current-lineage hits are skipped UNLESS the transcript left live context
-    # (compression-ended, /new-reset predecessor, or an in-place compacted row on the
-    # SAME session); a live delegation child (end_reason=None) stays excluded.
     for r in raw_results:
         if len(seen_sessions) >= limit:
             break
@@ -732,16 +744,19 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         if resolved_sid not in seen_sessions and _is_search_echo(persistence, r):
             continue
         seen_sessions.setdefault(resolved_sid, r)
-    # The asking session's own rows (its prompt, the query it just wrote) and earlier recall
-    # calls often hold the only all-terms match. They are skipped above, but their presence kept
-    # the store's any-term fallback (which runs only on zero rows) from firing, so a fresh
-    # question found nothing. Retry once with an explicit OR query: the retry's query contains
-    # OR, so the store's any_term_query returns None for it and it cannot recurse again. A hidden-lineage
-    # disclosure is kept as the answer instead: those rows ARE the match.
-    if not seen_sessions and not title_result and not hidden_rows and relaxed_from is None and (
-            any_term := _quiet(lambda: persistence.search.any_term_query(query), None, "any-term rewrite failed")):
-        return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
+    # Retry a hit hidden by the asking session, or a plain question that failed before
+    # any-term fallback. Never retry a hidden-lineage disclosure or an explicit operator.
+    if not seen_sessions and not hidden_rows and relaxed_from is None and not title_result:
+        retry = _question_retry(query, role_filter) or (query if raw_results else None)
+        if retry and (any_term := _quiet(lambda: persistence.search.any_term_query(retry), None, "any-term rewrite failed")):
+            return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
+                             link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
+    if not raw_results and not title_result:  # See #19434.
+        return _discover_payload(persistence, query, detail, [], message=(
+            "No matching sessions found. FTS5 ANDs all terms by default — "
+            "broaden with OR (`alpha OR beta`), exact-match with quoted "
+            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
+            **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue
@@ -802,11 +817,9 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
     # The default visibility hides a demoted tool result's superseded original (its full text), so a
     # compression continuation or another caller would lose it: add each other session's left-live rows.
     seen_ids = {r.message_id for r in (*own, *raw_results)}
-    for sid in others if len(own) < limit else ():
-        archived = _quiet(lambda sid=sid: _search(limit, compacted_in_session=sid), (),
-                          "left-live search failed for %s", sid)
-        raw_results = (*raw_results, *(r for r in archived if r.message_id not in seen_ids))
-        seen_ids.update(r.message_id for r in archived)
+    archived = _quiet(lambda: _search(limit, compacted_in_session=others), (), "left-live search failed for %s",
+                      session_id) if others and len(own) < limit else ()
+    raw_results = (*raw_results, *(r for r in archived if r.message_id not in seen_ids))
     if sort in ("newest", "oldest"):  # the added originals join the date order before `limit` applies
         raw_results = sorted(raw_results, key=lambda hit: (hit.timestamp or 0.0, hit.message_id), reverse=sort == "newest")
     hits, live_skipped = list(own), 0
@@ -1146,15 +1159,19 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             scope = _sender_recall_scope(config, persistence, current_session_id)
         if scope is not None and profile and str(profile).strip():
             return tool_error(f"profile '{profile}': not available from this chat", success=False)
-        # Cross-profile: swap in the named profile's store (read-only) for every shape;
-        # current-lineage guards key off ids that won't collide, so they stay inert.
+        # Swap in the named profile's store (read-only) for every shape. Another profile's sessions are
+        # never the caller's live context, so its current-lineage guards stay off; the caller's own
+        # profile named explicitly (its ``@session:`` links do) is still the caller's own history.
         try:
             profile_store = _resolve_profile_db(profile, handles) if profile else None
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)
         if profile_store is not None:
-            persistence, current_session_id = profile_store, None
+            from hermes_cli.profiles import profile_matches_home  # health: allow PLC0415 -- avoid 31 ms CLI import on ordinary searches
+            persistence = profile_store
+            if not profile_matches_home(str(profile)):
+                current_session_id = None
         if persistence is None:
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:

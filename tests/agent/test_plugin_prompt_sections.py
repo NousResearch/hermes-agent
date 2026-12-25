@@ -7,7 +7,7 @@ import subprocess
 import sys
 import textwrap
 
-from agent.system_prompt import build_system_prompt, invalidate_system_prompt
+from agent.system_prompt import _restore_plugin_prompt_sections, build_system_prompt, invalidate_system_prompt
 from hermes_cli import plugins
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 from run_agent import AIAgent
@@ -210,3 +210,16 @@ def test_fresh_process_resume_restores_identical_full_prompt_without_callback(tm
     assert outputs[1]["rebuilt_equal"] is False
     assert outputs[1]["rebuilt_has_changed"] is True
     assert outputs[1]["calls_after_rebuild"] == 2
+
+
+def test_restore_treats_frame_examples_inside_section_content_as_text():
+    def section(name, content):
+        return plugins.RenderedPluginSystemPromptSection(
+            id=name, content=content, position="after_memory", plugin="persisted-prompt"
+        )
+
+    example = "## Plugin Context: sample\n<!-- hermes-plugin-section-chars:3 -->\n\nabc"
+    sections = [section("guide", f"Example:\n{example}\nEnd"), section("next", "second")]
+    prompt = plugins.format_system_prompt_sections(sections) + "\n\nConversation started: now"
+    assert _restore_plugin_prompt_sections(prompt) == tuple(sections)
+    assert _restore_plugin_prompt_sections(prompt.replace("second", "short")) == ()

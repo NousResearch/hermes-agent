@@ -83,6 +83,59 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it.each([
+    { command: '/example-command', known: true, method: 'slash.exec' },
+    { command: '/config', known: true, method: 'config.get' },
+    { command: '/example-command', known: false, method: 'slash.exec' }
+  ])('routes a draft\'s first $command after its create moved the profile (owner known: $known)', async ({ command, known, method }) => {
+    const { deps, requestGateway } = setup()
+    deps.activeSessionIdRef.current = null
+    deps.selectedStoredSessionIdRef.current = null
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    deps.createBackendSessionForSend.mockImplementation(async () => {
+      $activeGatewayProfile.set('work')
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
+      deps.activeSessionIdRef.current = 'runtime-new'
+      deps.selectedStoredSessionIdRef.current = 'stored-new'
+      $sessionStates.set({ 'runtime-new': { ...createClientSessionState(), storedSessionId: 'stored-new' } })
+      $sessions.set(known ? ([{ connection_id: 'local', id: 'stored-new', profile: 'work' }] as never) : [])
+
+      return 'runtime-new' as never
+    })
+    wire.request.mockResolvedValue({ output: 'ok' })
+    const appendSessionTextMessage = vi.fn()
+
+    const { result } = renderHook(() =>
+      useSlashCommand({
+        ...deps,
+        appendSessionTextMessage,
+        branchCurrentSession: async () => true,
+        handleSkinCommand: () => '',
+        handoffSession: async () => ({ ok: true }),
+        openMemoryGraph: vi.fn(),
+        refreshSessions: async () => undefined,
+        startFreshSessionDraft: vi.fn(),
+        submitPromptText: vi.fn(async () => true)
+      })
+    )
+
+    await act(async () => {
+      await result.current(command)
+    })
+
+    const refusal = expect.stringContaining('Submission destination changed')
+    const sent = wire.request.mock.calls.filter(([, , sentMethod]) => sentMethod === method)
+    expect(requestGateway.mock.calls.filter(([sentMethod]) => sentMethod === method)).toEqual([])
+
+    if (known) {
+      expect(sent).toEqual([['local', 'work', method, expect.objectContaining({ session_id: 'runtime-new' })]])
+      expect(appendSessionTextMessage).not.toHaveBeenCalledWith('runtime-new', 'system', refusal, 'stored-new')
+    } else {
+      expect(sent).toEqual([])
+      expect(appendSessionTextMessage).toHaveBeenCalledWith('runtime-new', 'system', refusal, 'stored-new')
+    }
+  })
+
   it('wakes a sleeping tile owner for attachment staging before prompt.submit', async () => {
     const { $connectionsRegistry } = await import('@/store/connection-registry-state')
     const gateway = await vi.importActual<typeof Gateway>('@/store/gateway')
@@ -124,6 +177,44 @@ describe('submission intent destinations', () => {
       $connectionsRegistry.set(null)
       window.hermesDesktop = original
     }
+  })
+
+  it('queues the first /queue of a draft on the owner its create published', async () => {
+    const { deps } = setup()
+    const wsUrl = 'ws://localhost/ws?native_dial=1'
+    deps.activeSessionIdRef.current = null
+    deps.selectedStoredSessionIdRef.current = null
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default', wsUrl } as never)
+    deps.createBackendSessionForSend.mockImplementation(async () => {
+      $activeGatewayProfile.set('work')
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'work', wsUrl } as never)
+      $sessionStates.set({ 'runtime-new': { ...createClientSessionState(), storedSessionId: 'stored-new' } })
+      $sessions.set([{ connection_id: 'local', id: 'stored-new', profile: 'work' }] as never)
+
+      return 'runtime-new' as never
+    })
+    const submitPromptText = vi.fn(async (_text: string, _options?: { destination?: { owner?: unknown } }) => true)
+
+    const { result } = renderHook(() =>
+      useSlashCommand({
+        ...deps,
+        appendSessionTextMessage: vi.fn(),
+        branchCurrentSession: async () => true,
+        handleSkinCommand: () => '',
+        handoffSession: async () => ({ ok: true }),
+        openMemoryGraph: vi.fn(),
+        refreshSessions: async () => undefined,
+        startFreshSessionDraft: vi.fn(),
+        submitPromptText
+      })
+    )
+
+    await act(async () => {
+      await result.current('/queue hello')
+    })
+
+    expect(submitPromptText).toHaveBeenCalledOnce()
+    expect(submitPromptText.mock.calls[0]?.[1]?.destination?.owner).toEqual({ connectionId: 'local', profile: 'work' })
   })
 
   // N7 (ported from #135061): two panes in one window are enough. The owner replays a known

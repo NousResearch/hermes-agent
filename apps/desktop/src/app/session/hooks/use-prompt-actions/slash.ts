@@ -90,7 +90,7 @@ import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
-import { captureSubmissionDestination } from './submission-destination'
+import { captureSubmissionDestination, destinationAfterCreate } from './submission-destination'
 import {
   type GatewayRequest,
   isSessionIdCandidate,
@@ -369,10 +369,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           ? ($sessionStates.get()[options.sessionId]?.storedSessionId ?? null)
           : (initialRoutedId ?? initialSelectedId))
 
-      const destination =
+      let destination =
         options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)
 
-      const requestGateway = destination.requestGateway
+      let requestGateway = destination.requestGateway
 
       const retryOptions: SubmitTextOptions = { ...forwardableOptions(options), retryText: rawCommand }
 
@@ -430,11 +430,20 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // A command on a fresh draft mints the chat: hand the composer its new scope, so a
           // restore (unconsumed attachments, a rejected kickoff) and its exact-invocation retry
           // land on that chat instead of the abandoned draft bucket, which would re-run the command.
-          createSession: () =>
-            createBackendSessionForSend(
+          createSession: async () => {
+            const createdId = await createBackendSessionForSend(
               preview,
               options?.onComposerScopeAssigned ? { onComposerScopeAssigned: options.onComposerScopeAssigned } : undefined
-            ),
+            )
+
+            // As in submit.ts: the create may activate the new chat's profile, so follow its published owner.
+            if (createdId) {
+              destination = destinationAfterCreate(destination, createdId, ambientRequestGateway)
+              requestGateway = destination.requestGateway
+            }
+
+            return createdId
+          },
           explicitRuntimeId: sessionHint,
           getRuntimeIdForStoredSession,
           requestGateway,
@@ -858,17 +867,27 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           activeSessionIdRef,
           busyRef,
           attachments: invocationAttachments,
-          destination,
+          get destination() {
+            return destination
+          },
           onMessageAccepted: markAttachmentsConsumed,
           prepareSlashMessage,
           returnUnsent,
-          requestGateway,
+          get requestGateway() {
+            return requestGateway
+          },
           runExec,
           submitPromptText,
           updateSessionState,
           withSlashOutput
         }),
-        ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
+        ...desktopReadCommandHandlers<SlashActionCtx>({
+          get requestGateway() {
+            return requestGateway
+          },
+          updateSessionState,
+          withSlashOutput
+        }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,

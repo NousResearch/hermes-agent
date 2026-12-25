@@ -295,7 +295,10 @@ export function formatHistory(rows: SessionMessage[]): string {
 }
 
 export function desktopReadCommandHandlers<C extends { arg: string }>(env: DesktopReadCommandEnv<C>) {
-  const { requestGateway, updateSessionState } = env
+  const { updateSessionState } = env
+
+  // Read per call: withSlashOutput may create the chat, which moves the command to that chat's owner.
+  const requestGateway: GatewayRequest = (method, params, timeoutMs) => env.requestGateway(method, params, timeoutMs)
 
   const handlers = {
     rollback: async (ctx: C) => {

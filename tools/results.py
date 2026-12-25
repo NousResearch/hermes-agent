@@ -188,8 +188,11 @@ def _coerce_positive_int(value: Any, default: int) -> int:
 def get_tool_output_limits() -> dict[str, int]:
     """Resolved ``{max_bytes, max_lines, max_line_length}``; never raises. Cached per profile
     home for the process — ``_reset_tool_output_limits_cache()`` forces a fresh read."""
-    key = hermes_home_key()
-    cached = _cached_limits.get(key)
+    try:
+        key = hermes_home_key()
+    except (OSError, RuntimeError, ValueError, LookupError):
+        key = None
+    cached = _cached_limits.get(key) if key is not None else None
     if cached is not None:
         return cached
     try:
@@ -200,11 +203,13 @@ def get_tool_output_limits() -> dict[str, int]:
         section = None
     if not isinstance(section, dict):
         section = {}
-    _cached_limits[key] = limits = {
+    limits = {
         "max_bytes": _coerce_positive_int(section.get("max_bytes"), DEFAULT_MAX_BYTES),
         "max_lines": _coerce_positive_int(section.get("max_lines"), DEFAULT_MAX_LINES),
         "max_line_length": _coerce_positive_int(
             section.get("max_line_length"), DEFAULT_MAX_LINE_LENGTH)}
+    if key is not None:
+        _cached_limits[key] = limits
     return limits
 
 

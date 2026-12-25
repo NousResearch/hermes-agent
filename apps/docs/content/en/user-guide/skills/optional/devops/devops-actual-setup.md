@@ -63,10 +63,14 @@ a human in a browser.
 
 ## How to Run
 
+Run `hermes config show` and use the `.env` path shown next to **Secrets**.
+For a specific profile, run `hermes -p <profile> config show` and use the
+same profile for the Hermes commands below.
+
 ### Relay / API mode
 
 1. Put the key in `.env` (secrets only — never config.yaml):
-   append `ACTUAL_API_KEY=ac_...` to `~/.hermes/.env`.
+   append `ACTUAL_API_KEY=ac_...` to that `.env` file.
 2. Verify the key and discover models with `terminal`:
    ```bash
    curl -s https://api.actual.inc/v1/models -H "Authorization: Bearer $ACTUAL_API_KEY"
@@ -94,7 +98,7 @@ a human in a browser.
    ```
 3. Point Hermes at the daemon. `ACTUAL_BASE_URL` with a loopback host flips the
    built-in provider into local no-auth mode automatically — no key needed:
-   append `ACTUAL_BASE_URL=http://127.0.0.1:8080` to `~/.hermes/.env`, then:
+   append `ACTUAL_BASE_URL=http://127.0.0.1:8080` to that `.env` file, then:
    ```bash
    hermes config set model.provider actual
    hermes config set model.default "INSTALLED_MODEL_NAME"

@@ -54,7 +54,8 @@ returns thinner data (no scores, top-level comments only), which is fine for a f
 
 **Optional upgrade (app credentials, still no user login):** for sustained use or full
 data, register a free "script" type app at https://www.reddit.com/prefs/apps and put its
-two values in `~/.hermes/.env`:
+two values in the `.env` file shown next to **Secrets** by `hermes config show`.
+For a specific profile, use `hermes -p <profile> config show` instead:
 
 ```
 REDDIT_CLIENT_ID=...

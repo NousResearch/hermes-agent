@@ -582,12 +582,12 @@ def _carry_user_files(old: Path, new: Path, local: Optional[list[str]]) -> list[
     tree are carried while executable/declarative plugin surfaces remain revision-owned. If a
     user-owned path cannot be represented safely in the new tree (a layout clash, or a symlink in a
     git checkout's untracked/ignored set), fail before publication rather than silently dropping it.
-    Dirs in ``hermes_cli.plugins_install_scan.EXCLUDED_DIRS`` (``.venv/``, ``node_modules/``, tool caches) are
-    install artefacts: they are neither carried nor inspected, so links inside them never stop an update.
+    Dirs ``_is_excluded_dir`` excludes (``.venv*``, ``node_modules/``, tool caches) are install
+    artefacts: they are neither carried nor inspected, so links inside them never stop an update.
     Returns the carried paths (POSIX, relative to the tree) so a later scan block can name them.
     """
     from hermes_cli.plugins_cmd import PluginOperationError
-    from hermes_cli.plugins_install_scan import EXCLUDED_DIRS
+    from hermes_cli.plugins_install_scan import _is_excluded_dir
 
     keep = {Path(rel) for rel in local or ()}
     linked: list[str] = []
@@ -615,7 +615,7 @@ def _carry_user_files(old: Path, new: Path, local: Optional[list[str]]) -> list[
             # artefacts, not user state: never walk or carry them, so the fresh tree rebuilds them whole
             # (a partial copy has no bin/python or .bin shims and suppresses `npm ci`). Without git,
             # top-level revision-owned dirs are never carried either.
-            if (_skip_preserve(name) or name in EXCLUDED_DIRS
+            if (_skip_preserve(name) or _is_excluded_dir(name)
                     or (local is None and here == old and name in _NO_GIT_REVISION_DIRS)):
                 continue
             if (here / name).is_symlink() or is_junction(here / name):

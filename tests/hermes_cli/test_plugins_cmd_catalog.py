@@ -993,3 +993,29 @@ def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
     pc._copy_example_files(tmp_path, console)
 
     assert "Skipped [bold]:rocket:cfg.yaml.example: [bold]:rocket:cfg.yaml or its example" in console.export_text()
+
+
+@pytest.mark.parametrize("venv_name", [".venv", "venv", ".venv311", ".venv-test"])
+def test_carry_user_files_skips_virtualenvs(tmp_path, venv_name):
+    """Versioned virtualenvs (``.venv311``, ``.venv-test``) are install artefacts, never user state."""
+    site = tmp_path / "old" / venv_name / "lib" / "site-packages"
+    site.mkdir(parents=True)
+    (site / "example.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (tmp_path / "old" / "main.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / "main.py").write_text("x = 2\n", encoding="utf-8")
+
+    carried = cat._carry_user_files(tmp_path / "old", tmp_path / "new", [venv_name + "/"])
+
+    assert carried == [] and not (tmp_path / "new" / venv_name).exists()
+
+
+def test_carry_user_files_still_carries_user_state(tmp_path):
+    (tmp_path / "old" / "data").mkdir(parents=True)
+    (tmp_path / "old" / "data" / "state.json").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "new").mkdir()
+
+    carried = cat._carry_user_files(tmp_path / "old", tmp_path / "new", ["data/"])
+
+    assert carried == ["data/state.json"]
+    assert (tmp_path / "new" / "data" / "state.json").read_text(encoding="utf-8") == "{}\n"

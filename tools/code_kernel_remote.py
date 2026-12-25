@@ -29,7 +29,10 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, tool_errors_since
+from tools.code_execution_rpc import (
+    RpcLog, _apply_tool_failure_status, _execute_checked, _private_dirs_cmd, _remote_write,
+    tool_errors_since, tool_failures_since,
+)
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
@@ -479,4 +482,6 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     stale_warning = stale_modules_warning(cell_payload)
     if stale_warning:
         kernel_info["warning"] = stale_warning  # the caller rebuilds the result but keeps `kernel`
+    calls, failures = tool_failures_since(tool_call_log)
+    _apply_tool_failure_status(result, tool_calls=calls, tool_failures=failures, output_key="stdout")
     return result

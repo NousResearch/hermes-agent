@@ -719,7 +719,7 @@
     "agent/conversation_loop.py inspect.signature": 2,
     "agent/interrupt_compat.py inspect.getattr_static": 1,
     "agent/interrupt_compat.py inspect.signature": 2,
-    "agent/memory_manager.py inspect.signature": 1,
+    "agent/memory_manager/manager.py inspect.signature": 1,
     "agent/notice_clear.py inspect.signature": 1,
     "agent/relay_runtime.py inspect.signature": 1,
     "agent/vault_backend_registry.py inspect.getattr_static": 3,

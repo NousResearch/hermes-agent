@@ -10,6 +10,9 @@ See: session_rules.turns.extract_user_instruction_from_skill_message and
 MemoryManager._strip_skill_scaffolding.
 """
 
+import logging
+from unittest.mock import patch
+
 from agent.memory_manager import MemoryManager
 from agent.memory_provider import MemoryProvider
 from session_rules.turns import (
@@ -112,6 +115,23 @@ class TestMemoryManagerStripsScaffolding:
         result = mgr.prefetch_all(_BARE_SKILL_TURN)
         assert result == ""
         assert provider.prefetched == []
+
+    def test_a_bare_skill_is_recorded_as_skipped_like_a_trivial_turn(self, caplog):
+        mgr, provider = _manager_with_recorder()
+        with caplog.at_level(logging.INFO, logger="agent.memory_manager"):
+            mgr.prefetch_all(_BARE_SKILL_TURN)
+        assert provider.prefetched == []
+        assert {name: code.value for name, code in mgr.recall_outcomes().items()} == {"recording": "skipped"}
+        assert "Memory recall outcome: recording=skipped" in caplog.text
+
+    def test_a_bare_skill_keeps_the_fork_and_owner_gates(self):
+        mgr, provider = _manager_with_recorder()
+        with patch.object(MemoryManager, "_owner_allows", return_value=False):
+            mgr.prefetch_all(_BARE_SKILL_TURN)
+        assert {name: code.value for name, code in mgr.recall_outcomes().items()} == {"recording": "refused"}
+        mgr._agent_context = "subagent"
+        mgr.prefetch_all(_BARE_SKILL_TURN)
+        assert mgr.recall_outcomes() == {} and provider.prefetched == []
 
     def test_queue_prefetch_all_strips_bundle(self):
         mgr, provider = _manager_with_recorder()

@@ -265,6 +265,47 @@ def _truncate_input_text_parts(content: list[dict[str, Any]], budget: int, *, ta
     return head[::-1] if tail else head
 
 
+def _recall_tail(source: Any) -> Optional[tuple[int, int, int]]:
+    """The ``(plugin, owned, after)`` lengths ``build_api_messages`` recorded on a user row's request copy
+    (``memory_context.owned_recall_tail``), or ``None``."""
+    tail = source.get("_recall_tail") if isinstance(source, dict) else None
+    if isinstance(tail, list) and len(tail) in (2, 3) and all(type(x) is int and x >= 0 for x in tail) and tail[1] > 0:
+        return tail[0], tail[1], tail[2] if len(tail) == 3 else 0
+    return None
+
+
+def _cut_keeping_recall(content: Any, budget: int, tail: tuple[int, ...]) -> Any:
+    """``content`` cut to ``budget`` like the full-injection control ``[ask, recall, plugin]``, emitted as ``[ask, recall-less
+    plugin prefix, recall]``: the row is composed ``[ask, plugin, recall]`` (the recall last, so it is the newest fence),
+    and the control keeps exactly the ask and the plugin prefix this keeps, plus the whole recall block. The same
+    characters, so the same cost; the existing budget functions decide the cut. In a list row the recall part may be
+    followed by ``after`` wire-only parts (the memory note): they stay where they are and are kept exactly as the control
+    keeps them. When the control itself cannot keep the whole ask and recall, its own head is returned (the pre-existing
+    outcome). ``None`` when the shape disagrees with the recorded tail (the caller cuts as before)."""
+    plugin_len, owned_len = tail[0], tail[1]
+    after = tail[2] if len(tail) > 2 else 0
+    if isinstance(content, str):
+        at, last = -1, content
+    else:
+        at = len(content) - 1 - after if isinstance(content, list) else -1
+        last = content[at].get("text") if at >= 0 and isinstance(content[at], dict) else None
+    if not isinstance(last, str) or plugin_len + owned_len > len(last) or not last.endswith("</memory-context>"):
+        return None
+    cut = len(last) - plugin_len - owned_len
+    ask, plugin, owned = last[:cut], last[cut:len(last) - owned_len], last[len(last) - owned_len:]
+    control = ask + owned + plugin
+    if isinstance(content, str):
+        parts, kept = None, _text_within_budget(control, budget, tail=False)
+    else:
+        parts = _truncate_input_text_parts([*content[:at], {**content[at], "text": control}, *content[at + 1:]], budget, tail=False)
+        if len(parts) <= at:  # the budget ran out before this part: nothing of it is kept either way
+            return parts
+        kept = parts[at]["text"]
+    if len(kept) >= len(ask) + len(owned) and kept.startswith(ask + owned):
+        kept = ask + plugin[:len(kept) - len(ask) - len(owned)] + owned
+    return kept if parts is None else [*parts[:at], {**parts[at], "text": kept}, *parts[at + 1:]]
+
+
 def _has_retainable_image_content(item: Any) -> bool:
     """True for a converted Responses message with a valid ``input_image`` part (only the
     adapter-owned shape counts, so empty multipart placeholders never become durable history)."""
@@ -402,11 +443,14 @@ def prune_pre_checkpoint_items(
                 retained_reversed.append(item)
                 user_remaining -= cost
             else:
+                # A row carrying this turn's recall as its last part keeps that block whole (_cut_keeping_recall).
+                tail = _recall_tail(source) if item is not brief and (isinstance(content, str) or parts_cost is not None) else None
+                reserved = _cut_keeping_recall(content, user_remaining, tail) if tail is not None else None
                 if isinstance(content, str):
-                    head = _text_within_budget(content, user_remaining, tail=item is brief)
+                    head = reserved if reserved is not None else _text_within_budget(content, user_remaining, tail=item is brief)
                     keep = bool(head.strip())
                 elif parts_cost is not None:
-                    head = _truncate_input_text_parts(content, user_remaining, tail=item is brief)
+                    head = reserved if reserved is not None else _truncate_input_text_parts(content, user_remaining, tail=item is brief)
                     keep = any(part["text"].strip() for part in head)
                 else:
                     keep = False

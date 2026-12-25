@@ -28,6 +28,9 @@ SCAN_TIMEOUT_SECONDS = 120
 # pii_patterns.yaml categories indicating a possible REAL credential (not PII hygiene) — the only prompt-worthy ones.
 SECRETS_CLASS_CHECKS = frozenset({"database_credentials", "hardcoded_secrets", "jwt_tokens", "webhook_urls",
                                   "aws_identifiers", "github_tokens", "private_keys"})
+# v1.2.1+ names its secret detections itself (``slack-webhook-url`` under "Secrets Detection"), so a group
+# category of SECRET marks the class too. Its PII category stays advisory unless the name is listed above.
+SECRETS_CLASS_CATEGORIES = frozenset({"secret"})
 
 
 @dataclass
@@ -39,10 +42,11 @@ class Tier1Finding:
     file: str = ""
     line: int = 0
     suggestion: str = ""
+    category: str = ""  # v1.2.1+ only: "SECRET", "PII", "QUALITY", ...
 
     @property
     def is_secrets_class(self) -> bool:
-        return self.check in SECRETS_CLASS_CHECKS
+        return self.check in SECRETS_CLASS_CHECKS or self.category.lower() in SECRETS_CLASS_CATEGORIES
 
     def location(self) -> str:
         return f"{self.file}:{self.line}" if self.file and self.line else self.file or "?"
@@ -76,9 +80,39 @@ def tier1_advisory_enabled() -> bool:
         return True
 
 
+def _parse_grouped_report(report: dict) -> Tier1Report:
+    """Reduce a v1.2.1+ ``tier1`` report (``finding_groups``, one entry per check with its occurrences). The report
+    carries its own verdict (``overall_passed``) and low/medium advisories do not fail it, so that verdict is used,
+    falling back to "no critical/high finding" when it is missing. A skipped or incomplete validator is named."""
+    findings: list[Tier1Finding] = []
+    severe = False
+    for group in report.get("finding_groups", []) or []:
+        if not isinstance(group, dict):
+            continue
+        validators = group.get("validators") or ["unknown"]
+        severity = str(group.get("severity", "info")).lower()
+        severe = severe or severity in ("critical", "high")
+        findings.extend(Tier1Finding(
+            check=str(group.get("check_name", "")), validator=str(validators[0]), severity=severity,
+            message=str(group.get("message", ""))[:200], file=str(occ.get("file_path") or ""),
+            line=int(occ.get("line_number") or 0), suggestion=str(group.get("suggestion") or "")[:200],
+            category=str(group.get("category") or ""))
+            for occ in group.get("occurrences", []) or [] if isinstance(occ, dict))
+    names = [str(i.get("validator") if isinstance(i, dict) else i) for i in report.get("incomplete_scans", []) or []]
+    for res in report.get("results", []) or []:
+        if isinstance(res, dict) and (res.get("skipped") or str(res.get("status", "")).lower() == "incomplete"):
+            names.append(str(res.get("validator") or "unknown"))
+    incomplete = [n for i, n in enumerate(names) if n and n not in names[:i]]
+    overall = report.get("overall_passed")
+    return Tier1Report(available=True, passed=overall if isinstance(overall, bool) else not severe,
+                       findings=findings, incomplete_checks=incomplete)
+
+
 def _parse_report(report: dict) -> Tier1Report:
     """Reduce a SkillEvaluator JSON report to install-relevant findings. Findings from ``status == "incomplete"``
     validators are kept (partial evidence is evidence) but excluded from the pass/fail signal."""
+    if "finding_groups" in report:
+        return _parse_grouped_report(report)
     findings: list[Tier1Finding] = []
     incomplete: list[str] = []
     failed = False
@@ -103,15 +137,23 @@ def run_tier1_scan(skill_dir: Path, timeout: int = SCAN_TIMEOUT_SECONDS) -> Tier
     if shutil.which(SCANNER_BIN) is None:
         return unavailable("scanner not on PATH")
     with tempfile.TemporaryDirectory(prefix="se-tier1-") as outdir:
-        try:
-            subprocess.run([SCANNER_BIN, "validate", str(skill_dir), "--checks", TIER1_CHECKS, "--no-dedup",
-                            "-r", "json", "-o", outdir], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=timeout, check=False)
-        except subprocess.TimeoutExpired:
-            return unavailable(f"scan timed out after {timeout}s")
-        except OSError as exc:
-            return unavailable(f"scanner failed to launch: {exc}")
-        if not (reports := sorted(Path(outdir).glob("skillevaluator-output-*.json"))):
+        # v1.2.1+ scans with `tier1` and writes skillevaluator-tier1.json. v0.1.0 has no such scan command (it exits
+        # 2 with a usage error), so it gets the old `validate` call, which writes skillevaluator-output-*.json.
+        commands = [[SCANNER_BIN, "tier1", str(skill_dir), "-r", "json", "-o", outdir],
+                    [SCANNER_BIN, "validate", str(skill_dir), "--checks", TIER1_CHECKS, "--no-dedup",
+                     "-r", "json", "-o", outdir]]
+        for cmd in commands:
+            try:
+                proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                      stdin=subprocess.DEVNULL, timeout=timeout, check=False)
+            except subprocess.TimeoutExpired:
+                return unavailable(f"scan timed out after {timeout}s")
+            except OSError as exc:
+                return unavailable(f"scanner failed to launch: {exc}")
+            if proc.returncode != 2 or list(Path(outdir).glob("skillevaluator-*.json")):
+                break
+        if not (reports := sorted(Path(outdir).glob("skillevaluator-tier1.json"))
+                or sorted(Path(outdir).glob("skillevaluator-output-*.json"))):
             return unavailable("scanner produced no JSON report")
         try:
             parsed = json.loads(reports[-1].read_text(encoding="utf-8-sig"))

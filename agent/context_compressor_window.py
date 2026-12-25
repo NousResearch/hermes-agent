@@ -151,6 +151,24 @@ class CompactionWindowMixin:
                 return idx if role == "user" else compress_end
         return compress_end
 
+    def _active_turn_exceeds_budget(self, messages: list[dict[str, Any]], head_end: int,
+                                    user_idx: int, anchor: int, ceiling: int) -> bool:
+        """Apply the tail walk's wire accounting to a candidate mid-turn split."""
+        from agent.context_compressor import _estimate_msg_budget_tokens
+
+        compressor = cast("ContextCompressor", self)
+        start = anchor
+        if _estimate_msg_budget_tokens(messages[user_idx]) > ceiling:
+            # Normally keep an oversized request in the tail. If anchoring leaves only
+            # standalone handoffs, the scan drops every row and no summary can run.
+            # Allow verbatim replay only if the tool work alone overflows the budget.
+            if user_idx == head_end or any(
+                compressor._strip_context_summary_handoff_message(row) is not None for row in messages[head_end:user_idx]
+            ):
+                return False
+            start = user_idx + 1
+        return compressor._walk_tail_budget(messages, start, ceiling, 0, cut_at_break=False)[0] > start
+
     def _compress_window(self, messages: list[dict[str, Any]]) -> tuple[int, int]:
         """Return ``(compress_start, compress_end)`` for the summarizable middle."""
         from agent.context_compressor import _template_visible_role

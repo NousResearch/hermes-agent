@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
+import { freezeCapabilityScope, profileScopeKey } from '@/api/client'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getPendingMemoryWrites, getProfiles } from '@/hermes'
@@ -1566,9 +1567,21 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           const scope = profileScopeForSessionOwner(destination.owner)
 
+          // Freeze the owner BEFORE the probe: the dialog's later Approve/Discard
+          // must review the queue this command announced, even if a profile or
+          // connection activation lands while the probe is in flight.
+          const frozenScope = freezeCapabilityScope(scope)
+
+          // An ambient (unowned) probe also re-reads the ambient scope at each
+          // check: a switch during the round-trip means this response belongs to
+          // the OLD profile, so it must not open over the new one. An explicit
+          // owner is literal, so its key is stable and it always opens.
           try {
-            const data = await getPendingMemoryWrites(scope)
-            openPendingMemoryDialog(scope, data)
+            const data = await getPendingMemoryWrites(frozenScope)
+
+            if (profileScopeKey(freezeCapabilityScope(scope)) === profileScopeKey(frozenScope)) {
+              openPendingMemoryDialog(frozenScope, data)
+            }
           } catch (error) {
             if (isMissingPendingMemoryEndpoint(error)) {
               await runExec(ctx)
@@ -1576,7 +1589,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
               return
             }
 
-            openPendingMemoryDialog(scope)
+            if (profileScopeKey(freezeCapabilityScope(scope)) === profileScopeKey(frozenScope)) {
+              openPendingMemoryDialog(frozenScope)
+            }
           }
         },
         // An older backend's /hatch (a current one retires it before this table): `/pet hatch`.

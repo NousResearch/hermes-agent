@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
 import {
   approvePendingMemoryWrite,
@@ -63,6 +64,9 @@ const renderOpen = (data?: PendingMemoryResponse) => {
   return render(<PendingMemoryDialog />)
 }
 
+/** `renderOpen` opens from the ambient scope, which the store freezes at open. */
+const frozenScope = { connectionId: null, profile: null }
+
 afterEach(() => {
   cleanup()
   closePendingMemoryDialog()
@@ -71,6 +75,7 @@ afterEach(() => {
 })
 
 beforeEach(() => {
+  $apiRequestScope.set({ connectionId: null, profile: null })
   vi.mocked(approvePendingMemoryWrite).mockResolvedValue({
     applied: 1,
     failed: [],
@@ -166,6 +171,38 @@ describe('pending memory dialog', () => {
     expect(remove.querySelector('[data-highlight="true"]')).toBeNull()
   })
 
+  it('highlights a repeated edited word at its offset, not the first occurrence', () => {
+    renderOpen(
+      queue([
+        item({
+          id: 'aaaaaaaa',
+          operations: [
+            operation({
+              action: 'patch',
+              before: 'Tea: whole milk; Coffee: oat milk',
+              after: 'Tea: whole milk; Coffee: whole milk',
+              old_text: 'oat milk',
+              new_text: 'whole milk'
+            })
+          ]
+        })
+      ])
+    )
+
+    expect(screen.getByTestId('pending-memory-diff-remove').querySelector('[data-highlight="true"]')?.textContent).toBe(
+      'oat milk'
+    )
+
+    const after = screen.getByTestId('pending-memory-diff-add')
+    const marks = after.querySelectorAll('[data-highlight="true"]')
+
+    expect(marks).toHaveLength(1)
+    expect(marks[0].textContent).toBe('whole milk')
+    // The FIRST "whole milk" (at Tea) stays unmarked; only Coffee's is changed.
+    expect(marks[0].previousSibling?.textContent).toBe('Tea: whole milk; Coffee: ')
+    expect(after.querySelector('p')?.textContent).toBe('Tea: whole milk; Coffee: whole milk')
+  })
+
   it('labels add, edit, and remove with their badges', () => {
     renderOpen(
       queue([
@@ -203,27 +240,32 @@ describe('pending memory dialog', () => {
 
   it('approves one change, refreshes the memory status, and drops it from the list', async () => {
     renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' })]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue([item({ id: 'bbbbbbbb' })]))
 
     fireEvent.click(within(screen.getByTestId('pending-memory-item-aaaaaaaa')).getByRole('button', { name: 'Approve' }))
 
-    await waitFor(() => expect(approvePendingMemoryWrite).toHaveBeenCalledWith('aaaaaaaa', undefined))
+    await waitFor(() => expect(approvePendingMemoryWrite).toHaveBeenCalledWith('aaaaaaaa', frozenScope, undefined))
     expect(refreshMemoryStatus).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('pending-memory-item-aaaaaaaa')).toBeNull())
     expect(screen.getByTestId('pending-memory-item-bbbbbbbb')).toBeTruthy()
+    expect(getPendingMemoryWrites).toHaveBeenCalledWith(frozenScope)
   })
 
   it('discards one change, refreshes the memory status, and drops it from the list', async () => {
     renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' })]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue([item({ id: 'aaaaaaaa' })]))
 
     fireEvent.click(within(screen.getByTestId('pending-memory-item-bbbbbbbb')).getByRole('button', { name: 'Discard' }))
 
-    await waitFor(() => expect(discardPendingMemoryWrite).toHaveBeenCalledWith('bbbbbbbb', undefined))
+    await waitFor(() => expect(discardPendingMemoryWrite).toHaveBeenCalledWith('bbbbbbbb', frozenScope, undefined))
     expect(refreshMemoryStatus).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('pending-memory-item-bbbbbbbb')).toBeNull())
+    expect(getPendingMemoryWrites).toHaveBeenCalledWith(frozenScope)
   })
 
-  it('offers Discard all and Approve all with more than one change and applies them together', async () => {
+  it('offers Discard all and Approve all with more than one change and applies exactly them', async () => {
     renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' })]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue([]))
 
     vi.mocked(approvePendingMemoryWrite).mockResolvedValue({
       applied: 2,
@@ -234,13 +276,49 @@ describe('pending memory dialog', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Approve all' }))
 
-    await waitFor(() => expect(approvePendingMemoryWrite).toHaveBeenCalledWith('all', undefined))
+    await waitFor(() =>
+      expect(approvePendingMemoryWrite).toHaveBeenCalledWith('all', frozenScope, ['aaaaaaaa', 'bbbbbbbb'])
+    )
     expect(refreshMemoryStatus).toHaveBeenCalledTimes(1)
     expect(await screen.findByText('No pending memory changes')).toBeTruthy()
   })
 
+  it('approves only the ids it showed as approvable and reloads flags plus newly staged work', async () => {
+    const unpinned = item({ id: 'cccccccc', unpinned: true })
+    renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' }), unpinned]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(
+      queue([item({ id: 'bbbbbbbb', stale: true }), unpinned, item({ id: 'eeeeeeee' })])
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Approve all' }))
+
+    await waitFor(() =>
+      expect(approvePendingMemoryWrite).toHaveBeenCalledWith('all', frozenScope, ['aaaaaaaa', 'bbbbbbbb'])
+    )
+    await waitFor(() => expect(getPendingMemoryWrites).toHaveBeenCalledWith(frozenScope))
+
+    const survivor = await screen.findByTestId('pending-memory-item-bbbbbbbb')
+    expect(within(survivor).getByText('Out of date')).toBeTruthy()
+    expect(await screen.findByTestId('pending-memory-item-eeeeeeee')).toBeTruthy()
+    expect(screen.queryByTestId('pending-memory-item-aaaaaaaa')).toBeNull()
+  })
+
+  it('discards exactly the rows it displayed and reloads to surface newly staged work', async () => {
+    renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' })]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue([item({ id: 'cccccccc' })]))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discard all' }))
+
+    await waitFor(() =>
+      expect(discardPendingMemoryWrite).toHaveBeenCalledWith('all', frozenScope, ['aaaaaaaa', 'bbbbbbbb'])
+    )
+    expect(await screen.findByTestId('pending-memory-item-cccccccc')).toBeTruthy()
+    expect(getPendingMemoryWrites).toHaveBeenCalledWith(frozenScope)
+  })
+
   it('keeps a change the server refused and explains the partial failure', async () => {
     renderOpen(queue([item({ id: 'aaaaaaaa' }), item({ id: 'bbbbbbbb' })]))
+    vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue([item({ id: 'bbbbbbbb' })]))
 
     vi.mocked(approvePendingMemoryWrite).mockResolvedValue({
       applied: 1,
@@ -250,6 +328,10 @@ describe('pending memory dialog', () => {
       warnings: []
     })
     fireEvent.click(screen.getByRole('button', { name: 'Approve all' }))
+
+    await waitFor(() =>
+      expect(approvePendingMemoryWrite).toHaveBeenCalledWith('all', frozenScope, ['aaaaaaaa', 'bbbbbbbb'])
+    )
 
     await waitFor(() => expect(screen.queryByTestId('pending-memory-item-aaaaaaaa')).toBeNull())
     expect(screen.getByTestId('pending-memory-item-bbbbbbbb')).toBeTruthy()

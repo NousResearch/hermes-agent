@@ -120,25 +120,31 @@ export function getPendingMemoryWrites(profile?: ProfileScope): Promise<PendingM
   })
 }
 
-/** `pendingId` is an 8-hex record id or `all`. */
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
 export function approvePendingMemoryWrite(
   pendingId: string,
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  ids?: string[]
 ): Promise<PendingMemoryApproveResponse> {
   return hermesApi<PendingMemoryApproveResponse>({
     ...capabilityScoped(profile),
+    body: ids ? { ids } : {},
     method: 'POST',
     path: `/api/memory/pending/${encodeURIComponent(pendingId)}/approve`
   })
 }
 
-/** `pendingId` is an 8-hex record id or `all`. */
+/** `pendingId` is an 8-hex record id or `all`; `ids` narrows an `all` batch to
+ *  the exact records the user reviewed. */
 export function discardPendingMemoryWrite(
   pendingId: string,
-  profile?: ProfileScope
+  profile?: ProfileScope,
+  ids?: string[]
 ): Promise<PendingMemoryDiscardResponse> {
   return hermesApi<PendingMemoryDiscardResponse>({
     ...capabilityScoped(profile),
+    body: ids ? { ids } : {},
     method: 'POST',
     path: `/api/memory/pending/${encodeURIComponent(pendingId)}/discard`
   })

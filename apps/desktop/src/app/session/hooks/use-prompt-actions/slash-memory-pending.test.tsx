@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup } from '@testing-library/react'
+import { act, cleanup } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope, freezeCapabilityScope, profileScopeKey } from '@/api/client'
 import { getPendingMemoryWrites } from '@/hermes'
 import { isMissingPendingMemoryEndpoint } from '@/lib/pending-memory-endpoint'
 import { $pendingMemoryDialog, closePendingMemoryDialog } from '@/store/pending-memory'
@@ -43,6 +44,7 @@ const openHarness = async (requestGateway: RequestGateway) => {
 afterEach(() => {
   cleanup()
   closePendingMemoryDialog()
+  $apiRequestScope.set({ connectionId: null, profile: null })
   vi.clearAllMocks()
 })
 
@@ -67,6 +69,46 @@ it('opens the review dialog from a bare /memory', async () => {
   await handle.submitText('/memory')
 
   await vi.waitFor(() => expect($pendingMemoryDialog.get().open).toBe(true))
+})
+
+it('freezes the queue owner at open time so a profile switch cannot retarget its actions', async () => {
+  vi.mocked(getPendingMemoryWrites).mockResolvedValue(queue as never)
+  $apiRequestScope.set({ connectionId: 'local', profile: 'alpha' })
+  const handle = await openHarness(vi.fn(async () => ({}) as never))
+
+  await handle.submitText('/memory pending')
+  await vi.waitFor(() => expect($pendingMemoryDialog.get().open).toBe(true))
+
+  // A fresh draft has no owner of its own: the ambient pair is pinned at open.
+  expect(freezeCapabilityScope($pendingMemoryDialog.get().profile)).toEqual({
+    connectionId: 'local',
+    profile: 'alpha'
+  })
+
+  $apiRequestScope.set({ connectionId: 'remote-b', profile: 'beta' })
+
+  expect($pendingMemoryDialog.get().profile).toEqual({ connectionId: 'local', profile: 'alpha' })
+  expect(profileScopeKey(freezeCapabilityScope($pendingMemoryDialog.get().profile))).toBe('local::alpha')
+})
+
+it('drops a pending read that resolves after the profile switched', async () => {
+  const pending = Promise.withResolvers<typeof queue>()
+  vi.mocked(getPendingMemoryWrites).mockReturnValue(pending.promise as never)
+  $apiRequestScope.set({ connectionId: 'local', profile: 'alpha' })
+  const handle = await openHarness(vi.fn(async () => ({}) as never))
+
+  const submitting = handle.submitText('/memory pending')
+
+  await vi.waitFor(() => expect(getPendingMemoryWrites).toHaveBeenCalledTimes(1))
+  $apiRequestScope.set({ connectionId: 'remote-b', profile: 'beta' })
+
+  await act(async () => {
+    pending.resolve(queue as never)
+    await pending.promise
+  })
+  await submitting
+
+  expect($pendingMemoryDialog.get().open).toBe(false)
 })
 
 it('falls back to the backend output on an older runtime without the pending endpoint', async () => {

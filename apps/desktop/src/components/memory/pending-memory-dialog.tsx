@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -65,20 +65,37 @@ export function splitHighlightedSpan(text: null | string | undefined, span: null
 
   const index = source.indexOf(needle)
 
-  if (index < 0) {
+  return index < 0 ? [{ match: false, text: source }] : splitHighlightedRange(source, index, needle.length)
+}
+
+/**
+ * Split `text` around `[start, start + length)`. A patch preview locates the
+ * changed words by OFFSET in the Before entry and reuses that offset in After:
+ * searching After for the new words' text alone marks the first repeated
+ * occurrence ("whole milk" at Tea) instead of the edited one (at Coffee).
+ * An out-of-bounds range leaves the text as one plain segment.
+ */
+export function splitHighlightedRange(
+  text: null | string | undefined,
+  start: number,
+  length: number
+): HighlightedSpan[] {
+  const source = text ?? ''
+
+  if (length <= 0 || start < 0 || start + length > source.length) {
     return [{ match: false, text: source }]
   }
 
   const segments: HighlightedSpan[] = []
 
-  if (index > 0) {
-    segments.push({ match: false, text: source.slice(0, index) })
+  if (start > 0) {
+    segments.push({ match: false, text: source.slice(0, start) })
   }
 
-  segments.push({ match: true, text: needle })
+  segments.push({ match: true, text: source.slice(start, start + length) })
 
-  if (index + needle.length < source.length) {
-    segments.push({ match: false, text: source.slice(index + needle.length) })
+  if (start + length < source.length) {
+    segments.push({ match: false, text: source.slice(start + length) })
   }
 
   return segments
@@ -139,25 +156,28 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 const DiffBlock = ({
+  highlight,
   label,
-  span,
   strike,
   text,
   tone
 }: {
+  highlight?: { length: number; start: number }
   label: string
-  span: null | string
   strike?: boolean
   text: null | string
   tone: DiffTone
 }) => {
   const style = DIFF_TONE[tone]
+  const segments = highlight
+    ? splitHighlightedRange(text, highlight.start, highlight.length)
+    : [{ match: false, text: text ?? '' }]
 
   return (
     <div className={cn('rounded-r-[4px] border-l-2 py-1.5 pr-2.5 pl-2.5', style.block)} data-testid={`pending-memory-diff-${tone}`}>
       <div className={cn('mb-1 text-[0.65rem] font-semibold uppercase tracking-wide', style.label)}>{label}</div>
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-text-font-size)] leading-relaxed text-(--ui-text-primary)">
-        {splitHighlightedSpan(text ?? '', span).map((segment, index) =>
+        {segments.map((segment, index) =>
           segment.match ? (
             <mark
               className={cn('rounded-[2px] px-0.5', style.mark, strike && 'line-through')}
@@ -179,6 +199,18 @@ const OperationPreview = ({ m, operation }: { m: PendingMemoryCopy; operation: P
   const showBefore = operation.action !== 'add' && operation.before !== null
   const showAfter = operation.action !== 'remove' && operation.after !== null
   const isPatch = operation.action === 'patch'
+  const before = operation.before ?? ''
+  const after = operation.after ?? ''
+  const oldText = operation.old_text ?? ''
+  const newText = operation.new_text ?? ''
+  // Locate the edited words ONCE, in Before, then reuse that offset in After.
+  // Re-finding them in After by text alone marks a repeated word earlier in
+  // the entry ("whole milk" at Tea) instead of the one the patch changed.
+  const start = isPatch && oldText ? before.indexOf(oldText) : -1
+  const beforeMatch = start >= 0 ? { length: oldText.length, start } : undefined
+  const afterStart =
+    start >= 0 && after.slice(start, start + newText.length) === newText ? start : after.indexOf(newText)
+  const afterMatch = isPatch && newText && afterStart >= 0 ? { length: newText.length, start: afterStart } : undefined
 
   return (
     <div className="flex flex-col gap-2" data-testid="pending-memory-operation">
@@ -189,17 +221,9 @@ const OperationPreview = ({ m, operation }: { m: PendingMemoryCopy; operation: P
         <Badge variant={actionTone(operation.action)}>{actionLabel(m, operation.action)}</Badge>
       </div>
       {showBefore ? (
-        <DiffBlock
-          label={m.before}
-          span={isPatch ? operation.old_text : null}
-          strike={isPatch}
-          text={operation.before}
-          tone="remove"
-        />
+        <DiffBlock highlight={beforeMatch} label={m.before} strike={isPatch} text={operation.before} tone="remove" />
       ) : null}
-      {showAfter ? (
-        <DiffBlock label={m.after} span={isPatch ? operation.new_text : null} text={operation.after} tone="add" />
-      ) : null}
+      {showAfter ? <DiffBlock highlight={afterMatch} label={m.after} text={operation.after} tone="add" /> : null}
     </div>
   )
 }
@@ -276,6 +300,20 @@ const PendingMemoryDialogBody = ({
   const [warnings, setWarnings] = useState<string[]>([])
   const [busy, setBusy] = useState<null | string>(null)
   const [attempt, setAttempt] = useState(0)
+  const mounted = useRef(true)
+  const resyncSeq = useRef(0)
+
+  // A mount flag, not a mirror of a reactive value: an action's POST resolves
+  // after the user may have closed the dialog, and its re-read must not
+  // repaint an unmounted list.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (initialData) {
@@ -310,6 +348,25 @@ const PendingMemoryDialogBody = ({
   const anyApprovable = items.some(item => !item.stale && !item.unpinned)
   const busyAnything = busy !== null
 
+  /**
+   * Read the queue again AFTER a write. The applied rows are dropped
+   * optimistically for instant feedback, then the backend's answer refreshes
+   * the survivors' stale/unpinned flags and surfaces writes staged meanwhile.
+   * A failed re-read keeps the optimistic list (a stale heading is better than
+   * a blank one) and never clobbers the action's own error/warnings.
+   */
+  const reload = () => {
+    const attemptId = ++resyncSeq.current
+
+    return getPendingMemoryWrites(profile)
+      .then(next => {
+        if (mounted.current && attemptId === resyncSeq.current) {
+          setData(next)
+        }
+      })
+      .catch(() => undefined)
+  }
+
   const dropItems = (pendingId: string, failed: PendingMemoryApproveResponse['failed'] = []) => {
     setData(previous => {
       if (!previous) {
@@ -335,12 +392,17 @@ const PendingMemoryDialogBody = ({
       return
     }
 
+    // "All" means exactly the rows this dialog showed as approvable, never
+    // whatever the backend has staged by the time the POST lands.
+    const ids =
+      pendingId === 'all' ? items.filter(item => !item.stale && !item.unpinned).map(item => item.id) : undefined
+
     setBusy(`approve:${pendingId}`)
     setError(null)
     setWarnings([])
 
     try {
-      const result = await approvePendingMemoryWrite(pendingId, profile)
+      const result = await approvePendingMemoryWrite(pendingId, profile, ids)
       refreshMemoryStatus()
       setWarnings(result.warnings)
       dropItems(pendingId, result.failed)
@@ -350,6 +412,8 @@ const PendingMemoryDialogBody = ({
           pendingId === 'all' ? m.partialFailure(result.failed.length) : result.failed[0].error || m.approveFailed
         )
       }
+
+      await reload()
     } catch (err) {
       setError(errorMessage(err, m.approveFailed))
     } finally {
@@ -362,14 +426,17 @@ const PendingMemoryDialogBody = ({
       return
     }
 
+    const ids = pendingId === 'all' ? items.map(item => item.id) : undefined
+
     setBusy(`discard:${pendingId}`)
     setError(null)
     setWarnings([])
 
     try {
-      await discardPendingMemoryWrite(pendingId, profile)
+      await discardPendingMemoryWrite(pendingId, profile, ids)
       refreshMemoryStatus()
       dropItems(pendingId)
+      await reload()
     } catch (err) {
       setError(errorMessage(err, m.discardFailed))
     } finally {

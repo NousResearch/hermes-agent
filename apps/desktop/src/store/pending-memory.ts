@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import type { ProfileScope } from '@/api/client'
+import { freezeCapabilityScope, type ProfileScope } from '@/api/client'
 import type { PendingMemoryResponse } from '@/types/hermes'
 
 export interface PendingMemoryDialogState {
@@ -17,10 +17,17 @@ export const $pendingMemoryDialog = atom<PendingMemoryDialogState>({ nonce: 0, o
 
 /**
  * `initialData` is the caller's successful `GET /api/memory/pending`, so the
- * `/memory pending` probe paints the dialog without a duplicate request.
+ * `memory pending` probe paints the dialog without a second request.
+ * The scope is frozen here: a reopen or a dialog opened before a profile/account
+ * switch must keep reviewing the backend it announced, not the new ambient one.
  */
-export function openPendingMemoryDialog(profile?: ProfileScope, initialData?: PendingMemoryResponse): void {
-  $pendingMemoryDialog.set({ initialData, nonce: $pendingMemoryDialog.get().nonce + 1, open: true, profile })
+export function openPendingMemoryDialog(scope?: ProfileScope, initialData?: PendingMemoryResponse): void {
+  $pendingMemoryDialog.set({
+    initialData,
+    nonce: $pendingMemoryDialog.get().nonce + 1,
+    open: true,
+    profile: freezeCapabilityScope(scope)
+  })
 }
 
 export function closePendingMemoryDialog(): void {

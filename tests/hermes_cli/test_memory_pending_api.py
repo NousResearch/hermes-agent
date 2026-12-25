@@ -214,6 +214,16 @@ def test_pending_legacy_record_without_a_pinned_entry_is_unpinned(client):
     assert op["before"] == "Deploys"  # only the search span is known
 
 
+def test_pending_legacy_payload_with_malformed_text_does_not_break_the_list(client):
+    bad = _stage({"action": "add", "target": "memory", "content": ["tea"]})
+    good = _stage({"action": "add", "target": "user", "content": "Prefers terse replies"})
+
+    items = {item["id"]: item for item in _items(client)}
+    assert set(items) == {bad["id"], good["id"]}
+    assert items[good["id"]]["operations"][0]["after"] == "Prefers terse replies"
+    assert items[bad["id"]]["operations"][0]["after"] == "tea"
+
+
 # --- POST approve ------------------------------------------------------------
 
 
@@ -243,6 +253,19 @@ def test_approve_all_applies_every_pending_write(client):
     assert _memory_path(target="user").read_text(encoding="utf-8") == "Prefers terse replies"
     assert not wa._pending_path(wa.MEMORY, first["id"]).exists()
     assert not wa._pending_path(wa.MEMORY, second["id"]).exists()
+
+
+def test_approve_all_with_ids_leaves_a_record_staged_since_review_pending(client):
+    _seed(ENTRY_A)
+    shown = _stage(_patch_payload())
+    unseen = _stage({"action": "add", "target": "memory", "content": "Staged after review"})
+
+    r = client.post("/api/memory/pending/all/approve", json={"ids": [shown["id"]]})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "applied": 1, "failed": [], "warnings": [], "remaining": 1}
+    assert _memory_path().read_text(encoding="utf-8") == PATCHED_A
+    assert not wa._pending_path(wa.MEMORY, shown["id"]).exists()
+    assert wa._pending_path(wa.MEMORY, unseen["id"]).exists()
 
 
 def test_approve_refuses_a_stale_record_and_keeps_it_pending(client):
@@ -292,6 +315,13 @@ def test_approve_rejects_unknown_and_malformed_ids(client):
         assert r.json()["detail"] == "Invalid pending memory write id"
 
 
+@pytest.mark.parametrize("verb", ["approve", "discard"])
+def test_all_action_rejects_a_malformed_id_in_the_body(client, verb):
+    r = client.post(f"/api/memory/pending/all/{verb}", json={"ids": ["bad"]})
+    assert r.status_code == 400, r.text
+    assert r.json()["detail"] == "Invalid pending memory write id"
+
+
 # --- POST discard ------------------------------------------------------------
 
 
@@ -308,6 +338,17 @@ def test_discard_single_then_all(client):
     assert client.post("/api/memory/pending/ALL/discard").json() == {
         "ok": True, "discarded": 1, "remaining": 0}
     assert _items(client) == []
+
+
+def test_discard_all_with_ids_leaves_a_record_staged_since_review_pending(client):
+    shown = _stage({"action": "add", "target": "memory", "content": "shown"})
+    unseen = _stage({"action": "add", "target": "memory", "content": "staged after review"})
+
+    r = client.post("/api/memory/pending/all/discard", json={"ids": [shown["id"]]})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"ok": True, "discarded": 1, "remaining": 1}
+    assert not wa._pending_path(wa.MEMORY, shown["id"]).exists()
+    assert wa._pending_path(wa.MEMORY, unseen["id"]).exists()
 
 
 def test_discard_rejects_unknown_and_malformed_ids(client):

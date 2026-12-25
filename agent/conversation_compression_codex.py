@@ -109,9 +109,8 @@ def _compress_context_via_codex_app_server(
     failed = bool(getattr(result, "interrupted", False) or getattr(result, "error", None))
     _activity_heartbeat.stop("context compression failed" if failed else "context compression completed")
     if getattr(result, "should_retire", False):
-        with contextlib.suppress(Exception):
-            codex_session.close()
-        agent._codex_session = None
+        from agent.codex_runtime import _close_codex_session
+        _close_codex_session(agent)
     if failed:
         with contextlib.suppress(Exception):
             agent._emit_warning(f"⚠ Codex app-server compaction failed: {result.error}")
@@ -123,10 +122,11 @@ def _compress_context_via_codex_app_server(
     with _swallow('codex compaction bookkeeping failed', exc_info=True):
         from agent.codex_runtime import _record_codex_app_server_compaction, _record_codex_app_server_usage
         _record_codex_app_server_compaction(agent, result, approx_tokens=approx_tokens, force=True)
-        # An empty usage report must consume the pending verdict, not leave deferral
-        # armed until a later turn; minimal test engines may lack update_from_response.
+        # A compact-only turn sampled no request on the compacted thread: its reading is the old history's
+        # price or codex's post-install estimate (inputTokens=0). Account it, but leave the verdict to the
+        # next real turn; minimal test engines may lack update_from_response.
         if hasattr(agent.context_compressor, "update_from_response"):
-            _record_codex_app_server_usage(agent, result, messages=messages)
+            _record_codex_app_server_usage(agent, result, messages=messages, adjudicate=False)
     _reset_read_dedup_caches(task_id, session_id=agent.session_id or "")
     logger.info(
         "codex app-server compaction done: session=%s thread=%s turn=%s", _sid,

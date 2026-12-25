@@ -189,6 +189,29 @@ def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
 
 
+def test_a_request_folded_into_carriers_keeps_naming_its_send(db, monkeypatch):
+    """The client pairs its own bubble with the stored row by ``submission_id``. A carrier that lost it left the
+    bubble unmatched, drawn below every later turn; each further compaction must hand it on."""
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    turn = _oversized_active_turn()
+    request = next(i for i, m in enumerate(turn) if m["role"] == "user" and m["content"] == _ACTIVE_REQUEST)
+    turn[request] = {**turn[request], "display_metadata": {"submission_id": "send-1"}}
+    rows = turn
+    for sid in ("first", "second"):
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, *rows)
+        compacted = _make_compressor().compress(conversation(db, sid), current_tokens=90_000, force=True)
+        db.messages.compact(sid, [NewMessage.from_live(m) for m in compacted])
+        stored = conversation(db, sid)
+        holders = [m for m in stored if m["role"] == "user" and _ACTIVE_REQUEST in str(m["content"])]
+        assert [m["display_metadata"]["submission_id"] for m in holders] == ["send-1"], sid
+        rows = [holders[0], *turn[request + 1:]]
+
+
 _INDENTED = "    def shard():\n        return 1\nInspect every shard and preserve the active request exactly."
 
 
@@ -201,6 +224,22 @@ def _carrier(prior):
 
     return (f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{prior}\n\n{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\n"
             "## Goal\nshards")
+
+
+@pytest.mark.parametrize("carrier", [True, False])
+def test_an_untitled_chat_is_listed_by_the_restated_request_as_typed(db, carrier):
+    """An untitled chat is named by its first request; a compaction re-states it behind a model-only frame."""
+    from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    typed = "Chart " + "every shard " * 8
+    content = _framed(typed)
+    if carrier:
+        content = f"{SUMMARY_PREFIX}\n## Goal\nshards\n\n{_SUMMARY_END_MARKER}\n\n{content}"
+    seed_session(db, "sid", "cli")
+    seed_messages(db, "sid", {"role": "user", "content": content, "_compressed_summary": carrier})
+
+    assert db.sessions.previews_for(["sid"]) == {"sid": typed[:60] + "..."}
 
 
 @pytest.mark.parametrize("shape", ["text", "parts", "indented", "carrier_prior", "steer"])

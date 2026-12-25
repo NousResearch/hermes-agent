@@ -370,7 +370,10 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
             and _is_openai_api_origin(getattr(agent, "base_url", None))
             and model_reads_video(getattr(agent, "model", None))):
         return "Unknown video_id."
-    return serve(args, ctx.messages)
+    # A turn rebuilt from the session DB holds its video as text; the request carried these parts instead.
+    clips: dict = getattr(agent, "_clip_replay", None) or {}
+    replayed = [{"role": "user", "content": parts} for parts in clips.get("parts", {}).values() if parts]
+    return serve(args, [*(ctx.messages or ()), *replayed])
 
 
 # Order is the historical if/elif order of ``execute_tool_calls_sequential``.
@@ -472,7 +475,12 @@ def resolve_invoke_tool_executor(agent, function_name: str) -> Optional[InlineTo
 def is_memory_provider_tool(agent, function_name: str) -> bool:
     """``function_name`` is served by the agent's memory provider (both paths, before the registry)."""
     memory_manager = getattr(agent, "_memory_manager", None)
-    return bool(memory_manager) and memory_manager.has_tool(function_name)
+    if not memory_manager:
+        return False
+    claimed = getattr(agent, "_memory_provider_tool_names", None)
+    if isinstance(claimed, (set, frozenset)):
+        return function_name in claimed and memory_manager.has_tool(function_name)
+    return memory_manager.has_tool(function_name)
 
 
 def is_context_engine_tool(agent, function_name: str) -> bool:

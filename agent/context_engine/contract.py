@@ -194,6 +194,9 @@ class ContextEngine(ABC):
     threshold_tokens: int = 0
     context_length: int = 0
     compression_count: int = 0
+    # Host-owned: armed after a completed compaction and consumed by the host on the next accepted response,
+    # so turn gates wait for a real reading. Engines may read it but need not maintain it.
+    awaiting_real_usage_after_compression: bool = False
     # Compaction parameters (read by run_agent.py for preflight). protect_first_n counts
     # non-system head messages kept verbatim IN ADDITION to the always-protected system
     # prompt (3 keeps the historical head shape).
@@ -339,6 +342,11 @@ class ContextEngine(ABC):
 
     def on_session_end(self, session_id: str, messages: list[dict[str, Any]]) -> None:
         """Real session boundary (CLI exit, /reset, gateway expiry) — never per-turn."""
+
+    def discard_pending_compaction_verdict(self) -> None:
+        """Host-called when the compacted thread or session is replaced (retired Codex thread, prompt or
+        provider change, session reset): the pending verdict (``awaiting_real_usage_after_compression``) goes."""
+        self.awaiting_real_usage_after_compression = False
 
     def on_session_reset(self) -> None:
         """/new or /reset: reset per-session state (default: counters and token tracking)."""

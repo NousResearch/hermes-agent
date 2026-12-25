@@ -387,6 +387,50 @@ describe('PortalAgentProjects (HADESK-230)', () => {
     expect(screen.getByRole('button', { name: 'New chat' })).toBeTruthy()
   })
 
+  it('reveals an expanded project chats a page at a time instead of mounting every loaded session', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local archive')!
+    const chats = Array.from({ length: 120 }, (_, index) =>
+      makeSessionInfo({ id: `chat-${index + 1}`, profile: 'default', title: `Chat ${index + 1}` })
+    )
+    $portalProjectExpanded.set({ [created.project.id]: true })
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner,
+      sessionsByProject: new Map([[created.project.id, chats]])
+    })
+
+    expect(screen.getByRole('button', { name: 'Chat 1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Chat 50' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Chat 51' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Chat 120' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more in Local archive' }))
+
+    expect(screen.getByRole('button', { name: 'Chat 100' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Chat 101' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show 20 more in Local archive' })).toBeTruthy()
+  })
+
+  it('shows every match at once while searching instead of paging the results', () => {
+    const localOwner = { connectionId: null, profile: 'default' }
+    const created = createPortalProject(localOwner, 'Local results')!
+    const chats = Array.from({ length: 120 }, (_, index) =>
+      makeSessionInfo({ id: `hit-${index + 1}`, profile: 'default', title: `Matching chat ${index + 1}` })
+    )
+
+    renderProjectList({
+      agent: { ...remoteAgent, connectionId: null },
+      owner: localOwner,
+      searching: true,
+      sessionsByProject: new Map([[created.project.id, chats]])
+    })
+
+    expect(screen.getByRole('button', { name: 'Matching chat 120' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Show \d+ more in/ })).toBeNull()
+  })
+
   it('lets a click collapse and reopen a project a search or filter opened, leaving its saved state alone (HADESK-792)', () => {
     const localOwner = { connectionId: null, profile: 'default' }
     const created = createPortalProject(localOwner, 'Local results')!

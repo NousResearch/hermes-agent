@@ -70,6 +70,12 @@ def same_key_retry(verdict: ClassifiedError) -> bool:
     return verdict.reason is _R.rate_limit and verdict.retryable and not verdict.error_context.get("quota_exhausted")
 
 
+def is_nvidia_reasoning_rejection(message: str) -> bool:
+    """NVIDIA's 422 for any request carrying a reasoning field, worded like a content refusal (#176318). Not in the
+    shared classifier: the main loop sends NVIDIA no such field and would resend a chat it really refused."""
+    return "input rejected by content safety screening" in message.lower()
+
+
 def resend_cannot_help(verdict: ClassifiedError) -> bool:
     """A policy/configuration refusal or cancellation that stripped fields and stream flags cannot repair."""
     return (verdict.reason in POLICY_REFUSAL_REASONS or verdict.reason is _R.reasoning_configuration

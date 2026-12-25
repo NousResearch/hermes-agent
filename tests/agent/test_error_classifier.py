@@ -828,24 +828,6 @@ class TestClassifyApiError:
         )
         assert gated.reason != FailoverReason.reasoning_mandatory
 
-    def test_nvidia_reasoning_off_rejections_are_reasoning_mandatory(self):
-        """NVIDIA's integrate API refuses a reasoning-off control without naming a field: a 422
-        whose only wording is "input rejected by content safety screening" (#176318) and a 400
-        naming ``reasoning_config``. Both take the drop-the-disable rung instead of the
-        format_error abort; the reporter's identical request without the reasoning key succeeds."""
-        messages = (
-            ("Error code: 422 - {'error': {'message': 'input rejected by content safety screening'}}", 422),
-            ("Error code: 400 - {'error': {'message': 'Unsupported parameter(s): reasoning_config'}}", 400),
-        )
-        for msg, status in messages:
-            assert is_reasoning_field_rejection(msg), msg
-            result = classify_api_error(
-                MockAPIError(msg, status_code=status), provider="nvidia", model="qwen/qwen4-35b-a3b",
-            )
-            assert result.reason == FailoverReason.reasoning_mandatory, msg
-            assert result.retryable is True and result.should_fallback is False
-            assert result.should_compress is False
-
     def test_structured_invalid_reasoning_effort_400_never_compresses(self):
         """A custom Responses relay rejects an unsupported ``reasoning.effort`` with a message-less
         structured 400 (``param`` + ``error_code: invalid_reasoning_effort``, #100536). No wording rule

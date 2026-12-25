@@ -251,10 +251,23 @@ describe('hermes:fs:writeText on names file reads refuse', () => {
     expect(fs.readdirSync(path.join(dir, '.ssh'))).toEqual([])
   })
 
+  // Windows opens `name.`, `name ` and `name::$DATA` as `name`.
+  it.each(['server.pem.', 'server.pem::$DATA', 'id_ed25519::$DATA', '.env::$DATA', '.npmrc. ', '.ssh./config'])(
+    'refuses the Windows spelling %s and writes nothing',
+    async name => {
+      const dir = fs.mkdtempSync(path.join(scratch, 'spellings-'))
+      const file = path.join(dir, name)
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+
+      await expect(save(file, 'new\n')).rejects.toMatchObject({ code: 'sensitive-file' })
+      expect(fs.existsSync(file)).toBe(false)
+    }
+  )
+
   it('still saves an example env file and an ordinary dotfile', async () => {
     const dir = fs.mkdtempSync(path.join(scratch, 'plain-'))
 
-    for (const name of ['.env.example', '.gitignore', 'id_ed25519.pub']) {
+    for (const name of ['.env.example', '.gitignore', 'id_ed25519.pub', 'notes.', 'notes.md::$DATA']) {
       const file = path.join(dir, name)
 
       await expect(save(file, 'text\n')).resolves.toEqual({ path: file })

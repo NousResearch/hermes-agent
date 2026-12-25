@@ -883,6 +883,50 @@ test('sensitiveFileBlockReason blocks obvious secret file patterns', () => {
   assert.match(String(sensitiveFileBlockReason('/tmp/server-cert.pem')), /\.pem/)
 })
 
+test('sensitiveFileBlockReason sees through the spellings Windows opens as the same file', () => {
+  const refused = [
+    'C:\\certs\\server.pem.',
+    'C:\\certs\\server.pem::$DATA',
+    'C:\\Users\\me\\keys\\id_ed25519::$DATA',
+    'C:\\proj\\.env::$DATA',
+    'C:\\proj\\.env ',
+    'C:\\Users\\me\\.ssh.\\config',
+    'C:\\Users\\me\\.ssh::$INDEX_ALLOCATION\\config',
+    'C:\\Users\\me\\.aws\\credentials::$DATA',
+    'C:\\Users\\me\\.npmrc.',
+    '/home/me/.netrc. .'
+  ]
+
+  const allowed = [
+    'C:\\proj\\.env.example',
+    'C:\\proj\\.gitignore',
+    'C:\\proj\\notes.md:Zone.Identifier',
+    'C:\\proj\\...\\notes.md',
+    '/home/me/proj/notes.',
+    '/home/me/.npmrc/.',
+    '/home/me/.npmrc/..'
+  ]
+
+  for (const filePath of refused) {
+    assert.ok(sensitiveFileBlockReason(filePath), filePath)
+  }
+
+  for (const filePath of allowed) {
+    assert.equal(sensitiveFileBlockReason(filePath), null, filePath)
+  }
+
+  // A drive root keeps its colon, so a store under a Hermes home on a drive is still found.
+  const hermesHome = path.resolve('C:\\Users\\me\\.hermes')
+  setSensitiveHermesHome(hermesHome)
+
+  try {
+    assert.ok(sensitiveFileBlockReason(`${hermesHome}\\auth.json::$DATA`))
+    assert.equal(sensitiveFileBlockReason(`${hermesHome}\\notes.md::$DATA`), null)
+  } finally {
+    setSensitiveHermesHome(null)
+  }
+})
+
 test('path helpers reject blank non-string NUL and Windows device syntax', async () => {
   await rejectsWithCode(resolveReadableFileForIpc('', { purpose: 'File preview' }), 'invalid-path')
   await rejectsWithCode(resolveReadableFileForIpc('   ', { purpose: 'File preview' }), 'invalid-path')

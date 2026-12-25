@@ -559,9 +559,23 @@ function hermesCredentialStoreReason(normalized: string): null | string {
     : null
 }
 
+// Windows opens `name.`, `name ` and `name::$DATA` as `name`, in folder names too.
+function foldWindowsNameSpellings(normalized: string): string {
+  return normalized
+    .split('/')
+    .map(part =>
+      part === '.' || part === '..' || /^[a-z]:$/.test(part) ? part : part.replace(/:.*$/, '').replace(/[. ]+$/, '')
+    )
+    .join('/')
+}
+
 function sensitiveFileBlockReason(filePath) {
   const normalized = normalizeSensitivePath(filePath)
 
+  return sensitiveNameReason(normalized) ?? sensitiveNameReason(foldWindowsNameSpellings(normalized))
+}
+
+function sensitiveNameReason(normalized: string): null | string {
   const basename = path.basename(normalized)
   const ext = path.extname(basename)
 

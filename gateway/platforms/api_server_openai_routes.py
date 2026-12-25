@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import dataclasses
 import json
 import logging
 import re
@@ -714,34 +715,118 @@ class _ResponsesStream:
         await self.write_event("response.failed", {"type": "response.failed", "response": env})
 
 
-def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False) -> tuple:
+def _part_type(part: Any) -> str:
+    return str(part.get("type") or "").strip().lower() if isinstance(part, dict) else ""
+
+
+def _is_file_id_part(part: Any) -> bool:
+    """A ``file``/``input_file``/``input_image``/``input_audio`` part carrying ``file_id``."""
+    if not isinstance(part, dict):
+        return False
+    if _part_type(part) == "file":
+        inner = part.get("file")
+        return bool((inner.get("file_id") if isinstance(inner, dict) else None) or part.get("file_id"))
+    return _part_type(part) in {"input_file", "input_image", "input_audio"} and bool(part.get("file_id"))
+
+
+def _is_system_attachment_part(part: Any) -> bool:
+    if not isinstance(part, dict):
+        return False
+    if _part_type(part) in {"file", "input_file", "input_audio"}:
+        return True
+    return _part_type(part) == "input_image" and bool(part.get("file_id"))
+
+
+def _normalize_with_file_ids(content: Any, *, allow_audio: bool = False) -> Any:
+    """Sync-normalize ``content``, falling back to store-backed markers for ``file_id`` parts.
+
+    The sync ``_normalize_multimodal_content`` parses with ``files_store=None``, so any
+    ``file_id`` part raises ``file_id_not_supported_yet`` (and ``input_audio`` with
+    ``file_id`` is rejected by the audio validator) before materialization can see it.
+    Fallback: re-normalize part-by-part; for a ``file_id`` part, build the
+    ``__attachment__`` marker directly with ``files_store=FilesStore()`` — the part is
+    still in hand — then let async materialization resolve it (404 on unknown id).
+    """
+    from gateway.platforms.api_server import _normalize_multimodal_content
+    try:
+        return _normalize_multimodal_content(content, allow_audio=allow_audio)
+    except ValueError:
+        if not isinstance(content, list) or not any(_is_file_id_part(p) for p in content):
+            raise
+        from gateway.platforms.api_server_attachments import parse_chat_part, parse_responses_part
+        from gateway.platforms.api_server_files_store import FilesStore
+        store = FilesStore()
+        parts: list[dict[str, Any]] = []
+        for part in content:
+            try:
+                normalized = _normalize_multimodal_content([part], allow_audio=allow_audio)
+            except ValueError:
+                if not _is_file_id_part(part) or (_part_type(part) == "input_audio" and not allow_audio):
+                    raise
+                ref = (parse_chat_part(part, files_store=store) if _part_type(part) == "file"
+                       else parse_responses_part(part, files_store=store))
+                parts.append({"type": "__attachment__", "attachment": dataclasses.asdict(ref)})
+                continue
+            if isinstance(normalized, str):
+                if normalized:
+                    parts.append({"type": "text", "text": normalized})
+            elif isinstance(normalized, list):
+                parts.extend(normalized)
+        if not parts:
+            return ""
+        if all(p.get("type") == "text" for p in parts):
+            return "\n".join(p["text"] for p in parts if p.get("text"))
+        return parts
+
+
+async def _materialize_parsed(content: Any, *, role: Any, param: str, files_store, seen: dict) -> tuple:
+    """Materialize ``__attachment__`` markers in one normalized message -> ``(content, error_or_None)``."""
+    from gateway.platforms.api_server import _multimodal_validation_error
+    from gateway.platforms.api_server_attachments import materialize_content
+    try:
+        return await materialize_content(content, role=role, files_store=files_store, seen=seen), None
+    except ValueError as exc:
+        return None, _multimodal_validation_error(exc, param=param)
+
+
+async def _parse_chat_messages(messages: list[Any], *, allow_audio: bool = False) -> tuple:
     """Chat ``messages`` -> ``(system_prompt, conversation_messages, error_response_or_None)``.
 
     System messages -> ephemeral system prompt layered ON TOP of core, flattened to text
     (Anthropic rejects images there, OpenAI text models ignore them)."""
-    from gateway.platforms.api_server import (
-        _multimodal_validation_error, _normalize_chat_content, _normalize_multimodal_content)
+    from gateway.platforms.api_server import _multimodal_validation_error, _normalize_chat_content
+    from gateway.platforms.api_server_files_store import FilesStore
+    files_store, seen = FilesStore(), {}
     system_prompt = None
     conversation_messages: list[dict[str, str]] = []
     for idx, msg in enumerate(messages):
         role = msg.get("role", "")
         raw_content = msg.get("content", "")
         if role == "system":
+            if isinstance(raw_content, list) and any(_is_system_attachment_part(p) for p in raw_content):
+                return None, None, _multimodal_validation_error(
+                    ValueError("invalid_content_part:System messages may not carry attachments."),
+                    param=f"messages[{idx}].content")
             content = _normalize_chat_content(raw_content)
             system_prompt = content if system_prompt is None else system_prompt + "\n" + content
         elif role in {"user", "assistant"}:
             try:
-                content = _normalize_multimodal_content(raw_content, allow_audio=allow_audio and role == "user")
+                content = _normalize_with_file_ids(raw_content, allow_audio=allow_audio and role == "user")
             except ValueError as exc:
                 return None, None, _multimodal_validation_error(exc, param=f"messages[{idx}].content")
+            content, err = await _materialize_parsed(
+                content, role=role, param=f"messages[{idx}].content", files_store=files_store, seen=seen)
+            if err is not None:
+                return None, None, err
             conversation_messages.append({"role": role, "content": content})
     return system_prompt, conversation_messages, None
 
 
-def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
+async def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tuple:
     """Responses ``input`` (string or item array) -> ``(input_messages, error_response_or_None)``."""
-    from gateway.platforms.api_server import (
-        _error_response, _multimodal_validation_error, _normalize_multimodal_content)
+    from gateway.platforms.api_server import _error_response, _multimodal_validation_error
+    from gateway.platforms.api_server_files_store import FilesStore
+    files_store, seen = FilesStore(), {}
     input_messages: list[dict[str, Any]] = []
     if isinstance(raw_input, str):
         input_messages = [{"role": "user", "content": raw_input}]
@@ -753,20 +838,26 @@ def _parse_responses_input(raw_input: Any, *, allow_audio: bool = False) -> tupl
                 continue
             elif isinstance(item, dict):
                 try:
-                    content = _normalize_multimodal_content(
+                    content = _normalize_with_file_ids(
                         item.get("content", ""), allow_audio=allow_audio and item.get("role", "user") == "user")
                 except ValueError as exc:
                     return None, _multimodal_validation_error(exc, param=f"input[{idx}].content")
+                content, err = await _materialize_parsed(
+                    content, role=item.get("role", "user"), param=f"input[{idx}].content",
+                    files_store=files_store, seen=seen)
+                if err is not None:
+                    return None, err
                 input_messages.append({"role": item.get("role", "user"), "content": content})
     else:
         return None, _error_response("'input' must be a string or array", 400)
     return input_messages, None
 
 
-def _parse_conversation_history(raw_history: Any) -> tuple:
+async def _parse_conversation_history(raw_history: Any) -> tuple:
     """Explicit Responses ``conversation_history`` -> ``(history, error_response_or_None)``."""
-    from gateway.platforms.api_server import (
-        _error_response, _multimodal_validation_error, _normalize_multimodal_content)
+    from gateway.platforms.api_server import _error_response, _multimodal_validation_error
+    from gateway.platforms.api_server_files_store import FilesStore
+    files_store, seen = FilesStore(), {}
     conversation_history: list[dict[str, Any]] = []
     if not isinstance(raw_history, list):
         return None, _error_response("'conversation_history' must be an array of message objects", 400)
@@ -776,9 +867,14 @@ def _parse_conversation_history(raw_history: Any) -> tuple:
         if not isinstance(entry, dict) or "role" not in entry or "content" not in entry:
             return None, _error_response(f"conversation_history[{i}] must have 'role' and 'content' fields", 400)
         try:
-            entry_content = _normalize_multimodal_content(entry["content"])
+            entry_content = _normalize_with_file_ids(entry["content"])
         except ValueError as exc:
             return None, _multimodal_validation_error(exc, param=f"conversation_history[{i}].content")
+        entry_content, err = await _materialize_parsed(
+            entry_content, role=str(entry["role"]), param=f"conversation_history[{i}].content",
+            files_store=files_store, seen=seen)
+        if err is not None:
+            return None, err
         conversation_history.append({"role": str(entry["role"]), "content": entry_content})
     return conversation_history, None
 
@@ -907,7 +1003,7 @@ class OpenAICompatRoutesMixin:
             return _invalid_request("Missing or invalid 'messages' field")
         stream = _coerce_request_bool(body.get("stream"), default=False)
 
-        system_prompt, conversation_messages, messages_err = _parse_chat_messages(messages, allow_audio=True)
+        system_prompt, conversation_messages, messages_err = await _parse_chat_messages(messages, allow_audio=True)
         if messages_err is not None:
             return messages_err
         user_message: Any = (conversation_messages[-1].get("content", "") if conversation_messages else "")
@@ -964,7 +1060,9 @@ class OpenAICompatRoutesMixin:
         if selection_error is not None:
             return selection_error
         from gateway.platforms.api_server_media_parts import audio_refusal
-        if (refused := await audio_refusal(self, conversation_messages, lambda: _parse_chat_messages(messages)[2],
+        if (refused := await audio_refusal(self, conversation_messages,
+                lambda: _error_response("Audio input requires a native-audio model.", 400,
+                                       code="unsupported_content_type"),
                 route=route, overrides=agent_overrides, session_key=gateway_session_key or session_id)) is not None:
             return refused  # today's refusal: this model does not take audio
         run_kwargs = dict(

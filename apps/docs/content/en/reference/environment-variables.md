@@ -237,6 +237,21 @@ These variables configure the [Tool Gateway](../user-guide/features/tool-gateway
 | `TOOL_GATEWAY_USER_TOKEN` | Auth token for the Tool Gateway (normally auto-populated from Nous auth) |
 | `FIRECRAWL_GATEWAY_URL` | Override URL for the Firecrawl gateway endpoint specifically |
 
+### MCP origin attestation
+
+Outbound MCP calls to a control-plane server that submits a dispatched job can carry an
+`X-Origin-*` header set: the routing identity of the turn that caused the dispatch, signed with a
+secret no model, job or dispatched agent ever sees. The plane uses it to route the job's result
+back to the conversation that asked, instead of delivering it as an isolated wake in a fresh
+session. Minting is scoped to the `control-plane` MCP server and the `agents.job_submit` op; every
+other MCP server is unaffected, and with no secret set nothing is minted and no header is sent.
+
+| Variable | Description |
+|----------|-------------|
+| `CONTROL_PLANE_ORIGIN_SECRET` | The secret shared with the control plane (and the route consumer): 32 bytes of `os.urandom`, hex, `chmod 600`. Read through the profile secret scope. Unset means "send no headers", never an unsigned origin. |
+| `CONTROL_PLANE_ORIGIN_PRINCIPAL` | The plane principal the bearer token authenticates as — the attestation's audience binding, not a user id (default `ops-full`) |
+| `HERMES_ORIGIN_ATTESTATION_SERVERS` | Comma-separated MCP server names allowed to receive origin headers (default `control-plane`) |
+
 ## Terminal Backend
 
 | Variable | Description |

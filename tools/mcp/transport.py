@@ -47,6 +47,7 @@ from tools.mcp.runtime import (
 )
 from hermes_cli.process_identity import own_process_groups, register_child, release_process_groups
 from tools.mcp.models import _resolve_tool_timeout, get_runtime_store
+from tools.mcp.origin_headers import make_origin_request_hook
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -133,6 +134,7 @@ def _build_mcp_http_client(
     configured_header_names: Optional[set] = None,
     rejection_sink: Optional[dict] = None,
     server_name: str = "",
+    origin_owner: Any = None,
 ):
     """Build a caller-owned httpx/httpx2 AsyncClient with body-cap, unified SSLContext mTLS,
     proxy mounts, redirect-header boundary, and optional rejection recorder."""
@@ -151,11 +153,19 @@ def _build_mcp_http_client(
         "transport": _make_mcp_body_cap_transport(httpx_mod, inner_transport),
         **_present(mounts=mounts, headers=headers or None, auth=oauth_auth),
     }
+    hooks: dict = {}
     if rejection_sink is not None:
-        kwargs["event_hooks"] = {
-            "request": [_clear_prior_rpc_status],
-            "response": [_make_http_rejection_recorder(rejection_sink)],
-        }
+        hooks["request"] = [_clear_prior_rpc_status]
+        hooks["response"] = [_make_http_rejection_recorder(rejection_sink)]
+    if origin_owner is not None:
+        # Per-call X-Origin-* attestation. Appended to the request hooks, never
+        # written to client.headers: that client is shared by every
+        # conversation the gateway serves. See tools/mcp/origin_headers.py.
+        hooks.setdefault("request", []).append(
+            make_origin_request_hook(origin_owner)
+        )
+    if hooks:
+        kwargs["event_hooks"] = hooks
     return build_client(**kwargs)
 
 

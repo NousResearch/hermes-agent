@@ -3,19 +3,24 @@
 Runs at gateway start + the periodic tick when
 ``plugins.auto_update_check_hours`` (default 24, 0 disables) says it's
 due, writes a plugin-check receipt (pm.receipt, kind 'plugin-check'),
-and logs ONE actionable line when updates exist. Applying updates
-stays explicit — ``plugins.auto_apply: true`` (default false) opts into
-unattended apply for catalog and tracked git plugins, scan-gated like cmd_update.
+and logs ONE actionable line when updates exist. ``plugins.auto_apply``
+(default on; ``hermes plugins auto-update off`` opts out) then applies
+catalog and tracked git updates through cmd_update's scan/consent
+pipeline; anything that needs a decision is skipped and surfaced, and
+the user is told once what was updated or needs review.
 
 Pure, injectable clock/check/update seams for hermetic tests.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
+
+from utils import is_truthy_value
 
 _MARKERS_DIR = "plugin-update-checks"
 _DEFAULT_INTERVAL_HOURS = 24
@@ -92,9 +97,9 @@ def cached_git_updates(install_metadata: dict) -> dict[str, str]:
 
 def _markers_dir() -> Path:
     """The markers dir, created on demand — WRITE paths only."""
-    d = _marker_path().parent
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    from hermes_constants import mkdir_under_hermes_home
+
+    return mkdir_under_hermes_home(_marker_path().parent)
 
 
 def check_interval_hours(config_get: Callable | None = None) -> float:
@@ -115,19 +120,29 @@ def check_interval_hours(config_get: Callable | None = None) -> float:
 
 
 def auto_apply_enabled(config_get: Callable | None = None) -> bool:
-    if config_get is None:
-        config_get = _default_config_get
+    """``plugins.auto_apply``; unset means on. A config that cannot be read applies nothing: the
+    user's opt-out may be in it."""
     try:
-        return bool(config_get("plugins", "auto_apply"))
-    except Exception:
+        value = (config_get or _read_config_value)("plugins", "auto_apply")
+    except (Exception, SystemExit):  # SystemExit: ConfigBackendUnavailable
+        logging.getLogger(__name__).debug("plugins.auto_apply unreadable; not applying", exc_info=True)
         return False
+    return is_truthy_value(value, default=True)
+
+
+def _read_config_value(section: str, key: str):
+    from hermes_cli.config import cfg_get, load_config_readonly
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    config = load_config_readonly()
+    if isinstance(config, FailedConfigRead):  # its defaults stand in for the file holding the user's choice
+        raise RuntimeError("config.yaml could not be read")
+    return cfg_get(config, section, key, default=None)
 
 
 def _default_config_get(section: str, key: str):
     try:
-        from hermes_cli.config import cfg_get, load_config_readonly
-
-        return cfg_get(load_config_readonly(), section, key, default=None)
+        return _read_config_value(section, key)
     except Exception:
         return None
 
@@ -158,12 +173,12 @@ def run_scheduled_check(
     *,
     run_checks_fn: Callable[..., list],
     plugins_dir: Path,
-    apply_updates_fn: Optional[Callable[[str], None]] = None,
+    apply_updates_fn: Optional[Callable[[str], Optional[bool]]] = None,
     log=None,
     config_get: Callable | None = None,
     now: Optional[float] = None,
 ) -> Optional[list]:
-    """One cadence tick: gate → check → receipt → (opt-in) apply.
+    """One cadence tick: gate → check → receipt → apply (``plugins.auto_apply``) → notice.
 
     Returns the check results, or None when not due / disabled / another
     tick is already in flight. NEVER raises — a cadence failure is
@@ -190,38 +205,135 @@ def run_scheduled_check(
         _tick_lock.release()
 
 
-def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callable[[str], None], log) -> None:
-    """Apply each update row the opt-in tick may move. A catalog install held with ``--ref`` is left
-    where the user put it. A widened catalog pin is a pending review, not a failure: one line naming
-    the command that walks it, no traceback every tick; other refusals are one line too."""
+def _auto_apply(updates: list, checked_installs: dict, apply_updates_fn: Callable[[str], Optional[bool]], log,
+                plugins_dir: Optional[Path] = None) -> list[dict]:
+    """Apply each update row the tick may move; one ``{name, status, detail, current, latest}`` per row.
+    ``status`` is ``updated`` / ``current`` / ``held`` (left where the user or the running Hermes keeps it)
+    / ``needs_review`` (a widened plugin, new dependencies or a caution scan: never decided on the
+    user's behalf) / ``failed``. A pending review is one line naming the command that walks it, no
+    traceback every tick; other refusals are one line too."""
     from hermes_cli.plugins_auto_update import HELD_WITH_REF, HeldWithRef, held_with_ref
     from hermes_cli.plugins_cmd import PluginOperationError
     from hermes_cli.plugins_cmd_catalog import RepinConsentRequired
+    from hermes_cli.plugins_updates import held_for_newer_hermes
 
+    outcomes = []
     for r in updates:
         if getattr(r, "klass", "") not in ("git", "catalog"):
             continue
-        if held_with_ref(checked_installs.get(r.name)):
-            log.info("plugin %s not auto-updated: %s", r.name, HELD_WITH_REF.format(name=r.name))
+        row = {"name": r.name, "detail": "", "current": str(r.current or ""), "latest": str(r.latest or "")}
+        held = (HELD_WITH_REF.format(name=r.name) if held_with_ref(checked_installs.get(r.name))
+                else held_for_newer_hermes(r))
+        if held:
+            log.info("plugin %s not auto-updated: %s", r.name, held)
+            # a --ref hold is the user's own choice; a too-new requires_hermes is news they can act on
+            outcomes.append({**row, "status": "held" if held_with_ref(checked_installs.get(r.name))
+                             else "needs_hermes", "detail": held})
             continue
         try:
-            apply_updates_fn(r.name)
+            changed = apply_updates_fn(r.name)
+            if changed is False:
+                outcomes.append({**row, "status": "current"})
+            else:  # name what landed: the remote may have moved past the checked revision
+                installed = (snapshot_installs(plugins_dir).get(r.name) or {}) if plugins_dir else {}
+                outcomes.append({**row, "status": "updated",
+                                 "latest": str(installed.get("revision") or row["latest"])})
         except HeldWithRef as exc:  # held with --ref while the check ran
             log.info("plugin %s not auto-updated: %s", r.name, exc)
-        except RepinConsentRequired:
+            outcomes.append({**row, "status": "held", "detail": str(exc)})
+        except RepinConsentRequired as exc:
             log.info("plugin %s has an update that needs your review: run `hermes plugins update %s`",
                      r.name, r.name)
+            outcomes.append({**row, "status": "needs_review", "detail": str(exc)})
         except PluginOperationError as exc:
             log.warning("auto-apply of %s not applied: %s", r.name, exc)
-        except (Exception, SystemExit):
+            outcomes.append({**row, "status": "needs_review" if _needs_review(exc) else "failed",
+                             "detail": str(exc)})
+        except (Exception, SystemExit) as exc:
             log.warning("auto-apply of %s failed", r.name, exc_info=True)
+            outcomes.append({**row, "status": "failed", "detail": f"{type(exc).__name__}: {exc}"})
+    return outcomes
+
+
+def _needs_review(exc: Exception) -> bool:
+    """A refusal a person resolves by running the update in a terminal (new dependencies to consent to,
+    a scan verdict to read), as opposed to a failure to retry."""
+    return getattr(exc, "failure_class", "") in ("deps_declined", "scan_blocked")
+
+
+def _short(rev: str) -> str:
+    return rev[:8] if len(rev) >= 40 else rev
+
+
+def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Optional[dict], str]]:
+    """What the user is told about one auto-apply pass, as ``(outcome told once or None, line)``: every
+    update applied, and each review or failure not already reported for that same target revision (a
+    pending review is not repeated every day)."""
+    updated = [o for o in outcomes if o["status"] == "updated"]
+    pending = [o for o in outcomes if o["status"] in _TOLD_ONCE
+               and already_told.get(o["name"]) != [o["status"], o["latest"]]]
+    lines: list[tuple[Optional[dict], str]] = []
+    if updated:
+        names = ", ".join(f"{o['name']} ({_short(o['current'])} → {_short(o['latest'])})"
+                          if o["current"] and o["latest"] else o["name"] for o in updated)
+        lines.append((None, f"✓ Plugins updated automatically: {names}. "
+                            "Turn this off with `hermes plugins auto-update off`."))
+    for o in pending:
+        lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]))))
+    return lines
+
+
+# Outcomes told once per target revision. "nothing was changed" only where the refusal comes before the
+# new tree is published (consent, scan, requires_hermes); a failure may have stopped after it.
+_TOLD_ONCE = {
+    "needs_review": ("Plugin update for {name} needs your review; nothing was changed. "
+                     "Run `hermes plugins update {name}` in a terminal. ({detail})"),
+    "needs_hermes": ("Plugin update for {name} needs a newer Hermes; nothing was changed. "
+                     "Run `hermes update`, and it applies on the next check. ({detail})"),
+    "failed": ("Plugin update for {name} could not be applied automatically. "
+               "Run `hermes plugins update {name}` in a terminal to see why. ({detail})"),
+}
+
+
+def _clip(detail: str, limit: int = 200) -> str:
+    return detail if len(detail) <= limit else detail[: limit - 1] + "…"
+
+
+def _report_auto_apply(outcomes: list[dict], log) -> None:
+    """Tell the user, once, on the next turn someone sees (CLI, TUI, Desktop or chat): the gateway's log
+    is the only other trace of an unattended update. Never raises."""
+    import json
+
+    from utils import atomic_write_text
+
+    try:
+        path = _markers_dir() / "auto-apply.json"
+        try:
+            told = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            told = {}
+        told = told if isinstance(told, dict) else {}
+        from hermes_cli.left_core_migration import keep_startup_notice
+
+        kept = set()
+        for outcome, line in _notice_lines(outcomes, told):
+            if keep_startup_notice(line) and outcome is not None:
+                kept.add(outcome["name"])
+        for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
+            if o["name"] in kept:
+                told[o["name"]] = [o["status"], o["latest"]]
+            elif o["status"] not in _TOLD_ONCE:
+                told.pop(o["name"], None)
+        atomic_write_text(path, json.dumps(told, indent=2) + "\n")
+    except Exception:
+        log.debug("plugin auto-update notice not kept", exc_info=True)
 
 
 def _run_check_locked(
     *,
     run_checks_fn: Callable[..., list],
     plugins_dir: Path,
-    apply_updates_fn: Optional[Callable[[str], None]],
+    apply_updates_fn: Optional[Callable[[str], Optional[bool]]],
     log,
     config_get: Callable | None = None,
 ) -> list:
@@ -270,12 +382,12 @@ def _run_check_locked(
             names,
         )
 
-    # Opt-in unattended apply: the classes `hermes plugins update` can move (catalog re-pins to the
-    # reviewed sha, tracked git pulls), scan-gated by the update path itself, which also refuses a
-    # widened catalog pin or a too-new requires_hermes without a terminal. Pinned/manual/drift/pip
-    # are never auto-applied (their update_available is False/None or their class excludes it).
+    # Unattended apply (default on): the classes `hermes plugins update` can move (catalog re-pins to
+    # the reviewed sha, tracked git pulls), scan-gated by the update path itself, which also refuses a
+    # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
+    # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _auto_apply(updates, checked_installs, apply_updates_fn, log)
+        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)
@@ -294,7 +406,7 @@ def _run_check_locked(
 def maybe_run_gateway_check(
     *,
     run_checks_fn: Optional[Callable[..., list]] = None,
-    apply_updates_fn: Optional[Callable[[str], None]] = None,
+    apply_updates_fn: Optional[Callable[[str], Optional[bool]]] = None,
     plugins_dir: Optional[Path] = None,
     log=None,
     now: Optional[float] = None,
@@ -305,7 +417,7 @@ def maybe_run_gateway_check(
     the same read-only ``plugins_updates.run_checks`` the manual
     ``hermes plugins check-updates`` uses (urllib feed fetch, git
     ls-remote, PyPI latest), the real plugins dir, and the manual
-    ``hermes plugins update <name>`` flow as the opt-in apply path —
+    ``hermes plugins update <name>`` flow as the apply path —
     auto-apply rides the identical security/consent/scan pipeline.
 
     Returns the check results, or None when not due / disabled. Due-gated
@@ -329,10 +441,15 @@ def maybe_run_gateway_check(
         from hermes_cli import plugins_auto_update
 
         apply_updates_fn = plugins_auto_update.apply_unattended
-    return run_scheduled_check(
-        run_checks_fn=run_checks_fn,
-        plugins_dir=plugins_dir,
-        apply_updates_fn=apply_updates_fn,
-        log=log,
-        now=now,
-    )
+    from hermes_cli.plugin_catalog import refresh_catalog_once
+
+    # One catalog snapshot (fetched only once a lookup needs it) for the check and every apply: a
+    # fetch that fails between them must not hand the apply other pins than the check compared.
+    with refresh_catalog_once():
+        return run_scheduled_check(
+            run_checks_fn=run_checks_fn,
+            plugins_dir=plugins_dir,
+            apply_updates_fn=apply_updates_fn,
+            log=log,
+            now=now,
+        )

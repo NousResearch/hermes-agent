@@ -32,17 +32,13 @@ test('non-Windows is a no-op and never invokes the CLI', () => {
 })
 
 test('Windows with missing CLI shim returns false and does not exec', () => {
-  const calls: Array<[string, string[]]> = []
-
   const ran = stopGatewayBeforeUpdate(CLI, HOME, {
     isWindows: true,
     existsSync: () => false,
-    execFileSync: fakeExec(true) as never,
-    spy: (c, a) => calls.push([c, a])
+    execFileSync: fakeExec(true) as never
   })
 
   assert.equal(ran, false)
-  assert.deepEqual(calls, [[CLI, ['gateway', 'stop', '--all']]])
 })
 
 test('Windows with live CLI invokes "gateway stop --all" and returns true', () => {

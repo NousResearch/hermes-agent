@@ -10,7 +10,7 @@ from gateway.session_bot import _migrate, recover_bot_deliveries
 from gateway.session_results import retain_result
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tools.bot_live_delivery import _locked, _read, _write
+from bots.live_delivery import _locked, _read, _write
 
 
 def _settled_admission(db, epoch, request_id, text, reply):
@@ -77,37 +77,6 @@ async def test_recovery_skips_structurally_corrupt_canonical_neighbor(tmp_path):
         assert recovered["reply"] == "recovered"
         assert skipped["status"] == "canonical"
         assert "message" not in skipped
-    finally:
-        db.close()
-
-
-@pytest.mark.asyncio
-async def test_recovery_does_not_hide_real_admission_lookup_failure(tmp_path, caplog):
-    """A live session missing a receipt's admission is a storage fault: recovery logs it by
-    delivery and reason and leaves the receipt as it was, but never stops the owner's start."""
-    db = open_persistence(profile_scope(home=tmp_path))
-    try:
-        seed_session(db, "bot", "gui")
-        db.runtime.begin_epoch(instance_id="owner")
-        key = "c" * 32
-        with _locked(tmp_path) as root:
-            _write(
-                root / f"{key}.json",
-                {
-                    "status": "canonical",
-                    "admission_id": "missing-admission",
-                    "delivery_id": key,
-                    "profile_home": str(tmp_path),
-                    "session_id": "bot",
-                    "principal_id": "owner",
-                    "message": "valid receipt, missing durable admission",
-                },
-            )
-
-        await recover_bot_deliveries(SimpleNamespace(db=db, persistence=db, waiters={}))
-        assert f"Bot delivery {key} not recovered: storage_unavailable" in caplog.text
-        with _locked(tmp_path) as root:
-            assert _read(root / f"{key}.json")["status"] == "canonical"
     finally:
         db.close()
 

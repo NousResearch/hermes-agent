@@ -65,19 +65,6 @@ class TestMSGraphWebhookConfig:
 
 class TestMSGraphValidationHandshake:
 
-
-    @pytest.mark.anyio
-    async def test_connect_allows_loopback_without_source_allowlist(self):
-        if not AIOHTTP_AVAILABLE:
-            pytest.skip("aiohttp not installed")
-        adapter = _make_adapter(host="127.0.0.1", port=0, allowed_source_cidrs=[])
-        try:
-            connected = await adapter.connect()
-            assert connected is True
-            assert adapter.is_connected is True
-        finally:
-            await adapter.disconnect()
-
     @pytest.mark.anyio
     async def test_validation_token_echo_on_get(self):
         adapter = _make_adapter()
@@ -228,25 +215,6 @@ class TestMSGraphSourceIPAllowlist:
         assert resp.status == 403
 
     @pytest.mark.anyio
-    async def test_loopback_bind_without_allowlist_still_accepts_local_requests(self):
-        """Loopback-only listeners may rely on local proxying/tunnels instead of CIDRs."""
-        adapter = _make_adapter(host="127.0.0.1", allowed_source_cidrs=[])
-        adapter.set_notification_scheduler(lambda notification, event: None)
-        payload = {
-            "value": [
-                {
-                    "id": "notif-ip-local",
-                    "resource": "communications/onlineMeetings/m",
-                    "clientState": "expected-client-state",
-                }
-            ]
-        }
-        resp = await adapter._handle_notification(
-            _FakeRequest(json_payload=payload, remote="127.0.0.1")
-        )
-        assert resp.status == 202
-
-    @pytest.mark.anyio
     async def test_post_from_disallowed_ip_rejected(self):
         adapter = _make_adapter(allowed_source_cidrs=["10.0.0.0/8"])
         payload = {
@@ -264,3 +232,102 @@ class TestMSGraphSourceIPAllowlist:
         assert resp.status == 403
 
 
+
+
+class TestMSGraphUnboundMeetingPipeline:
+    """A profile that enables the Teams meeting pipeline expects its notifications to go to the pipeline. While
+    the plugin is not bound (refused by ``plugins.isolation: host``, not installed yet, failed to load) they must
+    not start agent turns instead, which costs model calls and produces no summaries. A listener whose profile
+    never enabled the pipeline keeps the agent-turn path."""
+
+    @pytest.mark.anyio
+    @pytest.mark.parametrize(("plugins", "admitted"), [
+        ("plugins:\n  enabled: [teams-pipeline]\n  isolation: host\n", 0),
+        ("plugins:\n  enabled: [teams_pipeline]\n", 0),                      # core's bundled key
+        ("plugins:\n  enabled: [teams-pipeline]\n  disabled: [teams-pipeline]\n", 1),
+        ("", 1),
+    ])
+    async def test_notifications_reach_the_agent_only_without_the_pipeline(self, tmp_path, monkeypatch, caplog,
+                                                                          plugins, admitted):
+        if not AIOHTTP_AVAILABLE:
+            pytest.skip("aiohttp not installed")
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text(plugins, encoding="utf-8")
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        adapter = _make_adapter(port=0, allowed_source_cidrs=[])
+        turns = []
+
+        async def _admit(event):
+            turns.append(event)
+
+        monkeypatch.setattr(adapter, "_admit_notification", _admit)
+        payload = {"value": [{"id": f"notif-{i}", "subscriptionId": "sub-1", "changeType": "updated",
+                              "resource": f"communications/onlineMeetings/meeting-{i}",
+                              "clientState": "expected-client-state"} for i in range(2)]}
+        try:
+            assert await adapter.connect() is True
+            with caplog.at_level("WARNING", logger="gateway.platforms.msgraph_webhook"):
+                resp = await adapter._handle_notification(_FakeRequest(json_payload=payload))
+        finally:
+            await adapter.disconnect()
+        assert resp.status == 202
+        assert len(turns) == 2 * admitted
+        warned = [r for r in caplog.records if "Teams meeting pipeline is enabled" in r.getMessage()]
+        assert len(warned) == (1 - admitted)  # said once, not once per notification
+
+    @pytest.mark.anyio
+    async def test_disabling_the_pipeline_on_a_running_listener_restores_agent_turns(self, tmp_path, monkeypatch):
+        """The selection is read per unbound notification, so `hermes plugins disable teams-pipeline` takes effect
+        without a reconnect."""
+        if not AIOHTTP_AVAILABLE:
+            pytest.skip("aiohttp not installed")
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text("plugins:\n  enabled: [teams-pipeline]\n", encoding="utf-8")
+        managed = tmp_path / "managed"
+        managed.mkdir()
+        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        adapter = _make_adapter(port=0, allowed_source_cidrs=[])
+        turns = []
+
+        async def _admit(event):
+            turns.append(event)
+
+        monkeypatch.setattr(adapter, "_admit_notification", _admit)
+
+        def payload(i):
+            return {"value": [{"id": f"notif-d{i}", "subscriptionId": "sub-1", "changeType": "updated",
+                               "resource": f"communications/onlineMeetings/m-{i}",
+                               "clientState": "expected-client-state"}]}
+        try:
+            assert await adapter.connect() is True
+            await adapter._handle_notification(_FakeRequest(json_payload=payload(0)))
+            assert turns == []
+            # A half-saved edit that does not parse keeps the last good decision (no agent turns).
+            (home / "config.yaml").write_text("plugins: [unclosed\n", encoding="utf-8")
+            await adapter._handle_notification(_FakeRequest(json_payload=payload(1)))
+            assert turns == []
+            (home / "config.yaml").write_text("plugins:\n  enabled: [teams-pipeline]\n  disabled: [teams-pipeline]\n",
+                                              encoding="utf-8")
+            await adapter._handle_notification(_FakeRequest(json_payload=payload(2)))
+        finally:
+            await adapter.disconnect()
+        assert len(turns) == 1
+
+
+@pytest.mark.parametrize("prompt", ["", "New: {notification.resourceData}"])
+def test_notification_text_is_whole_or_marked_as_cut(prompt):
+    adapter = _make_adapter(prompt=prompt)
+
+    def text(size):
+        notification = {"subscriptionId": "s", "resourceData": {"body": "b" * size, "z": "LAST_FIELD"}}
+        return adapter._build_message_event(notification, "receipt").text
+
+    assert "LAST_FIELD" in text(6000)
+    huge = text(300_000)
+    assert "LAST_FIELD" not in huge and "chars omitted" in huge

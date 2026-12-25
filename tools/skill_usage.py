@@ -7,6 +7,8 @@ out of auto transitions, orthogonal to state."""
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance as catalog_provenance
+
 import json
 import logging
 import os
@@ -59,8 +61,12 @@ def _archive_dir() -> Path:
 def _flock(fd, lock: bool) -> None:
     if fcntl:
         return fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
-    fd.seek(0)
-    msvcrt.locking(fd.fileno(), msvcrt.LK_LOCK if lock else msvcrt.LK_UNLCK, 1)
+    if msvcrt is not None:
+        fd.seek(0)
+        locking = getattr(msvcrt, "locking", None)
+        if callable(locking):
+            mode = getattr(msvcrt, "LK_LOCK" if lock else "LK_UNLCK", 0)
+            locking(fd.fileno(), mode, 1)
 
 
 _held_locks = threading.local()  # per thread: flock is NOT re-entrant across separate fds
@@ -624,13 +630,20 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     except Exception:
         _ledger = _ledger_before = None  # type: ignore[assignment]
     try:
-        src.rename(dest)
-    except OSError:
-        import shutil
-        try:
-            shutil.move(str(src), str(dest))
-        except Exception as e:
-            return False, f"failed to {action}: {e}"
+        with skill_file_lock(catalog_provenance.lock_path()):
+            catalog_provenance.refuse(src, dest)
+            if dest.exists():
+                return False, f"destination already exists: {dest}"
+            try:
+                src.rename(dest)
+            except OSError:
+                import shutil
+                try:
+                    shutil.move(str(src), str(dest))
+                except Exception as e:
+                    return False, f"failed to {action}: {e}"
+    except catalog_provenance.CatalogError as exc:
+        return False, str(exc)
     archiving = action == "archive"
     if archiving:
         # `curator purge` ages archives by mtime; a move keeps the skill's last-edit mtime, so an

@@ -10,6 +10,7 @@ byte-exact, and the body validates against the SDK schema.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import threading
@@ -26,6 +27,7 @@ from tests.e2e.core.providers._anthropic_helpers import (
     tool_pairing_problems,
 )
 from tests.fakes.providers.anthropic_messages import Reply, Text, Thinking, ToolUse
+from tests.waiting import wait_until
 
 pytestmark = [pytest.mark.skipif(not sys.platform.startswith("linux"), reason="process-tree cleanup uses /proc"),
               pytest.mark.live_system_guard_bypass]
@@ -119,3 +121,44 @@ def test_compaction_keeps_pairing_and_signatures(rig) -> None:
             f"request {n}: round {i} thinking/signature altered across compaction: {thinking_of(latest)}")
         checked += n > summarised[0]
     assert checked, "no in-flight tool turn was sent after the first summary; the post-compaction check is vacuous"
+
+
+def test_a_long_task_finishes_when_the_summary_is_slower_than_the_next_step(tmp_path: Path) -> None:
+    """Stock compression settings and no configured output cap, so every request carries the model's own
+    64K cap: past the trigger the next request no longer fits a 200K window. The turn waits for the summary
+    being written in the background and carries on; it does not stop with "compression is already running"."""
+    steps, over_trigger_at = 14, 12
+    calls: list[bool] = []
+    compaction_waits = threading.Event()
+    files = [tmp_path / "r" / "project" / f"f{i}.txt" for i in range(steps)]
+
+    def respond(record):
+        calls.append(SUMMARY_TOKEN in json.dumps(record["body"]))
+        usage = 152_000 if len(calls) == over_trigger_at else 20_000
+        if len(calls) <= steps:
+            return Reply([ToolUse("read_file", {"path": str(files[len(calls) - 1])})], input_tokens=usage)
+        return Reply([Text("LONG-TASK-DONE")], input_tokens=usage)
+
+    def aux(_record):
+        compaction_waits.wait(timeout=60)
+        return Reply([Text(f"{SUMMARY_TOKEN}: the assistant is reading files one by one.")], input_tokens=500)
+
+    r = start_rig(tmp_path / "r", respond, aux=aux)
+
+    def release_when_waiting() -> None:
+        with contextlib.suppress(AssertionError):  # never waits: the assertions below say what happened instead
+            wait_until(lambda: "waiting for the running pass" in r.log_tail(chars=200_000), timeout=60, interval=0.1)
+        compaction_waits.set()
+
+    watcher = threading.Thread(target=release_when_waiting, daemon=True)
+    try:
+        for i, path in enumerate(files):
+            path.write_text("\n".join(f"file {i} line {n} " + "lorem ipsum dolor " * 20 for n in range(60)), encoding="utf-8")
+        watcher.start()
+        proc = r.run("chat", "-q", "Read the files one by one.", "-Q")
+        log = r.log_tail(pattern="compact", chars=4000)
+    finally:
+        compaction_waits.set()
+        r.stop()
+    assert proc.returncode == 0 and "LONG-TASK-DONE" in proc.stdout, (proc.stdout[-500:], proc.stderr[-1500:], log)
+    assert calls[:over_trigger_at] == [False] * over_trigger_at and all(calls[over_trigger_at:]), calls

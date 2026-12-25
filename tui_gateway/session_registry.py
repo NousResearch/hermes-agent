@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
+from .resume import read_with_retry as _resume_read_with_retry, resume_with_prefix as _resume_with_prefix
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -122,7 +123,7 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
     display.memory_notifications."""
     notify_registered = False
     with contextlib.suppress(Exception):
-        from tools.approval import load_permanent_allowlist, register_gateway_notify
+        from approval.gate import load_permanent_allowlist, register_gateway_notify
         register_gateway_notify(key, lambda data: _emit_approval_request(sid, data))
         notify_registered = True
         load_permanent_allowlist()
@@ -134,7 +135,11 @@ def _wire_session_agent(sid: str, key: str, agent) -> bool:
 
 
 def _start_session_services(sid: str, key: str, current: dict) -> None:
-    """Start the notification poller (exactly one live per session) and fire the session-reset boundary hook."""
+    """Start the notification poller, not a conversation boundary.
+
+    Eager resume and deferred agent rebuilds both enter here with the same stored id.
+    Explicit /new owns reset hooks and its old/new session identities.
+    """
     with _sessions_lock:
         if (rec := _sessions.get(sid)) is not None:
             # An agent rebuild re-enters here for the SAME session: stop the previous poller before
@@ -143,7 +148,6 @@ def _start_session_services(sid: str, key: str, current: dict) -> None:
             if (old_stop := rec.get("_notif_stop")) is not None:
                 old_stop.set()
             rec["_notif_stop"] = _start_notification_poller(sid, rec)
-    _notify_session_boundary("on_session_reset", key, _session_source(current))
 
 
 def _await_resume_history(sid: str, current: dict) -> bool:
@@ -171,6 +175,7 @@ def _attach_built_agent(sid: str, current: dict, agent) -> bool:
         if _sessions.get(sid) is not current:
             return False
         current["agent"] = agent
+        current["agent_error_surface"] = None
     # A workspace move can land while construction is still in flight.
     _register_session_cwd(current)
     _session_todo_state(current)
@@ -206,7 +211,7 @@ def _finish_agent_build(sid: str, key: str, current: dict, *, notify_registered:
         replaced = _sessions.get(sid) is not current
     if replaced and notify_registered:
         with contextlib.suppress(Exception):
-            from tools.approval import unregister_gateway_notify
+            from approval.gate import unregister_gateway_notify
             unregister_gateway_notify(key)
     # Dedicated profile handle: hand it to the agent that will be torn down, else close it (build
     # failed, or `replaced`: this agent is discarded and _teardown_session never reaches it).
@@ -242,15 +247,21 @@ def _start_agent_build(sid: str, session: dict) -> None:
             # Closed/reaped before the build started: nothing will ever attach an agent to this
             # record, yet ``agent_ready`` must be set so a prompt waiting on it fails instead of hanging.
             session["agent_error"] = AGENT_BUILD_ABANDONED
+            session["agent_error_surface"] = None
             ready.set()
             return
         notify_registered, scopes, session_db, persistence = False, None, None, None
         profile_home = current.get("profile_home")
         try:
+            # Before the profile's scope is bound or its MCP servers are started: ``AIAgent`` refuses
+            # a profile a plugin runs elsewhere, but only after discovery has spawned them.
+            from hermes_cli.profiles_run_elsewhere import require_home_runs_here
+            require_home_runs_here(profile_home or None)
             if not _await_resume_history(sid, current):
                 # Replaced mid-build: the finally still sets ``agent_ready`` with ``agent`` None, so record
                 # why — a turn admitted against this record refuses with the real reason (#111531).
                 current["agent_error"] = AGENT_BUILD_ABANDONED
+                current["agent_error_surface"] = None
                 return
             tokens = _set_session_context(key, cwd=_session_cwd(current))
             # Global-remote: bind the session profile's HERMES_HOME and hand the agent that profile's db —
@@ -277,6 +288,7 @@ def _start_agent_build(sid: str, session: dict) -> None:
                 # Same contract as the replaced-before-attach exit above: a turn admitted against
                 # this record must refuse with the real reason rather than a generic missing agent.
                 current["agent_error"] = AGENT_BUILD_ABANDONED
+                current["agent_error_surface"] = None
                 with contextlib.suppress(Exception):
                     if hasattr(agent, "close"):
                         agent.close()
@@ -287,13 +299,23 @@ def _start_agent_build(sid: str, session: dict) -> None:
             _announce_built_agent(sid, key, current, agent)
         except (Exception, ConfigBackendUnavailable) as e:  # health: allow BLE001 -- reported as agent_error + error event
             from agent.auxiliary_unavailable import ProviderNotConfiguredError
+            from agent.error_surface import build_error_surface_from_exception
             current["agent_error"] = str(e)
+            # The client shows only the message; without this line a backend serving several profiles
+            # keeps no trace of which profile's chat could not start, or why (#162590, #159884).
+            logger.warning("agent build failed sid=%s profile_home=%s: %s",  # ty: ignore[unresolved-reference]
+                           sid, profile_home or "<launch>", e,
+                           exc_info=not isinstance(e, ProviderNotConfiguredError))
+            surface = None if isinstance(e, ProviderNotConfiguredError) else build_error_surface_from_exception(e)
+            auth_or_provider_surface = surface if isinstance(surface, dict) and surface.get("layer") in ("auth", "provider") else None
+            current["agent_error_surface"] = auth_or_provider_surface
             # A client can route "no provider is set up" to its setup flow instead of a dead-end
             # error toast — but only if it can tell. The sentence is for the reader, the code is
             # for the client; older clients keep matching the text.
             _emit("error", sid, {
                 "message": agent_init_failed_message(e),
-                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {})})
+                **({"code": "provider_not_configured"} if isinstance(e, ProviderNotConfiguredError) else {}),
+                **({"error_surface": auth_or_provider_surface} if auth_or_provider_surface is not None else {})})
         finally:
             _finish_agent_build(
                 sid, key, current, notify_registered=notify_registered, scopes=scopes, session_db=session_db,
@@ -458,7 +480,7 @@ def _deferred_session_record(
     """A live-session record whose AIAgent is built later (lazy watch / cold resume) — _init_session's shape minus the agent."""
     now = time.time()
     return {
-        "agent": None, "agent_error": None, "agent_ready": threading.Event(), "attached_images": [],
+        "agent": None, "agent_error": None, "agent_error_surface": None, "agent_ready": threading.Event(), "attached_images": [],
         "close_on_disconnect": close_on_disconnect, "active_session_lease": lease, "cols": cols,
         "created_at": now, "cwd": cwd, "display_history_prefix": display_history_prefix or [],
         "edit_snapshots": {}, "explicit_cwd": bool(explicit_cwd), "history": history,
@@ -552,7 +574,16 @@ def _schedule_agent_build(sid: str, delay: float = 0.05) -> None:
 
 def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: bool = False) -> tuple[list, list, list]:
     """(raw_history, display_history, ancestor_prefix) for a cold resume. The full lineage is materialized
-    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone."""
+    only while it fits sessions.max_resume_messages (the transcript is REST-paginated), else the tip alone.
+    Read through ``open_long_read``, so a large transcript never queues on the store's writer mutex; a write the
+    caller committed on ``persistence`` beforehand is visible to it."""
+    from persistence_assembly import open_long_read
+
+    with open_long_read(persistence) as reader:
+        return _read_resume_transcript(reader, stored_id, model_history_only=model_history_only)
+
+
+def _read_resume_transcript(persistence, stored_id: str, *, model_history_only: bool) -> tuple[list, list, list]:
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge
     from storage_limits import resolved_max_resume_messages
     tip = ConversationRequest(repair_alternation=True, include_row_ids=True)
@@ -569,10 +600,7 @@ def _load_resume_transcript(persistence, stored_id: str, *, model_history_only: 
     except Exception:
         logger.debug("resume lineage guard failed; loading full lineage", exc_info=True)
     if prefix_fits:
-        resume = persistence.messages.read_resume_conversations(stored_id)
-        prefix = persistence.lineage.ancestor_display_prefix(stored_id)
-        return ([m.as_openai_message() for m in resume.model], [m.as_openai_message() for m in resume.display],
-                [m.as_openai_message() for m in prefix])
+        return _resume_with_prefix(persistence, stored_id)
     raw_history = [m.as_openai_message() for m in persistence.messages.read_conversation(stored_id, tip)]
     return raw_history, raw_history, []
 
@@ -593,10 +621,11 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 # the first real turn (prompt.submit) reopens it. But a restart discarded the
                 # busy-queue, so retire never-drained accept rows (#125577) before the read —
                 # with #128508 the reopen (and its retire) no longer runs on this path.
-                if handle is not None:
-                    handle.sessions.retire_undrained_queue_rows(stored_id)
-                raw_history, display_history, prefix = _load_resume_transcript(
-                    handle, stored_id, model_history_only=model_history_only)
+                def read():
+                    if handle is not None:
+                        handle.sessions.retire_undrained_queue_rows(stored_id)
+                    return _load_resume_transcript(handle, stored_id, model_history_only=model_history_only)
+                raw_history, display_history, prefix = _resume_read_with_retry(read)
             # Display keeps the full transcript; the model-fed history uses the
             # same canonicalization as gateway resume and the send path.
             history = canonicalize_replay_history(raw_history)
@@ -619,7 +648,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             if _sessions.get(sid) is not session:
                 return
             message = resume_failed_message(exc)
-            session.update(resume_hydrating=False, resume_history_error=message, agent_error=message)
+            session.update(resume_hydrating=False, resume_history_error=message, agent_error=message, agent_error_surface=None)
             session["resume_history_ready"].set()
             session["agent_ready"].set()
             _emit("session.resume_progress", sid, {"message": message, "phase": "history", "status": "failed"})
@@ -719,14 +748,19 @@ def _fallback_session_info(session: dict) -> dict:
     }
 
 
+def _history_row_id(msg: dict) -> int | None:
+    row_id = msg.get("_row_id")
+    return row_id if isinstance(row_id, int) and not isinstance(row_id, bool) else None
+
+
 def _durable_ids(msg) -> set:
     """A row's durable identities: its ``message_uid`` (and the uids a merged turn absorbed), else ``_row_id``."""
     if not isinstance(msg, dict):
         return set()
     from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID
     ids = {("uid", uid) for uid in [msg.get(MESSAGE_UID), *(msg.get(ABSORBED_MESSAGE_UIDS) or ())] if isinstance(uid, str) and uid}
-    row_id = msg.get("_row_id")
-    return ids | ({("row", row_id)} if isinstance(row_id, int) and not isinstance(row_id, bool) else set())
+    row_id = _history_row_id(msg)
+    return ids | ({("row", row_id)} if row_id is not None else set())
 
 
 def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
@@ -745,6 +779,31 @@ def _legacy_display_anchor(display: list[dict], memory: list[dict]) -> int:
     return -1
 
 
+def _carried_text_key(msg: dict) -> tuple | None:
+    """A rotated copy can have a new physical row id. An edit can keep the same UID."""
+    from session_rules.turns import STEER_DISPLAY_KIND, message_uid_or_none
+    if not isinstance(msg, dict) or msg.get("role") not in ("user", "assistant"):
+        return None
+    uid = message_uid_or_none(msg)
+    if (not uid or not isinstance(msg.get("content"), str) or msg.get("tool_calls")
+            or msg.get("_compressed_summary") or msg.get("display_kind") == STEER_DISPLAY_KIND):
+        return None
+    return uid, msg["role"], msg.get("timestamp"), msg.get("display_kind"), msg["content"]
+
+
+def _carried_text_anchor(display: list[dict], memory: list[dict], displayed: set[tuple]) -> int:
+    """An in-place carry can be the newest insert even though progress follows it on screen."""
+    newest = 0
+    for row in display:
+        row_id = _history_row_id(row)
+        if row_id is None:
+            return -1  # Without a complete physical boundary the DB could be ahead.
+        newest = max(newest, row_id)
+    # New writers show the carried row itself; older split histories show its earlier original.
+    return max((i for i, msg in enumerate(memory) if isinstance(msg, dict)
+                and (_history_row_id(msg) or 0) >= newest and _carried_text_key(msg) in displayed), default=-1)
+
+
 def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) -> list[dict]:
     """Merge the persisted DISPLAY lineage with the in-memory live history: ``db_display`` is verbatim and
     candidate-inclusive (verification rows the model history collapses out) but can lag by a flush;
@@ -760,13 +819,19 @@ def _reconcile_display_with_live(db_display: list[dict], in_memory: list[dict]) 
 
     anchor_ids = _durable_ids(db_display[-1])
     last_shared = max((idx for idx, msg in enumerate(in_memory) if _durable_ids(msg) & anchor_ids), default=-1)
-    if last_shared == -1:
-        if anchor_ids and any(_durable_ids(msg) for msg in in_memory):
-            return db_display
+    if last_shared == -1 and (not anchor_ids or not any(_durable_ids(msg) for msg in in_memory)):
         last_shared = _legacy_display_anchor(db_display, in_memory)
+    if last_shared == len(in_memory) - 1:
+        return db_display
+    # Compaction can leave the prompt after the anchor in model order but before it in display order.
+    # Only skip exact carried copies, never a new send of the same text or a turn without an identity.
+    displayed = {key for msg in db_display if (key := _carried_text_key(msg)) is not None}
     if last_shared == -1:
-        return db_display  # DB tail not in memory (DB ahead, or diverged) — trust it over duplicating
-    return list(db_display) + list(in_memory[last_shared + 1 :])
+        last_shared = _carried_text_anchor(db_display, in_memory, displayed)
+        if last_shared == -1:
+            return db_display  # DB ahead or diverged
+    tail = in_memory[last_shared + 1 :]
+    return db_display + [msg for msg in tail if _carried_text_key(msg) not in displayed]
 
 
 def _live_visible_history(session: dict, db, in_memory_fallback: list[dict]) -> list[dict]:

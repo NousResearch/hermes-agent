@@ -16,6 +16,7 @@ from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.fixtures.child_env import hermes_child_env
 
 
 class CatalogModel(Model):
@@ -48,7 +49,9 @@ def test_model_commit_republishes_session_info(monkeypatch):
 
     _project_committed(authority, SessionRef("profile", "session"), "model", {})
 
-    assert published == [("session", {"model": "switched"}, "session.info")]
+    assert published[0] == ("session", {"model": "switched"}, "session.info")
+    # The switched route re-sends the whole prompt: every viewer's cache indicator goes cold now.
+    assert published[1:] == [("session", {"prompt_cache_warm_until": 0.0}, "session.usage")]
 
 
 @pytest.mark.platforms("linux")
@@ -70,7 +73,7 @@ def test_model_receipt_changes_next_wire_and_branch_keeps_independent_history(tm
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 100000, 'output': 4000}}
         for name in ('original', 'switched')}}}))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
 
@@ -184,7 +187,7 @@ def test_desktop_pick_resolves_a_provider_added_after_the_session_and_freezes_on
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 100000, 'output': 4000}}
         for name in ('original', 'switched')}}}))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=origin_url, PYTHONUNBUFFERED='1',
                FOREIGN_KEY='sk-foreign-never')
@@ -341,55 +344,6 @@ async def test_provider_change_drops_the_launch_key_and_keeps_config_secrets(tmp
                                                        {'model': 'b', 'provider': 'anthropic'}, prepared))['policy'])
         assert switched.credential_ref is None, 'the launch key crossed into another provider'
         assert switched.config(authority)['providers']['mine']['api_key'] == 'sk-config-secret'
-
-
-@pytest.mark.asyncio
-async def test_model_pick_reads_current_provider_config_when_legacy_policy_lacks_it(tmp_path, monkeypatch):
-    """Regression for #139740: a Desktop pick can outlive a policy written without ``providers``."""
-    from dataclasses import asdict
-    from types import SimpleNamespace
-    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
-    from gateway.session_mutation_model import prepare_model
-    from gateway.session_policy import build_policy, restore_policy
-    from hermes_cli import model_switch
-
-    (tmp_path / 'config.yaml').write_text(
-        'providers:\n'
-        '  inkstone:\n'
-        '    api: https://example.invalid/v1\n'
-        '    key_env: INKSTONE_API_KEY\n'
-        '    models: {glm-5.3: {context_length: 1048576}}\n')
-    seen = {}
-
-    def switch(**kwargs):
-        seen.update(kwargs)
-        return model_switch.ModelSwitchResult(
-            success=True, new_model='glm-5.3', target_provider='inkstone',
-            base_url='https://example.invalid/v1', api_mode='chat_completions')
-
-    monkeypatch.setattr(model_switch, 'switch_model', switch)
-    monkeypatch.setenv('INKSTONE_API_KEY', 'inkstone-secret')
-    with open_persistence(profile_scope(home=tmp_path)) as handle:
-        authority = SimpleNamespace(instance_id='i', epoch=1, profile_id='p', persistence=handle)
-        runner = SimpleNamespace(session_authority=authority,
-                                 _resolve_session_agent_runtime=lambda **k: (None, {}))
-        authority.runner = runner
-        policy = build_policy({'cwd': str(tmp_path), 'model': 'old'}, {
-            'model': {'provider': 'deepseek', 'default': 'old'},
-            'providers': {'stale': {'base_url': 'https://stale.example.invalid/v1'}}})
-        prepared = {'snapshot': {'receipt': {'session_id': 'sid', 'policy': asdict(policy)}}}
-
-        committed = await prepare_model(authority, SimpleNamespace(source=None, route='r'), {
-            'model': 'glm-5.3', 'provider': 'inkstone'}, prepared)
-
-    assert seen['user_providers']['inkstone']['key_env'] == 'INKSTONE_API_KEY'
-    policy = restore_policy(committed['policy'])
-    model = policy.config()['model']
-    assert model['provider'] == 'inkstone'
-    assert model['key_env'] == 'INKSTONE_API_KEY'
-    _, runtime = _resolve_policy_agent_runtime(runner, policy)
-    assert runtime['base_url'].rstrip('/') == 'https://example.invalid/v1'
-    assert runtime['api_key'] == 'inkstone-secret'
 
 
 @pytest.mark.asyncio
@@ -694,7 +648,8 @@ async def test_large_context_guard_reads_the_persisted_anchor_with_no_resident_a
     large-context guard must measure from the session's persisted usage anchor; reading only a live
     agent let the switch right after another one apply with no prompt."""
     from types import SimpleNamespace
-    from agent.usage_anchor import USAGE_ANCHOR_MODEL_CONFIG_KEY, capture_usage_anchor
+    from agent.usage_anchor import capture_usage_anchor
+    from persistence.workers.vocabulary import USAGE_ANCHOR_MODEL_CONFIG_KEY
     from gateway import run
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore

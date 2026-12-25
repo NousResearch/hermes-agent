@@ -39,7 +39,7 @@ def _api_server_run_alive() -> bool:
 
 
 def _async_delegation_alive(monkeypatch, tmp_path) -> bool:
-    import tools.async_delegation as ad
+    import agent.subagents.background as ad
 
     monkeypatch.setattr(ad, "_scope", lambda: profile_scope(home=tmp_path))
     with ad._ledger() as store:

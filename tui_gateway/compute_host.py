@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection
 
+from agent.deadline import poll_until
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 
@@ -103,11 +104,12 @@ class ComputeHost:
     def close(self) -> None:
         self._closed.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
-        # Every caller hard-exits next (os._exit skips atexit): a foreground command still
-        # running in its own process group would outlive the host.
+        # Every caller exits next: a foreground command still running in its own process group
+        # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
+        # SIGTERM-ignoring command from spending the flush reserve below.
         with contextlib.suppress(Exception):
-            from tools.environments.base import kill_live_foreground_processes
-            kill_live_foreground_processes()
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
         # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
         flush_before_hard_exit()
@@ -123,13 +125,7 @@ class ComputeHost:
         """
         self._closed.set()
         budget = max(0.0, wait)
-        deadline = time.monotonic() + budget - min(_FLUSH_RESERVE_SECS, budget / 2.0)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self._live_turns():
-                break
-            # Bounded by ``remaining``: a flat sleep would eat the reserve it protects.
-            time.sleep(min(0.05, remaining))
+        poll_until(lambda: not self._live_turns(), budget - min(_FLUSH_RESERVE_SECS, budget / 2.0), 0.05)
         with self._turn_futures_lock:
             live_sids = {sid for f, sid in self._turn_futures.items() if sid and not f.done()}
         self.flush_all_sessions(reason=reason, skip_sids=live_sids)
@@ -217,7 +213,7 @@ class ComputeHost:
                 self._reply("respond.error", sid, request_id, message=error)
                 return
             from tui_gateway import server_requests
-            if isinstance(params.get("lock"), dict):
+            if isinstance(params, dict) and isinstance(params.get("lock"), dict):
                 response = server._methods["clarify.lock"](request_id, params["lock"])
             elif isinstance(cancel := params.get("cancel"), dict):
                 withdrawn = server_requests.cancel(sid, str(cancel.get("reason") or "resolved"), method=str(cancel["method"]))
@@ -274,8 +270,14 @@ class ComputeHost:
                 hermes_undo.on_user_message_appended(session["session_key"])
             with contextlib.suppress(Exception):
                 server._persist_branch_seed(session)
+            # JSON turns the queue's (submission time, text) tuples into lists. Only
+            # queue frames carry this projection; ordinary rich input stays ordinary input.
+            reply = frame.get("goal_reply", "" if frame.get("display_kind") else text)
+            if queued_gen is not None:
+                reply = tuple(reply) if isinstance(reply, list) and "goal_reply" in frame else ()
             server._run_prompt_submit(
                 request_id, sid, session, text, display_kind=frame.get("display_kind") or None,
+                goal_reply=reply,
                 display_metadata=(frame.get("display_metadata")
                                   if isinstance(frame.get("display_metadata"), dict) else None))
             run_thread = session.get("_run_thread")
@@ -334,8 +336,9 @@ class ComputeHost:
                 session["explicit_cwd"] = bool(frame["explicit_cwd"])
         else:
             session = self._build_server_session(server, frame, sid)
-        if isinstance(frame.get("attached_images"), list):
-            session["attached_images"] = list(frame.get("attached_images") or [])
+        for key in ("attached_images", "attached_media"):
+            if isinstance(frame.get(key), list):
+                session[key] = list(frame.get(key) or [])
         # A model switch queued on the host side while this session was busy rides
         # the turn frame; adopt it here so the child's turn thread applies it via
         # _apply_pending_model_switch — in the child the live agent exists.

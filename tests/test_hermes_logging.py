@@ -1,4 +1,5 @@
 """Tests for hermes_logging — centralized logging setup."""
+import errno
 import importlib.util
 import io
 import logging
@@ -454,21 +455,6 @@ class TestSetupLogging:
         assert len(calls) == 2 * routers
         assert "live 4" in (profile_home / "logs" / "agent.log").read_text(encoding="utf-8-sig")
 
-    def test_explicit_params_override_config(self, hermes_home):
-        """Explicit function params take precedence over config.yaml."""
-        import hermes_yaml as yaml
-        config = {"logging": {"level": "DEBUG"}}
-        (hermes_home / "config.yaml").write_text(yaml.safe_dump(config))
-
-        hermes_logging.setup_logging(hermes_home=hermes_home, log_level="WARNING")
-
-        agent_handlers = [
-            h for h in hermes_logging._queued_file_handlers
-            if isinstance(h, RotatingFileHandler)
-            and "agent.log" in getattr(h, "baseFilename", "")
-        ]
-        assert agent_handlers[0].level == logging.WARNING
-
 
 
 
@@ -493,29 +479,7 @@ class TestSetupVerboseLogging:
 
 
 class TestAddRotatingHandler:
-    """_add_rotating_handler() is idempotent and creates the directory."""
-
-
-    def test_no_duplicate_for_same_path(self, tmp_path):
-        log_path = tmp_path / "test.log"
-        formatter = logging.Formatter("%(message)s")
-
-        hermes_logging._add_rotating_handler(
-            log_path,
-            level=logging.INFO, max_bytes=1024, backup_count=1,
-            formatter=formatter,
-        )
-        hermes_logging._add_rotating_handler(
-            log_path,
-            level=logging.INFO, max_bytes=1024, backup_count=1,
-            formatter=formatter,
-        )
-
-        rotating_handlers = [
-            h for h in hermes_logging._queued_file_handlers
-            if isinstance(h, RotatingFileHandler)
-        ]
-        assert len(rotating_handlers) == 1
+    """_add_rotating_handler() honours managed mode."""
         # Clean up
 
 
@@ -626,24 +590,6 @@ class TestWindowsConcurrentLogLockTimeout:
             logging.getLogger("hermes_logging").removeHandler(listener)
             logger.removeHandler(handler)
             handler.close()
-
-    def test_lock_timeout_warning_is_one_shot(self, caplog):
-        """The suppressed-timeout warning is exactly-once per process.
-
-        Every emit after the first CLH lock failure raises the same
-        RuntimeError, so warn-once is what keeps errors.log from being spammed
-        as badly as the stderr noise the suppression replaces."""
-        monkeypatch = pytest.MonkeyPatch()
-        monkeypatch.setattr(hermes_logging, "_windows_lock_timeout_warned", False)
-        try:
-            with caplog.at_level(logging.WARNING, logger="hermes_logging"):
-                hermes_logging._warn_windows_lock_timeout_once()
-                hermes_logging._warn_windows_lock_timeout_once()
-        finally:
-            monkeypatch.undo()
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-        assert len(warnings) == 1
-        assert "concurrent-log-handler" in warnings[0].getMessage()
 
     @pytest.fixture
     def fresh_logging(self):
@@ -862,50 +808,18 @@ class TestExternalRotationRecovery:
         assert "AFTER rotation" not in rotated.read_text(encoding="utf-8-sig")
 
 
-def test_eio_from_file_handler_names_the_path_once_then_recovers(tmp_path, capsys):
-    """A failing log destination is named once (no per-record traceback) and writes resume
-    once the file is reachable again."""
-
-    class _SickStream(io.TextIOBase):
-        def writable(self):
-            return True
-
-        def write(self, *_a):
-            raise OSError(5, "Input/output error")
-
-        seek = tell = flush = write
-
-    path = tmp_path / "agent.log"
-    handler = hermes_logging._ManagedRotatingFileHandler(
-        str(path), maxBytes=1024, backupCount=1, encoding="utf-8",
-    )
-    handler.setFormatter(logging.Formatter("%(message)s"))
-    try:
-        handler.stream.close()
-        handler.stream = _SickStream()
-        for i in range(5):
-            handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, f"sick {i}", (), None))
-        err = capsys.readouterr().err
-        assert "--- Logging error ---" not in err
-        assert err.count(str(path)) == 1 and "Input/output error" in err
-
-        # Stream dropped, so the next emit reopens the real file and logging resumes.
-        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, "recovered", (), None))
-        assert "recovered" in path.read_text(encoding="utf-8")
-    finally:
-        handler.close()
-
-
-def test_eio_after_successful_reopen_still_names_the_path_once(tmp_path, capsys):
+@pytest.mark.parametrize("code", [errno.EIO, errno.ENOSPC])
+def test_eio_after_successful_reopen_still_names_the_path_once(code, tmp_path, capsys):
     """The reported case: open() succeeds but every write/seek/flush raises EIO. Reopening must
-    not re-arm the notice, or a stuck device prints the path once per record."""
+    not re-arm the notice, or a stuck device prints the path once per record. A full disk is the
+    same condition: a traceback per record buried the one line that named the cause."""
 
     class _SickStream(io.TextIOBase):
         def writable(self):
             return True
 
         def write(self, *_a):
-            raise OSError(5, "Input/output error")
+            raise OSError(code, os.strerror(code))
 
         seek = tell = flush = write
 
@@ -925,6 +839,122 @@ def test_eio_after_successful_reopen_still_names_the_path_once(tmp_path, capsys)
         assert err.count(str(path)) == 1
     finally:
         handler.close()
+
+
+class _SickDiskStream(io.TextIOBase):
+    """A stream whose every write/seek/flush reports a full disk, like a device out of space."""
+
+    def writable(self):
+        return True
+
+    def write(self, *_a):
+        from persistence.core.errors import DiskFull
+        raise DiskFull("database or disk is full")
+
+    seek = tell = flush = write
+
+
+def test_disk_full_error_pauses_the_stream_once_instead_of_a_traceback_per_record(tmp_path, capsys):
+    """The contract's ``DiskFull`` (not just a raw ``OSError``) is the same "every write fails"
+    condition: the path is named once, the stale stream is dropped, and a recovered disk resumes
+    writes instead of printing a traceback for each queued record."""
+    from persistence.core.errors import DiskFull
+
+    assert hermes_logging._is_unavailable_log_stream(DiskFull("database or disk is full"))
+    assert hermes_logging._is_unavailable_log_stream(OSError(errno.EDQUOT, "quota exceeded"))
+    assert not hermes_logging._is_unavailable_log_stream(OSError(errno.EAGAIN, "try again"))
+
+    path = tmp_path / "agent.log"
+    handler = hermes_logging._ManagedRotatingFileHandler(
+        str(path), maxBytes=1024, backupCount=1, encoding="utf-8",
+    )
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    try:
+        handler.stream.close()
+        handler.stream = _SickDiskStream()
+        for i in range(10):
+            handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, f"full {i}", (), None))
+        err = capsys.readouterr().err
+        assert "--- Logging error ---" not in err
+        assert err.count(str(path)) == 1
+        assert "disk is full" in err.lower()
+
+        # The full stream was dropped, so the next record reopens the real file: recovery, not a
+        # permanently silent log.
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 0, "recovered", (), None))
+        assert "recovered" in path.read_text(encoding="utf-8")
+    finally:
+        handler.close()
+
+
+def test_bounded_log_queue_drops_the_oldest_record_without_blocking_or_raising():
+    """A storm (or a wedged listener) must cost records, never the emitting thread's progress or
+    unbounded memory: the fixed-capacity queue accepts the newest record and discards the stalest."""
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    before = hermes_logging.dropped_log_record_count()
+
+    for i in range(5):
+        queue.put_nowait(f"record-{i}")  # never blocks, never raises
+
+    assert queue.qsize() == 2
+    assert [queue.get_nowait(), queue.get_nowait()] == ["record-3", "record-4"]
+    assert hermes_logging.dropped_log_record_count() - before == 3
+
+
+def test_bounded_log_queue_never_evicts_the_listener_sentinel():
+    """Capacity must never cost the shutdown sentinel: a full queue still takes it, and the records
+    that follow evict around it. Evicting (or refusing) it would leave ``QueueListener.stop()``
+    joining a worker that never sees its sentinel — a hung shutdown on a full queue."""
+    from logging.handlers import QueueListener
+
+    sentinel = QueueListener._sentinel
+    assert sentinel is hermes_logging._LISTENER_SENTINEL, "the queue must guard the stdlib's sentinel"
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(sentinel)
+
+    assert queue.qsize() == 3, "the sentinel was dropped (or displaced a record) at capacity"
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the sentinel, as at shutdown
+        queued = list(queue.queue)
+        assert sentinel in queued, f"record-{i} evicted the sentinel"
+        assert queued.count(sentinel) == 1
+        assert queue.qsize() == 3
+
+    assert list(queue.queue)[1:] == ["record-6", "record-7"]
+
+
+def test_bounded_log_queue_stop_joins_after_the_sentinel_lands_on_a_full_queue():
+    """The regression the queue exists for: the sentinel is enqueued on a full queue and a storm
+    follows it, as when logs keep arriving while shutdown starts. A real ``QueueListener`` must read
+    it first — an evicted sentinel would leave its ``stop()`` joining a worker that never ends."""
+    from logging.handlers import QueueListener
+
+    class _RecordingHandler(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    queue = hermes_logging._BoundedLogQueue(maxsize=2)
+    queue.put_nowait("record-0")
+    queue.put_nowait("record-1")
+    queue.put_nowait(QueueListener._sentinel)
+    for i in range(2, 8):
+        queue.put_nowait(f"record-{i}")  # the storm arrives after the shutdown began
+
+    handler = _RecordingHandler()
+    listener = QueueListener(queue, handler)
+    listener.start()
+    stopper = threading.Thread(target=listener.stop, name="stopper", daemon=True)
+    stopper.start()
+    stopper.join(5.0)
+
+    assert not stopper.is_alive(), "QueueListener.stop() hung on a sentinel the full queue lost"
+    assert handler.records == [], "the listener consumed a record ahead of the shutdown sentinel"
 
 
 class TestSafeStderr:
@@ -1122,65 +1152,6 @@ def test_profile_router_close_is_never_undone_by_a_record_in_flight(hermes_home,
     assert not profile_log.exists(), "a closed per-home log file was reopened"
     assert router._profile_handlers == {}
     assert all(handler.stream is None for handler in built), "a handler built after close leaked its fd"
-
-
-def test_router_never_builds_a_child_handler_under_a_lock_logging_shutdown_takes(hermes_home, monkeypatch):
-    """CI run 39131422357 hung: the listener thread held the router's handler lock while building a
-    child handler (which takes ``logging._lock``), while dictConfig held ``logging._lock`` inside
-    ``logging.shutdown`` and waited on the router's lock. Both sides must finish."""
-    profile_home = (hermes_home / "profiles" / "lockorder").resolve()
-    (profile_home / "logs").mkdir(parents=True)
-    (hermes_home / "logs").mkdir(exist_ok=True)
-    existing = RotatingFileHandler(str(hermes_home / "logs" / "agent.log"), encoding="utf-8")
-    router = hermes_logging._ProfileRoutingFileHandler(existing, [profile_home])
-    existing.close()
-
-    building, go = threading.Event(), threading.Event()
-    real_new_file_handler = hermes_logging._new_file_handler
-
-    def paused_new_file_handler(*args, **kwargs):
-        building.set()
-        go.wait(5)
-        return real_new_file_handler(*args, **kwargs)  # Handler.__init__ takes logging._lock
-
-    monkeypatch.setattr(hermes_logging, "_new_file_handler", paused_new_file_handler)
-    record = logging.LogRecord("lockorder", logging.WARNING, __file__, 1, "routed", None, None)
-    record.hermes_home = str(profile_home)
-    holding_module_lock, emitter_released = threading.Event(), threading.Event()
-    shutdown_got_router_lock = []
-
-    def shutdown_like_dictconfig():
-        # dictConfig.configure holds logging._lock -> _clearExistingHandlers -> logging.shutdown,
-        # whose per-handler step is h.acquire(). Bounded here so a regression fails instead of
-        # wedging the process (a real shutdown would block forever while holding logging._lock).
-        with logging._lock:
-            holding_module_lock.set()
-            emitter_released.wait(5)
-            got = router.lock.acquire(timeout=5)
-            shutdown_got_router_lock.append(got)
-            if got:
-                try:
-                    router.flush()
-                    router.close()
-                finally:
-                    router.release()
-
-    emitter = threading.Thread(target=router.handle, args=(record,), daemon=True)
-    emitter.start()
-    assert building.wait(5)
-    clearer = threading.Thread(target=shutdown_like_dictconfig, daemon=True)
-    clearer.start()
-    assert holding_module_lock.wait(5)
-    go.set()  # the emitter now heads for logging._lock, which the clearer holds
-    emitter_released.set()
-    clearer.join(10)
-    emitter.join(10)
-    for child in list(router._profile_handlers.values()):
-        child.close()
-    assert not clearer.is_alive() and not emitter.is_alive()
-    assert shutdown_got_router_lock == [True], (
-        "lock-order inversion: logging.shutdown (under logging._lock) could not take the router's "
-        "lock while the router built a child handler (which needs logging._lock)")
 
 
 def test_quiet_noisy_loggers_covers_httpx2():

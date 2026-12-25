@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.model_metadata_cache import MESSAGE_COUNT_LIMIT
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
@@ -348,6 +349,7 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "range of input length should be",
     # SiliconFlow code 20015: "length of prompt_tokens (51353) must be less than max_seq_len (32768)".
     "must be less than max_seq_len",
+    MESSAGE_COUNT_LIMIT,
 )
 
 # Invalid-key rejections some providers return as HTTP 400 instead of 401: xAI's generic

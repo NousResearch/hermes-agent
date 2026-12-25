@@ -74,9 +74,18 @@ def drop_context_cache_rows(stale_keys: set[str], label: str) -> None:
         logger.debug("Failed to invalidate context length cache entry %s", label, exc_info=True)
 
 
+# A cap on how MANY messages one request may carry, whatever their size. OpenAI (16,384) and Azure OpenAI
+# (2,048): "Invalid 'messages': array too long. Expected an array with maximum length 16384, but got ...";
+# the Responses API names 'input'. The quotes keep 'tools' and 'messages[3].tool_calls' out: compacting
+# history cannot shorten those.
+MESSAGE_COUNT_LIMIT = re.compile(r"'(?:messages|input)': array too long")
+
+
 def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     """Identify a cacheable context window, not a throughput or output quota."""
     error_lower = error_msg.lower()
+    if MESSAGE_COUNT_LIMIT.search(error_lower):
+        return None  # "maximum length 2048" counts messages; caching it as tokens would shrink a 1M window to 2K
     model_value = r'\s*(?:is\s*)?[:=(]?\s*(\d{4,})'
     if re.search(r"\b(?:output\s+(?:limits?|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
         value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"

@@ -56,6 +56,8 @@ def test_stale_and_missing_bundles_are_installed_current_and_running_are_left_al
     # A live app is reported, never swapped under.
     assert _asar(running) == b"older"
     assert len(problems) == 1 and str(running) in problems[0]
+    assert "wait for the updater to finish" in problems[0]
+    assert "For a terminal update, quit Hermes Desktop" in problems[0]
 
 
 def _patch_sigs(monkeypatch, summaries):

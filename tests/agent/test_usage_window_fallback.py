@@ -6,7 +6,7 @@ import pytest
 
 from agent.credits_tracker import CreditsState
 from agent.error_classifier import classify_api_error
-from agent.turn_recovery import _fallback_on_usage_window, route_classified_error
+from agent.turn_recovery import route_classified_error
 from agent.turn_retry_state import TurnRetryState
 from agent.usage_gauges import SCOPE_ALL, WindowGauge
 from hermes_cli.config import get_config_path
@@ -16,9 +16,30 @@ _MODEL = "z-ai/glm-5.3-flash"
 _RESET_AT = 1_900_000_000
 
 
-def test_unreadable_config_does_not_enable_usage_window_fallback():
-    with patch("hermes_cli.config.load_config_readonly", side_effect=OSError("unreadable")):
-        assert _fallback_on_usage_window() is False
+@pytest.mark.parametrize("failure", ["permission", "malformed"])
+def test_usage_window_requires_current_opt_in_after_warm_read(failure, monkeypatch):
+    path = get_config_path()
+    enabled = "fallback: {on_usage_window: true}\n"
+    path.write_text(enabled, encoding="utf-8")
+    _assert_route(False, True)
+
+    with monkeypatch.context() as mp:
+        if failure == "permission":
+            path.write_text("fallback: {on_usage_window: true} # changed\n", encoding="utf-8")
+            original = open
+
+            def deny_config(file, *args, **kwargs):
+                if file == path:
+                    raise PermissionError("unreadable")
+                return original(file, *args, **kwargs)
+
+            mp.setattr("builtins.open", deny_config)
+        else:
+            path.write_text("fallback: [", encoding="utf-8")
+        _assert_route(False, False)
+
+    path.write_text(enabled, encoding="utf-8")
+    _assert_route(False, True)
 
 
 @pytest.mark.parametrize(
@@ -34,6 +55,10 @@ def test_unreadable_config_does_not_enable_usage_window_fallback():
 )
 def test_usage_window_routes_only_by_opt_in(config, hook_veto, switch):
     get_config_path().write_text(config, encoding="utf-8")
+    _assert_route(hook_veto, switch)
+
+
+def _assert_route(hook_veto, switch):
     exc = Exception("HTTP 402: Your included Hermes usage for today is used up.")
     exc.status_code = 402
     exc.code = "usage_window_and_credits_exhausted"

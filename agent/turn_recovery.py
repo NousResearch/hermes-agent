@@ -605,10 +605,10 @@ def _pool_error_context(agent, classified: Any, error_context: Any) -> Any:
 def _fallback_on_usage_window() -> bool:
     """Whether the user opted in to switching providers on a usage-window 402."""
     try:
-        from hermes_cli.config import load_config_readonly
         from hermes_cli.config_schema import FallbackSection
-
-        return FallbackSection.from_config(load_config_readonly()).on_usage_window
+        from hermes_cli.config_store import ConfigStore, OnReadError
+        config = ConfigStore.active().read(on_error=OnReadError.RAISE, readonly=True)
+        return FallbackSection.from_config(config).on_usage_window
     except Exception:
         logger.debug("Could not read usage-window fallback setting; keeping fallback off", exc_info=True)
         return False

@@ -13,10 +13,12 @@ _CONFIG = '''gateway:
 model:
   provider: custom
   default: no-inference
-  base_url: http://127.0.0.1:1/v1
+  base_url: {base_url}
 auxiliary:
   title_generation:
     enabled: false
+display:
+  message_reaction_triggers: {triggers}
 quick_commands:
   probe-exec:
     type: exec
@@ -36,7 +38,12 @@ async def probe(mode):
 
     home = Path(os.environ['HERMES_HOME'])
     marker = home / 'quick-exec-ran'
-    (home / 'config.yaml').write_text(_CONFIG.format(marker=marker), encoding='utf-8')
+    base_url, triggers = 'http://127.0.0.1:1/v1', 'false'
+    if mode == 'react_triggers':  # a model that never answers keeps the agent busy
+        silent = await asyncio.start_server(lambda _reader, _writer: None, '127.0.0.1', 0)
+        base_url, triggers = f'http://127.0.0.1:{silent.sockets[0].getsockname()[1]}/v1', '["👍", "👎"]'
+    (home / 'config.yaml').write_text(
+        _CONFIG.format(marker=marker, base_url=base_url, triggers=triggers), encoding='utf-8')
     runner = GatewayRunner()
     authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='routes')
     api = await start_gateway_api(runner)
@@ -100,7 +107,47 @@ async def _react(authority, ws, reader, sid, marker, receipt):
     denied = await _call(reader, 'message.react', session_id=sid, row_id=user_row, emoji='👎')
     assert _error(denied) == 'permission_denied', denied
     assert _reactions(authority.persistence, target, user_row) == []
+    # Off by default: a reaction is stored and starts nothing.
+    assert authority.persistence.admissions.list(session_id=sid, pending_only=False) == []
     receipt['reacted'] = True
+
+
+async def _react_triggers(authority, ws, reader, sid, marker, receipt):
+    from tests.gateway.fixtures.local_recovery_probe import rpc
+    from gateway.session_ancillary import physical_target
+    from gateway.session_contract import SessionRef
+    store = authority.persistence
+    target = physical_target(authority, SessionRef(authority.profile_id, sid))
+    user_row, offer, other = seed_messages(
+        store, target, {'role': 'user', 'content': 'ASK'}, {'role': 'assistant', 'content': 'SHALL_I_DO_IT'},
+        {'role': 'assistant', 'content': 'NEWER_REPLY'})
+
+    def turns():
+        return store.admissions.list(session_id=sid, pending_only=False)
+
+    async def react(row_id, emoji, **params):
+        reply = await rpc(ws, 'message.react', session_id=sid, row_id=row_id, emoji=emoji, **params)
+        assert 'result' in reply, reply
+
+    # Nothing but a listed emoji of the person on the agent's own message starts a turn.
+    await react(offer, '❤️')
+    await react(user_row, '👍')
+    await react(offer, '👍', author='agent')
+    assert turns() == []
+    # The turn quotes the message reacted to, not the newest one.
+    await react(offer, '👍')
+    [first] = turns()
+    assert first.payload['text'] == '👍'
+    assert first.payload['cli_turn_v1']['api_text'] == 'reaction:added:👍'
+    quoted = first.payload['display_v1']['reply_to']
+    assert (quoted['row_id'], quoted['excerpt']) == (offer, 'SHALL_I_DO_IT')
+    # The agent is busy with that turn: the next one waits, and goes when its reaction is changed or cleared.
+    await react(other, '👍')
+    await react(other, '👎')
+    assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', None)]
+    await react(other, None)
+    assert [(turn.payload['text'], turn.outcome) for turn in turns()[1:]] == [('👍', 'cancelled'), ('👎', 'cancelled')]
+    receipt['triggered'] = True
 
 
 async def _control(authority, ws, reader, sid, marker, receipt):
@@ -337,7 +384,7 @@ async def _connection_card(authority, ws, reader, sid, marker, receipt):
     receipt['card'] = True
 
 
-MODES = {'react': _react, 'control': _control, 'control_refusals': _control_refusals, 'commands': _commands,
+MODES = {'react': _react, 'react_triggers': _react_triggers, 'control': _control, 'control_refusals': _control_refusals, 'commands': _commands,
          'connection_card': _connection_card}
 
 

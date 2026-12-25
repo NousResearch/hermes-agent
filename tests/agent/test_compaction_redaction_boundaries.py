@@ -5,6 +5,7 @@ summarizer prompt, so ``_redact_compaction_text()`` applies strict mode
 (``force=True, redact_url_credentials=True``) at each boundary:
 
 - serializer input (``_serialize_for_summary``: message content + tool args)
+- quoted user messages (``_build_verbatim_user_section``)
 - deterministic fallback summary (``_build_static_fallback_summary``)
 - summarizer LLM output (``_generate_summary`` return / ``_previous_summary``)
 - focus text (manual ``/compress <focus>`` and ``_derive_auto_focus_topic``)
@@ -24,6 +25,7 @@ import pytest
 from agent.context_compressor import (
     ContextCompressor,
     SUMMARY_PREFIX,
+    _build_verbatim_user_section,
     _redact_compaction_text,
 )
 
@@ -221,3 +223,24 @@ def test_resumed_handoff_summary_redacted_before_iterative_prompt():
     prompt = "\n".join(m["content"] for m in mock_call.call_args.kwargs["messages"])
     assert "PREVIOUS SUMMARY:" in prompt
     _assert_clean(prompt)
+
+
+_KEY_LINES = [f"{i:02d}" + "Qk9HVVMx" * 7 + "Zm9v" for i in range(90)]  # made up: 90 lines of base64
+_PRIVATE = "PRIVATE " + "KEY"  # in two parts, so that no secret scanner takes this file for a key
+_PUTTY_HEAD = "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\nComment: k\nPublic-Lines: 1\nAAAA\n"
+
+
+@pytest.mark.parametrize("before", ["", "Some context first. " * 150], ids=["key first", "key behind text"])
+@pytest.mark.parametrize("head, lines, tail", [
+    (f"-----BEGIN OPENSSH {_PRIVATE}-----\n", 50, f"-----END OPENSSH {_PRIVATE}-----"),
+    (f"-----BEGIN PGP {_PRIVATE} BLOCK-----\n\n", 90, f"-----END PGP {_PRIVATE} BLOCK-----"),
+    (_PUTTY_HEAD + "Private-Lines: 30\n", 30, "Private-MAC: " + "0f" * 32),
+], ids=["OpenSSH", "PGP", "PuTTY"])
+def test_a_private_key_in_a_quoted_user_message_is_redacted(head, lines, tail, before):
+    """The section cuts a message to 4,000 chars and puts "> " in front of each line: the key has to go first."""
+    key = head + "\n".join(_KEY_LINES[:lines]) + "\n" + tail
+    section = _redact_compaction_text(
+        _build_verbatim_user_section([{"role": "user", "content": f"{before}Use this key:\n{key}\nThen deploy."}])
+    )
+    assert not [line for line in _KEY_LINES if line in section]
+    assert "Use this key:" in section and "Then deploy." in section

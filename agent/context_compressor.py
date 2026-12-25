@@ -822,7 +822,7 @@ def _typed_user_text(content: str) -> str:
 
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]], *, opening_only: bool = False) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none.
+    """Compacted region's REAL user messages verbatim, newest-first under a char budget, each redacted before the cut and the "> " break up a key; "" if none.
     ``opening_only``: just a short quote of the ones older than the previous summary."""
     budget, cap = (_ACTIVE_TASK_MAX_CHARS, _ACTIVE_TASK_MAX_CHARS // 2) if opening_only else (_LEAN_USER_MESSAGES_BUDGET_CHARS, _LEAN_USER_MESSAGE_MAX_CHARS)
     collected, quoted, used = [], set(), 0
@@ -835,7 +835,7 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]], *, opening_only: b
         verdict = _turns.user_row_provenance(row)
         if verdict.is_synthetic:
             continue
-        content = _typed_user_text(verdict.human_text)
+        content = _redact_compaction_text(_typed_user_text(verdict.human_text))
         if not verdict.explicit_user and _synthetic_user_row(content):
             continue
         remaining = budget - used

@@ -710,4 +710,49 @@ await envelopeCase('associatedChildMessage without inner message stays the messa
 
 assert.deepEqual(envelopeFailures, [], `envelope cases that failed:\n  ${envelopeFailures.join('\n  ')}`);
 
+// -- every wrapper that carries a message reaches the agent; notices do not --
+{
+  const receive = async (message) => {
+    const downloaded = [];
+    const event = await extractBridgeEvent({
+      msg: { key: { id: 'W1', remoteJid: '1@lid' }, message: decoded(message) },
+      chatId: '1@lid', senderId: '1@lid', senderNumber: '1',
+      // As in bridge.js: Baileys must find the media in what it is handed.
+      downloadMedia: async (m) => { downloaded.push(getContentType(extractMessageContent(m.message))); return Buffer.from('x'); },
+      writeMediaFile: ({ ext }) => `/cache/file${ext}`,
+    });
+    return { body: event.body, mediaType: event.mediaType, mediaUrls: event.mediaUrls, downloaded, quotedText: event.quotedText };
+  };
+  const text = { extendedTextMessage: { text: 'hi' } };
+  const poll = { name: 'Lunch?', options: [{ optionName: 'a' }, { optionName: 'b' }] };
+  const media = (fields) => ({ url: 'https://mmg.whatsapp.net/x', ...fields });
+
+  for (const wrapper of ['groupMentionedMessage', 'botInvokeMessage', 'questionMessage']) {
+    assert.equal((await receive({ [wrapper]: { message: text } })).body, 'hi', wrapper);
+    assert.equal((await receive({ extendedTextMessage: { text: '?', contextInfo: { quotedMessage: { [wrapper]: { message: text } } } } })).quotedText, 'hi', wrapper);
+  }
+  for (const [message, mediaType, file, kind] of [
+    [{ ptvMessage: media({ mimetype: 'video/mp4' }) }, 'video', '/cache/file.mp4', 'videoMessage'],
+    [{ viewOnceMessageV2Extension: { message: { audioMessage: media({ ptt: true, mimetype: 'audio/ogg' }) } } }, 'ptt', '/cache/file.ogg', 'audioMessage'],
+    [{ lottieStickerMessage: { message: { stickerMessage: media({ mimetype: 'application/was' }) } } }, 'sticker', '/cache/file.was', 'stickerMessage'],
+    [{ groupMentionedMessage: { message: { imageMessage: media({}) } } }, 'image', '/cache/file.jpg', 'imageMessage'],
+  ]) {
+    const got = await receive(message);
+    assert.deepEqual([got.mediaType, got.mediaUrls, got.downloaded], [mediaType, [file], [kind]]);
+  }
+  for (const message of [{ pollCreationMessageV4: { message: { pollCreationMessage: poll } } }, { pollCreationMessageV5: poll }]) {
+    assert.equal((await receive(message)).body, '[Poll: Lunch? Options: a, b]');
+  }
+  const edit = { protocolMessage: { type: 14, editedMessage: text } };
+  for (const notice of [
+    edit, { editedMessage: { message: edit } }, { editedMessage: { message: text } },
+    { groupStatusMessageV2: { message: text } }, { albumMessage: { expectedImageCount: 2 } },
+    { statusMentionMessage: { message: { protocolMessage: { type: 25 } } } },
+  ]) {
+    const got = await receive(notice);
+    assert.deepEqual([got.body, got.mediaUrls], ['', []], JSON.stringify(notice));
+  }
+  console.log('  ✓ wrapped messages and round videos reach the agent; edits and notices do not');
+}
+
 console.log('\n✅ All WhatsApp native bridge helper tests passed.');

@@ -101,7 +101,16 @@ def _resolve_dispatcher_settings(kanban_cfg: dict, kb: Any) -> _DispatcherSettin
     # When set, the dispatcher applies it to unassigned ready tasks instead of skipping them indefinitely
     # (#27145). Empty string (the schema default) means "no fallback, keep skipping" — backward-compatible
     # with existing installs.
-    default_assignee = (kanban_cfg.get("default_assignee") or "").strip() or None
+    # A non-string value is a typo, not a profile name: keep the schema
+    # default (no fallback assignee) and log one warning, rather than raising
+    # AttributeError out of boot and taking the dispatcher down with it.
+    raw_default_assignee = kanban_cfg.get("default_assignee")
+    if raw_default_assignee is not None and not isinstance(raw_default_assignee, str):
+        logger.warning("kanban dispatcher: invalid kanban.default_assignee=%r is not a "
+                       "string; ignoring it (no fallback assignee)", raw_default_assignee)
+        default_assignee = None
+    else:
+        default_assignee = (raw_default_assignee or "").strip() or None
     if default_assignee:
         logger.info("kanban dispatcher: default_assignee=%r (unassigned ready tasks "
                     "will route to this profile)", default_assignee)

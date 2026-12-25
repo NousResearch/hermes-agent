@@ -178,8 +178,10 @@ def _find_hermes_md(cwd: Path) -> Optional[Path]:
 def _strip_yaml_frontmatter(content: str) -> str:
     """Drop optional ``---`` YAML frontmatter so only the markdown body is injected."""
     content = content.lstrip("\ufeff")
-    end = content.find("\n---", 3) if content.startswith("---") else -1
-    return (content[end + 4:].lstrip("\n") or content) if end != -1 else content
+    if not re.match(r"---[ \t]*\r?\n", content):
+        return content
+    end = re.search(r"\n---[ \t]*\r?$", content, re.MULTILINE)
+    return (content[end.end():].lstrip("\r\n") or content) if end else content
 
 
 DEFAULT_AGENT_IDENTITY = (

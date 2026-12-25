@@ -4306,15 +4306,38 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 chat_type="dm" if is_dm else "group")
         return True
 
+    @staticmethod
+    def _same_slack_revision(previous: Any, current: dict) -> bool:
+        """A reply or link preview can refresh the parent while retaining an older edit stamp."""
+        if not isinstance(previous, dict) or not isinstance(previous.get("text"), str) or not current.get("ts"):
+            return False
+        if any(previous.get(key) != current.get(key) for key in ("ts", "text", "edited", "blocks", "files")):
+            return False
+
+        def preview(item: Any) -> bool:
+            if not isinstance(item, dict) or is_forward(item):
+                return False
+            if item.get("is_msg_unfurl") or item.get("is_app_unfurl") or item.get("app_unfurl_url"):
+                return True
+            url = item.get("original_url") or item.get("from_url")
+            return isinstance(url, str) and bool(url) and url in current["text"]
+
+        before, after = previous.get("attachments") or [], current.get("attachments") or []
+        return (isinstance(before, list) and isinstance(after, list)
+                and [a for a in before if not preview(a)] == [a for a in after if not preview(a)])
+
     def _normalize_changed_message(self, event: dict) -> Optional[dict]:
         """Turn a ``message_changed`` envelope into a plain message event.
-        None if malformed or the original was already routed to the agent. The edit's own ts rides
+        None for malformed events, metadata refreshes or already routed messages. The edit's own ts rides
         along as ``_slack_changed_event_ts`` for dedup."""
         updated_message = event.get("message")
         if not isinstance(updated_message, dict):
             return None
         original_message_ts = str(updated_message.get("ts") or "")
         if original_message_ts and original_message_ts in self._processed_message_ts:
+            return None
+        # The in-memory claim is empty after restart. Compare Slack's two snapshots when available.
+        if self._same_slack_revision(event.get("previous_message"), updated_message):
             return None
         edited = updated_message.get("edited")
         edited_ts = str(edited.get("ts") or "") if isinstance(edited, dict) else ""

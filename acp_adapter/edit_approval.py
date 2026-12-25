@@ -18,6 +18,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
+from tools.builtin.files.batch import apply_batch, approval_edits, has_batch_edits
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
@@ -77,7 +78,7 @@ def _required_path(arguments: dict[str, Any]) -> str:
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path))
+    return str(_resolve_path_for_task(path, "default"))
 
 
 def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -87,6 +88,25 @@ def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProp
         raise ValueError("content required")
     old_text = _read_text_if_exists(path) if local else None
     return EditProposal("write_file", path, old_text, str(content), dict(arguments))
+
+
+def _proposal_for_batch(arguments: dict[str, Any], local: bool) -> EditProposal:
+    edits = approval_edits(arguments)
+    path = _required_path(arguments)
+    if not local:
+        # Only the backend can resolve the matches. Never read the host's namesake.
+        old = "\n\n".join(f"Edit {i}\n{e['old_string']}" for i, e in enumerate(edits, 1))
+        new = "\n\n".join(f"Edit {i}\n{e['new_string']}" for i, e in enumerate(edits, 1))
+    else:
+        # Text mode translates CRLF. Use the same byte view as patch_replace_batch.
+        target = Path(path).expanduser()
+        if not target.is_file():
+            raise ValueError(f"Failed to read file: {path}")
+        old = target.read_bytes().decode("utf-8-sig", "surrogateescape")
+        new = apply_batch(old, edits)
+        old = old.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+        new = new.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return EditProposal("patch", path, old, new, dict(arguments))
 
 
 def _proposal_for_patch_replace(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -153,7 +173,10 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
     if builder is None:
         return None
     from agent.display import edit_runs_on_local_backend
-    return builder(arguments, edit_runs_on_local_backend(arguments, task_id))
+    local = edit_runs_on_local_backend(arguments, task_id)
+    if tool_name == "patch" and has_batch_edits(arguments.get("edits")):
+        return _proposal_for_batch(arguments, local)
+    return builder(arguments, local)
 
 
 def _path_is_sensitive(candidate: Path) -> bool:

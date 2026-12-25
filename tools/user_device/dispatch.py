@@ -18,6 +18,7 @@ from typing import Any, Callable
 from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
+from tools.builtin.files.batch import approval_edits, has_batch_edits
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
@@ -58,6 +59,17 @@ def _terminal_call(args: dict) -> tuple[str, str]:
 
 
 def _patch_call(args: dict) -> tuple[str, str]:
+    if has_batch_edits(args.get("edits")):
+        try:
+            edits = approval_edits(args)
+        except ValueError as exc:
+            raise _Refused(str(exc)) from exc
+        detail = "\n\n".join(
+            f"Edit {i} of {len(edits)}\n--- replace ---\n{e['old_string']}\n--- with ---\n{e['new_string']}"
+            for i, e in enumerate(edits, 1)
+        )
+        count = "1 replacement" if len(edits) == 1 else f"{len(edits)} replacements"
+        return f"Edit {args.get('path') or ''} ({count})", detail
     if patch_shape(args) is PatchShape.V4A:  # the shape the tool itself will apply, read the same way
         return "Apply a patch", str(args.get("patch") or "")
     return (f"Edit {args.get('path') or ''}",

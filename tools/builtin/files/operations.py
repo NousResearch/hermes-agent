@@ -27,6 +27,7 @@ from terminal_backends.environment import FileFetchError, env_uses_host_filesyst
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
 from tools.user_device.routes import current_machine_shell
+from tools.builtin.files.batch import apply_batch
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -1755,7 +1756,10 @@ class ShellFileOperations(FileOperations):
             pass
         return None, None
 
-    def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
+    def write_file(
+        self, path: str, content: str, pre_content: Optional[str] = None,
+        *, expected_bytes: bytes | None = None,
+    ) -> WriteResult:
         """Write content atomically, creating parent directories as needed.
 
         Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
@@ -1794,7 +1798,7 @@ class ShellFileOperations(FileOperations):
         # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
         # The patch modes (which pass pre_content) splice each replacement with the
         # endings of the lines it replaces, so their text is written as is.
-        if edited_from is None and original_ending == "\r\n":
+        if edited_from is None and expected_bytes is None and original_ending == "\r\n":
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
@@ -1805,6 +1809,10 @@ class ShellFileOperations(FileOperations):
         # this content, so these are the bytes on disk; the early rejection above
         # guarantees this cannot raise.
         content_bytes = content.encode("utf-8", "surrogateescape")
+        if expected_bytes is not None:
+            current_bytes, _ = self._read_exact_bytes(path, len(expected_bytes))
+            if current_bytes != expected_bytes:
+                return WriteResult(error="File changed during patch preparation. Read it again before editing.")
         write_result = self._atomic_write(path, content)
         if write_result.exit_code != 0:
             return WriteResult(error=f"Failed to write file: {write_result.stdout}")
@@ -1911,6 +1919,35 @@ class ShellFileOperations(FileOperations):
             # From the internal write_file call, whose baseline was the pre-patch content.
             lsp_diagnostics=write_result.lsp_diagnostics,
             _writes=[(path, hashlib.sha256(data).hexdigest(), write_result._content_sha256)])
+
+    def patch_replace_batch(self, path: str, edits: list[dict[str, str]]) -> PatchResult:
+        """Resolve every exact-match edit against one original before writing."""
+        path = self._expand_path(path)
+        denied = get_write_denied_error(path)
+        if denied:
+            return PatchResult(error=denied)
+        data, failure = self._read_exact_bytes(path)
+        if data is None:
+            return PatchResult(error=getattr(failure, "cwd_error", None) or f"Failed to read file: {path}")
+        original = data.decode("utf-8", "surrogateescape")
+        content, _ = _strip_bom(original)
+        try:
+            updated = apply_batch(content, edits)
+        except ValueError as exc:
+            return PatchResult(error=str(exc))
+        if updated == content:
+            return PatchResult(success=True, no_change=True)
+        write = self.write_file(path, updated, pre_content=original, expected_bytes=data)
+        if write.error:
+            return PatchResult(error=write.error)
+        verify_error = self._verify_patch_persisted(path, updated)
+        if verify_error is not None:
+            return verify_error
+        return PatchResult(
+            success=True, diff=self._unified_diff(content, updated, path), files_modified=[path],
+            lint=write.lint, lsp_diagnostics=write.lsp_diagnostics,
+            _writes=[(path, hashlib.sha256(data).hexdigest(), write._content_sha256)],
+        )
 
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /

@@ -230,6 +230,61 @@ class TestPreToolCallHook:
         assert "pickle_deserialization" in out["message"]
         assert "SECURITY_GUIDANCE_BLOCK" in out["message"]  # tells user how to disable
 
+    def test_scans_patch_batch_edits_warn_block_path_only_and_malformed(self, monkeypatch):
+        mod = _load_plugin_init()
+        batch_args = {
+            "path": "/tmp/foo.py",
+            "edits": [
+                {"old_string": "a", "new_string": "pickle.load(f1)\n"},
+                {"old_string": "b", "new_string": "pickle.load(f2)\n"},
+            ],
+        }
+        # Warn mode scans edits[].new_string and deduplicates each rule to once per call.
+        monkeypatch.delenv("SECURITY_GUIDANCE_BLOCK", raising=False)
+        warned = mod._on_transform_tool_result(
+            tool_name="patch", args=batch_args, result='{"success": true}'
+        )
+        assert warned is not None
+        assert warned.count("pickle_deserialization") == 1
+
+        # Block mode refuses dangerous patterns inside any batch entry.
+        monkeypatch.setenv("SECURITY_GUIDANCE_BLOCK", "1")
+        blocked = mod._on_pre_tool_call(tool_name="patch", args=batch_args)
+        assert isinstance(blocked, dict) and blocked["action"] == "block"
+        assert "pickle_deserialization" in blocked["message"]
+
+        # Path-only rules fire identically on batch deletions and single-edit deletions (new_string="").
+        wf_batch = {
+            "path": ".github/workflows/release.yml",
+            "edits": [{"old_string": "old", "new_string": ""}],
+        }
+        wf_single = {
+            "path": ".github/workflows/release.yml",
+            "old_string": "old",
+            "new_string": "",
+        }
+        for wf_args in (wf_batch, wf_single):
+            wf_blocked = mod._on_pre_tool_call(tool_name="patch", args=wf_args)
+            assert isinstance(wf_blocked, dict) and wf_blocked["action"] == "block"
+            assert "github_actions_workflow" in wf_blocked["message"]
+
+        # Blank edit-object placeholders never act as a write payload on their own,
+        # and empty writes to non-workflow paths produce no findings.
+        for blank_obj in ([{}], [{"old_string": "", "new_string": ""}]):
+            assert mod._on_pre_tool_call(
+                tool_name="patch",
+                args={"path": ".github/workflows/release.yml", "edits": blank_obj},
+            ) is None
+        assert mod._on_pre_tool_call(
+            tool_name="patch", args={"path": "/tmp/plain.py", "old_string": "x", "new_string": ""}
+        ) is None
+
+        # Malformed edits (runs pre-validation) never raise.
+        for malformed in ("not-a-list", [None, 123, {"new_string": 42}]):
+            assert mod._on_pre_tool_call(
+                tool_name="patch", args={"path": "/tmp/foo.py", "edits": malformed}
+            ) is None
+
 # ---------------------------------------------------------------------------
 # Bundled-plugin discovery
 # ---------------------------------------------------------------------------

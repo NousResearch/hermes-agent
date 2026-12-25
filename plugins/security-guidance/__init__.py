@@ -77,6 +77,23 @@ def _scan_content(path: str, content: str) -> list[tuple[str, str]]:
     return [(e["ruleName"], e["reminder"]) for e in _COMPILED if _rule_matches(e, path, content)]
 
 
+_EMPTY_BATCH_PLACEHOLDERS = (None, [], "", [""], [{}], [{"old_string": "", "new_string": ""}])
+
+
+def _iter_scan_contents(tool_name: str, args: dict[str, Any], content_keys: tuple[str, ...]) -> tuple[list[str], bool]:
+    """Return ``(non_empty_contents, has_write_payload)`` for *tool_name*."""
+    contents = [val for ck in content_keys if isinstance(val := args.get(ck), str) and val]
+    has_payload = any(isinstance(args.get(ck), str) for ck in content_keys)
+    edits = args.get("edits") if tool_name == "patch" else None
+    if isinstance(edits, list) and edits not in _EMPTY_BATCH_PLACEHOLDERS:
+        for item in edits:
+            if isinstance(item, dict) and isinstance(ns := item.get("new_string"), str):
+                has_payload = True
+                if ns:
+                    contents.append(ns)
+    return contents, has_payload
+
+
 def _scan_args(tool_name: str, args: Any) -> list[tuple[str, str]]:
     """Shared scan for both hooks (block mode via pre_tool_call, warn mode via transform)."""
     spec = _TARGET_TOOLS.get(tool_name)
@@ -84,7 +101,22 @@ def _scan_args(tool_name: str, args: Any) -> list[tuple[str, str]]:
         return []
     path_key, content_keys = spec
     path = raw_path if isinstance(raw_path := args.get(path_key), str) else ""
-    return [finding for val in (args.get(ck) for ck in content_keys) if isinstance(val, str) and val for finding in _scan_content(path, val)]
+    contents, has_payload = _iter_scan_contents(tool_name, args, content_keys)
+    if not has_payload:
+        return []
+    seen: set[str] = set()
+    findings: list[tuple[str, str]] = []
+    # Path-only rules fire whenever any valid write payload is present (including deletion-only batches).
+    for entry in _COMPILED:
+        if entry["path_check"] is not None and _rule_matches(entry, path, ""):
+            seen.add(entry["ruleName"])
+            findings.append((entry["ruleName"], entry["reminder"]))
+    for val in contents:
+        for rule_name, reminder in _scan_content(path, val):
+            if rule_name not in seen:
+                seen.add(rule_name)
+                findings.append((rule_name, reminder))
+    return findings
 
 
 def _format_warning_block(findings: list[tuple[str, str]]) -> str:

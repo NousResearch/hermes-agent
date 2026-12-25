@@ -1050,7 +1050,9 @@ _JS_RUNS_UNPACKED = re.compile(_JS_RUN + _JS_UNPACK)
 # Braces, a variable given the unpacked data, and a variable run as code: itself, not a slice of it, under a name
 # minifiers do not hand out again and again (`e`, `t`).
 _JS_SCOPE_EVENTS = re.compile(
-    rf"(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
+    # A brace in a string opens nothing. An unclosed string ends with its line, which also keeps this linear.
+    r"\"(?:[^\"\\\n]|\\.)*\"?|'(?:[^'\\\n]|\\.)*'?"
+    rf"|(?P<brace>[{{}}])|(?<![\w$.])(?P<unpacked>[\w$]{{3,}})\s*=\s*{_JS_UNPACK}"
     rf"|{_JS_RUN}(?P<run>[\w$]{{3,}})\s*(?:[,)]|\.toString\b)")
 
 
@@ -1067,7 +1069,7 @@ def _runs_unpacked_variable(text: str) -> list[int]:
                 hits.append(m.start())
         elif m["brace"] == "{":
             blocks.append([])
-        else:
+        elif m["brace"]:
             live.subtract(blocks.pop())
             blocks = blocks or [[]]
     return hits

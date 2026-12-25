@@ -33,6 +33,7 @@ from hermes_cli.doctor_config import (
     _check_env_file,
     _check_mcp_security,
     _check_relay_plugins,
+    _check_telemetry_egress,
     _check_xai_retirement,
     _check_retired_primary_model,
     _check_retired_session_reset,
@@ -132,6 +133,7 @@ DOCTOR_CHECKS = (
     ('Memory Provider', _check_memory_provider), (None, _check_plugins_disabled_by_update),
     (None, _check_plugins_in_both_lists), (None, _check_shadowed_bundled_plugins),
     ('NeMo Relay Plugins', _check_relay_plugins),
+    ('Telemetry Egress (BYO OTel)', _check_telemetry_egress),
     (None, _check_profiles),
 )
 

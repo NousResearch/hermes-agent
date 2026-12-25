@@ -52,6 +52,23 @@ def test_headers_resolve_from_env_not_value(monkeypatch):
     assert resolved == {"DD-API-KEY": "secret-value"}
 
 
+def test_resolve_headers_blocks_provider_and_internal_secrets(monkeypatch):
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SLACK_BOT_TOKEN", "AWS_SECRET_ACCESS_KEY", "GATEWAY_RELAY_SECRET"):
+        monkeypatch.setenv(var, f"canary-{var}")
+    monkeypatch.setenv("DD_KEY_ENV", "dd-ok-value")
+    monkeypatch.setenv("OTEL_TOKEN", "otel-ok-value")
+    resolved = OE._resolve_headers({
+        "X-OpenAI": "OPENAI_API_KEY",
+        "X-Anthropic": "ANTHROPIC_API_KEY",
+        "X-Slack": "SLACK_BOT_TOKEN",
+        "X-AWS": "AWS_SECRET_ACCESS_KEY",
+        "X-Relay": "GATEWAY_RELAY_SECRET",
+        "DD-API-KEY": "DD_KEY_ENV",
+        "Authorization": "OTEL_TOKEN",
+    })
+    assert resolved == {"DD-API-KEY": "dd-ok-value", "Authorization": "otel-ok-value"}
+
+
 
 
 def test_trace_resource_includes_stable_hashed_instance():

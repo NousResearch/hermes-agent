@@ -1,11 +1,14 @@
-"""Managed llama.cpp runtime.
+"""Managed local inference runtime.
 
+``engines`` is the pluggable-engine seam: an ``EngineStrategy`` says which binary to run and how to
+build its launch command, so the managed server can be llama.cpp (the default), mirai/uzu, or any
+other OpenAI-compatible engine without the supervisor changing — see ``engines/README.md``.
 ``binaries`` answers which backend this machine uses and which PM-pinned
 engine is installed (the engine bytes live in pm's machine-wide store);
 ``bootstrap`` boots the managed server from what is installed — never a
-download; ``supervisor`` spawns and supervises one llama-server in router
+download; ``supervisor`` spawns and supervises one server in router
 mode (readiness is a touch generation, never health-200 alone); ``detect``
-finds an already-running llama-server (external or ours).
+finds an already-running server (external or ours).
 
 The package-level names resolve on first access. Shipped updaters import
 ``hermes_cli.local_runtime.processes`` from the NEW checkout after the pull,

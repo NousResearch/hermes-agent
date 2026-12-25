@@ -13,6 +13,7 @@ import subprocess
 from types import SimpleNamespace
 
 from hermes_cli.local_runtime import supervisor
+from hermes_cli.local_runtime.engines import llamacpp
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
 from hermes_constants import get_hermes_home
 
@@ -20,7 +21,7 @@ from hermes_constants import get_hermes_home
 def _spawned_llama_server_env(tmp_path, monkeypatch):
     """The ``env=`` the supervisor hands its llama-server spawn."""
     monkeypatch.setattr(supervisor, "runtimes_root", lambda: tmp_path / "runtime")
-    monkeypatch.setattr(supervisor, "_direct_io_args", lambda exe: [])
+    monkeypatch.setattr(llamacpp, "_direct_io_args", lambda exe: ())
     spawns = []
     monkeypatch.setattr(supervisor, "spawn_server", lambda argv, **kwargs: (
         spawns.append(kwargs) or SimpleNamespace(pid=123, poll=lambda: 0), None,

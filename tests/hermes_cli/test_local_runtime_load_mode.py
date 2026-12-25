@@ -7,6 +7,15 @@ from types import SimpleNamespace
 import pytest
 
 from hermes_cli.local_runtime import supervisor
+from hermes_cli.local_runtime.engines import llamacpp
+
+
+@pytest.fixture(autouse=True)
+def _clear_help_cache():
+    """The ``--help`` probe memoises per binary path; reset it around each case."""
+    llamacpp.DefaultRouterStrategy.clear_help_cache()
+    yield
+    llamacpp.DefaultRouterStrategy.clear_help_cache()
 
 
 @pytest.mark.parametrize("help_text, expected", [
@@ -22,7 +31,7 @@ def test_spawn_selects_supported_direct_io_option(tmp_path, monkeypatch, help_te
         probes.append(argv)
         return subprocess.CompletedProcess(argv, 0, help_text, "")
 
-    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    monkeypatch.setattr(llamacpp.subprocess, "run", run)
     commands = []
     monkeypatch.setattr(supervisor, "spawn_server", lambda argv, **kwargs: (
         commands.append(argv) or SimpleNamespace(pid=123, poll=lambda: 0), None,
@@ -47,10 +56,10 @@ def test_direct_io_probe_is_reused_for_the_same_engine(tmp_path, monkeypatch):
         calls.append(argv)
         return subprocess.CompletedProcess(argv, 0, "--load-mode MODE", "")
 
-    monkeypatch.setattr(supervisor.subprocess, "run", run)
+    monkeypatch.setattr(llamacpp.subprocess, "run", run)
     executable = tmp_path / "llama-server"
-    assert supervisor._direct_io_args(executable) == ("--load-mode", "dio")
-    assert supervisor._direct_io_args(executable) == ("--load-mode", "dio")
+    assert llamacpp._direct_io_args(executable) == ("--load-mode", "dio")
+    assert llamacpp._direct_io_args(executable) == ("--load-mode", "dio")
     assert len(calls) == 1
 
 
@@ -60,15 +69,15 @@ def test_failed_engine_probe_can_be_retried(tmp_path, monkeypatch):
     def fail(argv, **kwargs):
         raise subprocess.TimeoutExpired(argv, 15)
 
-    monkeypatch.setattr(supervisor.subprocess, "run", fail)
+    monkeypatch.setattr(llamacpp.subprocess, "run", fail)
     with pytest.raises(subprocess.TimeoutExpired):
-        supervisor._direct_io_args(executable)
-    monkeypatch.setattr(supervisor.subprocess, "run", lambda argv, **kwargs:
+        llamacpp._direct_io_args(executable)
+    monkeypatch.setattr(llamacpp.subprocess, "run", lambda argv, **kwargs:
                         subprocess.CompletedProcess(argv, 0, "--load-mode MODE", ""))
-    assert supervisor._direct_io_args(executable) == ("--load-mode", "dio")
+    assert llamacpp._direct_io_args(executable) == ("--load-mode", "dio")
 
 
 def test_engine_without_direct_io_uses_its_supported_defaults(tmp_path, monkeypatch):
-    monkeypatch.setattr(supervisor.subprocess, "run", lambda argv, **kwargs:
+    monkeypatch.setattr(llamacpp.subprocess, "run", lambda argv, **kwargs:
                         subprocess.CompletedProcess(argv, 0, "--model FILE", ""))
-    assert supervisor._direct_io_args(tmp_path / "llama-server") == ()
+    assert llamacpp._direct_io_args(tmp_path / "llama-server") == ()

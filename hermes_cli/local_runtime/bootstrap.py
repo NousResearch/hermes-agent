@@ -459,8 +459,13 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
 
         try:
             from hermes_cli.local_runtime.binaries import installed_engine
+            from hermes_cli.local_runtime.engines.registry import get_engine_strategy
             from hermes_cli.local_runtime.supervisor import LlamaServerSupervisor
 
+            # Which inference engine to manage. ``engine:`` in config selects it (name or alias);
+            # absent/"auto" is the default (llama.cpp). ``backend:`` stays the HARDWARE selector
+            # (cuda/vulkan/…) within that engine, unchanged.
+            strategy = get_engine_strategy(section.get("engine") or "auto")
             engine = installed_engine(section.get("backend", "auto"))
             if engine is None:
                 logger.info("local runtime enabled but no PM engine installed; use the Local Models pane")
@@ -475,7 +480,8 @@ def ensure_local_runtime(config: dict, force: bool = False) -> object | None:
 
             sup = LlamaServerSupervisor(engine.binary, mdir, preset_path=preset_path,
                                         models_max=models_max,
-                                        port=int(section.get("port", 0)) or None)
+                                        port=int(section.get("port", 0)) or None,
+                                        engine=strategy)
             try:
                 sup.start()
             except Exception:

@@ -1,4 +1,8 @@
-"""Hardware selection for PM-owned llama.cpp binaries; mutable runtime state stays separate."""
+"""Hardware selection for PM-owned engine binaries; mutable runtime state stays separate.
+
+The backend -> PM-package table is sourced from the selected engine's strategy (``engines/``), so
+this module has no hardcoded engine. ``BACKEND_PACKAGES`` is the default engine's (llama.cpp) table,
+kept as a module-level name for readers that reference it directly."""
 
 from __future__ import annotations
 
@@ -17,13 +21,21 @@ from pm.downloader import ProgressFn
 
 logger = logging.getLogger(__name__)
 
-BACKEND_PACKAGES = {
-    "cuda": "llamacpp-cuda",
-    "vulkan": "llamacpp-vulkan",
-    "metal": "llamacpp-metal",
-    "hip": "llamacpp-hip",
-    "cpu": "llamacpp-cpu",
-}
+
+def backend_packages(engine: str | None = None) -> dict[str, str]:
+    """The backend -> PM-package table of ``engine`` (its name/alias), or the default engine.
+
+    Sourced from the engine strategy so a different engine ships its own packages without this
+    module changing. ``BACKEND_PACKAGES`` below is the default engine's table, kept as a
+    module-level name for the readers that reference it directly."""
+    from hermes_cli.local_runtime.engines.registry import get_engine_strategy
+
+    return dict(get_engine_strategy(engine).spec.backend_packages)
+
+
+# The default engine's table (llama.cpp). A module-level alias so existing readers keep working;
+# multi-engine callers pass an engine to backend_packages() / resolve_backend() instead.
+BACKEND_PACKAGES = backend_packages()
 
 
 class BinaryResolutionError(RuntimeError):

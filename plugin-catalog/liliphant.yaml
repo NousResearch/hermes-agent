@@ -1,0 +1,28 @@
+name: liliphant
+title: Liliphant
+repo: https://github.com/walkover-mcp/liliphant
+sha: a9b23502500b5c62b2dc6b7d987ef07ef9dd4584
+description: >-
+  Meeting memory through Liliphant's hosted MCP server (Streamable HTTP, OAuth): list your
+  meetings and ask what was decided, who promised what or what is still blocked, with answers
+  quoted from the meeting they came from. Portable Agent Plugins v1 package (plugin.json +
+  mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool
+  call goes to mcp.liliphant.com, signed in as the user through Liliphant's OAuth sign-in, and
+  acts on that account. Write-capable tool: call_any_api_of_liliphant. The package marks the
+  server untrusted, so Hermes asks before each call. Tool results enter the session context and so
+  reach the user's model provider. Hermes stores and refreshes the OAuth tokens. The tool list
+  comes from the server at run time, so the pinned commit doesn't cover it.
+maintainer: Walkover
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/walkover-mcp/liliphant#readme
+version: "1.0.0"
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp add liliphant --url https://mcp.liliphant.com/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

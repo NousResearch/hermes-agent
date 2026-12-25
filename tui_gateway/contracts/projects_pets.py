@@ -250,6 +250,9 @@ class ProjectTreeSession(StoredSessionRow):
     sidebar renders, stamped with the profile it belongs to."""
 
     profile: str | None = None
+    #: True only when the session has a live running turn (in-process running session or active
+    #: turn lease), distinct from the 300s ``is_active`` activity window (#175950).
+    is_running: bool | None = None
 
 
 class ProjectTreeLane(Result):

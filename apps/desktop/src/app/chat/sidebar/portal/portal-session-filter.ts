@@ -51,7 +51,7 @@ function effectiveDotState(
   row: SessionInfo,
   dotStates: Readonly<Record<string, SessionDotState>>
 ): SessionDotState | undefined {
-  return dotStates[row.id] ?? (row.is_active ? 'working' : undefined)
+  return dotStates[row.id] ?? (row.is_running ? 'working' : undefined)
 }
 
 /** Narrow sessions by selected status buckets and optional messaging-source exclusion. */

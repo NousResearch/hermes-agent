@@ -4,7 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { arrangeAgentChats } from './agent-chat-order'
-import { hasPortalSessionFilter, sortPortalSessions } from './portal-session-filter'
+import { filterPortalSessions, hasPortalSessionFilter, sortPortalSessions } from './portal-session-filter'
 
 const chat = (id: string, lastActive: number, extra: Partial<SessionInfo> = {}) =>
   makeSessionInfo({ id, connection_id: 'local', last_active: lastActive, profile: 'default', title: id, ...extra })
@@ -43,5 +43,43 @@ describe('status filter with every bucket ticked (HADESK-792)', () => {
     expect(hasPortalSessionFilter([...every], false)).toBe(false)
     expect(hasPortalSessionFilter(['working', 'idle'], false)).toBe(true)
     expect(hasPortalSessionFilter([...every], true)).toBe(true)
+  })
+})
+
+describe('status filter and status sort vs 300s is_active window (#175950)', () => {
+  it('treats recently finished chats with is_active=true as idle, while keeping live working and running shelf rows in working', () => {
+    const recentlyFinished = chat('finished-recent', 500, { is_active: true })
+    const liveWorking = chat('live-working', 400, { is_active: true })
+    const deepShelfRunning = chat('shelf-running', 100, { is_active: true, is_running: true })
+    const unreadRecent = chat('unread-recent', 450, { is_active: true })
+    const oldIdle = chat('old-idle', 50, { is_active: false })
+    const rows = [recentlyFinished, liveWorking, deepShelfRunning, unreadRecent, oldIdle]
+    const dotStates = {
+      'live-working': 'working' as const,
+      'unread-recent': 'unread' as const
+    }
+
+    expect(ids(filterPortalSessions(rows, ['working'], dotStates))).toEqual(['live-working', 'shelf-running'])
+    expect(ids(filterPortalSessions(rows, ['idle'], dotStates))).toEqual(['finished-recent', 'old-idle'])
+    expect(ids(filterPortalSessions(rows, ['unread'], dotStates))).toEqual(['unread-recent'])
+  })
+
+  it('ranks recently finished chats with is_active=true as idle under status ordering', () => {
+    const recentlyFinished = chat('finished-recent', 900, { is_active: true })
+    const unread = chat('unread', 400, { is_active: false })
+    const liveWorking = chat('live-working', 300, { is_active: true })
+    const deepShelfRunning = chat('shelf-running', 200, { is_active: true, is_running: true })
+    const rows = [recentlyFinished, unread, liveWorking, deepShelfRunning]
+    const dotStates = {
+      'live-working': 'working' as const,
+      unread: 'unread' as const
+    }
+
+    expect(ids(sortPortalSessions(rows, 'status', dotStates))).toEqual([
+      'live-working',
+      'shelf-running',
+      'unread',
+      'finished-recent'
+    ])
   })
 })

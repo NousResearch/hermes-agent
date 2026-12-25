@@ -137,17 +137,22 @@ _SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
     rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(')",
     re.IGNORECASE,
 )
+# Cut by a capture cap: the quote is still open where the capture ends. An open quote that a later line
+# closes, or source code that ends its own string there (``"curl -H 'x-api-key: " + key``), is not a cut
+# header. The bound keeps a stray quote from hiding more than the last few lines.
+_CUT_DOUBLE_QUOTED = r'(?:\\[\s\S]|[^"\\]){1,4096}\\?\Z'
+_CUT_SINGLE_QUOTED = r"[^']{1,4096}\Z"
 _SECRET_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE = re.compile(
     rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
-    r'((?:\\[^\r\n]|[^"\\\r\n])+(?:\\)?)(?=\r?\n|\Z)',
+    rf'((?:\\[^\r\n]|[^"\\\r\n])+(?:\\)?(?=\r?\n?\Z)|(?![ \t]*[\'`]){_CUT_DOUBLE_QUOTED})',
     re.IGNORECASE | re.MULTILINE,
 )
 _SECRET_HEADER_SINGLE_QUOTED_UNTERMINATED_RE = re.compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
-    rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(?=\r?\n|\Z)",
+    rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+(?=\r?\n?\Z)|(?![ \t]*[\"`]){_CUT_SINGLE_QUOTED})",
     re.IGNORECASE | re.MULTILINE,
 )
 _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
@@ -216,13 +221,15 @@ _COOKIE_HEADER_DOUBLE_QUOTED_UNTERMINATED_RE = re.compile(
     r'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     r'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     r'((?:Set-)?Cookie:[ \t]*)'
-    r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+=(?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
+    r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+='
+    rf'(?:(?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?(?=\r?\n?\Z)|{_CUT_DOUBLE_QUOTED}))',
     re.IGNORECASE | re.MULTILINE,
 )
 _COOKIE_HEADER_SINGLE_QUOTED_UNTERMINATED_RE = re.compile(
     r"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     r"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
-    r"((?:Set-)?Cookie:[ \t]*)([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^'\r\n]*)(?=\r?\n|\Z)",
+    r"((?:Set-)?Cookie:[ \t]*)([!#$%&'*+\-.^_`|~0-9A-Za-z]+="
+    rf"(?:[^'\r\n]*(?=\r?\n?\Z)|{_CUT_SINGLE_QUOTED}))",
     re.IGNORECASE | re.MULTILINE,
 )
 _COOKIE_HEADER_UNQUOTED_CURL_RE = re.compile(
@@ -347,7 +354,7 @@ def redact_header_credentials(text: str) -> str:
 
 
 def redact_unterminated_quoted_headers(text: str) -> str:
-    """Mask quoted curl secret/cookie headers cut mid-line by a capture cap.
+    """Mask a quoted curl secret/cookie header that is still open where a capped capture ends.
 
     Kept separate from ``redact_header_credentials`` so ordinary multi-line source
     code is never rewritten during normal file reads.

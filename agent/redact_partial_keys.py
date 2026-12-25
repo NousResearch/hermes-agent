@@ -5,6 +5,8 @@ import re
 # A partial print keeps only one armor line: ``head`` of a key file has BEGIN + body, ``tail``
 # has body + END. The full-block pattern needs both, so those body lines leaked verbatim.
 _PRIVATE_KEY_ARMOR_RE = re.compile(r"-----(BEGIN|END)[A-Z ]*PRIVATE KEY(?: BLOCK)?-----")
+# Code that names a PGP marker as a whole string (``if "-----BEGIN … BLOCK-----" in text:``) holds no key.
+_QUOTED_PGP_MARKER_RE = re.compile(r"""(["'`])-----(?:BEGIN|END)[A-Z ]*PRIVATE KEY BLOCK-----\\?\1""")
 # Optional RFC 4880 PGP armor header lines (``Version: ...``, ``Comment: ...``) before the blank line,
 # and optional Radix-64 CRC24 checksum line (``=njUN``) immediately before ``-----END ... BLOCK-----``.
 _PGP_ARMOR_HEADER_RE = re.compile(r"[ \t]*[A-Za-z][A-Za-z0-9-]*:[ \t][^\r\n]*")
@@ -25,7 +27,7 @@ def _redact_partial_private_keys(text: str) -> str:
     drop: set[int] = set()
     for i, line in enumerate(lines):
         m = _PRIVATE_KEY_ARMOR_RE.search(line)
-        if not m:
+        if not m or _QUOTED_PGP_MARKER_RE.search(line):
             continue
         step = 1 if m.group(1) == "BEGIN" else -1
         j = i + step

@@ -258,3 +258,51 @@ def test_pgp_private_key_tail_with_checksum_line_is_redacted():
     # Lone checksum + END with no body above stays untouched.
     lone = "=njUN\n-----END PGP PRIVATE KEY BLOCK-----\n"
     assert redact_sensitive_text(lone) == lone
+
+
+def _published(tmp_path, monkeypatch, raw):
+    from tools.terminal_output_artifacts import publish_terminal_output
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    ref = publish_terminal_output(_make_capture(tmp_path, raw, capped=True), len(raw), "cat", ())["uri"]
+    return json.loads(read_file_tool(ref, offset=1, limit=50, task_id="t"))["content"]
+
+
+def test_capped_capture_leaves_complete_source_lines_alone(tmp_path, monkeypatch):
+    """Only a header still open where the capture ends was cut by the cap."""
+    lines = [
+        "cmd = (\"curl -H 'x-api-key: \" + key)",
+        "alt = ('curl -H \"x-auth-token: ' + key)",
+        "jar = (\"curl -H 'Cookie: \" + cookie)",
+    ]
+    for tail in ("next line \n", "it's 'quoted' and \"quoted\" later \n" * 200):
+        content = _published(tmp_path, monkeypatch, "\n".join(lines) + "\n" + tail)
+        for line in lines:
+            assert line in content
+
+
+def test_header_opened_on_an_earlier_line_is_masked_when_the_cap_cuts_it(tmp_path, monkeypatch):
+    for raw in (
+        'curl -H "x-api-key: alpha one \\\n bravo two ',
+        "curl -H 'x-api-key: alpha one\n bravo two ",
+        'curl -H "Cookie: sid=alpha; t=one \\\n u=bravo two ',
+        "curl -H 'Cookie: sid=alpha; t=one\n u=bravo two ",
+    ):
+        content = _published(tmp_path, monkeypatch, "before\n" + raw)
+        assert "before" in content and "***" in content
+        assert not any(part in content for part in ("alpha", "one", "bravo")), content
+
+
+def test_code_that_names_a_pgp_marker_is_not_a_key():
+    from agent.redact import redact_sensitive_text
+
+    begin, end = (f"-----{edge} PGP PRIVATE KEY BLOCK-----" for edge in ("BEGIN", "END"))
+    body = "lQOYBGX0123456789ABCDEFGHIJKLMNOP"
+    for code in (
+        f'if "{begin}" in text:\nprivatekeyfound=True\n',
+        f"privatekeyfound=True\nif '{end}' in text:\n",
+        f'note = "find \\"{begin}\\""\nprivatekeyfound=True\n',
+    ):
+        assert redact_sensitive_text(code) == code
+    for key in (f'KEY = """{begin}\n\n{body}\n', f'KEY="{begin}\n\n{body}\n', f'{body}\n=njUN\n{end}"""\n'):
+        assert body not in redact_sensitive_text(key)

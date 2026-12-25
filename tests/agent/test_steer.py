@@ -1211,3 +1211,77 @@ class TestMidTurnUserRowsKeepPlatformMessageId:
         rows = self._drained_rows(agent, redirect=False)
         assert rows[-1]["platform_message_id"] == "tg-newest"
         assert db.messages.has_platform_message_id(session_id, "tg-newest")
+
+    @pytest.mark.asyncio
+    async def test_a_merged_row_keeps_the_newest_id_it_can_find(self, tmp_path, monkeypatch):
+        """``_platform_message_id_of`` keeps the newest part THAT HAS an id: a client-submitted steer
+        (no platform id) merged after a platform message does not blank the platform message's id —
+        the row still carries it, so the id-keyed readers can key it (#176284)."""
+        from tests.fixtures.storage_seed import seed_session
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-merged-no-id", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        runner._hm_busy_steer(self._event("tighten the summary", "tg-platform"), agent, "key")
+        agent.steer("and cite the source")  # client-submitted: carries no platform message id
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert rows[-1]["platform_message_id"] == "tg-platform"
+        assert db.messages.has_platform_message_id(session_id, "tg-platform")
+
+    @pytest.mark.asyncio
+    async def test_a_non_string_platform_message_id_is_stored_as_the_turn_opening_path_stores_it(
+        self, tmp_path, monkeypatch
+    ):
+        """Telegram message ids are ints. The turn-opening row stores ``str(event.message_id)``
+        (gateway/run_turn_persistence.py ``_hmwa_user_transcript_entry``; gateway/run_turn_runner.py
+        ``persist_user_platform_id = str(ctx.inbound_message_id)``) and the dedup reader str()s the
+        same, so the mid-turn row must carry the same string form — a raw int here would silently
+        miss the id-keyed readers on SQLite text/integer affinity."""
+        from gateway.platforms.event import inbound_platform_message_id
+        from tests.fixtures.storage_seed import seed_session
+
+        event = self._event("tighten the summary", 12345)  # an int id, as Telegram delivers it
+        # The mid-turn coercion matches the turn-opening coercion for the SAME event.
+        assert inbound_platform_message_id(event) == str(event.message_id) == "12345"
+
+        db = storage_handle(tmp_path)
+        session_id = seed_session(db, "sess-int-id", "gateway")
+        agent = self._midturn_agent(db, session_id)
+        runner = self._runner(tmp_path, monkeypatch)
+        runner._session_state("key").turn.agent = agent
+        runner._hm_busy_steer(event, agent, "key")
+
+        rows = self._drained_rows(agent, redirect=False)
+        assert rows[-1]["platform_message_id"] == "12345"
+        assert db.messages.has_platform_message_id(session_id, "12345")
+
+    def test_a_redirect_that_degrades_to_a_steer_keeps_the_inbound_platform_message_id(self):
+        """During tool execution ``redirect()`` degrades to ``steer()``; the id rides the degraded
+        steer's part, so the row it becomes keeps it (#176284)."""
+        from agent.voice_turn_route import spoken_steer_row
+
+        agent = _bare_agent()
+        agent._executing_tools = True
+        assert agent.redirect("also check migrations", platform_message_id="tg-1") is True
+        assert agent._pending_redirect is None
+        assert agent._pending_steer == "also check migrations"
+        row = spoken_steer_row(agent, agent._drain_pending_steer())
+        assert row["platform_message_id"] == "tg-1"
+
+    def test_hand_back_unapplied_redirect_rebuffers_the_inbound_platform_message_id(self):
+        """The restart cap ends the turn with corrections it never took: ``hand_back_unapplied_redirect``
+        re-buffers each as a steer WITH its platform message id, so the row they become keeps it
+        (#176284)."""
+        from agent.interrupt_control import hand_back_unapplied_redirect
+        from agent.voice_turn_route import spoken_steer_row
+
+        agent = _bare_agent()
+        agent._model_request_active.set()
+        assert agent.redirect("use Postgres instead", platform_message_id="tg-1") is True
+        hand_back_unapplied_redirect(agent)
+        assert agent._pending_steer == "use Postgres instead"
+        row = spoken_steer_row(agent, agent._drain_pending_steer())
+        assert row["platform_message_id"] == "tg-1"

@@ -416,8 +416,8 @@ class ComputeHost:
                 "attached_images": [], "image_counter": 0,
                 "cwd": str(frame.get("cwd") or os.getcwd()), "cols": int(frame.get("cols") or 80),
                 "explicit_cwd": bool(frame.get("explicit_cwd")),
-                "slash_worker": None, "show_reasoning": server._load_show_reasoning(),
-                "tool_progress_mode": server._load_tool_progress_mode(), "edit_snapshots": {},
+                "slash_worker": None, "show_reasoning": server._load_show_reasoning(profile_home),
+                "tool_progress_mode": server._load_tool_progress_mode(profile_home), "edit_snapshots": {},
                 "tool_started_at": {}, "model_override": frame.get("model_override"),
                 "source": server._resolve_session_source(frame.get("source")),
                 "transport": self._transport}

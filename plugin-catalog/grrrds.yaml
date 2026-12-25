@@ -1,0 +1,19 @@
+name: grrrds
+repo: https://github.com/mannystatus/hermes-grrrds
+sha: 5818d1c4b25253526e08fcca7d42e7c2d934e344
+subdir: ""
+title: Grrrds
+description: "Checks installed skills, plugins and connectors for warning signs, checks new and changed ones on each turn, and asks or refuses before an unapproved one is used. Also checks this Hermes version for known vulnerabilities and its settings for common mistakes, and scores how up to date Hermes and the computer are. Disclosure: no network calls and no telemetry. Reads the skills and plugins folders and config.yaml, and checks file permissions on .env without opening it. Reads the operating system's version and update records. Adds short notices to the chat. Writes only to its own data folder, or to an export file you name."
+maintainer: mannystatus
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+version: "0.7.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

@@ -662,3 +662,140 @@ def test_a_user_edit_landing_after_the_precheck_stays_active_in_the_commit(store
     assert live.count("edited inside the window") == 1  # the newer edit keeps its single active row
     assert "start" not in live  # the stale pre-edit body was never republished
     other.close()
+
+
+def _reload_repaired(store, session_id: str, loader: str) -> list[dict]:
+    if loader == "resume":
+        return [m.as_openai_message() for m in store.messages.read_resume_conversations(session_id).model]
+    return conversation(store, session_id, ConversationRequest(repair_alternation=True))
+
+
+@pytest.mark.parametrize("loader", ["plain", "resume"], ids=["reload", "resume_projection"])
+@pytest.mark.parametrize(
+    "repair_shape",
+    ["consecutive_assistant", "consecutive_user", "unanswered_tool_call"],
+)
+def test_in_place_prune_succeeds_past_repaired_durable_rows(store, loader: str, repair_shape: str) -> None:
+    """Alternation repair on load pops ``_DB_PERSISTED_MARKER`` on merged/trimmed durable rows
+    while intentionally leaving the underlying rows on disk. When a proactive prune edits only
+    other tool results, ``_rewrite_pruned_rows_in_place`` must keep those untouched durable
+    survivors in place instead of silently falling back to a full-transcript ``compact`` rewrite.
+    """
+    session_id = f"PRUNE_REPAIRED_{loader}_{repair_shape}"
+    seed_session(store, session_id, "telegram")
+    history = _history()
+    if repair_shape == "consecutive_assistant":
+        # Two consecutive durable assistant messages before the remaining durable tail.
+        history = [
+            history[0],
+            {"role": "assistant", "content": "first reply"},
+            {"role": "assistant", "content": "second reply"},
+            *history[1:],
+        ]
+    elif repair_shape == "consecutive_user":
+        history = [
+            history[0],
+            {"role": "user", "content": "follow-up before assistant"},
+            *history[1:],
+        ]
+    else:
+        history = [
+            history[0],
+            {
+                "role": "assistant",
+                "content": "partial turn",
+                "tool_calls": [{
+                    "id": "call_orphan",
+                    "type": "function",
+                    "function": {"name": "terminal", "arguments": '{"command":"ls"}'},
+                }],
+            },
+            *history[1:],
+        ]
+    seed_messages(store, session_id, *history)
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    messages = _reload_repaired(store, session_id, loader)
+    assert any(not m.get("_db_persisted") for m in messages[:-1]), "fixture must drop _db_persisted mid-history"
+
+    rows_before = len(_rows(store, session_id))
+    with patch.object(store.messages, "compact", wraps=store.messages.compact) as full_rewrite:
+        pruned, count = agent.context_compressor.prune_tool_results_only(messages, current_tokens=120_000)
+
+    assert count >= 1
+    assert pruned is not messages
+    assert full_rewrite.call_count == 0
+    # Only the pruned rows gained archived twins (no full-transcript duplication).
+    rows_after = _rows(store, session_id)
+    assert len(rows_after) == rows_before + count
+    assert sum(1 for r in rows_after if r["active"]) == rows_before
+
+
+def test_in_place_prune_still_falls_back_when_durable_user_merged_with_unwritten_turn(store) -> None:
+    """A durable user row that absorbed an *unpersisted* user turn carries ``_merged_turn_prefix``
+    without ``_merged_durable_rows``. Sitting before later durable rows, it still holds new text
+    not yet on disk and must take the full-writer fallback rather than being skipped in place.
+    """
+    session_id = "PRUNE_REPAIRED_UNWRITTEN_MERGE"
+    seed_session(store, session_id, "telegram")
+    seed_messages(store, session_id, *_history())
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    messages = conversation(store, session_id, _WITH_ROW_IDS)
+    merged_with_unwritten = {
+        **messages[0],
+        "content": f"{messages[0]['content']}\n\nnew unpersisted text",
+        "_merged_turn_prefix": messages[0]["content"],
+    }
+    merged_with_unwritten.pop("_db_persisted", None)
+    merged_with_unwritten.pop("_merged_durable_rows", None)
+    held = [merged_with_unwritten, *messages[1:]]
+
+    with patch.object(store.messages, "compact", wraps=store.messages.compact) as full_rewrite:
+        _, count = agent.context_compressor.prune_tool_results_only(held, current_tokens=120_000)
+
+    assert count >= 1
+    assert full_rewrite.call_count == 1
+    assert any("new unpersisted text" in (m.get("content") or "") for m in conversation(store, session_id))
+
+
+def test_in_place_prune_still_falls_back_when_repaired_row_itself_is_edited(store) -> None:
+    """If the prune edits a repair-merged durable row itself, a single-row in-place rewrite
+    cannot represent the multi-row merge and must fall back to ``compact``.
+    """
+    session_id = "PRUNE_REPAIRED_ROW_EDITED"
+    seed_session(store, session_id, "telegram")
+    large_arg = "x" * 24_000
+    history = [
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "part one"},
+        {
+            "role": "assistant",
+            "content": "part two",
+            "tool_calls": [{
+                "id": "call_merged",
+                "type": "function",
+                "function": {"name": "write_file", "arguments": json.dumps({"path": "a.txt", "content": large_arg})},
+            }],
+        },
+        _tool_result("call_merged", "wrote a.txt"),
+        *_history()[1:],
+    ]
+    seed_messages(store, session_id, *history)
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    messages = _reload_repaired(store, session_id, "plain")
+    repaired_idx = next(
+        i for i, m in enumerate(messages)
+        if m.get("role") == "assistant" and not m.get("_db_persisted") and m.get("tool_calls")
+    )
+    edited = list(messages)
+    edited[repaired_idx] = {**messages[repaired_idx], "content": "edited merged assistant"}
+
+    with patch.object(store.messages, "rewrite_pruned_rows", wraps=store.messages.rewrite_pruned_rows) as in_place:
+        res = agent.context_compressor._rewrite_pruned_rows_in_place(
+            agent._session_db, session_id, messages, edited, {}, persistence=store,
+        )
+
+    assert res is None
+    assert in_place.call_count == 0

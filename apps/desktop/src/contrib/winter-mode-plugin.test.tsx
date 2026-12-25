@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
@@ -31,13 +31,19 @@ const context: never = new Proxy({} as never, {
   set: () => true
 })
 
-function show(overrides: Partial<ChatOverlay> = {}) {
+function show(overrides: Partial<ChatOverlay> = {}, notice = false) {
   const contribution = registry.getArea(CHAT_OVERLAY_AREA).find(item => item.source === 'plugin:winter-mode')
   return render(
     <TooltipProvider>
-      <ChatOverlayContext value={{ chat: { ...chat, ...overrides }, reserve: () => () => {} }}>
-        {contribution?.render && <ContribRender render={contribution.render} />}
-      </ChatOverlayContext>
+      <div data-chat-surface="">
+        <div data-slot="composer-dock">
+          <div data-slot="composer-above">{notice && <div data-slot="composer-connection-notice" />}</div>
+          <div data-slot="composer-surface" />
+        </div>
+        <ChatOverlayContext value={{ chat: { ...chat, ...overrides }, reserve: () => () => {} }}>
+          {contribution?.render && <ContribRender render={contribution.render} />}
+        </ChatOverlayContext>
+      </div>
     </TooltipProvider>
   )
 }
@@ -84,6 +90,24 @@ describe('bundled Winter Mode plugin', () => {
     await start('2027-12-24T12:00')
     show({ landing: false, sessionId: 'a' })
     expect(screen.queryByRole('button')).toBeNull()
+  })
+
+  it('leaves a notice above the composer uncovered', async () => {
+    localStorage.setItem('hermes.plugin.winter-mode.newChat', 'true')
+    await start('2027-12-24T12:00')
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const boxes: Record<string, DOMRect> = {
+        'composer-above': new DOMRect(95, 300, 610, 40),
+        'composer-connection-notice': new DOMRect(100, 300, 200, 34),
+        'composer-surface': new DOMRect(100, 340, 600, 54)
+      }
+      return boxes[this.dataset.slot ?? ''] ?? new DOMRect(0, 0, 800, 700)
+    })
+    const { container } = show({}, true)
+    const layer = () => container.querySelector('canvas')!.parentElement!
+    expect(layer().style.clipPath).toContain('M100 300h200')
+    await act(async () => container.querySelector('[data-slot="composer-connection-notice"]')!.remove())
+    expect(layer().style.clipPath).toBe('')
   })
 
   it('shows nothing outside the season', async () => {

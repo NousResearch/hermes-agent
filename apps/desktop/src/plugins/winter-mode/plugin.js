@@ -10,7 +10,7 @@ import {
   useTheme,
   useValue
 } from '@hermes/plugin-sdk'
-import { Fragment, useEffect, useRef } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
 const ID = 'winter-mode'
@@ -457,6 +457,56 @@ export function sceneBoxes({ width, height, composer, landing }, corner = 0) {
   }
 }
 
+/** The host counts the notices floating above the composer (a lost connection, a send target) as its
+*  top edge, and this layer lies over them. Returns the composer without them, and a clip that cuts
+*  them out of the layer, for the eye and the pointer alike. Null when there are none. */
+export function noticesIn(dock, layer, chat) {
+  const pane = layer.getBoundingClientRect()
+  const scale = pane.width / chat.width
+  const local = element => {
+    const { left, top, width, height } = element.getBoundingClientRect()
+    return { left: (left - pane.left) / scale, top: (top - pane.top) / scale, width: width / scale, height: height / scale }
+  }
+  let holes = ''
+  for (const notice of dock.querySelectorAll('[data-slot="composer-above"] > *, [data-slot="composer-reply-bar"]')) {
+    const { left, top, width, height } = local(notice)
+    if (width > 0 && height > 0) {
+      const r = Math.min(parseFloat(getComputedStyle(notice).borderTopLeftRadius) || 0, width / 2, height / 2)
+      const arc = (x, y) => `a${r} ${r} 0 0 1 ${x} ${y}`
+      holes += `M${left + r} ${top}h${width - 2 * r}${arc(r, r)}v${height - 2 * r}${arc(-r, r)}h${2 * r - width}${arc(-r, -r)}v${2 * r - height}${arc(r, -r)}Z`
+    }
+  }
+  if (!holes) {
+    return null
+  }
+  const clipPath = `path(evenodd, "M0 0H${chat.width}V${pane.height / scale}H0Z${holes}")`
+  const strip = dock.querySelector('[data-slot="composer-above"]')
+  const input = dock.querySelector('[data-slot="composer-surface"]')
+  if (!strip || !input || local(strip).height <= 0) {
+    return { clipPath, composer: chat.composer }
+  }
+  const { left, top, width } = local(input)
+  const cards = [...dock.querySelectorAll('.status-drawer, .free-plan-limit-strip')].map(local).filter(card => card.height > 0)
+  return { clipPath, composer: { left, top: Math.min(top, ...cards.map(card => card.top)), width } }
+}
+
+function useNotices(layerRef, chat) {
+  const [notices, setNotices] = useState(null)
+  useLayoutEffect(() => {
+    const dock = layerRef.current.closest('[data-chat-surface]')?.querySelector('[data-slot="composer-dock"]')
+    const measure = () => setNotices(dock ? noticesIn(dock, layerRef.current, chat) : null)
+    measure()
+    // The host only reports a new height; a notice can also change its text and with it its width.
+    const strip = dock?.querySelector('[data-slot="composer-above"]')
+    const observer = new MutationObserver(measure)
+    if (strip) {
+      observer.observe(strip, { characterData: true, childList: true, subtree: true })
+    }
+    return () => observer.disconnect()
+  }, [chat, layerRef])
+  return notices
+}
+
 export const createSnowfall = (fill = 0) => ({
   drift: createField(driftShape, fill),
   hills: createField(hillShape, fill),
@@ -730,7 +780,10 @@ const HANDLE_STYLE = {
   touchAction: 'none'
 }
 
-function Snow({ chat }) {
+function Snow({ chat: reported }) {
+  const layerRef = useRef(null)
+  const notices = useNotices(layerRef, reported)
+  const chat = useMemo(() => (notices ? { ...reported, composer: notices.composer } : reported), [notices, reported])
   const canvasRef = useRef(null)
   const handleRef = useRef(null)
   const chatRef = useRef(chat)
@@ -762,7 +815,9 @@ function Snow({ chat }) {
   useEffect(() => onActivity(activity => sceneRef.current?.onActivity(activity)), [onActivity])
 
   const { drift } = sceneBoxes(chat, 0)
-  return jsxs(Fragment, {
+  return jsxs('div', {
+    ref: layerRef,
+    style: { position: 'absolute', inset: 0, clipPath: notices?.clipPath },
     children: [
       jsx('canvas', {
         'aria-hidden': true,

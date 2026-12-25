@@ -14,6 +14,7 @@ picture. Colours come from the theme.
 ## Plugin boundary
 
 `plugin.js` imports only `@hermes/plugin-sdk`, `react` and `react/jsx-runtime`: one `chat.overlay`
-contribution and one settings page. No network, no files, no access to messages or drafts. The three
+contribution and one settings page. It measures the notices in its own pane's composer dock, so they
+stay in front of the snow. No network, no files, no access to messages or drafts. The three
 switches live in plugin-scoped local storage. The standalone edition is the same file with snow in
 new chats on by default.

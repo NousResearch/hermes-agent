@@ -98,7 +98,8 @@ async def _route(connection, ref, row_id, row, before, after):
               'api_text': f"reaction:added:{after['emoji']}",
               **({'reply_to': {'author': 'assistant', 'excerpt': excerpt, 'row_id': row_id}} if excerpt else {})}
     submission = connection.submission(ref, params, use_staged_images=False)
-    await connection.authority.submit(connection.actor, submission, queue_while_restarting=True, resumes_hold=True)
+    await connection.authority.submit(  # the flags a typed reply passes
+        connection.actor, submission, queue_while_restarting=connection._operator is True, resumes_hold=True)
 
 
 async def react(connection, ref, params):

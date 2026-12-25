@@ -16,6 +16,7 @@ from persistence.conversation.sessions import (
     SessionLineageKind,
     SessionQuery,
     SessionWindow,
+    TitleSource,
 )
 
 SID = SessionId("proj-a")
@@ -119,6 +120,21 @@ def test_projected_root_names_its_chain_last(backend, scope_a):
     assert row["id"] == "proj-tip" and row["preview"] == ""
     assert list(row)[-5:] == ["preview", "_lineage_root_id", "_lineage_ids", "continuation_kind", "unread"]
     assert (row["_lineage_root_id"], row["_lineage_ids"], row["continuation_kind"]) == ("proj-root", ["proj-root", "proj-tip"], "compression")
+
+
+def test_projected_row_carries_the_title_source_of_its_title(backend, scope_a):
+    store = backend.open(scope_a)
+    root, tip = SessionId("proj-t-root"), SessionId("proj-t-tip")
+    store.sessions.create(NewSession(session_id=root, source="cli"))
+    store.sessions.set_auto_title(root, "first words", source=TitleSource.DERIVED)
+    store.sessions.end(root, "compression")
+    store.sessions.create(NewSession(session_id=tip, source="cli", parent_session_id=root))
+    store.sessions.set_title(tip, "renamed tip")
+    [entry] = store.sessions.list_sessions(SessionQuery(), SessionWindow(limit=10))
+    row = entry.as_list_row()
+    # CONTRACT: a projected row's title_source belongs to the segment whose title it shows, not to the
+    # root, which keeps its stale 'derived' after the title moves on (Desktop's branch row then hid the rename).
+    assert (row["id"], row["title"], row["title_source"]) == ("proj-t-tip", "renamed tip", "user")
 
 
 def test_cron_row_carries_the_job_keys(backend, scope_a):

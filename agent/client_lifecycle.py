@@ -14,6 +14,7 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from hermes_cli.auth_constants import _decode_jwt_claims
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
+from session_rules.turns import _ALL_MEDIA_PART_TYPES
 from utils import base_url_host_matches, env_float
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
@@ -414,12 +415,19 @@ class ClientLifecycleMixin:
         if not isinstance(api_kwargs, dict):
             return False
 
+        _MEDIA_PAYLOAD_KEYS = (
+            "image_url", "image", "video_url", "input_video", "video",
+            "audio_url", "input_audio", "audio", "document_url", "file", "file_data", "data", "source", "file_id",
+        )
+
         def _contains_image(value: Any) -> bool:
             if isinstance(value, dict):
                 _part_type = value.get("type")
-                return (isinstance(_part_type, str) and _part_type in {"image_url", "input_image"}) or any(
-                    _contains_image(v) for v in value.values()
-                )
+                return (
+                    isinstance(_part_type, str)
+                    and _part_type in _ALL_MEDIA_PART_TYPES
+                    and any(k in value for k in _MEDIA_PAYLOAD_KEYS)
+                ) or any(_contains_image(v) for v in value.values())
             return isinstance(value, list) and any(_contains_image(v) for v in value)
         return any(
             _contains_image(item)

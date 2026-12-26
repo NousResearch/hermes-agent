@@ -1,0 +1,32 @@
+name: cheso
+title: Cheso
+repo: https://github.com/cheso-ai-platform/cheso-hermes
+sha: b875043872d9226b07b79098c4299077d127fb47
+description: >-
+  Turn your ideas, files, and research into a presentation (PPT), image, poster, video, or motion graphic with Cheso.
+  使用 Cheso创意平台，让每一个灵感都能轻松化为PPT、图片、海报、视频与动效等创意作品——从智能生成到团队协作，一站式搞定。
+  Find templates for presentations, edit images, design posters and create videos
+  with motion graphics. Export PowerPoint slides as PPTX or translate documents.
+  支持演示文稿和幻灯片导出、图片编辑与文档翻译。
+  This portable plugin supplies a Skill and a hosted MCP connection. It has no
+  executable code or hooks. Tool calls send prompts, selected files and answers
+  to Cheso via mcp.cheso.ai or Cheso storage. Results and temporary links can
+  reach your model provider. Hermes handles browser OAuth and requests approval
+  for write-capable calls. Creation, translation and exports may consume credits
+  or quota. The remote tool list can change independently of the pinned plugin.
+maintainer: Cheso
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+version: "0.1.1"
+docs_url: https://github.com/cheso-ai-platform/cheso-hermes#connect-your-account
+image: https://raw.githubusercontent.com/cheso-ai-platform/cheso-hermes/b875043872d9226b07b79098c4299077d127fb47/assets/cheso.png
+platforms: []
+known_issues:
+  - "Enable the plugin, then sign in with hermes mcp login cheso in the same Hermes profile."
+  - "A manually configured mcp_servers.cheso entry takes precedence over the packaged endpoint."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

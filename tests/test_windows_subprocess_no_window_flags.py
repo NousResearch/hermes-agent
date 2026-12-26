@@ -597,7 +597,10 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
     vram = hardware._nvidia_vram()
     assert vram == (8192 << 20, 4096 << 20, "NVIDIA GeForce RTX 4060 Ti", 0x250410DE)
     facts = local_models._nvidia_smi_facts()
-    assert facts == dict(gpu_name="NVIDIA GeForce RTX 4060 Ti", gpu_util_percent=12, vram_used_bytes=4096 << 20)
+    assert facts == dict(
+        gpu_name="NVIDIA GeForce RTX 4060 Ti", gpu_util_percent=12, vram_used_bytes=4096 << 20,
+        gpus=[dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=12,
+                   vram_total_bytes=8192 << 20, vram_used_bytes=4096 << 20)])
     vendor = bootstrap._detect_gpu_vendor()
     assert vendor == "nvidia NVIDIA GeForce RTX 4060 Ti"
 
@@ -605,6 +608,39 @@ def test_cached_nvidia_gpu_query_hides_console_window_and_caches(monkeypatch):
     assert len(spawns) == 1, captured  # one poll window, one spawn
     assert spawns[0][1]["creationflags"] == _CREATE_NO_WINDOW
     assert spawns[0][1]["capture_output"] is True
+
+
+def test_cached_nvidia_gpu_query_lists_every_card(monkeypatch):
+    """Multi-GPU hosts: the flat fields stay the primary row's facts, and ``gpus``
+    carries one per-card entry in nvidia-smi order for the statusbar's per-GPU
+    readout."""
+    from hermes_cli.local_runtime import hardware
+    from hermes_cli.web_routers import local_models
+
+    def fake_run(cmd, **kwargs):
+        return _Completed(
+            stdout=(
+                "8192, 5192, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 3000, 34\n"
+                "12288, 5288, NVIDIA GeForce RTX 3060, 0x248410DE, 7000, 12\n"
+            ),
+            returncode=0,
+        )
+
+    monkeypatch.setattr(hardware, "_gpu_query_cache", None)
+    monkeypatch.setattr(hardware, "_nvidia_smi_path", lambda: r"C:\Windows\System32\nvidia-smi.exe")
+    _patch_hide_flags(monkeypatch)
+    monkeypatch.setattr(hardware.subprocess, "run", fake_run)
+
+    facts = local_models._nvidia_smi_facts()
+    assert facts["gpu_name"] == "NVIDIA GeForce RTX 4060 Ti"  # primary row identity
+    assert facts["gpu_util_percent"] == 34
+    assert facts["vram_used_bytes"] == 10000 << 20  # summed across cards: the budget's view
+    assert facts["gpus"] == [
+        dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=34,
+             vram_total_bytes=8192 << 20, vram_used_bytes=3000 << 20),
+        dict(name="NVIDIA GeForce RTX 3060", util_percent=12,
+             vram_total_bytes=12288 << 20, vram_used_bytes=7000 << 20),
+    ]
 
 
 def test_cached_nvidia_gpu_query_failure_is_cached(monkeypatch):

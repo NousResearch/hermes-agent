@@ -4,6 +4,7 @@ import asyncio
 import gc
 import types
 import weakref
+from typing import Any
 
 import pytest
 
@@ -17,14 +18,15 @@ class _Ctx(types.SimpleNamespace):
 
 def _gateway_turn():
     from gateway.run_turn_runner import TurnRunner
-    ctx = _Ctx(source=None)
-    ctx.turn = TurnRunner(None, ctx)
+    ctx: Any = _Ctx(source=None)
+    runner: Any = None
+    ctx.turn = TurnRunner(runner, ctx)
     return ctx
 
 
 def _agent():
     from run_agent import AIAgent
-    agent = AIAgent()
+    agent: Any = AIAgent()
     agent.status_callback = lambda *args: agent
     return agent
 

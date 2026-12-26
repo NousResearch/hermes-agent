@@ -1231,6 +1231,7 @@ def _image():
 async def test_a_stop_holds_messages_sent_before_it_that_have_no_row_yet(tmp_path, monkeypatch, resumed_during_the_copy):
     """An image still being copied and the text waiting behind it were sent before the Stop: both stay
     queued, across a restart too, until the person resumes. A Resume during the copy already did that."""
+    from tests.waiting import async_wait_until
     db, authority = _authority(tmp_path, monkeypatch)
     interactive(authority.persistence)
     turn, conn = StoppableTurn(monkeypatch), _connection(authority)
@@ -1241,14 +1242,17 @@ async def test_a_stop_holds_messages_sent_before_it_that_have_no_row_yet(tmp_pat
         sends = [asyncio.create_task(_call(conn, 'prompt.submit', submission_id='image', text='image', attachments=_image()))]
         assert await asyncio.to_thread(entered.wait, 30)
         sends.append(asyncio.create_task(_call(conn, 'prompt.submit', submission_id='text', text='text')))
-        await asyncio.sleep(0.05)  # it waits for the image's place in the queue
+        await async_wait_until(lambda: authority.sessions['s'].mutation_lock._waiters, timeout=30,
+                               what='the text waiting behind the image')
+        stopped = _seen(monkeypatch)
         calls = [asyncio.create_task(_call(_connection(authority), 'session.interrupt', hold_queue=True,
                                            execution_generation=authority._handle(REF).execution_generation))]
         await asyncio.wait_for(turn.release.wait(), 30)
         if resumed_during_the_copy:
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(stopped.wait(), 30)
             calls.append(asyncio.create_task(_call(conn, 'prompt.resume_queue')))
-            await asyncio.sleep(0.05)
+            await async_wait_until(lambda: len(authority._ordered_writes._waiters or ()) == 2, timeout=30,
+                                   what='the writes of the Stop and the Resume behind the copy')
         release.set()
         replies = await asyncio.wait_for(asyncio.gather(*sends, *calls), 30)
         assert all('error' not in reply for reply in replies), replies

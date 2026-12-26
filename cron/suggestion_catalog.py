@@ -112,6 +112,47 @@ CATALOG: list[CatalogEntry] = [
             "deliver": "origin",
         },
     ),
+    CatalogEntry(
+        key="catalog:inbox-errors-watchdog",
+        title="Inbox errors watchdog",
+        description="Watch for delivery failures (bounces) in your inbox and "
+        "surface only NEW failure patterns — never the same one twice. "
+        "Silent otherwise.",
+        job_spec={
+            "prompt": (
+                "Watchdog: search the user's inbox for delivery failures "
+                "(bounce / Delivery Status Notification) from the last 24h. "
+                "Classify each by pattern (rejected address, quota, "
+                "filtering, temporary delay...). Compare against patterns "
+                "already reported in the last 7 days (check any journal/log "
+                "the user keeps if present). Deliver ONLY patterns that are "
+                "new; if nothing new, respond with [SILENT] so the user is "
+                "not pinged. Requires a connected mail source."
+            ),
+            "schedule": "0 8 * * *",
+            "name": "Inbox errors watchdog",
+            "deliver": "origin",
+        },
+    ),
+    CatalogEntry(
+        key="catalog:git-release-watchdog",
+        title="Git release watchdog",
+        description="Watch a Git repository for new release tags (zero model "
+        "tokens) and ping only when something actually ships.",
+        job_spec={
+            "prompt": (
+                "Check the configured Git repository (accept a URL from the "
+                "user if none is set) for a newer release tag using "
+                "`git ls-remote --tags --refs --sort=-v:refname <repo>` — "
+                "no API key, no model call. If the newest tag changed since "
+                "the last run, report the old and new tags in one line. "
+                "Otherwise respond with [SILENT]."
+            ),
+            "schedule": "every 1h",
+            "name": "Git release watchdog",
+            "deliver": "origin",
+        },
+    ),
 ]
 
 

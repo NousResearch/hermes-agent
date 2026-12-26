@@ -891,7 +891,6 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
-        # _swap_credential rebuilds the client and reapplies base-url-scoped headers.
         # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
         # carries the accumulated base_url / OAuth-detection fixes (#33163).
         agent._swap_credential(entry)
@@ -922,7 +921,8 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
     replay that cached verdict, so they return before loading the pool.
     """
     if primary_provider != "openai-codex":
-        return False
+        from agent.fallback_cooldown import plugin_quota_reopened_early
+        return plugin_quota_reopened_early(agent, primary_provider, load_primary_pool)
     from hermes_cli.auth_codex import CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
     now = time.monotonic()
     if now - getattr(agent, "_codex_reopen_checked_at", float("-inf")) < CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:

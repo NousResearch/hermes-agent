@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from gateway.run import GatewayRunner
 from tests.agent.test_prepared_compaction import _compressor, _messages, _summary_row
 

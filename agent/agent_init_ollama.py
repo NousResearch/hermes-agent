@@ -11,13 +11,17 @@ def _configure_ollama_num_ctx(agent, _model_cfg, _config_context_length):
     # Ollama defaults num_ctx to 2048, so detect the max window and send num_ctx per request.
     # model.ollama_num_ctx overrides; model.context_length caps the detected value (VRAM).
     agent._ollama_num_ctx: int | None = None
-    _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) else None
+    # num_ctx is a local-server setting. A stale model.ollama_num_ctx left in a profile's config
+    # after it moved to a hosted provider must not leak into requests or clamp the compressor's
+    # window (a 64K clamp on a 1M model turned the 0.6 threshold into 55,705).
+    _local = is_local_server(agent.base_url, agent.provider)
+    _override = _model_cfg.get("ollama_num_ctx") if isinstance(_model_cfg, dict) and _local else None
     if _override is not None:
         try:
             agent._ollama_num_ctx = int(_override)
         except (TypeError, ValueError):
             _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _override)
-    if agent._ollama_num_ctx is None and is_local_server(agent.base_url, agent.provider):
+    if agent._ollama_num_ctx is None and _local:
         try:
             # api_key may be a callable (Entra token provider); detection needs a string.
             _key = agent.api_key if isinstance(agent.api_key, str) else ""

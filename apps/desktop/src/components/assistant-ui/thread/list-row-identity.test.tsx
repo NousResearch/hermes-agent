@@ -517,3 +517,15 @@ describe('transcript row identity', () => {
     expect(turnRows(container).length).toBeGreaterThan(initialRows)
   })
 })
+
+it('reserves one line, not one row per call, for the folded work of an unrendered settled turn', async () => {
+  const messages = storedTurns(0)
+  const calls = Array.from({ length: 100 }, (_, n) => echoCall(n))
+  messages[1] = { ...messages[1]!, content: [...calls, { type: 'text', text: 'All echoes ran.' }] } as ThreadMessage
+  const { container } = render(<Harness messages={messages} />)
+  await waitFor(() => expect(turnRows(container)).toHaveLength(4))
+
+  // Prompt (2) and answer (2) as in the text-only turn below it, plus the "Worked for" line (1), at 75px each.
+  const reserved = turnRows(container).map(row => row.style.getPropertyValue('contain-intrinsic-size'))
+  expect(reserved.slice(0, 2)).toEqual(['auto 375px', 'auto 300px'])
+})

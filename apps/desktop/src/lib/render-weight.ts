@@ -1,4 +1,4 @@
-import { isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
+import { isCardTool, isFileEditTool, isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 
 /**
  * Render cost of one message's content parts, in budget units.
@@ -38,7 +38,10 @@ const MAX_MEASURED_MESSAGE_CHARS = 300 * RENDER_WEIGHT_CHARS
 
 const storeWeightCache = new WeakMap<object, number>()
 const paintWeightCache = new WeakMap<object, number>()
+const heightCache = new WeakMap<object, string>()
 const NON_RENDERED_CONTENT_FIELDS = new Set(['id', 'role', 'toolCallId', 'toolName', 'type'])
+const DATA_URI_BASE64 = /^data:[^,]{0,120};base64,/i
+const INLINE_DATA_URI_BASE64 = /data:[^,\s)"']{0,120};base64,[A-Za-z0-9+/=]+/gi
 
 /**
  * What a collapsed row costs the DOM: one line of scaffolding.
@@ -73,7 +76,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * whole message rather than reset per part, so a message of many huge parts
  * cannot walk past the ceiling one part at a time.
  */
-function payloadCharacters(roots: readonly unknown[], budget: number): number {
+function payloadCharacters(roots: readonly unknown[], budget: number, ignoreBase64 = false): number {
   const seen = new WeakSet<object>()
   const pending: unknown[] = [...roots]
   let characters = 0
@@ -82,7 +85,13 @@ function payloadCharacters(roots: readonly unknown[], budget: number): number {
     const value = pending.pop()
 
     if (typeof value === 'string') {
-      characters += Math.min(value.length, budget - characters)
+      if (ignoreBase64 && DATA_URI_BASE64.test(value)) {
+        continue
+      }
+
+      const len =
+        ignoreBase64 && value.includes(';base64,') ? value.replace(INLINE_DATA_URI_BASE64, '').length : value.length
+      characters += Math.min(len, budget - characters)
 
       continue
     }
@@ -215,4 +224,81 @@ export function messagePaintWeight(content: unknown): number {
   paintWeightCache.set(content, weight)
 
   return weight
+}
+
+/** Marks a height entry whose message holds work that a settled turn folds away. */
+const FOLDED_WORK = 'w'
+
+/** What one part keeps on screen in a settled turn, or null when it folds into the turn's work line. */
+function partHeightWeight(part: unknown, measure: (parts: readonly unknown[]) => number): null | number {
+  if (!isRecord(part)) {
+    return 1
+  }
+
+  if (part.type === 'reasoning') {
+    return null
+  }
+
+  if (part.type === 'image' || part.type === 'file') {
+    return CARD_WEIGHT
+  }
+
+  if (part.type !== 'tool-call') {
+    return measure([part])
+  }
+
+  const toolName = typeof part.toolName === 'string' ? part.toolName : ''
+
+  if (isSilentTool(toolName)) {
+    return 0
+  }
+
+  return keepsWhenWorkFolded({ result: part.result, toolName }) ? CARD_WEIGHT : null
+}
+
+/** One message's share of its settled turn's height, as an entry for `turnHeightWeight`: the
+ *  weight of what stays on screen, marked when the message also holds work that folds. Separate
+ *  from `messagePaintWeight`, which the DOM render budget spends: attachments count as a fixed
+ *  card and inline base64 data URLs contribute no characters. */
+export function messageHeightEntry(content: unknown): string {
+  if (!Array.isArray(content)) {
+    return '1'
+  }
+
+  const cached = heightCache.get(content)
+
+  if (cached !== undefined) {
+    return cached
+  }
+
+  let remaining = MAX_MEASURED_MESSAGE_CHARS
+
+  const measure = (parts: readonly unknown[]) => {
+    const characters = payloadCharacters(parts, remaining, true)
+    remaining -= characters
+
+    return parts.length + Math.ceil(characters / RENDER_WEIGHT_CHARS)
+  }
+
+  let weight = 0
+  let folds = false
+
+  for (const part of content) {
+    const height = partHeightWeight(part, measure)
+    weight += height ?? 0
+    folds ||= height === null
+  }
+
+  const entry = folds ? `${weight}${FOLDED_WORK}` : `${Math.max(1, weight)}`
+  heightCache.set(content, entry)
+
+  return entry
+}
+
+/** Height weight of one settled turn for `contain-intrinsic-size`: what its messages keep on
+ *  screen, plus one row for the "Worked for…" line all of their thoughts and calls fold into. */
+export function turnHeightWeight(entries: readonly (string | undefined)[]): number {
+  const visible = entries.reduce((sum, entry) => sum + (parseInt(entry ?? '1', 10) || 0), 0)
+
+  return visible + (entries.some(entry => entry?.endsWith(FOLDED_WORK)) ? COLLAPSED_ROW_WEIGHT : 0)
 }

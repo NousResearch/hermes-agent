@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { publishWorkspaceGeometry } from './geometry'
+import { $paneStates } from '@/store/panes'
+
+import { beginSashDrag, endSashDrag, publishWorkspaceGeometry } from './geometry'
+import { $hiddenTreePanes } from './tree/store'
+import { $routeCollapsedPanes } from './tree/store-route-collapse'
 
 class TestResizeObserver {
   observe() {}
@@ -62,4 +66,161 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
       }
     }
   )
+
+  it('publishes per-group artwork origins for sidebar-scoped Window Glass split panes and clears them on dispose', () => {
+    window.document.documentElement.setAttribute('data-hermes-glass', '')
+    window.document.documentElement.setAttribute('data-hermes-glass-scope', 'sidebar')
+    const workspace = window.document.createElement('div')
+    workspace.setAttribute('data-session-anchor', 'workspace')
+    workspace.getBoundingClientRect = () =>
+      ({
+        bottom: 900,
+        height: 890,
+        left: 541,
+        right: 1434,
+        toJSON: () => ({}),
+        top: 7,
+        width: 893,
+        x: 541,
+        y: 7
+      }) as DOMRect
+    const makeGroup = (left: number, top: number) => {
+      const g = window.document.createElement('div')
+      g.setAttribute('data-tree-group', '')
+      g.getBoundingClientRect = () =>
+        ({
+          bottom: top + 400,
+          height: 400,
+          left,
+          right: left + 400,
+          toJSON: () => ({}),
+          top,
+          width: 400,
+          x: left,
+          y: top
+        }) as DOMRect
+      window.document.body.appendChild(g)
+      return g
+    }
+    const leftPane = makeGroup(541, 7)
+    const rightPane = makeGroup(950, 7)
+    const lowerPane = makeGroup(541, 460)
+    window.document.body.appendChild(workspace)
+
+    const stop = publishWorkspaceGeometry()
+    try {
+      expect(leftPane.style.getPropertyValue('--artwork-origin-x')).toBe('541px')
+      expect(leftPane.style.getPropertyValue('--artwork-origin-y')).toBe('7px')
+      expect(rightPane.style.getPropertyValue('--artwork-origin-x')).toBe('950px')
+      expect(rightPane.style.getPropertyValue('--artwork-origin-y')).toBe('7px')
+      expect(lowerPane.style.getPropertyValue('--artwork-origin-x')).toBe('541px')
+      expect(lowerPane.style.getPropertyValue('--artwork-origin-y')).toBe('460px')
+    } finally {
+      stop()
+      window.document.documentElement.removeAttribute('data-hermes-glass')
+      window.document.documentElement.removeAttribute('data-hermes-glass-scope')
+    }
+    expect(rightPane.style.getPropertyValue('--artwork-origin-x')).toBe('')
+    expect(lowerPane.style.getPropertyValue('--artwork-origin-y')).toBe('')
+  })
+
+  it('re-syncs sidebar glass origins once per frame on pane hide/collapse/keyboard resize, skips sash drag, clears 0x0', () => {
+    const queue = new Map<number, FrameRequestCallback>()
+    let nextId = 1
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = nextId++
+      queue.set(id, cb)
+      return id
+    })
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      queue.delete(id)
+    })
+    const flush = () => {
+      for (const [id, cb] of [...queue.entries()]) {
+        queue.delete(id)
+        cb(16)
+      }
+    }
+
+    window.document.documentElement.setAttribute('data-hermes-glass', 'on')
+    window.document.documentElement.setAttribute('data-hermes-glass-scope', 'sidebar')
+    const workspace = window.document.createElement('div')
+    workspace.setAttribute('data-session-anchor', 'workspace')
+    workspace.getBoundingClientRect = () =>
+      ({ bottom: 900, height: 900, left: 0, right: 800, toJSON: () => ({}), top: 0, width: 800, x: 0, y: 0 }) as DOMRect
+    window.document.body.appendChild(workspace)
+
+    let lowerRect = { left: 810, top: 460, width: 320, height: 400 }
+    const reads = vi.fn(
+      () =>
+        ({
+          bottom: lowerRect.top + lowerRect.height,
+          height: lowerRect.height,
+          left: lowerRect.left,
+          right: lowerRect.left + lowerRect.width,
+          toJSON: () => ({}),
+          top: lowerRect.top,
+          width: lowerRect.width,
+          x: lowerRect.left,
+          y: lowerRect.top
+        }) as DOMRect
+    )
+    const lower = window.document.createElement('div')
+    lower.setAttribute('data-tree-group', 'lower')
+    lower.getBoundingClientRect = reads
+    window.document.body.appendChild(lower)
+
+    const stop = publishWorkspaceGeometry()
+    try {
+      expect(lower.style.getPropertyValue('--artwork-origin-y')).toBe('460px')
+      reads.mockClear()
+
+      // Burst of $hiddenTreePanes + $routeCollapsedPanes + $paneStates coalesces to 1 read.
+      lowerRect = { left: 810, top: 7, width: 320, height: 853 }
+      $hiddenTreePanes.notify()
+      $routeCollapsedPanes.notify()
+      $paneStates.notify()
+      flush()
+      expect(reads).toHaveBeenCalledTimes(1)
+      expect(lower.style.getPropertyValue('--artwork-origin-y')).toBe('7px')
+
+      // Hidden group (0x0) removes inline origin instead of writing 0px.
+      lowerRect = { left: 0, top: 0, width: 0, height: 0 }
+      $hiddenTreePanes.notify()
+      flush()
+      expect(lower.style.getPropertyValue('--artwork-origin-x')).toBe('')
+      expect(lower.style.getPropertyValue('--artwork-origin-y')).toBe('')
+
+      // Showing again restores inline origin.
+      lowerRect = { left: 810, top: 200, width: 320, height: 600 }
+      $hiddenTreePanes.notify()
+      flush()
+      expect(lower.style.getPropertyValue('--artwork-origin-y')).toBe('200px')
+
+      // No reads during sash drag; updates on release.
+      reads.mockClear()
+      lowerRect = { left: 900, top: 200, width: 320, height: 600 }
+      beginSashDrag()
+      $paneStates.notify()
+      flush()
+      expect(reads).not.toHaveBeenCalled()
+      endSashDrag()
+      flush()
+      expect(lower.style.getPropertyValue('--artwork-origin-x')).toBe('900px')
+
+      // The disposer cancels a pending frame and leaves nothing subscribed.
+      $hiddenTreePanes.notify()
+      expect(queue.size).toBe(1)
+      stop()
+      expect(queue.size).toBe(0)
+      $routeCollapsedPanes.notify()
+      $paneStates.notify()
+      endSashDrag()
+      expect(queue.size).toBe(0)
+    } finally {
+      stop()
+      window.document.documentElement.removeAttribute('data-hermes-glass')
+      window.document.documentElement.removeAttribute('data-hermes-glass-scope')
+    }
+  })
 })

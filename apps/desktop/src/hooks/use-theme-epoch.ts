@@ -64,6 +64,10 @@ export const GEOMETRY_VARS = new Set([
 // use-theme-epoch.test.tsx derives this list from the stylesheets and fails on a missing alias.
 const GEOMETRY_NAMES = [
   ...GEOMETRY_VARS,
+  '--artwork-origin-x',
+  '--artwork-origin-y',
+  '--discovery-bleed',
+  '--discovery-stage',
   '--global-nav-width',
   '--page-stage-gutter',
   '--page-stage-nav',
@@ -76,7 +80,8 @@ const GEOMETRY_NAMES = [
   '--portal-session-tab-lead',
   '--portal-sheet-end-max-width',
   '--portal-sheet-panel-max-width',
-  '--portal-sheet-panel-width'
+  '--portal-sheet-panel-width',
+  '--thread-timeline-inset'
 ]
 
 // Authored CSS can derive colours/fonts from geometry, but only by naming the variable or one of

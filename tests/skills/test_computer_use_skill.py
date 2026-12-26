@@ -13,3 +13,6 @@ def test_computer_use_routes_and_reference():
     assert 1 <= len(example["steps"]) <= 16
     assert "`references/individual.md`" in body
     assert (SKILL.parent / "references/individual.md").is_file()
+    assert "accessibility controls first" in body
+    assert "run_task" in body
+    assert "Destructive or external actions" in body

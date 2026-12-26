@@ -179,7 +179,20 @@ def program_schema() -> dict[str, Any]:
     props = dict(_PROPERTIES)
     if configured_backend_name() != DEFAULT_BACKEND:
         props.pop("steps")
-        props["action"] = {**props["action"], "enum": [a for a in props["action"]["enum"] if a != "run_steps"]}
+        actions = [a for a in props["action"]["enum"] if a != "run_steps"]
+        if configured_backend_name() == "localdive":
+            # Atomic localdive verbs. run_task stays hidden unless the operator
+            # opted into delegate mode, so the main model remains the planner.
+            actions.extend(["locate", "open", "point", "status"])
+            props["target"] = {
+                "type": "string",
+                "description": "Visible control name for locate, click, point, or scroll.",
+            }
+            props["goal"] = {"type": "string", "description": "run_task: the whole desktop goal."}
+            from tools.computer_use.localdive_config import load_localdive_settings
+            if load_localdive_settings().delegate:
+                actions.append("run_task")
+        props["action"] = {**props["action"], "enum": actions}
         return {"parameters": {**COMPUTER_USE_SCHEMA["parameters"], "properties": props}}
     if not available():
         return {}

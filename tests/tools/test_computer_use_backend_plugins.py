@@ -90,7 +90,9 @@ def test_selected_plugin_receives_tool_calls_and_unselected_stays_dormant(tmp_pa
         assert ("start", "standard") in calls and ("click", 3) in calls
         assert _user_module("cu-alpha") is None  # installed, not selected: never imported
         from hermes_cli.tools_config_providers import _computer_use_provider_rows  # `hermes tools` / Desktop rows
-        assert [r["computer_use_backend"] for r in _computer_use_provider_rows()] == ["cu-alpha", "cu-beta"]
+        rows = [r["computer_use_backend"] for r in _computer_use_provider_rows()]
+        assert "localdive" in rows and "cu-alpha" in rows and "cu-beta" in rows
+        assert "cua" not in rows  # the default backend is the category row, not a provider extra
         assert _user_module("cu-alpha") is None  # listing does not import either
     finally:
         reset_hermes_home_override(tok)
@@ -102,7 +104,7 @@ def test_unknown_backend_errors_naming_configured_and_available(tmp_path):
     try:
         from tools.computer_use.tool import check_computer_use_requirements, handle_computer_use
         out = json.loads(handle_computer_use({"action": "list_apps"}, session_id="s1"))
-        assert "'nope'" in out["error"] and "available: cua" in out["error"]
+        assert "'nope'" in out["error"] and "cua" in out["error"] and "localdive" in out["error"]
         assert "hint" not in out  # the cua-driver install hint would mislead here
         assert check_computer_use_requirements() is True  # the tool stays visible so the call can say why
     finally:

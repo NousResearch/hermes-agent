@@ -2508,6 +2508,29 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # closed unless signed with the official com.trycua.driver identity. Only for local driver
         # development from source.
         "allow_unsigned_driver": False,
+        # Opt-in local grounding/execution backend. The default driver stays cua.
+        # Selecting computer_use.backend: localdive is not enough: enabled must
+        # also be true. main_model keeps Hermes's configured model as the planner
+        # and does not load localdive's own brain. delegate exposes run_task.
+        "localdive": {
+            "enabled": False,
+            "mode": "main_model",
+            "confirm_actions": True,
+            "unload_after_use": True,
+            "command": "localdive",
+            "ollama_base_url": "http://127.0.0.1:11434",
+            "eyes_model": "mertkayacs/deixis-0.8b:q4_k_m",
+            "brain_model": "",
+            "decider_model": "",
+            "vram_guard": {
+                "enabled": True,
+                "min_free_mib": 1024,
+                "busy_endpoint": "",
+                "busy_json_path": "",
+                "busy_check": "nonempty",
+                "timeout_s": 2.0,
+            },
+        },
     },
     # Egress credential-injection proxy (iron-proxy) for remote terminal sandboxes (Docker today):
     # the sandbox sees opaque tokens and iron-proxy swaps in real credentials at egress, so a

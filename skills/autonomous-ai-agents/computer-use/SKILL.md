@@ -43,6 +43,18 @@ Each cell returns an updated screenshot, window list and target. To switch, use 
 
 - Individual controls: when neither grouped action is available, or for a specific control not covered above, see `references/individual.md`. Individual inputs default to background. Never retry an uncertain action without observing first.
 
+## Localdive backend
+
+When `computer_use.backend` is `localdive`, Hermes's configured main model is the planner. Do not ask localdive to run the whole task unless `computer_use.localdive.mode` is `delegate` and `run_task` is listed.
+
+Observe, then act, then verify:
+
+1. `capture` (accessibility controls first). Use `locate` only when the control is not in that list.
+2. Prefer the OS control: click by `element` or by the visible `target` name.
+3. Use vision grounding only after the accessibility tree cannot name the control.
+4. After each input, verify with the returned capture or a fresh `capture`.
+5. Destructive or external actions (send, buy, delete, install, open a URL) need confirmation. Stop and ask when approval is required.
+
 ## Procedure
 
 ### Notebook (`program`)

@@ -643,6 +643,43 @@ active provider (`cua`, the default, or an installed provider plugin; see
 [computer-use backend plugins](../../developer-guide/plugins/index.md#computer-use-backend-plugins)).
 `hermes tools` → Computer Use lists every installed provider.
 
+### Localdive backend (opt-in)
+
+`localdive` is an optional local grounding and execution backend. It is off
+until both of these are set:
+
+```yaml
+computer_use:
+  backend: localdive
+  localdive:
+    enabled: true
+    mode: main_model          # main_model (default) or delegate
+    confirm_actions: true
+    unload_after_use: true    # POST keep_alive: 0 to Ollama after the task
+    command: localdive        # resolved on PATH
+    ollama_base_url: http://127.0.0.1:11434
+    eyes_model: mertkayacs/deixis-0.8b:q4_k_m
+    vram_guard:
+      enabled: true
+      min_free_mib: 1024
+      busy_endpoint: ""       # optional, e.g. http://127.0.0.1:8188/queue
+      busy_json_path: queue_running
+      busy_check: nonempty
+```
+
+In `main_model` mode the model already configured for Hermes plans each step.
+The backend observes with the OS accessibility tree first and uses the local
+vision model only when that tree cannot name the control. It does not load
+localdive's own brain model. `run_task` is exposed only when `mode` is
+`delegate`.
+
+Install the `localdive` command separately, then run `hermes computer-use doctor`.
+Destructive or external actions still go through Hermes approvals when
+`confirm_actions` is true. After a task, `unload_after_use` asks the configured
+Ollama URL to unload the eyes model immediately. `vram_guard` refuses a model
+load when free VRAM is below `min_free_mib`, or when the optional busy endpoint
+reports an active job.
+
 ### Telemetry
 
 cua-driver ships with anonymous usage telemetry (PostHog) enabled by default

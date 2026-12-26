@@ -795,7 +795,10 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
         _write_web_tier(web_cfg, provider["web_backend"], provider.get("web_tier"))
 
     if provider.get("computer_use_backend"):
-        config.setdefault("computer_use", {})["backend"] = provider["computer_use_backend"]
+        computer = config.setdefault("computer_use", {})
+        computer["backend"] = provider["computer_use_backend"]
+        if provider["computer_use_backend"] == "localdive":
+            computer.setdefault("localdive", {})["enabled"] = True
 
     if managed_feature and managed_feature not in {"web", "tts", "stt", "browser"}:
         # Managed rows without a marker above (image_gen/video_gen "Nous Subscription" rows carry only

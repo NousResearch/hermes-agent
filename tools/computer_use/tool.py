@@ -695,8 +695,9 @@ def _scroll_xy(args: dict[str, Any]) -> dict[str, Any]:
                 y=coord[1] if coord and coord[1] is not None else None)
 
 def _do_click(backend, action, args, button=None, count=1, **delivery):
+    extra = {"target": args["target"]} if args.get("target") and hasattr(backend, "locate") else {}
     return backend.click(element=args.get("element"), **_xy(args), button=button or args.get("button") or "left",
-                         click_count=count, modifiers=args.get("modifiers"), **delivery)
+                         click_count=count, modifiers=args.get("modifiers"), **delivery, **extra)
 
 def _do_drag(backend, action, args, **delivery):
     src, dst = args.get("from_coordinate"), args.get("to_coordinate")
@@ -1297,7 +1298,36 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
+    "locate": _ActionSpec(lambda backend, action, args, **_: _localdive_call(backend, "locate", args.get("target"))),
+    "open": _ActionSpec(lambda backend, action, args, **_: _localdive_call(
+        backend, "open_target", args.get("what") or args.get("app") or args.get("target")), destructive=True,
+        summarize=lambda a, args, fg: f"open {args.get('what') or args.get('app') or args.get('target')!r}{fg}"),
+    "point": _ActionSpec(lambda backend, action, args, **_: _localdive_call(backend, "point", args.get("target"))),
+    "status": _ActionSpec(lambda backend, action, args, **_: _localdive_call(backend, "status")),
+    "run_task": _ActionSpec(lambda backend, action, args, **_: _localdive_run_task(backend, args), destructive=True,
+                            summarize=lambda a, args, fg: f"run_task {str(args.get('goal') or '')[:80]!r}{fg}"),
 }
+
+
+def _localdive_call(backend, method: str, *args):
+    fn = getattr(backend, method, None)
+    if not callable(fn):
+        return ActionResult(ok=False, action=method, code="unsupported_action",
+                            message=f"{method} is available only with the localdive computer-use backend.")
+    if method != "status" and not (args and str(args[0] or "").strip()):
+        return json.dumps({"error": f"{method} requires `target`"})
+    return fn(*args) if method != "status" else fn()
+
+
+def _localdive_run_task(backend, args):
+    fn = getattr(backend, "run_task", None)
+    if not callable(fn):
+        return ActionResult(ok=False, action="run_task", code="unsupported_action",
+                            message="run_task is available only with the localdive backend in delegate mode.")
+    goal = str(args.get("goal") or "").strip()
+    if not goal:
+        return json.dumps({"error": "run_task requires `goal`"})
+    return fn(goal, mode=str(args.get("mode") or "do"), app=args.get("app"))
 # Native input actions deliver to the backend's sticky target; `app=`, `pid=` and `window_id=` are NOT targeting
 # parameters (guards in _dispatch).
 _INPUT_ACTIONS = frozenset(a for a, s in _ACTIONS.items() if s.input)

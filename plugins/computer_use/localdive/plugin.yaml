@@ -1,0 +1,7 @@
+name: localdive
+description: >-
+  Opt-in local grounding and execution backend. Hermes's configured main model
+  plans; localdive uses OS accessibility first and a local vision model second.
+  Disabled until computer_use.backend is localdive and computer_use.localdive.enabled is true.
+version: 1.0.0
+author: Hermes Agent

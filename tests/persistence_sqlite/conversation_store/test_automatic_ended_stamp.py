@@ -65,6 +65,7 @@ class TestAutomaticEndReasonPredicate:
             "ws_disconnect",
             "idle_timeout",
             "lru_evict",
+            "acp_disconnect",
             "ws_orphan_reap",
             "agent_close",
             "startup_orphan_reap",

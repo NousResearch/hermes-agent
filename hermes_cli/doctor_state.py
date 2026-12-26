@@ -3,6 +3,7 @@ Split out of ``hermes_cli/doctor.py``, which re-exports every name so ``hermes_c
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -493,6 +494,103 @@ def _check_state_db(should_fix: bool, f: Finding) -> None:
     else:
         check_info(f"{_DHH}/state.db not created yet (will be created on first session)")
     _state_db_wal(f, should_fix, state_db_path)
+
+
+# A turn fenced ``unknown`` (the gateway never learned whether it committed) refuses EVERY new turn
+# in its chat until it is discarded, and the UI shows nothing. This is the committed fence, not a
+# timeout: a merely stalled ``started`` turn past its heartbeat is NOT a wedge and clears itself.
+WEDGED_ADMISSION_STATUS = "unknown"
+_ADMISSION_TEXT_KEYS = ("text", "content", "message", "prompt")
+
+
+def _admission_text(payload_json: str, limit: int = 120) -> str:
+    """A one-line snippet of the admission's prompt from its payload JSON ('' when it holds none)."""
+    def walk(obj, out: list, depth: int = 0) -> None:
+        if depth > 4:
+            return
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                if isinstance(value, str) and value.strip() and any(k in key.lower() for k in _ADMISSION_TEXT_KEYS):
+                    out.append(value.strip())
+                walk(value, out, depth + 1)
+        elif isinstance(obj, list):
+            for value in obj[:5]:
+                walk(value, out, depth + 1)
+
+    try:
+        texts: list[str] = []
+        walk(json.loads(payload_json or "{}"), texts)
+    except (TypeError, ValueError):
+        return ""
+    return " ".join(texts[0].split())[:limit] if texts else ""
+
+
+def _short_session_id(session_id: str) -> str:
+    """``local-64500b3f86e3...`` → ``local-64500b3f``: the kind prefix plus 8 hex chars, for one output line."""
+    kind, _, digest = session_id.partition("-")
+    return f"{kind}-{digest[:8]}" if digest else session_id[:8]
+
+
+def collect_wedged_admissions(state_db_path: Path) -> list[dict]:
+    """Every admission fenced ``unknown`` (a wedge), with its session, seq, one-line text and queued-behind count.
+
+    Read-only: one ``mode=ro`` connection that never writes, migrates or repairs. An older store without
+    the admission ledger has nothing wedged. Only ``unknown`` counts: ``started`` is a live turn and
+    ``terminal`` is settled.
+    """
+    from contextlib import closing
+
+    import sqlite3
+
+    from hermes_cli.sqlite_safe_read import connect_tracked
+    from persistence.sqlite._state.holders import read_only_db_uri
+
+    if not state_db_path.is_file():
+        return []
+    wedges: list[dict] = []
+    with closing(connect_tracked(read_only_db_uri(state_db_path), uri=True, timeout=1.0,
+                                 tracking_path=state_db_path, connect_fn=sqlite3.connect)) as conn:
+        try:
+            lost = conn.execute(
+                "SELECT admission_id, target_session_id, seq, payload_json FROM session_admissions "
+                "WHERE status=? ORDER BY target_session_id, seq", (WEDGED_ADMISSION_STATUS,)).fetchall()
+            for admission_id, session_id, seq, payload_json in lost:
+                queued = conn.execute(
+                    "SELECT COUNT(*) FROM session_admissions "
+                    "WHERE target_session_id=? AND status='queued' AND seq>?",
+                    (session_id, seq)).fetchone()[0]
+                wedges.append({"session_id": session_id, "admission_id": admission_id, "seq": seq,
+                               "queued_behind": queued, "text": _admission_text(payload_json)})
+        except sqlite3.Error:
+            return []  # no admission ledger yet (or unreadable): _check_state_db owns that finding
+    return wedges
+
+
+@doctor_check("")  # best-effort: an unreadable state.db is _check_state_db's finding
+def _check_wedged_sessions(should_fix: bool, f: Finding) -> None:
+    """Admissions fenced ``unknown`` that refuse every new turn in their chat, with the exact discard remedy.
+
+    Doctor NEVER discards: it prints the command and records it as a manual issue, with or without --fix.
+    """
+    from hermes_cli.doctor import HERMES_HOME
+    from persistence_assembly import profile_scope, store_location
+    state_db_path = store_location(profile_scope(home=HERMES_HOME))
+    if state_db_path is None:
+        return
+    wedges = collect_wedged_admissions(state_db_path)
+    if not wedges:
+        return check_ok("No wedged sessions (no lost turn is blocking a chat)")
+    for wedge in wedges:
+        short = _short_session_id(wedge["session_id"])
+        behind = (f"{wedge['queued_behind']} turn(s) queued behind it" if wedge["queued_behind"]
+                  else "nothing queued behind it yet")
+        check_warn(f"Session {short} is wedged by a lost turn (admission {wedge['admission_id']}, "
+                   f"seq {wedge['seq']}, {behind})", f"(text: {wedge['text']!r})" if wedge["text"] else "")
+        command = f"hermes sessions discard {wedge['session_id']} --admission {wedge['admission_id']} --yes"
+        check_info(f"remedy: {command}")
+        f.manual_issues.append(
+            f"Wedged session {short}: run `{command}` (acknowledges the lost turn; it is not replayed and "
+            f"queued turns then run)")
 
 
 @doctor_check()

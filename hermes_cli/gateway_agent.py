@@ -1064,6 +1064,13 @@ class GatewayAgent:
 
     def _paint_viewer_turn(self, params):
         """Another surface's turn read inside this agent's own turn: after the terminal printed its prompt."""
+        # Other admissions can block ours. Handle their controls here, both before submit
+        # and in the active pump, without overwriting our own execution generation.
+        if params.get("type") == "approval.request":
+            from tools.terminal_tool import _get_approval_callback
+            answer_approval(self.connection, self.session_id, params.get("payload") or {},
+                            _get_approval_callback(), generation=params.get("execution_generation"))
+            return
         from hermes_cli.gateway_tools_notify import viewer_turn_event
         event = viewer_turn_event(self._state(), params, behind_own=True)
         if event is not None and self.viewer_turn_callback is not None and not self.suppress_status_output:
@@ -1408,55 +1415,12 @@ class GatewayAgent:
         self.reply_before_card_callback(text)
         turn.shown_before_card = text or turn.shown_before_card
 
-    def _prompt_settled(self, prompt_id):
-        """The owner closed this prompt (withdrawn, or answered elsewhere): its frame waits behind the panel
-        this thread is blocked on."""
-        events = self.connection.events
-        with events.mutex:
-            frames = [f.get("params") or {} for f in events.queue if isinstance(f, dict)]
-        return any(p.get("type") == "approval.settled" and (p.get("payload") or {}).get("prompt_id") == prompt_id
-                   for p in frames)
-
     def _on_approval(self, payload, stream_callback, starts):
         if str(payload.get("approval_kind") or "").startswith("schedule"):
             self._reply_before_card()
-        from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
-        callback = _get_approval_callback()
-        choices = list(payload.get("choices") or [])
-        choice = "deny"
-
-        def settled():
-            return self._prompt_settled(payload.get("prompt_id"))
-        if callback is not None:
-            # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
-            kind = payload.get("approval_kind")
-            extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
-            if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
-                extra["jobs"] = payload["jobs"]
-            if payload.get("why") and callback_accepts(callback, "why"):
-                extra["why"] = payload["why"]
-            if payload.get("optional") and callback_accepts(callback, "optional"):
-                extra["optional"] = True
-            if callback_accepts(callback, "settled"):
-                extra["settled"] = settled
-            try:
-                choice = callback(payload.get("command") or "", payload.get("description") or "",
-                                  allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False, **extra)
-            except TypeError:
-                choice = callback(payload.get("command") or "", payload.get("description") or "")
-        if settled():
-            return  # nothing is left to answer
-        # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
-        include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
-            if payload.get("jobs") else None
-        if choice not in choices:
-            choice = "deny"
-        self.connection.call("approval.respond", session_id=self.session_id,
-                             execution_generation=payload.get("execution_generation", self._generation),
-                             prompt_id=payload.get("prompt_id"), choice=str(choice),
-                             **({"include": list(include)} if include and choice != "deny" else {}))
+        answer_approval(self.connection, self.session_id, payload, _get_approval_callback(),
+                        generation=self._generation)
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""
@@ -1779,6 +1743,58 @@ class GatewayAgent:
             if receipt_usage.get(key) or stored.get(key):
                 usage[key] = receipt_usage.get(key) or stored.get(key)
         self.apply_session_usage(usage)
+
+
+def answer_approval(connection, session_id, payload, callback, *, generation=None):
+    """Answer a session control even when this terminal has no active turn."""
+    from approval.prompt import callback_accepts
+    resolved = connection.state(session_id).settled_approvals
+    identity = (payload.get("execution_generation", generation), payload.get("prompt_id"))
+    choices = list(payload.get("choices") or [])
+    choice = "deny"
+
+    def settled():
+        return identity in resolved
+
+    if settled():
+        return
+
+    if callback is not None:
+        # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
+        kind = payload.get("approval_kind")
+        extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+        if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
+            extra["jobs"] = payload["jobs"]
+        if payload.get("why") and callback_accepts(callback, "why"):
+            extra["why"] = payload["why"]
+        if payload.get("optional") and callback_accepts(callback, "optional"):
+            extra["optional"] = True
+        if callback_accepts(callback, "settled"):
+            extra["settled"] = settled
+        try:
+            choice = callback(payload.get("command") or "", payload.get("description") or "",
+                              allow_permanent="always" in choices, allow_session="session" in choices,
+                              smart_denied=False, **extra)
+        except TypeError:
+            choice = callback(payload.get("command") or "", payload.get("description") or "")
+    if settled():
+        return  # nothing is left to answer
+    # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
+    include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
+        if payload.get("jobs") else None
+    if choice not in choices:
+        choice = "deny"
+    try:
+        result = connection.call("approval.respond", session_id=session_id, execution_generation=identity[0],
+                                 prompt_id=identity[1], choice=str(choice),
+                                 **({"include": list(include)} if include and choice != "deny" else {}))
+    except GatewayClientError:
+        # A stale prompt must not take down the idle drain or abort a queued turn.
+        logger.debug("approval response failed", exc_info=True)
+        return
+    # A replay can be queued before the reader sees the corresponding settlement.
+    if isinstance(result, dict) and result.get("status") in ("resolved", "already_resolved"):
+        resolved.append(identity)
 
 
 def _effort_word(config):

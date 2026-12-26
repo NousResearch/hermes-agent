@@ -69,6 +69,12 @@ def queue_admitted_turn(cli, store) -> None:
         params = frame.get("params") if isinstance(frame, dict) else None
         if not isinstance(params, dict) or params.get("session_id") != session_id:
             continue
+        if params.get("type") == "approval.request":
+            from hermes_cli.gateway_agent import answer_approval
+            # The idle REPL worker has no agent thread's local approval callback.
+            answer_approval(connection, session_id, params.get("payload") or {},
+                            cli._approval_callback, generation=params.get("execution_generation"))
+            continue
         if params.get("type") in ("review.summary", "plugin.card"):
             # The background review (/refine, the post-turn review) reports after its turn settled; a
             # plugin's card is a note between turns. Both print as main's status line.

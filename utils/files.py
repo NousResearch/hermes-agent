@@ -14,7 +14,6 @@ import threading
 import time
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
-from copy import deepcopy
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -585,92 +584,225 @@ def _roundtrip_load(path: Path):
     return yaml_rt, data if isinstance(data, CommentedMap) else CommentedMap(data or {})
 
 
+def _is_block_text(value) -> bool:
+    """Whether *value* is ``|`` or ``>`` text, which ends its own line: the comment token after it is
+    whole lines, with no end-of-line part."""
+    return getattr(value, "style", None) in ("|", ">")
+
+
+def _is_alias(container, key) -> bool:
+    """Whether *container[key]* is an alias (``*name``) pointing to an earlier anchor."""
+    value = container[key]
+    anchor = getattr(getattr(value, "anchor", None), "value", None)
+    if not anchor:
+        return False
+    at = (container.lc.data or {}).get(key)
+    if not at:
+        return False
+    if len(at) >= 4 and at[2] is not None and at[2] < at[0]:
+        return True
+    vlc = getattr(value, "lc", None)
+    return bool(vlc is not None and vlc.line is not None and vlc.line < at[0])
+
+
+def _is_block_collection(container, key) -> bool:
+    """Whether *container[key]* has entries of its own to file a comment on. An inline ``[a]``/``{a: 1}``
+    does not (the line would land inside the brackets), nor does an alias: its entries are the anchor's."""
+    value = container[key]
+    if not (isinstance(value, (dict, list)) and value and hasattr(value, "ca")) or value.fa.flow_style():
+        return False
+    return not _is_alias(container, key)
+
+
 def _entry_tail(container, key):
     """``(node, key, slot)`` of the comment that ends *container[key]*: its deepest last entry.
     ruamel stores the lines that follow an entry (blank lines, the next section's banner, the
     next key's description) in that same token, after the entry's own end-of-line comment."""
-    value = container[key]
-    while isinstance(value, (dict, list)) and value and hasattr(value, "ca"):
-        container, key = value, (next(reversed(value)) if isinstance(value, dict) else len(value) - 1)
-        value = container[key]
+    while _is_block_collection(container, key):
+        container = container[key]
+        key = next(reversed(container)) if isinstance(container, dict) else len(container) - 1
+        if container.ca.end:  # the lines after it are filed on the list itself
+            break
     return container, key, 2 if isinstance(container, dict) else 0
 
 
-def _take_following(container, key) -> str:
+def _comment_token(text: str, column: int = 0):
+    """Build a synthetic ``CommentToken`` whose mark implements ``StreamMark`` equality."""
+    from ruamel.yaml.error import StreamMark
+    from ruamel.yaml.tokens import CommentToken
+
+    return CommentToken(text, StreamMark(None, 0, 0, column), None)
+
+
+def _detach_shared_token(root, token) -> None:
+    """Clear every reference to *token* under *root* (``ca.items``, ``ca.comment``, ``ca.end``),
+    so taking or replacing a comment on an anchor never duplicates it onto aliases."""
+    seen: set[int] = set()
+
+    def _walk(node) -> None:
+        if id(node) in seen:
+            return
+        seen.add(id(node))
+        if hasattr(node, "ca"):
+            for k, slots in list(node.ca.items.items()):
+                if any(s is token for s in slots):
+                    node.ca.items[k] = [None if s is token else s for s in slots]
+            if node.ca.comment:
+                for idx, s in enumerate(node.ca.comment):
+                    if s is token:
+                        node.ca.comment[idx] = None
+            if node.ca.end:
+                node.ca.end = [s for s in node.ca.end if s is not token]
+        if isinstance(node, dict):
+            for v in node.values():
+                _walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                _walk(v)
+
+    _walk(root)
+
+
+def _comment_lines(tokens) -> str:
+    """The text of whole-line comment *tokens*, as written."""
+    return "".join(" " * token.column + token.value for token in tokens or ())
+
+
+def _take_following(container, key, *, root=None) -> str:
     """Detach and return the lines after *container[key]*; its own end-of-line comment stays."""
+    if _is_alias(container, key):
+        return ""
     node, k, slot = _entry_tail(container, key)
+    end = ""
+    if node is not container and node.ca.end:
+        # Keep an EOL comment on an empty last list item (`-  # note`), which sits on the item's line in ca.end.
+        item_at = (node.lc.data or {}).get(k)
+        item_line = item_at[0] if item_at else None
+        kept, taken = [], []
+        for tok in node.ca.end:
+            mark = tok.start_mark
+            if (
+                not taken
+                and item_line is not None
+                and getattr(mark, "name", None) is not None
+                and getattr(mark, "line", None) == item_line
+            ):
+                kept.append(tok)
+            else:
+                taken.append(tok)
+        end, node.ca.end = _comment_lines(taken), kept
     slots = node.ca.items.get(k)
     token = slots[slot] if slots else None
     if token is None:
-        return ""
-    own, _, rest = token.value.partition("\n")
+        return end
+    own, _, rest = ("", "", _comment_lines([token])) if _is_block_text(node[k]) else token.value.partition("\n")
     if rest:
+        _detach_shared_token(root if root is not None else container, token)
         if own.strip():
-            token.value = own + "\n"
-        else:
-            slots[slot] = None
-            leaf = node[k]
-            if hasattr(leaf, "ca") and leaf.ca.comment and leaf.ca.comment[0] is token:
-                leaf.ca.comment[0] = None
-    return rest
+            slots = node.ca.items.setdefault(k, [None, None, None, None])
+            slots[slot] = _comment_token(own + "\n", getattr(token.start_mark, "column", 0))
+    return rest + end
 
 
 def _give_following(container, key, rest: str) -> None:
     """Re-attach lines taken by :func:`_take_following` after *container[key]*."""
     if not rest:
         return
-    from ruamel.yaml.error import CommentMark
-    from ruamel.yaml.tokens import CommentToken
-
+    if _is_alias(container, key):
+        container.ca.end = (container.ca.end or []) + [_comment_token(rest)]
+        return
     node, k, slot = _entry_tail(container, key)
+    if node is not container and node.ca.end:
+        node.ca.end.append(_comment_token(rest))
+        return
+    if isinstance(node, list) and getattr(getattr(node[k], "anchor", None), "value", None):
+        target = container[key] if isinstance(container[key], list) and hasattr(container[key], "ca") else node
+        target.ca.end = (target.ca.end or []) + [_comment_token(rest)]
+        return
     slots = node.ca.items.setdefault(k, [None, None, None, None])
     token = slots[slot]
     if token is None:
-        slots[slot] = CommentToken("\n" + rest, CommentMark(0), None)
+        if not _is_block_text(node[k]):
+            rest = "\n" + rest
+        elif node[k].endswith("\n\n"):  # ``|+`` text takes in the blank lines after it
+            rest = rest.lstrip("\n")
+        slots[slot] = _comment_token(rest) if rest else None
     else:
-        token.value = token.value + ("" if token.value.endswith("\n") else "\n") + rest
+        combined = token.value + ("" if token.value.endswith("\n") else "\n") + rest
+        slots[slot] = _comment_token(combined, getattr(token.start_mark, "column", 0))
 
 
-def _rt_remove(container, key) -> str:
-    """Remove ``container[key]``; the lines that followed it move to the previous sibling,
-    or to the next sibling's pre-key comment slot when removing the first key."""
-    rest = _take_following(container, key)
+def _rt_remove(container, key, *, root=None) -> str:
+    """Remove ``container[key]``; the lines around it move to the previous sibling, or to the next
+    sibling's pre-key comment slot when removing the first key. ruamel files the lines *above* a key
+    on the key itself when an inline, empty or null value precedes it."""
+    rest = _take_following(container, key, root=root)
     keys = list(container) if isinstance(container, dict) else list(range(len(container)))
     idx = keys.index(key)
     del container[key]
     if isinstance(container, dict):
-        container.ca.items.pop(key, None)
+        slots = container.ca.items.pop(key, None)
+        rest = _comment_lines(slots and slots[1]) + rest
     if not rest:
         return ""
+    if isinstance(container, dict):
+        target = None
+        if idx > 0 and _is_alias(container, keys[idx - 1]) and idx + 1 < len(keys):
+            target = keys[idx + 1]
+        elif idx == 0 and container:
+            target = next(iter(container))
+        if target is not None:
+            slots = container.ca.items.setdefault(target, [None, None, None, None])
+            slots[1] = [_comment_token(rest)] + (slots[1] or [])
+            return ""
     if idx > 0:
         _give_following(container, keys[idx - 1], rest)
-        return ""
-    if container and isinstance(container, dict):
-        from ruamel.yaml.error import CommentMark
-        from ruamel.yaml.tokens import CommentToken
-
-        nxt = next(iter(container))
-        slots = container.ca.items.setdefault(nxt, [None, None, None, None])
-        slots[1] = [CommentToken(rest, CommentMark(0), None)] + (slots[1] or [])
         return ""
     return rest
 
 
-def _rt_assign(container, key, value) -> None:
+def _clear_shared_alias_comments(container, key) -> None:
+    """Detach ruamel's shared anchor comment slots from *container[key]* when an alias is replaced."""
+    if not hasattr(container, "ca"):
+        return
+    slots = container.ca.items.get(key)
+    if not slots:
+        return
+    if isinstance(container, dict):
+        container.ca.items[key] = [slots[0], slots[1], None, None]
+    elif isinstance(container, list):
+        container.ca.items[key] = [None, slots[1], slots[2], slots[3]]
+
+
+def _rt_assign(container, key, value, *, root=None) -> None:
     """``container[key] = value`` in a round-trip tree. The lines that *followed* the old value
     (or the old last key when appending a new key) are the next section's banner/description, so
     they move onto the new tail instead of being dropped or stranded inside an expanded
     collection. (Lines above an emptied value's entries are placed by the dump itself:
     ``hermes_yaml._move_comments_above_empty_values``.)"""
+    tree = root if root is not None else container
+    in_dict = isinstance(container, dict) and key in container
+    is_alias = in_dict and _is_alias(container, key)
+    is_anchor = in_dict and not is_alias and bool(getattr(getattr(container[key], "anchor", None), "value", None))
     if key in container or isinstance(container, list):
-        rest = _take_following(container, key)
+        rest = _take_following(container, key, root=tree)
     elif container:
-        rest = _take_following(container, next(reversed(container)))
+        rest = _take_following(container, next(reversed(container)), root=tree)
     else:
         rest = ""
+    if is_anchor:
+        slots = container.ca.items.get(key)
+        if slots and slots[2] is not None:
+            tok = slots[2]
+            _detach_shared_token(tree, tok)
+            container.ca.items.setdefault(key, [None, None, None, None])[2] = _comment_token(
+                tok.value, getattr(tok.start_mark, "column", 0)
+            )
     if isinstance(value, (dict, list)) and not hasattr(value, "ca"):
         value = _rt_value(value)
     container[key] = value
+    if is_alias:
+        _clear_shared_alias_comments(container, key)
     _give_following(container, key, rest)
 
 
@@ -756,16 +888,16 @@ def _apply_roundtrip_key_op(config, key_path: str, *, delete: bool, value: Any =
             if delete:
                 if seg not in current:
                     return False
-                rest = _rt_remove(current, seg)
+                rest = _rt_remove(current, seg, root=config)
                 if not current and parent is not None:
                     # Removing the last child empties the parent in place, which dumps as
                     # ``key:  # note`` / ``{}`` at column 0 (#148524); a fresh node keeps it valid.
-                    _rt_assign(parent, parent_key, CommentedMap())
+                    _rt_assign(parent, parent_key, CommentedMap(), root=config)
                     _give_following(parent, parent_key, rest)
             else:
                 if seg in current and _same_yaml_data(current[seg], value):
                     return False
-                _rt_assign(current, seg, value)
+                _rt_assign(current, seg, value, root=config)
                 _give_following(current, seg, moved)
             return True
         next_value = current.get(seg)
@@ -773,9 +905,9 @@ def _apply_roundtrip_key_op(config, key_path: str, *, delete: bool, value: Any =
             if delete:
                 return False  # nothing to remove under a missing/scalar/empty parent
             if seg in current:
-                moved += _take_following(current, seg)
+                moved += _take_following(current, seg, root=config)
             elif current:
-                moved += _take_following(current, next(reversed(current)))
+                moved += _take_following(current, next(reversed(current)), root=config)
             next_value = CommentedMap()
             current[seg] = next_value
         parent, parent_key = current, seg
@@ -891,7 +1023,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
 
     def _merge_seq(dst: CommentedSeq, src: list) -> None:
         # Element-wise so appending/editing one entry keeps the comments on its siblings.
-        rest = _take_following(dst, len(dst) - 1) if len(src) != len(dst) else ""
+        rest = _take_following(dst, len(dst) - 1, root=existing) if len(src) != len(dst) else ""
         for i, value in enumerate(src):
             if i < len(dst):
                 _merge_item(dst, i, value)
@@ -908,12 +1040,13 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
         current = dst[key]
         if isinstance(current, (CommentedMap, CommentedSeq)) and current.yaml_anchor():
             if id(current) not in anchors:
-                anchors[id(current)] = (value, deepcopy(current))
+                anchors[id(current)] = value
             else:
-                first, original = anchors[id(current)]
+                first = anchors[id(current)]
                 if first is not value and not _same_yaml_data(first, value):
-                    current = dst[key] = deepcopy(original)
-                    current.yaml_set_anchor(None)
+                    dst[key] = _rt_value(value)
+                    _clear_shared_alias_comments(dst, key)
+                    return
         # Merge in place only while the collection stays non-empty. ruamel keeps the comment ahead
         # of the first entry (``key:  # note``) on the node itself and dumps an emptied node as that
         # comment, a line break, then ``[]``/``{}`` at column 0 (#148524); an empty ``{}`` filled
@@ -923,7 +1056,7 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
         elif value and current and isinstance(value, list) and isinstance(current, CommentedSeq):
             _merge_seq(current, value)
         elif not _unchanged(current, value):
-            _rt_assign(dst, key, _rt_value(value))
+            _rt_assign(dst, key, _rt_value(value), root=existing)
         # else: unchanged — keep the existing node and the comments/quoting attached to it
 
     def _merge(dst: CommentedMap, src: dict) -> None:
@@ -931,9 +1064,9 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
             if key in dst:
                 _merge_item(dst, key, value)
             else:
-                _rt_assign(dst, key, _rt_value(value))
+                _rt_assign(dst, key, _rt_value(value), root=existing)
         for key in [k for k in dst if k not in src]:
-            _rt_remove(dst, key)
+            _rt_remove(dst, key, root=existing)
 
     _merge(existing, new_state)
     _roundtrip_dump(path, yaml_rt, existing, extra_content=extra_content_on_create if creating else None)

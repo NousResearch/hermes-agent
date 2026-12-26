@@ -1030,6 +1030,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # the OAuth path. Empty or malformed (no http(s):// + host, or quote/angle/whitespace chars)
         # = reconstruct from headers.
         "public_url": "",
+        # Tailscale-User-Login values accepted through Tailscale Serve identity
+        # authentication. Empty keeps this opt-in path disabled (fail closed).
+        "tailscale_allowlist": [],
     },
 
     # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway

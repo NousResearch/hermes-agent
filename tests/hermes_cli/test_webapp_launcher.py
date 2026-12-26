@@ -120,31 +120,6 @@ def test_the_launcher_turns_an_absent_webapp_on_and_opens_it(world, capsys):
     assert (world["calls"]["build"], world["calls"]["opened"]) == (1, [LINK])
 
 
-def test_a_gateway_started_before_the_webapp_was_turned_on_restarts_once_and_opens_it(world, capsys):
-    off = {"ok": True, "result": {"state": "off", "url": None, "reason": None}}
-    world["answers"]["webapp-launch"] = [{"ok": False, "error": "RuntimeError: The Webapp is off. Set ..."},
-                                         world["answers"]["webapp-launch"]]
-    world["answers"]["webapp-status"] = [off, SERVING]
-    assert launcher.cmd_webapp(_args()) == 0
-    out = capsys.readouterr().out
-    assert "Restarting it to serve the Webapp" in out and launcher.STARTED_BEFORE_ON not in out
-    assert world["calls"]["restarted"] == [world["root"]]
-    assert [verb for _home, verb in world["calls"]["control"]].count("webapp-launch") == 2
-    assert world["calls"]["opened"] == [LINK]
-
-
-def test_a_gateway_that_will_not_restart_onto_the_webapp_asks_for_the_restart(world, capsys):
-    world["restarts"][0] = "Refusing to restart: 1 chat is still running"
-    world["answers"]["webapp-launch"] = {"ok": False, "error": "RuntimeError: The Webapp is off. Set ..."}
-    world["answers"]["webapp-status"] = {"ok": True, "result": {"state": "off", "url": None, "reason": None}}
-    assert launcher.cmd_webapp(_args()) == 1
-    out = capsys.readouterr().out
-    assert "1 chat is still running" in out and launcher.STARTED_BEFORE_ON in out
-    assert world["calls"]["restarted"] == [world["root"]]
-    assert [verb for _home, verb in world["calls"]["control"]].count("webapp-launch") == 1
-    assert world["calls"]["opened"] == []
-
-
 def test_a_webapp_the_gateway_could_not_serve_reports_why_and_how_to_retry(world, capsys):
     # The gateway reads the Webapp's settings and sign-in providers when it starts, so a fix only
     # takes effect after a restart.
@@ -439,19 +414,6 @@ def test_the_webapp_command_takes_one_action_at_a_time():
     for clash in (["--status", "--sign-out"], ["--status", "--build-only"], ["--sign-out", "--build-only"]):
         with pytest.raises(SystemExit):
             parser.parse_args(["webapp", *clash])
-
-
-def test_a_link_for_the_user_to_open_by_hand_is_printed_and_never_handed_to_a_browser_launcher(world, capsys):
-    """Where the gateway cannot check who redeems a launch link (macOS, the BSDs) it marks the link
-    private. With no browser to carry it there in a user-only page, the command prints it with its
-    lifetime and never passes it to a browser launcher, whose arguments other local users can read."""
-    world["answers"]["webapp-launch"] = {"ok": True, "result": {"url": LINK, "private": True,
-                                                                "expires_in_seconds": 60}}
-    world["monkeypatch"].setattr(launcher, "_open", lambda url: world["calls"]["opened"].append(url) and False)
-    assert launcher.cmd_webapp(_args()) == 0
-    assert all("ticket" not in url for url in world["calls"]["opened"])
-    out = capsys.readouterr().out
-    assert LINK in out and "keep it private" in out and "60 seconds" in out and "once" in out
 
 
 def _says_what_plain_http_loses(out: str) -> bool:

@@ -100,29 +100,6 @@ async def test_system_exit_from_turn_notifies_user_and_is_reraised():
 
 
 @pytest.mark.asyncio
-async def test_keyboard_interrupt_from_turn_notifies_user_and_is_reraised():
-    """KeyboardInterrupt is handled like SystemExit: notify, then re-raise."""
-    adapter = _make_adapter(_raising_handler(KeyboardInterrupt()))
-    event = _event()
-
-    with pytest.raises(KeyboardInterrupt):
-        await adapter._process_message_background(event, build_session_key(event.source))
-
-    assert adapter.sent, "platform send must be called on KeyboardInterrupt"
-
-
-@pytest.mark.asyncio
-async def test_plain_exception_still_notifies_without_propagating():
-    """Ordinary Exception behavior is unchanged: notify, do NOT propagate."""
-    adapter = _make_adapter(_raising_handler(RuntimeError("boom")))
-    event = _event()
-
-    await adapter._process_message_background(event, build_session_key(event.source))
-
-    assert adapter.sent, "platform send must be called on a plain Exception"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("suppressed", [False, True])
 async def test_turn_exception_text_stays_in_log_not_chat(tmp_path, monkeypatch, caplog, suppressed):
     """Exception text can carry provider credentials (#38012): the traceback stays

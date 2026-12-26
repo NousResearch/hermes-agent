@@ -2,6 +2,7 @@ import {
   type ReasoningMessagePartComponent,
   type TextMessagePartProps,
   type ToolCallMessagePartProps,
+  useAui,
   useAuiState,
   useMessagePartReasoning,
   useMessagePartText
@@ -22,7 +23,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useTextPartFolded, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { noteFolded, partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -154,6 +155,15 @@ const failedCallNeedsUser = (part: TimelineToolCallProps): boolean => {
 
 const ChainToolFallback: FC<TimelineToolCallProps> = props => {
   const showToolActivity = useStore($showToolActivity)
+  const summaryOwned = use(TurnWorkFoldContext)?.summaryOwned
+
+  // A settled delegation is drawn by the turn's work summary, task by task.
+  // The original card would list the same children a second time beside the
+  // answer, so opening the summary never reveals it (`custom: true` in the
+  // summary's own model).
+  if (props.toolName === 'delegate_task' && summaryOwned?.has(props.toolCallId ?? '')) {
+    return null
+  }
 
   // todo parts are hoisted to a dedicated panel above the message content.
   if (isTodoToolName(props.toolName)) {
@@ -215,18 +225,24 @@ const REPLY_CONTENT_CONTAINER_PROPS = { 'data-reply-content': '' } as ComponentP
 
 const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestamp }) => {
   const { text } = useMessagePartText()
+  const { query } = useAui().part
+  const index = query && 'index' in query ? Number(query.index) : -1
   const messageId = useAuiState(s => s.message.id)
-  // What the agent said between steps is part of the work a finished turn folds away.
-  const folded = useTextPartFolded(messageId)
+  const fold = use(TurnWorkFoldContext)
+  // A run of work that opens with this note draws its "Worked for" line here.
+  const line = workLineAt(fold, messageId, index, index)
 
   // assistant-ui adds an empty continuation after a tool starts. It is not
   // prose yet and must not create paragraph spacing above pending approvals.
-  if (!text.trim() || folded) {
-    return null
+  // A note written between steps folds with them once the turn settles; the
+  // turn's final message never does (turn-work-fold.tsx).
+  if (!text.trim() || noteFolded(fold, messageId, index)) {
+    return line
   }
 
   return (
     <>
+      {line}
       <TimelineTimestamp className="mb-0.5 block" completedAt={completedAt} timestamp={timestamp} />
       <MarkdownText containerProps={REPLY_CONTENT_CONTAINER_PROPS} />
     </>
@@ -473,27 +489,32 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
     return reasoningSnippet(text, pending)
   })
 
-  const folded = useWorkFolded(messageId, startIndex)
+  const fold = use(TurnWorkFoldContext)
+  // A run of work that opens with this thought draws its "Worked for" line here.
+  const line = workLineAt(fold, messageId, startIndex, endIndex)
 
-  if (!hasContent || !showReasoning || folded) {
-    return null
+  if (!hasContent || !showReasoning || partFolded(fold, messageId, startIndex)) {
+    return line
   }
 
   return (
-    // Keyed per block, not per message: the timer registry hands every caller
-    // of a key the same origin, so a turn that thinks three separate times used
-    // to measure the second and third blocks from the first one's start and
-    // report the running total as each block's duration.
-    <ThinkingDisclosure
-      completedAt={completedAt}
-      messageRunning={messageRunning}
-      pending={pending}
-      snippet={snippet}
-      timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
-      timestamp={timestamp}
-    >
-      {children}
-    </ThinkingDisclosure>
+    <>
+      {line}
+      {/* Keyed per block, not per message: the timer registry hands every caller
+          of a key the same origin, so a turn that thinks three separate times used
+          to measure the second and third blocks from the first one's start and
+          report the running total as each block's duration. */}
+      <ThinkingDisclosure
+        completedAt={completedAt}
+        messageRunning={messageRunning}
+        pending={pending}
+        snippet={snippet}
+        timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
+        timestamp={timestamp}
+      >
+        {children}
+      </ThinkingDisclosure>
+    </>
   )
 }
 

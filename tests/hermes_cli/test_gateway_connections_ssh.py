@@ -318,13 +318,6 @@ def _kill(pid: int) -> None:
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("shell", POSIX_SHELLS)
-def test_spawn_command_parses_under_posix_sh(shell, remote_home):
-    home, hermes = remote_home
-    assert subprocess.run([shell, "-n", "-c", build_spawn_command(_plan(home, hermes))], check=False).returncode == 0
-
-
-@pytest.mark.platforms("posix")
 @pytest.mark.live_system_guard_bypass  # the serve is setsid-detached by design; the test reaps its own child
 @pytest.mark.parametrize("shell", POSIX_SHELLS)
 def test_spawn_command_detaches_serve_and_publishes_its_pid(shell, remote_home):

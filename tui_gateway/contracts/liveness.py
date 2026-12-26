@@ -78,6 +78,8 @@ class UserDeviceDescriptor(Params):
     #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
     #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
     off_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] = []
+    #: When present, only these profiles may use the device, including on a multiplexed socket.
+    on_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] | None = None
     #: The app's saved connection this declaration came over (its registry id, ``local`` for none). Two
     #: saved connections to one backend share ``device_id`` but each keeps its own per-agent settings, so a
     #: per-agent Off or On reaches only the sessions that connection serves, on whichever of its sockets.
@@ -86,14 +88,16 @@ class UserDeviceDescriptor(Params):
 
 
 class UserDeviceOff(Params):
-    """The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's
-    facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It
+    """The Desktop's "Execution on this computer" setting is Off: only the install and optional connection
+    ids, never the machine's facts (hostname, user, home, OS). It
     withdraws the device from a session that already had it (its calls get the turned-off error, its tools
     and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a
     connection that declared before."""
 
     device_id: Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
     mode: Literal["off"]
+    #: A scoped withdrawal must not turn off the same device's other saved connections.
+    connection_id: Annotated[str, Field(max_length=128)] = ""
 
 
 class ClientCapabilitiesParams(Params):
@@ -152,6 +156,8 @@ class ClientCapabilitiesResult(Result):
     #: This backend reads a device declaration's ``connection_id`` (per-agent settings are per saved
     #: connection). One that only says ``device_bridge_profiles`` refuses the key, so it is sent only on this.
     device_bridge_connections: bool = False
+    #: Accepts ``on_profiles`` and connection-scoped Off. Clients must never downgrade an allowlist.
+    device_bridge_allowlist: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

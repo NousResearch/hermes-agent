@@ -155,7 +155,8 @@ _PREFIX_PATTERNS = [
     r"ghs_[A-Za-z0-9]{10,}",            # GitHub server-to-server token
     r"ghr_[A-Za-z0-9]{10,}",            # GitHub refresh token
     r"xapp-\d+-[A-Za-z0-9-]{10,}",      # Slack app-Level token
-    r"xox[baprs]-[A-Za-z0-9-]{10,}",    # Slack bot/app/user tokens
+    r"xoxd-[A-Za-z0-9%+/=-]{10,}",      # Slack browser cookie d: URL-encoded body; before the family line
+    r"xox[a-eprs]-[A-Za-z0-9-]{10,}",    # Slack bot/user/app/refresh/session, client c, rotation e
     r"AIza[A-Za-z0-9_-]{30,}",          # Google API keys
     r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret (pasted client_secret.json, #64351)
     r"ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}",  # Google OAuth access token: user a0…, service-account c., STS d. (#64351)
@@ -897,6 +898,11 @@ _PREFIX_SUB_RE = _compile_prefix_sub_matcher(_PREFIX_PATTERNS)
 _LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
 
 
+def contains_secret_prefix(text: str) -> bool:
+    """Match built-in and registered token patterns without returning matched values."""
+    return _PREFIX_RE.search(text) is not None
+
+
 def _is_opaque_prefixed_token(token: str) -> bool:
     for run in _LONG_ALNUM_RUN_RE.finditer(token):
         run = run.group(0)
@@ -1480,6 +1486,10 @@ def _redact_phone(m):
     return phone[:keep] + "****" + phone[-keep:]
 
 
+def _redact_exact_values(text: str) -> str:
+    return redact_secret_source_values(redact_registered_vault_values(text))
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
                           file_read: bool = False, secret_file: bool = False,
                           redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
@@ -1526,7 +1536,7 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
     if not text:
         return text
     # Vault secrets are a hard model-egress boundary: scrubbed regardless of the redact_secrets preference.
-    text = redact_secret_source_values(redact_registered_vault_values(text))
+    text = _redact_exact_values(text)
     if not (force or _redact_enabled()):
         return text
     return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
@@ -1648,17 +1658,13 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     return text
 
 
-def redact_derived_text(text: object) -> str:
-    """Strictly scrub model-visible text derived from stored conversation data.
+def _derived_shapes(text: str) -> str:
+    return redact_credential_shapes(text, force=True, redact_url_credentials=True) if text else text
 
-    Derived summaries and search metadata can re-enter unrelated prompts, so
-    the user's ordinary redaction opt-out must not expose secrets through them.
-    """
-    return redact_sensitive_text(
-        "" if text is None else str(text),
-        force=True,
-        redact_url_credentials=True,
-    )
+
+def redact_derived_text(text: object) -> str:
+    """Derived text re-enters unrelated prompts, so always use strict masking regardless of opt-out."""
+    return _derived_shapes(_redact_exact_values("" if text is None else str(text)))
 
 
 # Commands whose stdout is an env-var dump: terminal redaction runs the
@@ -1877,12 +1883,8 @@ def _has_known_prefix_substring(text: str) -> bool:
     return any(p in text for p in _PREFIX_SUBSTRINGS)
 
 
-# --- Plugin-registered redaction patterns -----------------------------------
-# ADDITIVE-ONLY: a plugin can extend what gets masked but cannot weaken a
-# built-in, so it can only over-redact. Keyed by registration source so plugin
-# unload has a clean seam to drop ONE plugin's patterns.
-# There is deliberately no public removal API — additive-only stands; unload is a host-owned lifecycle
-# concern. See #64229.
+# Plugins can add masks but cannot weaken built-ins. Only the host removes a
+# source's patterns on unload (#64229).
 _PLUGIN_PREFIX_PATTERNS: dict = {}
 _registry_lock = threading.Lock()
 

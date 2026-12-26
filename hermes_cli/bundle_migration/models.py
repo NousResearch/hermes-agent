@@ -166,6 +166,7 @@ class MigrationResult:
     live_work_units: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     error: str | None = None
+    stop_class: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,4 +186,5 @@ class MigrationResult:
             "live_work_units": list(self.live_work_units),
             "warnings": list(self.warnings),
             "error": self.error,
+            "stop_class": self.stop_class,
         }

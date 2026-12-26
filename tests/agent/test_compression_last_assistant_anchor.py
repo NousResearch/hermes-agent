@@ -273,17 +273,19 @@ class TestEngineDropsReplyEndToEnd:
         assert [m.get("content") for m in display].count(large["content"]) == 1
 
     @pytest.mark.parametrize("overhead", ["system", "tools", "none"])
-    def test_mid_turn_replay_respects_request_headroom(self, tmp_path, overhead):
+    @pytest.mark.parametrize("mid_turn", [True, False], ids=["mid-turn", "preflight"])
+    def test_replay_respects_request_headroom(self, tmp_path, overhead, mid_turn):
         """Half the transcript savings can still put a schema-heavy request over the trigger."""
         from agent.model_metadata import estimate_request_tokens_rough
 
         call, report = _tool_chain("previous")
         call["content"], report["content"] = "Reading the report.", "x" * 9000
         db, sid, _, agent = _seed(tmp_path, [("user", "q" * 40000), call, report], [], FOLLOWER)
-        seed_messages(db, sid, {"role": "user", "content": FOLLOWER}, *_tool_chain("current"))
+        current = _tool_chain("current") if mid_turn else []
+        seed_messages(db, sid, {"role": "user", "content": FOLLOWER}, *current)
         messages = conversation(db, sid, ConversationRequest(include_row_ids=True))
         agent.context_compressor.compress.return_value = [
-            {"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in messages[-3:]),
+            {"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in messages[-len(current) - 1:]),
         ]
         prompt = agent._cached_system_prompt = "p" * 16000 if overhead == "system" else "sys"
         schemas = agent.tools = [{"type": "function", "function": {
@@ -291,14 +293,15 @@ class TestEngineDropsReplyEndToEnd:
         }}]
         agent.context_compressor.threshold_tokens = 5500
 
+        active = ["current"] if mid_turn else []
         out = _compress(agent, messages)
         for rows in (out, conversation(db, sid)):
             assert estimate_request_tokens_rough(rows, system_prompt=prompt, tools=schemas) < 5500
             tools = [m["tool_call_id"] for m in rows if m["role"] == "tool"]
-            assert tools == (["previous", "current"] if overhead == "none" else ["current"])
+            assert tools == (["previous"] if overhead == "none" else []) + active
             assert _count_reply(rows) == 1
         display = conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
-        assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["previous", "current"]
+        assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["previous", *active]
 
     @pytest.mark.parametrize("fits", [True, False], ids=["whole-batch", "cut-between-results"])
     def test_mid_turn_budget_replays_parallel_results_together(self, tmp_path, fits):
@@ -452,13 +455,25 @@ def test_mid_turn_replay_shares_one_budget_across_missing_groups():
 
 
 def test_mid_turn_replay_keeps_a_large_final_answer():
-    final = {"role": "assistant", "content": "verdict " * 3000}
+    from types import SimpleNamespace
+
+    from agent.model_metadata import estimate_request_tokens_rough
+
+    call, result = _tool_chain("previous")
+    call["content"] = "Checking the report."
+    final = {"role": "assistant", "content": "verdict " * 400}
     active = [{"role": "user", "content": FOLLOWER}, *_tool_chain("current")]
-    original = [{"role": "user", "content": "x" * 2000}, final, *active]
-    compressed = [{"role": "user", "content": SUMMARY}, *active]
+    original = [{"role": "user", "content": "x" * 40000}, call, result, final, *active]
+    compressed = [{"role": "user", "content": SUMMARY + "s" * 13500}, *active]
+    agent = SimpleNamespace(
+        context_compressor=SimpleNamespace(threshold_tokens=5500), _cached_system_prompt="p" * 6000, tools=[],
+    )
+    assert estimate_request_tokens_rough(compressed, system_prompt=agent._cached_system_prompt) < 5500
 
-    _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+    _ensure_compressed_keeps_last_assistant_reply(original, compressed, agent=agent)
 
+    # The closing answer alone crosses the trigger. Keep it once, without the earlier tool round.
+    assert estimate_request_tokens_rough(compressed, system_prompt=agent._cached_system_prompt) > 5500
     assert compressed[1]["content"] == final["content"]
     assert compressed[2:] == active
 

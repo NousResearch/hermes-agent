@@ -255,13 +255,18 @@ def _reply_replay_floor(
     messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
     *, agent: Any, system_message: str,
 ) -> int:
-    """Keep at least half the engine's savings when a newer tool loop is in flight (#173645).
+    """Limit replay of folded tool rounds to half the available savings (#173645).
 
     Charge only missing rows, newest first, across all gaps in the previous reply. Its final
     answer still gets the ordinary shrink guard even if it alone exceeds this budget. The slice
     validator picks the next complete assistant/tool group at or beyond the floor.
     """
-    if not any(isinstance(m, dict) and m.get("tool_calls") for m in messages[span_end + 1:]):
+    # Preflight can run before the follow-up calls any tools. Look at what would be
+    # restored, since the compressor may have deliberately split a large tool turn.
+    if not any(
+        isinstance(messages[i], dict) and messages[i].get("tool_calls")
+        for start, end in missing_runs for i in range(start, end)
+    ):
         return 0
     # An over-threshold input can save half its excess and still trigger another compaction.
     # Spend at most half the space left before the trigger, including the current prompt and schemas.
@@ -285,12 +290,12 @@ def _reply_replay_floor(
 def _ensure_compressed_keeps_last_assistant_reply(
     original_messages: list, compressed: list, *, session_id: Optional[str] = None, agent: Any = None, system_message: str = "",
 ) -> Optional[list[dict]]:
-    """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
+    """Keep the latest delivered reply live across compaction (#118900, #166356).
 
     Covers both single-row replies and multi-row replies (``[assistant text A + tool_call][tool]...[assistant text B]``)
     so an engine folding away earlier visible rows of the just-delivered turn cannot silently drop them from the
     active set. Runs FIRST at the commit boundary, enforces strict role alternation, atomic tool groups, and the
-    commit-site shrink guard (falling back to a later visible suffix when the full turn would prevent shrinking).
+    commit-site shrink guard (falling back to a later visible suffix when the full turn would exceed the replay budget).
 
     Returns the list of exact dicts placed into ``compressed`` (the caller names them as carried rows at commit),
     or ``None`` when nothing was reinserted.

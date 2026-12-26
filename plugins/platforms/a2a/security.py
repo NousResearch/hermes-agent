@@ -196,6 +196,16 @@ def other_user_refusal(client: Any, server: Any) -> Optional[str]:
             "configure A2A_BEARER_TOKEN or A2A_PEER_TOKENS to accept it")
 
 
+def unchecked_local_callers_note(platform: Optional[str] = None) -> Optional[str]:
+    """What the operator is told when no-token mode cannot tell local accounts apart, or None.
+    ``other_user_refusal`` has an owner lookup on Linux only; *platform* defaults to this host."""
+    if (platform or sys.platform) == "linux":
+        return None
+    return ("with no token every account on this machine can send tasks: this OS has no unprivileged way to "
+            "see which account owns a local connection. On a machine other people log into, set "
+            "A2A_PEER_TOKENS or A2A_BEARER_TOKEN.")
+
+
 def localhost_only() -> bool:
     """Fresh-context convenience for callers outside the adapter."""
     return A2ASecurityContext.capture().localhost_only()

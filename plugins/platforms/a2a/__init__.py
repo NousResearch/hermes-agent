@@ -50,7 +50,7 @@ def is_connected(config) -> bool:
 def interactive_setup() -> None:
     """`hermes gateway setup` flow for A2A."""
     from hermes_cli.setup import prompt, prompt_yes_no, save_env_value, get_env_value, print_header, print_info, print_warning
-    from .security import _parse_peer_tokens
+    from .security import _parse_peer_tokens, unchecked_local_callers_note
     print_header("A2A (Agent-to-Agent)")
     print_info("Expose Hermes as an A2A-discoverable agent and call other A2A agents.")
     print_info("Uses Python stdlib — no extra packages needed.")
@@ -92,6 +92,10 @@ def interactive_setup() -> None:
             print_warning("No new tokens saved — the A2A tokens already in .env stay in effect.")
         else:
             print_warning("No tokens entered — staying localhost-only.")
+    # Either exit above can leave no token (the default answer is No).
+    if not (get_env_value("A2A_PEER_TOKENS") or get_env_value("A2A_BEARER_TOKEN")) and (
+            note := unchecked_local_callers_note()):
+        print_warning(note[0].upper() + note[1:])
 
 
 def register(ctx) -> None:

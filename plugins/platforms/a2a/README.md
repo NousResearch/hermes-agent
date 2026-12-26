@@ -59,6 +59,15 @@ via `tasks/get`.
   widen unless you configure a token *and* set `A2A_HOST`.
   Without a token it also refuses browser-originated POSTs (`Origin`,
   cross-site `Sec-Fetch-Site`, a missing or non-JSON `Content-Type`).
+- **No token ⇒ your OS user only, on Linux.** On Linux the server accepts
+  only connections owned by the OS user running the gateway (or root). macOS
+  and Windows have no unprivileged way to see who owns a local connection, so
+  there every local account can send tasks and the server logs a warning at
+  startup: on a machine other people log into, configure a token.
+- **The gateway allowlists do not apply.** `A2A_ALLOWED_USERS`,
+  `GATEWAY_ALLOWED_USERS` and pairing are not consulted for A2A callers.
+  Access is decided by the token settings and, once a token is set,
+  `A2A_TRUSTED_PEERS` (which `A2A_ALLOW_ALL_USERS=true` overrides).
 - **No token ⇒ loopback `Host` only.** Every route refuses a `Host` that is
   not a loopback name (`localhost`, `127.x.x.x`, `[::1]`) or the
   `A2A_PUBLIC_URL` host, so a DNS-rebound page cannot reach it. Only set

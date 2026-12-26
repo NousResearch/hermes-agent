@@ -59,7 +59,27 @@ def retire_terminal_receipts(conn, session_ids, *, media_root):
         for raw in admissions:
             row = dict(raw)
             from persistence.sqlite.conversation._store.media import retire_media
-            retire_media(conn, json.loads(row['payload_json']), row['request_id'], media_root=media_root)
+            try:
+                payload = json.loads(row['payload_json'])
+            except (TypeError, ValueError):
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            # Ignore malformed media without losing valid references in the same payload.
+            for field in ('attachments_v1', 'native_text_v1', 'api_turn_v1'):
+                section = payload.get(field)
+                if not isinstance(section, dict):
+                    payload.pop(field, None)
+                elif isinstance(media := section.get('media'), list):
+                    section['media'] = [
+                        reference for reference in media
+                        if isinstance(reference, dict)
+                        and isinstance(reference.get('path'), str)
+                        and isinstance(reference.get('sha256'), str)
+                    ]
+                else:
+                    section.pop('media', None)
+            retire_media(conn, payload, row['request_id'], media_root=media_root)
             # Keep the digest for exact retries, not another copy of user input/history.
             row['payload_json'] = '{}'
             row['lineage_json'] = '[]'

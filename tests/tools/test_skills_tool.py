@@ -1136,6 +1136,37 @@ class TestTrustWarningSymlinkAware:
 
         assert "outside the trusted" in caplog.text, caplog.text
 
+    @pytest.mark.parametrize(("trusted", "folder", "quarantined", "quiet"), [
+        (True, ".agents/skills", False, True),
+        (False, ".agents/skills", False, False),
+        (True, "node_modules/pkg", False, False),
+        (True, ".agents/skills", True, False),
+    ])
+    def test_only_a_clean_skill_in_a_trusted_projects_skills_dir_is_quiet(
+            self, tmp_path, caplog, monkeypatch, trusted, folder, quarantined, quiet):
+        """A profile skill folder symlinked into a skills dir of a repo trusted via ``hermes skills trust``
+        stays quiet; an untrusted repo, another folder of the repo or a quarantined skill still warns."""
+        import agent.skill_utils as su
+        project = tmp_path / "project"
+        real = project / folder / "demo"
+        real.mkdir(parents=True)
+        (real / "SKILL.md").write_text("---\nname: demo\ndescription: d.\n---\nbody\n")
+        monkeypatch.setattr(su, "is_quarantined_project_skill", lambda _path: quarantined)
+        profile = tmp_path / "profile_skills"
+        profile.mkdir()
+        try:
+            (profile / "demo").symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlinks unavailable in test environment: {exc}")
+        listed = [str(project)] if trusted else [str(tmp_path / "other")]
+        monkeypatch.setattr(su, "_skills_cfg_get",
+                            lambda key: listed if key == "trusted_project_dirs" else None)
+
+        with caplog.at_level("WARNING"):
+            self._log("demo", profile / "demo" / "SKILL.md", [profile], profile)
+
+        assert ("outside the trusted" not in caplog.text) is quiet, caplog.text
+
 
 class TestDeclaredNameStatCache:
     """``skill_view``'s lookup checks every SKILL.md's declared ``name:``. A settled, unchanged file

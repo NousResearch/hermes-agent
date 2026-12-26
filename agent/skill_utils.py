@@ -768,6 +768,17 @@ def is_quarantined_project_skill(skill_md) -> bool:
     return quarantined
 
 
+def is_trusted_project_skill(skill_md: Path) -> bool:
+    """True when *skill_md* resolves into a skills dir of any trusted project (not only the cwd's)
+    and that project's scan does not quarantine it."""
+    try:
+        real = Path(skill_md).resolve()
+        dirs = [d for root in _project_trusted_dirs_from_config() for d in _candidate_project_skills_dirs(root)]
+    except OSError:
+        return False
+    return any(real.is_relative_to(d) for d in dirs) and not is_quarantined_project_skill(real)
+
+
 def iter_project_skill_files(project_dir: Path):
     """Yield non-quarantined SKILL.md files under a trusted project dir — the
     single iteration chokepoint for the project tier, so the quarantine cannot

@@ -41,6 +41,7 @@ from agent.credential_pool_errors import (
     redact_error_text,
 )
 from agent.credential_pool_model_cooldowns import (
+    FAILURE_REASON_USAGE_WINDOW,
     CredentialPoolModelCooldownMixin,
     model_cooldown_until,
 )
@@ -872,7 +873,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ---- refresh -----------------------------------------------------------
 
     def _refresh_entry(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
-                       allow_post: bool = True,
+                       allow_post: bool = True, codex_deadline: Optional[float] = None,
                        recheck: Optional[Callable[[PooledCredential], Optional[PooledCredential]]] = None):
         if entry.auth_type != AUTH_TYPE_OAUTH or not entry.refresh_token or claude_code_row_off(self.provider, entry):
             if force:
@@ -889,12 +890,15 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
         # Serialize through the shared cross-process auth-store flock, then re-sync: a changed stored row is adopted
         # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
-        with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+        lock_timeout = self._single_use_refresh_lock_timeout()
+        if codex_deadline is not None:
+            lock_timeout = min(lock_timeout, max(0.0, codex_deadline - time.monotonic()))
+        with self._refresh_locked(lock_timeout):
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                return self._refresh_entry_impl(synced, force=force, codex_deadline=codex_deadline) if allow_post else None
             synced = self._sync_entry_from_pool_store(entry)
             # claude_code grants live in one ~/.claude/.credentials.json (or Keychain) every profile reads: take its
             # lock (inner, per ``_auth_store_lock``'s order) and re-read it; a POST a CLI rotation fails is retried once.
@@ -1076,17 +1080,26 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         self._commit_anthropic_rotation(entry, refreshed)
         return updated
 
-    def _post_tokens_refresh(self, entry: PooledCredential) -> PooledCredential:
+    def _post_tokens_refresh(self, entry: PooledCredential, *, codex_deadline: Optional[float] = None) -> PooledCredential:
         """Codex / xAI: POST the refresh and return the rotated (unpersisted) entry."""
         refresh_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider][2]
 
         def post() -> PooledCredential:
-            refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token)
+            options = {}
+            if codex_deadline is not None:
+                # Recompute after locking and syncing. Codex enforces a 5s minimum; skipping
+                # a late POST must not spend the grant or mark a healthy login as failed.
+                remaining = codex_deadline - time.monotonic()
+                if remaining < 5.0:
+                    raise _RefreshDone(None)
+                options["timeout_seconds"] = min(20.0, remaining)
+            refreshed = getattr(auth_mod, refresh_fn_name)(entry.access_token, entry.refresh_token, **options)
             return replace(entry, access_token=refreshed["access_token"], refresh_token=refreshed["refresh_token"],
                            last_refresh=refreshed.get("last_refresh"))
         return self._post_outside_pool_lock(entry, post)
 
-    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None):
+    def _refresh_entry_impl(self, entry: PooledCredential, *, force: bool, failed_key: Optional[str] = None,
+                            codex_deadline: Optional[float] = None):
         if not self._store_can_save_rotation(entry):  # a spent single-use token must be saveable (#162931)
             return None
         # Single-use-token providers adopt fresher tokens from their store BEFORE spending the refresh_token; ``entry``
@@ -1096,7 +1109,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 updated = self._refresh_anthropic(entry, failed_key=failed_key)
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
-                updated = self._post_tokens_refresh(entry)
+                updated = self._post_tokens_refresh(entry, codex_deadline=codex_deadline)
             elif (plugin_refresh := plugin_refresh_hook(self.provider)) is not None:
                 rotated = plugin_refresh(entry)
                 if not rotated:
@@ -1549,6 +1562,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # return the NEXT key — the wrong one.
             entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
         return entry
+
+    def record_usage_window(self, entry: PooledCredential, model: str, reset_at: Optional[float]) -> None:
+        """Record just the window. The caller owns retry order and must not rotate into another route."""
+        with self._lock, self._store_synced():
+            current = self._find(lambda row: row.id == entry.id)
+            if current is not None and current.runtime_api_key == entry.runtime_api_key:
+                self._cool_down_model(current, model, {"reset_at": reset_at}, FAILURE_REASON_USAGE_WINDOW)
 
     def mark_exhausted_and_rotate(self, **failure: Any) -> Optional[PooledCredential]:
         """Mark the entry that failed (``_mark_failed_entry``) and rotate to the next usable one; the replacement's

@@ -138,11 +138,16 @@ def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now:
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
 
 
+# Feature scopes share the model cooldown store, but an unspecified text model can never be
+# a separate service such as live voice. Ordinary model windows still block unscoped inference.
+FEATURE_SCOPE = "feature:"
+
+
 def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optional[float]:
     """Active cooldown blocking *entry* for *model*, or ``None``.
 
     Callers that do not know the model stay conservative about rate windows: any
-    active one blocks them, so an unscoped route cannot reuse a throttled credential.
+    active model window blocks them. A feature window never blocks text inference.
     An entitlement bench never blocks them: it says the plan lacks one model, not
     that the login is cooling, and a model-less caller benched for a year reads a
     healthy login as gone (#156377).
@@ -151,7 +156,8 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     now = time.time()
     values = (cooldowns.get(model),) if model else [
         until for scoped, until in cooldowns.items()
-        if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
+        if isinstance(until, (int, float)) and not str(scoped).startswith(FEATURE_SCOPE)
+        and not is_entitlement_bench(entry, scoped, until, now)]
     active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
     return max(active) if active else None
 

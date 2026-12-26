@@ -6,9 +6,14 @@ of calls. Three such marginal, immediate refills pause elective compaction with 
 warning; provider-proven overflow recovery still runs, and a refill driven by one large
 new input (an attachment) never trips the guard.
 """
+import pytest
+
 from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from agent.context_compressor import ContextCompressor
+from agent.conversation_compression import compress_context
 from agent.status_output import StatusOutputMixin
+from tests.agent.test_in_place_compaction import _make_agent, _seed
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 THRESHOLD = 10_000
 
@@ -25,6 +30,11 @@ def _compressor() -> ContextCompressor:
 def _cycle(cc: ContextCompressor, *, cleared_at: int, calls: int, due_at: int) -> tuple[bool, str | None]:
     """One completed compaction, its real post-compaction reading, ``calls`` more responses, then the next check."""
     cc.record_completed_compaction()
+    return _refill(cc, cleared_at=cleared_at, calls=calls, due_at=due_at)
+
+
+def _refill(cc: ContextCompressor, *, cleared_at: int, calls: int, due_at: int) -> tuple[bool, str | None]:
+    """The readings after a completed compaction: its first response, ``calls`` more, then the next check."""
     cc.update_from_response({"prompt_tokens": cleared_at})
     for i in range(calls):
         cc.update_from_response({"prompt_tokens": cleared_at + 100 * (i + 1)})
@@ -180,3 +190,25 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     cc._refill_watch.note_cleared(4_000, THRESHOLD)
     assert cc._refill_watch.tripped is False
     assert prep._blocked(agent, cc, "cli") is False
+
+
+@pytest.mark.parametrize("in_place", [True, False])
+def test_strikes_survive_the_compaction_commit_and_end_with_the_session(tmp_path, in_place):
+    """Regression for #175334: committing a compaction ends the engine's session, which erased the strike
+    that compaction had just earned, so the pause never triggered in a stored conversation."""
+    db = storage_handle(tmp_path)
+    _seed(db, "refill", "refill")
+    agent = _make_agent(db, "refill", in_place=in_place)
+    cc = agent.context_compressor
+    cc.threshold_tokens = THRESHOLD
+
+    verdicts = []
+    for _ in range(3):
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(8)]
+        compress_context(agent, messages, approx_tokens=10_050, system_message="sys")
+        assert agent._last_compaction_in_place is in_place
+        verdicts.append(_refill(cc, cleared_at=9_600, calls=1, due_at=10_050))
+    assert verdicts == [(True, None), (True, None), (False, "rapid_refill")]
+
+    agent.commit_memory_session([])
+    assert cc.should_compress_info(10_050) == (True, None)

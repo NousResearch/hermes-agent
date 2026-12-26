@@ -41,6 +41,7 @@ def _make_agent(session_db, session_id, *, in_place):
     # Mock the compressor to return a deterministic shrunk transcript so the
     # test exercises the DB-mutation path, not summarization quality.
     def _fake_compress(messages, current_tokens=None, focus_topic=None, force=False):
+        agent.context_compressor._last_compression_made_progress = True  # as a real shrinking compress() does
         return [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary of prior turns"},
             {"role": "assistant", "content": "recent reply"},

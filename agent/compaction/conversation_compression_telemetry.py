@@ -1,4 +1,5 @@
-"""Content-free per-attempt compression telemetry (attempt log line, Relay mark, shared metric).
+"""Content-free per-attempt compression telemetry (attempt log line, Relay mark, shared metric), and the hold that
+carries it, with the rapid-refill strikes, across the commit's memory flush.
 
 Sibling of ``agent/conversation_compression.py`` (the facade), which imports it at module level; this
 module must never import the facade (import cycle). It logs under the facade's logger name so log
@@ -7,6 +8,7 @@ consumers keep one source.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -27,6 +29,29 @@ logger = logging.getLogger("agent.conversation_compression")
 # says WHY, not just THAT (#131412). Every other caller label names an event the compressor cannot see
 # (fence cancelled, superseded, rollback, pool saturated, ...) and still wins.
 _GENERIC_ABORT_VERDICTS = frozenset({"no_progress", "summary_generation_aborted"})
+
+
+_ATTEMPT_TELEMETRY_FIELDS = (
+    "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
+)
+
+
+# What the commit's memory flush must not reset: the attempt's telemetry, and the rapid-refill strikes, which
+# count across compactions and, unlike the ineffective and fallback counts, have no durable copy to reload.
+_HELD_ACROSS_MEMORY_FLUSH = (*_ATTEMPT_TELEMETRY_FIELDS, "_refill_watch")
+
+
+@contextlib.contextmanager
+def _hold_across_memory_flush(compressor: Any):
+    """Restore the state in ``_HELD_ACROSS_MEMORY_FLUSH`` after the memory flush, which ends the engine's session
+    although the conversation goes on (in place, or in the rotated child)."""
+    held = tuple(getattr(compressor, name, None) for name in _HELD_ACROSS_MEMORY_FLUSH)
+    try:
+        yield
+    finally:
+        for name, value in zip(_HELD_ACROSS_MEMORY_FLUSH, held):
+            with contextlib.suppress(Exception):
+                setattr(compressor, name, value)
 
 
 def _snapshot_compression_effect_input(messages: list, verbatim_tail: list | None) -> list | None:

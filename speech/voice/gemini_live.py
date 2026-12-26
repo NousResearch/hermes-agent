@@ -33,7 +33,8 @@ from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
 from speech.voice.live_auth import KeyRejected, rejects_key
 from speech.voice.live_policy import (
-    LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
+    DELEGATION_AGENT, DELEGATION_CONVERSATION, MissingLiveCredential, gemini_function_declarations,
+    history_brief, live_persona, tool_guidance,
     voice_section)
 
 logger = logging.getLogger(__name__)
@@ -265,9 +266,10 @@ def _activity_detection(mode: str) -> dict[str, Any]:
 def build_gemini_instructions(
     section: Optional[dict[str, Any]] = None,
     history: Optional[list[Any]] = None,
+    mode: str = DELEGATION_AGENT,
 ) -> str:
     cfg = section if section is not None else _gemini_section()
-    parts = [LIVE_PERSONA, tool_guidance(_RESULT_DELIVERY)]
+    parts = [live_persona(mode), tool_guidance(_RESULT_DELIVERY, mode)]
     # voice.instructions covers every voice conversation; voice.gemini_live.instructions this engine only.
     extras = (voice_instructions(voice_section()),
               str(cfg.get("instructions") or "").strip() if isinstance(cfg, dict) else "")
@@ -286,6 +288,7 @@ def build_gemini_setup(
     history: Optional[list[Any]] = None,
     resume_handle: str = "",
     no_search: bool = False,
+    delegation: str = DELEGATION_AGENT,
 ) -> dict[str, Any]:
     """Build the ``bidiGenerateContentSetup`` payload locked inside an ephemeral token."""
     cfg = section if section is not None else _gemini_section()
@@ -302,9 +305,11 @@ def build_gemini_setup(
         handle = ""
 
     tools: list[dict[str, Any]] = [
-        {"functionDeclarations": gemini_function_declarations()},
+        {"functionDeclarations": gemini_function_declarations(delegation)},
     ]
-    if bool(cfg.get("google_search", False)) and not no_search:
+    # Conversation-only never attaches googleSearch: the persona says the model cannot check
+    # changing facts here, and a grounding tool would contradict it.
+    if bool(cfg.get("google_search", False)) and not no_search and delegation != DELEGATION_CONVERSATION:
         tools.append({"googleSearch": {}})
 
     setup: dict[str, Any] = {
@@ -318,7 +323,7 @@ def build_gemini_setup(
             },
         },
         "systemInstruction": {
-            "parts": [{"text": build_gemini_instructions(cfg, history=history)}],
+            "parts": [{"text": build_gemini_instructions(cfg, history=history, mode=delegation)}],
         },
         "tools": tools,
         "inputAudioTranscription": {},
@@ -339,6 +344,7 @@ def create_gemini_session(
     voice: Optional[str] = None,
     resume_handle: str = "",
     no_search: bool = False,
+    delegation: str = DELEGATION_AGENT,
 ) -> dict[str, Any]:
     """Mint a single-use Gemini Live ephemeral token with setup locked server-side.
 
@@ -365,6 +371,7 @@ def create_gemini_session(
         history=history,
         resume_handle=handle,
         no_search=no_search,
+        delegation=delegation,
     )
     resolved_model = str(setup["model"]).removeprefix("models/")
     resolved_voice = str(

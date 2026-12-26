@@ -28,7 +28,9 @@ from typing import Any, Optional
 
 from hermes_cli.urllib_security import open_credentialed_url
 from speech.voice.live_auth import KeyRejected, rejects_key, vendor_reason
-from speech.voice.live_policy import MissingLiveCredential, openai_function_tools, realtime_instructions
+from speech.voice.live_policy import (
+    DELEGATION_AGENT, MissingLiveCredential, openai_function_tools, realtime_instructions,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -92,12 +94,13 @@ def elevenlabs_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_session(section: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
+def build_session(section: dict[str, Any], history: Optional[list[Any]] = None,
+                  mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """The OpenAI-Realtime session config: minted into the secret and re-sent as ``session.update``."""
     return {
         "type": "realtime",
         "model": _model(section),
-        "instructions": realtime_instructions(section, _RESULT_DELIVERY, history),
+        "instructions": realtime_instructions(section, _RESULT_DELIVERY, history, mode),
         "output_modalities": ["audio"],
         "audio": {
             "input": {
@@ -107,12 +110,13 @@ def build_session(section: dict[str, Any], history: Optional[list[Any]] = None) 
             },
             "output": {"format": {"type": "audio/pcm"}, "voice": _voice(section)},
         },
-        "tools": openai_function_tools(),
+        "tools": openai_function_tools(mode),
         "max_duration_seconds": SESSION_MAX_SECONDS,
     }
 
 
-def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
+def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]] = None,
+                              mode: str = DELEGATION_AGENT) -> dict[str, Any]:
     """Mint a client secret and return ``{token, expires_at, url, model, voice, session_update}``.
 
     Raises ``MissingLiveCredential`` without a key and ``RuntimeError`` when ElevenLabs refuses.
@@ -121,7 +125,7 @@ def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]
     key = _api_key(section)
     if not key:
         raise MissingLiveCredential(f"ElevenLabs Realtime needs an API key: {NO_CREDENTIAL_REASON}")
-    session = build_session(section, history)
+    session = build_session(section, history, mode)
     req = urllib.request.Request(
         f"{API_BASE_URL}/v1/convai/realtime/client_secrets",
         data=json.dumps({

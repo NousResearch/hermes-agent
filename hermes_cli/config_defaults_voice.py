@@ -19,6 +19,19 @@ VOICE_DEFAULTS = {
     # work (tools, files, accounts, current information) to Hermes, which answers with the model
     # and tools you have selected. Existing configs keep "chained" (config migration v58).
     "voice_chat_mode": "auto",
+    # Whether a live voice conversation may hand spoken requests to the Hermes agent
+    # (hermes-agent#173638). Applies at the next session start; a renderer may override it
+    # per conversation via the session request's "delegation" field.
+    #   agent        — (default) substantive spoken requests become agent turns, as today
+    #   conversation — conversation-only: a private discussion. The ask/steer hand-off tools are
+    #                  omitted from the session (Gemini/Grok/ElevenLabs), so nothing spoken can
+    #                  become an agent turn or chat transcript; cancel stays so a task started
+    #                  before the call can still be stopped. GPT-Live has no vendor no-delegation
+    #                  mode, so its boundary is the conversation persona (plus the renderer's
+    #                  delegation gate once that ships). Note: this isolates the discussion from
+    #                  the AGENT, not from the voice provider — audio and any seeded history
+    #                  still go to the vendor.
+    "live_delegation": "agent",
     # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
     "greeting": True,
     "gpt_live": {

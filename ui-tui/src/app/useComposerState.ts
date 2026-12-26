@@ -10,7 +10,7 @@ import type {
   InputDetectDropResponse
 } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { PasteEvent } from '../components/textInput.js'
 import { droppedTokens, imageToken, mediaToken, nextImageIndex } from '../domain/attachments.js'
@@ -39,7 +39,7 @@ import type {
   UseComposerStateOptions,
   UseComposerStateResult
 } from './interfaces.js'
-import { $isBlocked } from './overlayStore.js'
+import { $composing, $isBlocked } from './overlayStore.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { getUiState } from './uiStore.js'
 
@@ -232,6 +232,10 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
     tokensRef.current = typeof next === 'function' ? next(tokensRef.current) : next
     setTokens(tokensRef.current)
   }, [])
+
+  useEffect(() => {
+    $composing.set(Boolean(input || inputBuf.length))
+  }, [input, inputBuf])
 
   const isBlocked = useStore($isBlocked)
   const { querier } = useStdin() as { querier: Parameters<typeof readOsc52Clipboard>[0] }

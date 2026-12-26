@@ -301,7 +301,7 @@ class CarrierRewind:
 
 @dataclass(frozen=True, slots=True)
 class ActiveReplace:
-    """The ``/retry`` replacement of the active transcript: the active rows become ``messages``, when the active ids are still ``expected_active_ids``."""
+    """The ``/retry`` replacement of the active transcript: the active rows become ``messages`` and the rows it drops are marked removed, when the active ids are still ``expected_active_ids``."""
 
     session_id: str
     messages: tuple[Mapping[str, Any], ...]

@@ -515,7 +515,7 @@ async def run_claimed_admission(authority, ref, live, row, *, resume=None):
         from gateway.session_ingress import fire_post_delivery
         await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
         if isinstance(exc, ManagedExecutionUnknown):
-            return False
+            return live.rescan  # a wake since the pause (a /discard) found this drain still running
         raise
     finally:
         authority.take_admission_raw(admission_id)  # also a claim that failed before execute_admission

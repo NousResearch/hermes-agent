@@ -167,7 +167,8 @@ def test_side_task_calls_carry_pictures_json_and_the_hosts_price(loaded):
     result = _run("ask_models")
 
     # 800 x $2 + 500 x $8 + 200 x $0.50 per million tokens.
-    price = {"amount_usd": 0.0057, "status": "estimated", "label": "~$0.0057"}
+    price = {"amount_usd": 0.0057, "status": "estimated", "label": "~$0.0057",
+             "breakdown": {"input": 0.0016, "output": 0.004, "cache_read": 0.0001}}
     assert result["plain"] == result["async"] == "plain answer"
     judged = {"text": '{"verdict": "ok"}', "data": {"verdict": "ok"}, "provider": "mylocal",
               "model": "local-model", "tokens": [1000, 500], "cost": price}
@@ -191,6 +192,7 @@ class _Quota(ProviderProfile):
             provider="quotaco", source="quotaco", fetched_at=datetime(2026, 1, 1, tzinfo=UTC), plan="Pro",
             windows=(AccountUsageWindow("Weekly", 42.5, datetime(2026, 1, 8, tzinfo=UTC), scope="model"),),
             details=("Resets weekly",), raw={"token": "secret"}, identity="user@example.com",
+            model_shares=(("q-1", 0.75), ("q-2", 0.25)),
         )
 
 
@@ -204,15 +206,16 @@ def test_model_facts_answer_from_the_profile(loaded):
     facts = _run("model_facts")
 
     assert (facts["pid"] != os.getpid()) == (mode == "host")
-    assert {"id": "mylocal", "label": "My Local", "custom": True, "base_url": endpoint} in facts["providers"]
+    assert {"id": "mylocal", "label": "My Local", "custom": True, "base_url": endpoint, "sign_in": False,
+            "model_count": 2} in facts["providers"]
     assert facts["models"] == [["local-alias", "spare"], ["other-1"]]
     assert facts["efforts"] == ["low", "high"]
     assert facts["known"] == [True, False]
-    assert facts["route"] == {"provider": "mylocal", "model": "local-alias"}
+    assert facts["route"] == {"provider": "mylocal", "model": "local-alias", "base_url": endpoint}
     assert facts["usage"] == {
         "provider": "quotaco", "title": "Account limits", "fetched_at": 1767225600.0, "plan": "Pro",
         "windows": [{"label": "Weekly", "used_percent": 42.5, "reset_at": 1767830400.0, "detail": "",
                      "scope": "model"}],
-        "details": ["Resets weekly"], "unavailable_reason": "",
+        "details": ["Resets weekly"], "unavailable_reason": "", "model_shares": [["q-1", 0.75], ["q-2", 0.25]],
     }
     assert facts["none"] is None

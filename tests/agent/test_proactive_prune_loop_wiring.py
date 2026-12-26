@@ -17,6 +17,7 @@ These tests drive ``run_conversation()`` through real tool iterations and pin:
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import json
 import os
 import time
@@ -157,7 +158,7 @@ class TestProactivePruneLoopWiring:
                 active_system_prompt="system", conversation_history=[],
                 compression_attempts=0, max_compression_attempts=3,
                 effective_task_id=None, final_response="", turn_exit_reason=None,
-                current_turn_user_idx=0,
+                current_turn_user_idx=0, turn_compaction_guard=TurnCompactionGuard(),
             )
         assert verdict.messages is messages
         assert not verdict.end_turn
@@ -165,9 +166,24 @@ class TestProactivePruneLoopWiring:
         compressor.prune_tool_results_only.assert_not_called()
 
     def test_full_compression_preempts_proactive_prune(self, agent):
+        """When the summary runs, no prune commits before it: the projection is offered only behind
+        ``accept`` (projected request must re-measure under the threshold), and a rejected candidate
+        hands the summarizer the untouched rows."""
         agent.context_compressor.should_compress.return_value = True
+        offered = []
+
+        def _prune(messages, current_tokens=None, *, accept=None, **_kw):
+            candidate = [dict(m, content="[pruned]") if m.get("role") == "tool" else m for m in messages]
+            offered.append(accept)
+            if accept is None or not accept(candidate):
+                return messages, 0
+            return candidate, 1
+
+        agent.context_compressor.prune_tool_results_only = _prune
+        summarized = []
 
         def _compress(messages, system_message, **_kwargs):
+            summarized.append([m.get("content") for m in messages if m.get("role") == "tool"])
             return [dict(m) for m in messages], system_message
 
         with (
@@ -181,7 +197,8 @@ class TestProactivePruneLoopWiring:
 
         assert result["completed"] is True
         compress.assert_called_once()
-        agent.context_compressor.prune_tool_results_only.assert_not_called()
+        assert all(callable(a) for a in offered)  # never an unconditional prune ahead of a summary
+        assert summarized and "[pruned]" not in summarized[0]
 
     def test_prune_consulted_when_compression_stands_down(self, agent):
         calls = []

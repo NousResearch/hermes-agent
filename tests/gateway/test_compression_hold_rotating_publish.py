@@ -1,9 +1,7 @@
-"""A turn released early must not strand its message on a rotating compression's parent.
+"""A rotating compression keeps its own per-turn hold budget instead of reusing wait credit.
 
-A rotating compression (``compression.in_place=false``) reads its concurrent-tail ceiling in
-``_publish_rotated_compaction`` before it flushes and clones the parent's rows into the child, so
-a row appended to the parent after that read never reaches the live child. A fresh turn that
-arrives while that publication is running must keep holding (its own per-turn budget) instead of
+A rotating compression (``compression.in_place=false``) is not attested for zero-wait credit, so
+a fresh turn arriving while publication is running must enter its own per-turn hold rather than
 reusing wait credit an earlier turn spent behind the same holder.
 
 Real pieces: an ``open_persistence`` state.db, ``AIAgent._compress_context`` with rotation (durable
@@ -21,7 +19,6 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import agent.conversation_compression as cc
 import gateway.run_compression_hold as hold_mod
 from agent.context_compressor import _DB_PERSISTED_MARKER
 from gateway.run_busy import GatewayBusySessionMixin
@@ -101,7 +98,7 @@ def test_turn_arriving_during_rotating_publish_lands_in_live_child(tmp_path, mon
         seed_session(store, SID, "telegram")
         seed_messages(store, SID, *[{"role": r, "content": f"h{i}"} for i, r in enumerate(["user", "assistant"] * 4)])
         summarizing, summarize, summarized = threading.Event(), threading.Event(), threading.Event()
-        ceiling_read, publish = threading.Event(), threading.Event()
+        flush_entered, publish = threading.Event(), threading.Event()
 
         def summary(messages, **_kw):
             summarizing.set()
@@ -124,21 +121,14 @@ def test_turn_arriving_during_rotating_publish_lands_in_live_child(tmp_path, mon
         loaded = conversation(store, SID)
         agent._persist_user_message_idx = len(loaded)
 
-        # Publication window: the tail ceiling is read, then the parent flush waits for ``publish``.
-        real_watermark, real_flush = cc._active_watermark, agent._flush_messages_to_session_db
-
-        def watermark(*args, **kwargs):
-            ceiling = real_watermark(*args, **kwargs)
-            if summarized.is_set():  # the publish-time tail ceiling, not the lease-start watermark
-                ceiling_read.set()
-            return ceiling
+        real_flush = agent._flush_messages_to_session_db
 
         def flush(*args, **kwargs):
-            if ceiling_read.is_set():
+            if summarized.is_set():
+                flush_entered.set()
                 assert publish.wait(30), "publication gate never opened"
             return real_flush(*args, **kwargs)
 
-        monkeypatch.setattr(cc, "_active_watermark", watermark)
         agent._flush_messages_to_session_db = flush
 
         outcome = {}
@@ -151,13 +141,14 @@ def test_turn_arriving_during_rotating_publish_lands_in_live_child(tmp_path, mon
 
         worker = threading.Thread(target=compress, daemon=True)
         clock = _Clock()
-        phase = {"name": "first"}
+        phase = {"name": "first", "second_polled": False}
 
         async def poll_sleep(delay):
             if phase["name"] == "first":
                 clock.now += delay  # the first turn spends its budget behind the lock
             else:
                 # The second turn is still holding: let the compression publish and finish.
+                phase["second_polled"] = True
                 publish.set()
                 await asyncio.to_thread(worker.join, 30)
 
@@ -181,10 +172,11 @@ def test_turn_arriving_during_rotating_publish_lands_in_live_child(tmp_path, mon
             assert await hold_mod.hold_for_inflight_compression(runner, KEY, 1)
             append("first")
             summarize.set()
-            assert await asyncio.to_thread(ceiling_read.wait, 30), outcome
-            # Turn 2 arrives while the same attempt is publishing (ceiling already read).
+            assert await asyncio.to_thread(flush_entered.wait, 30), outcome
+            # Turn 2 arrives while the same attempt is publishing.
             phase["name"] = "second"
             assert await hold_mod.hold_for_inflight_compression(runner, KEY, 1)
+            assert phase["second_polled"], "second turn bypassed the rotating hold"
             append("second")
             publish.set()
             await asyncio.to_thread(worker.join, 30)

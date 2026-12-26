@@ -312,9 +312,14 @@ def _tools(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(pin, list) and not all(isinstance(n, str) and 0 < len(n) <= 256 for n in pin):
             refuse("invalid_params")
         backend = pin.get("delegation_backend", "") if isinstance(pin, dict) else ""
-        if isinstance(pin, dict) and (not {"version", "tools"} <= set(pin) <= {"version", "tools", "delegation_backend"}
-                                      or not isinstance(pin["version"], str) or not isinstance(pin["tools"], list)
-                                      or not isinstance(backend, str) or len(backend) > 64):
+        mem_names = pin.get("memory_provider_tool_names", []) if isinstance(pin, dict) else []
+        if isinstance(pin, dict) and (
+            not {"version", "tools"} <= set(pin) <= {"version", "tools", "delegation_backend", "memory_provider_tool_names"}
+            or not isinstance(pin["version"], str) or not isinstance(pin["tools"], list)
+            or not isinstance(backend, str) or len(backend) > 64
+            or not isinstance(mem_names, list)
+            or not all(isinstance(n, str) and 0 < len(n) <= 256 for n in mem_names)
+        ):
             refuse("invalid_params")
     if pin is not None and len(json.dumps(pin)) > 4 * 1024 * 1024:
         refuse("invalid_params")

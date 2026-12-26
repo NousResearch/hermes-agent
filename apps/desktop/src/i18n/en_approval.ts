@@ -63,6 +63,26 @@ export const enApproval: ApprovalCopy = {
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'
   },
+  schedule: {
+    title: 'Schedule this job?',
+    allowSession: 'Allow for this chat',
+    alwaysAllowMenu: 'Always allow new jobs…',
+    alwaysTitle: 'Always allow new jobs?',
+    alwaysDescription:
+      'Jobs Hermes suggests that only message you will save without asking first. Jobs that post anywhere else, and every change to a job, still ask. To be asked again, remove cron_create from command_allowlist in config.yaml.',
+    timedOutSystemLine:
+      'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    editTitle: 'Change this job?',
+    editTimedOutSystemLine:
+      'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    batchTitle: 'Schedule these jobs?',
+    batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
+    batchNone: 'Select at least one job to allow',
+    savedJob: (name: string) => `Saved “${name}”`,
+    undo: 'Undo',
+    undone: 'Removed',
+    undoFailed: 'Could not remove'
+  },
   runsOn: {
     device: 'Runs on your computer',
     deviceHint: 'Through this app, outside the computer or sandbox the agent runs in. Approve only what you want done on this computer.',

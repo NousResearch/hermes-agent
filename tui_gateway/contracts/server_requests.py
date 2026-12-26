@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .common import ApprovalBoundary, RuleProposal
+from .common import ApprovalBoundary, ApprovalJob, RuleProposal
 from .registry import event, server_request
 
 
@@ -178,6 +178,8 @@ class ApprovalKind(WireEnum):
     command = "command"
     access = "access"
     network = "network"
+    schedule = "schedule"
+    schedule_edit = "schedule_edit"
 
 
 class ApprovalAccessLevel(WireEnum):
@@ -210,7 +212,12 @@ class ApprovalRequestParams(ServerRequestParams):
     ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``
     (``host``, and an optional display ``label``). ``risk`` is one short line shown under the
     folder or site. On those two kinds ``once`` allows until the sandbox is switched off and
-    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.
+    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is
+    the agent creating a scheduled job: ``description`` is the job as the user will see it,
+    ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``
+    is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.
+    A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry
+    ``include`` (the 1-based indices to keep, absent = all).
 
     An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are
     refused: the desktop answers with an error and shows no card. A card that outlives its turn
@@ -232,6 +239,7 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    jobs: list[ApprovalJob] | None = None
     # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
     # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
     # wherever the agent itself runs. Absent on folder/site cards and from older backends.
@@ -263,6 +271,7 @@ class ApprovalResult(Result):
     choice: ApprovalChoice
     all: bool | None = None
     reason: str | None = None
+    include: list[int] | None = None  # the batched schedule jobs to keep (1-based); absent = all
 
 
 server_request("approval", params=ApprovalRequestParams, result=ApprovalResult,

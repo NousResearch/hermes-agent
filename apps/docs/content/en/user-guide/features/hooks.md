@@ -401,7 +401,7 @@ def register(ctx):
 
 ### Cache-safe system prompt sections
 
-Plugins that need durable, always-on guidance can register a bounded system
+Plugins that need durable, always-on guidance can register a system
 prompt section instead of injecting the same text through `pre_llm_call` on
 every turn:
 
@@ -414,7 +414,6 @@ def register(ctx):
         "kanban-advanced.worker-rules",
         board_rules,                       # a string is also accepted
         position="after_memory",
-        max_chars=4000,
     )
 ```
 
@@ -433,10 +432,14 @@ The contract is deliberately narrow:
   session**. Its rendered bytes are frozen on compression and recovered from
   the already-persisted full system prompt after a process restart/resume;
   plugin state is not re-read for an existing session.
-- `max_chars` is capped at 4,000 characters. All plugin sections together,
-  including their audit headings, are capped at 8,000 characters and 32
-  sections. Empty, non-string, oversized, aggregate-over-budget, or raising
-  sections are skipped with a warning; prompt construction continues.
+- All plugin sections together share the limit a context file such as `AGENTS.md`
+  gets for the session's context window. Set `plugins.system_prompt_sections_max_chars`
+  to pin it. `max_chars` is optional: a lower limit for this one section.
+- A section that does not fit is replaced, in its place, by a short note that names
+  the plugin, the size and the file holding the full text, and tells the agent to
+  read it. When the shared limit is reached the largest sections give way first.
+- Empty, non-string or raising sections are skipped with a warning; prompt
+  construction continues.
 - Every accepted section is named in the prompt and logged at session start
   with its plugin, position, and character count.
 
@@ -2196,7 +2199,7 @@ Except for `pre_tool_call` exit code 2 described below, malformed JSON, ordinary
 A `pre_tool_call` hook that exits with code **2** blocks the tool call even when its stdout carries no block JSON. The block message is resolved in priority order:
 
 1. stdout block JSON (`reason` / `message`), when present;
-2. the first 400 characters of stderr;
+2. stderr, whole up to 100,000 characters (the same limit as a tool result; a longer reason is cut with a visible marker);
 3. a generic `"Blocked by shell hook."` default.
 
 So the simplest possible blocking hook is:
@@ -2267,7 +2270,7 @@ exit 0
 
 | Hook outcome | What happens |
 |---|---|
-| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 4,000 characters; only that much is kept while the hook runs). |
+| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 100,000 characters; only that much is kept while the hook runs, and the message says so when earlier output was dropped). |
 | Exit 0 | Nothing. Use it when the hook is no longer needed. |
 | Any other exit, a spawn error | A warning in the log, no wake. |
 | Timeout | The hook and everything it started are killed, no wake. |

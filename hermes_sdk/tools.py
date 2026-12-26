@@ -373,6 +373,7 @@ class Tool:
     emoji: str
     requires_env: tuple[str, ...]
     summary: str = ""
+    default_platforms: tuple[str, ...] = ()
 
     @property
     def schema(self) -> dict[str, object]:
@@ -443,6 +444,7 @@ def declare_tool(
     emoji: str,
     requires_env: tuple[str, ...],
     *, summary: str = "",
+    default_platforms: tuple[str, ...] = (),
 ) -> Tool:
     name, fields = parameters(fn)
     function = fn.__func__ if isinstance(fn, MethodType) else fn
@@ -505,6 +507,7 @@ def declare_tool(
         emoji=emoji,
         requires_env=requires_env,
         summary=summary,
+        default_platforms=default_platforms,
     )
 
 
@@ -532,15 +535,17 @@ def _is_services_annotation(annotation: object) -> bool:
     return False
 
 
-def availability_check(predicate: Callable[..., bool]) -> Callable[[Services], bool]:
-    """Normalize a declared predicate once, without running it during inspection."""
+def availability_check(
+    predicate: Callable[..., bool], signature: Signature | None = None
+) -> Callable[[Services], bool]:
+    """Normalize a declared predicate once, without running it. `signature` is its `declaration`, if already read."""
     if (
         iscoroutinefunction(predicate)
         or isgeneratorfunction(predicate)
         or isasyncgenfunction(predicate)
     ):
         raise TypeError("available must be a synchronous predicate")
-    params = list(declaration(predicate).parameters.values())
+    params = list((signature or declaration(predicate)).parameters.values())
     required = [
         p
         for p in params

@@ -46,9 +46,14 @@ vi.mock('@/hermes', async importOriginal => {
   }
 })
 
-vi.mock('@/store/gateway-shared-route', () => ({
-  sharedPrimaryRoute: (...args: unknown[]) => mockState.sharedPrimaryRoute(...args)
-}))
+vi.mock('@/store/gateway-shared-route', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>()
+
+  return {
+    ...actual,
+    sharedPrimaryRoute: (...args: unknown[]) => mockState.sharedPrimaryRoute(...args)
+  }
+})
 
 vi.mock('@/store/projects', async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>()

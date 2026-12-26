@@ -50,6 +50,7 @@ import { isSecondaryWindow } from '@/store/windows'
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
 
+import { useFirstPaintFill } from './first-paint-fill'
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-anchor'
@@ -69,7 +70,7 @@ import { hasInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
-import { WorkFoldAnchor } from './work-fold-anchor'
+import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -401,12 +402,22 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
 }
 
-function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: TranscriptRowKeys }) {
+function TranscriptRows({
+  children,
+  ledger,
+  onFoldToggle
+}: {
+  children: ReactNode
+  ledger: TranscriptRowKeys
+  onFoldToggle: (opening: boolean) => void
+}) {
   const [frames] = useState<ImageFrames>(() => new Map())
 
   return (
     <TranscriptRowKeysContext value={ledger}>
-      <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+      <FoldToggleContext value={onFoldToggle}>
+        <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+      </FoldToggleContext>
     </TranscriptRowKeysContext>
   )
 }
@@ -816,6 +827,25 @@ function useRunningRestore(
   }, [cancelRestoreRef, hasGroups, isRunning, restoringReply, sessionKey])
 }
 
+// A window request owns no position while in flight. Capture at application
+// time, when the reader may be somewhere else. A session/visibility change
+// invalidates the callback, including an old promise resolving after reveal.
+function useWindowRequestReset(
+  windowRequestRef: RefObject<object | null>,
+  windowCommitRef: RefObject<string | null>,
+  paneVisible: boolean,
+  scrollStorageKey: unknown,
+  sessionKey: unknown
+) {
+  useLayoutEffect(
+    () => () => {
+      windowRequestRef.current = null
+      windowCommitRef.current = null
+    },
+    [paneVisible, scrollStorageKey, sessionKey, windowCommitRef, windowRequestRef]
+  )
+}
+
 function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisible: boolean, sessionLoading: boolean) {
   // The load phase of a switch: the route names a session whose transcript
   // has not arrived. The restore loop above takes over the marker when it does.
@@ -917,7 +947,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
+  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
     isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
   )
   const { contentRef, scrollRef, stopScroll } = stick
@@ -1134,8 +1164,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // background run, a restored position or a trip into history as a send.
     const el = scrollRef.current
     if (
-      paneVisible && !isHistorical && el && hold.readerScroll &&
-      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      paneVisible && !isHistorical && el &&
+      (hold.fold || (hold.readerScroll && shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop))) &&
       !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
     ) {
       startJump('instant')
@@ -1644,19 +1674,13 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     stopScroll
   ])
 
+  useFirstPaintFill(paneVisible && hiddenCount > 0 && structuralSignature, {
+    loadSettledRef, loadTargetRef, paneBudget, renderBudget, scrollRef, setRenderBudget
+  })
   useThreadLoadingMask(scrollRef, paneVisible, sessionLoading)
   useRunningRestore(isRunning, hasGroups, sessionKey, restoringReply, cancelRestoreRef)
 
-  // A window request owns no position while in flight. Capture at application
-  // time, when the reader may be somewhere else. A session/visibility change
-  // invalidates the callback, including an old promise resolving after reveal.
-  useLayoutEffect(
-    () => () => {
-      windowRequestRef.current = null
-      windowCommitRef.current = null
-    },
-    [paneVisible, scrollStorageKey, sessionKey]
-  )
+  useWindowRequestReset(windowRequestRef, windowCommitRef, paneVisible, scrollStorageKey, sessionKey)
 
   const releaseParkedRestore = useCallback(() => {
     if (!loadSettledRef.current && restoreFromBottomRef.current != null) {
@@ -1939,7 +1963,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

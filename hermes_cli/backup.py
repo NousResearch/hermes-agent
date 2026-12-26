@@ -37,7 +37,7 @@ from hermes_cli.home_data_layout import (
 from hermes_cli.sizefmt import format_bytes as _format_size
 
 from hermes_cli.backup_restore import (
-    ExternalPlan, external_restore_roots,
+    SAVED_TOOL_RESULTS, ExternalPlan, ResultRestore, external_restore_roots, result_home,
     _count_cron_jobs,
     _count_kanban_rows,
     _count_session_rows,
@@ -115,12 +115,9 @@ _EXCLUDED_ROOT_DIRS = LOCAL_RUNTIME_ROOT_DIRS | (PM_RUNTIME_ROOT_DIRS - {"cache"
 # user data. Backup-only: do not fold into LOCAL_RUNTIME_ROOT_DIRS (clone-all identity contract).
 _EXCLUDED_BACKUP_ROOT_DIRS = frozenset({"browser_profiles", *SECRET_CACHE_FILES})
 
-# ``cache/`` at those same roots mixes regenerable state (model/plugin catalogs, stamps, browser
-# profiles with locked SQLite, tool-output spill) with durable artifacts nothing can rebuild: media
-# the gateway delivered to or received from the user (``gateway.platforms.base``'s media-delivery
-# subdirs) and the grounded-citations evidence ledger. Only these subdirs are archived.
+# Preserve delivered media, citation evidence and tool results referenced by state.db, not rebuildable cache data.
 _KEPT_CACHE_SUBDIRS = {
-    "images", "audio", "videos", "documents", "screenshots", "citations", GENERATED_SUBDIR}
+    "images", "audio", "videos", "documents", "screenshots", "citations", GENERATED_SUBDIR, *SAVED_TOOL_RESULTS}
 
 
 def _in_excluded_root_dir(rel_path: Path) -> bool:
@@ -622,7 +619,7 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
 
 
 def _import_skipped(rel: str, root: Path = Path()) -> bool:
-    """Skip runtime and host-managed state, PM roots and SQLite sidecars. At publication,
+    """Skip runtime and host-managed state except saved tool results. Exclude SQLite sidecars. At publication,
     *root* also lets us check the actual destination of import state. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
@@ -631,7 +628,7 @@ def _import_skipped(rel: str, root: Path = Path()) -> bool:
     except ValueError:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
-            profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
+            (profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS and result_home(parts) is None) or is_proxy_token_path(parts) or
             rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
 
 
@@ -895,7 +892,8 @@ def _import_members_exclusive(
     new_file_mode = _default_new_file_mode()
     live_here = set(unchecked_records) | _records_of_live_profiles(members, prefix, hermes_root)  # pre-flight's stay skipped
 
-    for member in members:
+    results = ResultRestore(hermes_root)
+    for member in sorted(members, key=lambda name: result_home(archive_parts_or_empty(name.removeprefix(prefix))) is not None):
         # ``_external/`` provider state restores home-relative (e.g. ~/.honcho/config.json), NOT under HERMES_HOME.
         if member.startswith(_EXTERNAL_PREFIX):
             if not member[len(_EXTERNAL_PREFIX):]:
@@ -920,7 +918,7 @@ def _import_members_exclusive(
 
         # Match integrity preflight, also checking the resolved destination and keep-host policy.
         if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
-                archived_tombstone_name(parts) in live_here):
+                archived_tombstone_name(parts) in live_here or results.keep_existing(parts)):
             skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
 
@@ -942,6 +940,7 @@ def _import_members_exclusive(
                 # Count the staged bytes, not the live file a writer may refill after the restore.
                 count = _count_session_rows if before else _count_kanban_rows if kanban_before else None
                 after = _import_db_member(zf, member, target, new_file_mode, count_staged=count)
+                results.restored.add(target)
                 if before and after and after[1] < before[1]:
                     db_shrunk.append((rel, before, after))
                 if kanban_before and after and (after[0] < kanban_before[0] or after[1] < kanban_before[1]):

@@ -354,6 +354,7 @@ async def _start_gateway_start_control_socket(runner):
         )
         from gateway.run_plugin_rewire import reload_plugins_verb
         from gateway.run_platform_reconcile import reconcile_platforms_verb
+        from gateway.run_plugin_platforms import reconcile_plugin_platforms_verb
         from gateway.run_active_work_verb import active_work_verb
         from gateway.listener.control import listener_identity, replace_listener_verb
         from gateway.relay.link import relay_link_verb
@@ -499,6 +500,7 @@ async def _start_gateway_start_control_socket(runner):
                            # A platform saved by another process (dashboard, Desktop, `config set`)
                            # starts/restarts/stops now; the answer is each platform's live state.
                            "reconcile-platforms": reconcile_platforms_verb(runner, _main_loop),
+                           "reconcile-plugin-platforms": reconcile_plugin_platforms_verb(runner, _main_loop),
                            # The per-gateway relay secret exists only in this process: the dashboard
                            # mints Team Gateway link codes through it.
                            "relay-link": relay_link_verb,
@@ -928,19 +930,12 @@ async def _start_gateway_listener_and_runner(
 
 
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
-    """MCP discovery, then ``runner.start()``. Returns the exit verdict when the process must end
+    """``runner.start()``, with MCP discovery beside it. Returns the exit verdict when the process must end
     before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
-    from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
-                             _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
-    # discover_mcp_tools() blocks up to 120s; on the loop thread it would freeze platform heartbeats.
-    try:
-        # MCP tool discovery — run in an executor so the asyncio event loop stays responsive even when a
-        # configured MCP server is slow or unreachable.  discover_mcp_tools() uses a blocking 120s wait
-        # internally; calling it from the loop thread would freeze platform heartbeats (Discord shard,
-        # Telegram polling) until it returned. See #16856.
-        await _discover_gateway_mcp_tools(runner.config)
-    except Exception:
-        logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
+    from gateway.run import (_resolve_gateway_exit_verdict, _shutdown_gateway_health_export,
+                             _shutdown_mcp_servers_nonblocking)
+    from gateway.run_mcp_startup import start_mcp_discovery
+    start_mcp_discovery(runner)
 
     try:
         success = await runner.start()
@@ -1020,7 +1015,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 async def _boot_platform_baseline(config: Optional[GatewayConfig]):
     """The launch home's platform files just before the start reads its config (none for a caller-supplied
     config, which the platform watcher never reconciles): the runner's watcher compares against these,
-    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    so an edit landing during the boot that follows is applied once it
     runs. A failed read leaves it to the runner's own, at its start."""
     if config is not None:
         return None

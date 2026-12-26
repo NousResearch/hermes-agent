@@ -14,6 +14,7 @@ from typing import Any
 
 from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 
 from .method_ctx import HandlerRegistry, bind_module
 from .session_workdir import _SUBMIT_ROW_SESSION_KEY
@@ -850,7 +851,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
-    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None) -> None:
+    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None,
+    wire_turn_id: str | None = None) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
@@ -910,6 +912,11 @@ def _invoke_agent(
         run_kwargs["persist_user_display_kind"] = display_kind
     if display_metadata and "persist_user_display_metadata" in run_params:
         run_kwargs["persist_user_display_metadata"] = display_metadata
+    if (wire_turn_id and display_kind in PRODUCER_NOTICE_DISPLAY_KINDS
+            and "persist_user_message_uid" in run_params):
+        # A background completion's stored user row carries the wire turn id its
+        # message.start did, so Desktop's hydrate-then-replay finds one identity.
+        run_kwargs["persist_user_message_uid"] = wire_turn_id
     if turn_author and "turn_author" in run_params:
         run_kwargs["turn_author"] = turn_author
     if "prelude" in run_params:
@@ -1079,7 +1086,8 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
         compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
             getattr(st.agent, "context_compressor", None), "compression_count", None),
         prefix_row_matches=lambda before, after: (
-            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)))
+            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
+        turn_uids=getattr(st.agent, "_current_turn_uids", ()))
 
 
 def _retain_refused_turn(agent, result: dict) -> None:
@@ -1314,7 +1322,6 @@ def _run_prompt_submit(
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
-    # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).
@@ -1353,9 +1360,19 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
+    start_text = session.pop("_start_user_text", None)
     if not muted:
-        _emit("message.start", sid)
-
+        from gateway.session_display import tui_start_user_prompt_payload
+        synthesized = session.get("_notif_turn_claim") is not None and queued_prompt_generation is None
+        start_fields = (
+            {}
+            if synthesized
+            else tui_start_user_prompt_payload(
+                text if start_text is None else start_text,
+                images, display_kind, display_metadata,
+            )
+        )
+        _emit("message.start", sid, start_fields or None)
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
         # before any tool can commission a child (delegate_task captures it as authority).
@@ -1379,7 +1396,8 @@ def _run_prompt_submit(
             prompt, run_message, persist_run_message, cols, streamer = prepared
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text, persist_run_message=persist_run_message)
+                display_metadata, turn_author, text, persist_run_message=persist_run_message,
+                wire_turn_id=segments.turn_id)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)

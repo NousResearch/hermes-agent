@@ -41,10 +41,10 @@ def test_snapshot_reports_prepare_ahead_and_older_snapshots_still_package(tmp_pa
     assert current["compression_prepare_ahead"] == "on", "absent reads on, as the agent's default"
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
-    # A pre-upgrade row also predates the later group chat counts and hosting.
+    # A pre-upgrade row also predates the later group chat counts, hosting and feature tests.
     before_upgrade = {
         k: v for k, v in current.items()
-        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith("group_chat_")
+        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith(("group_chat_", "experiment_"))
     }
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, before_upgrade, RESOURCE)
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, {**current, "compression_prepare_ahead": "on"}, RESOURCE)
@@ -130,7 +130,7 @@ def test_pass_and_splice_outcomes_are_counted_in_the_owning_profile(tmp_path, ma
 
 def test_waste_modes_say_why(monkeypatch, marks):
     from agent.auxiliary_client import aux_stream_deadline
-    from agent.conversation_compression_telemetry import _emit_compression_attempt_telemetry
+    from agent.compaction.conversation_compression_telemetry import _emit_compression_attempt_telemetry
     import agent.context_compressor as module
 
     msgs = _messages(30)

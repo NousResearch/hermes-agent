@@ -81,7 +81,7 @@ def test_a_plugin_engine_binds_the_deprecated_session_db_and_reads_mains_answer(
         agent = _agent(store, "s1", engine)
     [warning] = [w for w in caught if w.category is DeprecationWarning]
     text = str(warning.message)
-    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and "v0.27.0" in text
+    assert f"{__name__}._PluginEngine" in text and "persistence=" in text and hermes_state._REMOVAL_RELEASE in text
     try:
         [(session_db, row)] = engine.bound
         assert isinstance(session_db, hermes_state.SessionDB)

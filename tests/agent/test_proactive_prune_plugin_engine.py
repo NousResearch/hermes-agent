@@ -5,6 +5,7 @@ it. Both real host routes are driven (after a tool round, and the cold-cache tur
 refactor of the dispatch gate cannot turn the prune on under a plugin engine without this test changing.
 """
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -56,6 +57,7 @@ def _drive_route(engine, route):
                 active_system_prompt="sys", conversation_history=[], compression_attempts=0,
                 max_compression_attempts=3, effective_task_id="t", final_response="",
                 turn_exit_reason=None, current_turn_user_idx=turn_start,
+                turn_compaction_guard=TurnCompactionGuard(),
             )
             assert not out.end_turn
         else:

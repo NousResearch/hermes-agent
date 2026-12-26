@@ -273,7 +273,10 @@ def test_uncopyable_arguments_are_blocked_beside_an_sdk_policy(load, sdk, added_
     _module(manager, "audit").bad = _Uncopyable()
     args = {"text": "x"} if added_by_hook else {"text": "x", "bad": _Uncopyable()}
     message, _ = plugins._dispatch_pre_tool_call_hooks("mixed_target", args)
-    assert message == "Cannot isolate tool arguments"
+    if sdk is _IDLE_EDIT and not added_by_hook:
+        assert "not finite JSON data" in message  # the editor could not see the call, so it refused first
+    else:
+        assert message == "Cannot isolate tool arguments"
 
 
 _SPLIT = """

@@ -1,6 +1,7 @@
-"""Project model responses and apply validated reasoning edits on the sending side."""
+"""Project model requests and responses, and apply validated edits on the sending side."""
 
-from collections.abc import Mapping
+from base64 import b64decode, b64encode
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import get_args
@@ -49,6 +50,70 @@ class ReplyView:
             raise TypeError("Unexpected structured value")
         data = value if isinstance(value, Mapping) else vars(value)
         return {key: self.read(data[key], key, depth + 1) for key in _FIELDS[field].split() if key in data}
+
+
+_IMAGE_BYTES = ("image", "source", "bytes")
+_REDACTED_BYTES = ("reasoningContent", "redactedContent")
+
+
+def _replace_at(value: object, path: tuple[str, ...], convert: Callable[[object], object]) -> object:
+    """Convert the value at ``path``, copying only the dictionaries on the way to it."""
+    if not path:
+        return convert(value)
+    if not isinstance(value, dict) or path[0] not in value:
+        return value
+    return {**value, path[0]: _replace_at(value[path[0]], path[1:], convert)}
+
+
+def _convert_blobs(messages: object, convert: Callable[[object], object]) -> object:
+    """Copy ``messages`` with ``convert`` applied to the fields where Bedrock Converse takes raw bytes. The
+    paths are exact, so a tool argument with the same key names is never touched."""
+
+    def block(value: object) -> object:
+        for path in (_IMAGE_BYTES, _REDACTED_BYTES):
+            value = _replace_at(value, path, convert)
+        return value
+
+    def content(value: object) -> object:
+        return [block(item) for item in value] if isinstance(value, list) else value
+
+    if not isinstance(messages, list):
+        return messages
+    return [_replace_at(message, ("content",), content) for message in messages]
+
+
+def _encode_blob(value: object) -> object:
+    return b64encode(value).decode("ascii") if isinstance(value, bytes) else value
+
+
+def _decode_blob(value: object) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError("image and redacted reasoning bytes must be a base64 string")
+    try:
+        return b64decode(value, validate=True)
+    except ValueError as exc:
+        raise ValueError("image and redacted reasoning bytes must be valid base64") from exc
+
+
+def request_view(request: Mapping[str, object]) -> dict[str, object]:
+    """The request as finite JSON data: Bedrock bytes as base64 and integer token IDs as strings, the form
+    both take on the wire. Anything else that is not JSON is left for the projection to refuse."""
+    view = dict(request)
+    if "messages" in view:
+        view["messages"] = _convert_blobs(view["messages"], _encode_blob)
+    bias = view.get("logit_bias")
+    if isinstance(bias, dict):
+        named = {str(key) if type(key) is int else key: value for key, value in bias.items()}
+        if len(named) == len(bias):  # {1: a, "1": b} has no single JSON meaning
+            view["logit_bias"] = named
+    return view
+
+
+def restore_blobs(request: dict[str, object]) -> dict[str, object]:
+    """Undo the base64 of :func:`request_view` in a plugin's replacement. Raises ``ValueError``."""
+    if "messages" not in request:
+        return request
+    return {**request, "messages": _convert_blobs(request["messages"], _decode_blob)}
 
 
 def _object(value: object) -> Mapping[str, object]:

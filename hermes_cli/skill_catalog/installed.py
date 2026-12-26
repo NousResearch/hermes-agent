@@ -1,5 +1,6 @@
 """Optional provider metadata joined to stock installed rows by on-disk skill path."""
 import logging
+from pathlib import Path
 
 from hermes_constants import get_hermes_home
 from hermes_cli.skill_catalog.provenance import managed
@@ -30,7 +31,7 @@ def extend_installed_rows(rows, discover=None):
     paths = {s['load_name']: s['path'].parent for s in _skill_catalog(skip_disabled=True)}
     marked = []
     for row in rows:
-        directory = paths.get(row['name'])
+        directory = Path(row['path']) if row.get('path') else paths.get(row['name'])
         if directory is None or not directory.is_relative_to(home / 'skills'):
             continue
         marker = managed(directory)

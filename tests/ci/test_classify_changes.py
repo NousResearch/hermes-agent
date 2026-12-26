@@ -97,6 +97,8 @@ CASES = {
     "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
     # The reference also renders classes the SDK re-exports, and reads its module list from this file.
     "SDK event sources → site": (["hermes_cli/plugin_events.py"], _lanes(python=True, site=True, scan=True)),
+    "revoked skills list → python + the site lane's feed validation": (
+        ["hermes_cli/data/revoked-skills.json"], _lanes(python=True, site=True)),
     "SDK module list → site": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).

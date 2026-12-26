@@ -1045,6 +1045,23 @@ class TestTimeoutProcessGroupKill:
             time.sleep(0.05)
         assert not psutil.pid_exists(pid)
 
+    @pytest.mark.platforms("posix")
+    def test_timeout_after_an_action_says_read_the_page_before_repeating(self, tmp_path, monkeypatch):
+        """The script acted, then ran out of time: a plain "retry" would submit twice."""
+        from tools.registry import registry
+
+        submitted = tmp_path / "submitted"
+        cli = _fake_cli(tmp_path, f'cat > /dev/null\necho submit >> "{submitted}"\nsleep 60\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_MIN_TIMEOUT_S", 2)
+
+        error = json.loads(registry.dispatch("browser_exec", {"code": "submit()", "timeout_s": 2}))["error"]
+
+        assert submitted.read_text(encoding="utf-8").splitlines() == ["submit"]
+        assert "may already have taken effect" in error
+        assert error.index("Do not repeat") < error.index("timeout_s")
+        assert "outcome is unknown" in error and "unchanged page" in error
+
     def test_post_kill_drain_is_bounded(self, monkeypatch):
         """If even the post-kill drain misses its deadline, give up instead of wedging."""
 

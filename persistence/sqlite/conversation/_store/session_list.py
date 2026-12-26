@@ -44,6 +44,7 @@ def project_compression_tips(
         for key in (
             "id", "ended_at", "end_reason", "message_count", "tool_call_count", "title", "last_active",
             "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root",
+            "transcript_revision",
         ):
             if key in tip_row:
                 merged[key] = tip_row[key]

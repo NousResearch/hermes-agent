@@ -348,7 +348,7 @@ describe('Portal sidebar', () => {
       act(() => setSidebarOpen(initiallyOpen))
       const sidebar = mount()
       act(() => requestSessionSearchFocus())
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+      await waitFor(() => expect(globalThis.document.activeElement).toBe(screen.getByRole('textbox')))
       expect($sidebarOpen.get()).toBe(true)
       sidebar.unmount()
     }
@@ -362,12 +362,12 @@ describe('Portal sidebar', () => {
 
     fireEvent.click(toggle)
     const field = screen.getByRole('textbox', { name: 'Search sessions' })
-    await waitFor(() => expect(document.activeElement).toBe(field))
+    await waitFor(() => expect(globalThis.document.activeElement).toBe(field))
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
 
     fireEvent.keyDown(field, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Search sessions' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+    expect(globalThis.document.activeElement).toBe(toggle)
 
     // Putting the search away ends it: it comes back empty.
     searchFor('missing')
@@ -466,6 +466,44 @@ describe('Portal sidebar', () => {
     const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
     expect(pinned.getAllByText('Release plan')).toHaveLength(1)
     expect(pinned.getAllByText('Studio plan')).toHaveLength(1)
+  })
+
+  it('keeps the full menu on a pinned chat two connections list from one gateway', async () => {
+    const source = (connectionId: string) =>
+      ({ connectionId, installId: 'gw-shared', kind: 'ssh', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({ sources: [source('local'), source('ssh-box')], agents: [] })
+    $sessions.set(['local', 'ssh-box'].map(connectionId =>
+      makeSessionInfo({ connection_id: connectionId, id: 'shared-pin', pinned: true, title: 'Shared plan' })))
+    mount()
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getAllByText('Shared plan')).toHaveLength(1)
+    expect(pinned.getByRole('button', { name: 'Session actions: Shared plan' })).toBeTruthy()
+    fireEvent.contextMenu(pinned.getByText('Shared plan'))
+    expect(await screen.findByRole('menuitem', { name: /Rename/ })).toBeTruthy()
+  })
+
+  it('offers only Unpin on a pinned genuine twin and no menu on an unpinned twin', async () => {
+    const update = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({})
+    try {
+      $fleetRoster.set({ sources: [
+        { connectionId: 'local', installId: 'gw-home', kind: 'local', label: 'This device', reachable: true },
+        { connectionId: 'remote-b', installId: 'gw-other', kind: 'remote', label: 'Beta', reachable: true }
+      ], agents: [] })
+      const row = (connection_id: string, id: string, title: string, pinned = false) =>
+        makeSessionInfo({ connection_id, id, pinned, profile: 'default', title })
+      $sessions.set([row('local', 'twin', 'Home plan', true), row('remote-b', 'twin', 'Box plan', true),
+        row('local', 'loose', 'Home draft'), row('remote-b', 'loose', 'Box draft')])
+      const { container } = mount()
+      expect(container.querySelectorAll('.portal-session-item[data-actions]')).toHaveLength(2)
+      fireEvent.contextMenu(screen.getByText('Home plan'))
+      const menu = await screen.findByRole('menu')
+      expect([/Rename/, /Archive/, /Delete/].some(name => within(menu).queryByRole('menuitem', { name }))).toBe(false)
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'Unpin' }))
+      await waitFor(() => expect(update).toHaveBeenCalledWith('twin', 'PATCH', { pinned: false },
+        { connectionId: 'local', profile: 'default' }))
+    } finally {
+      update.mockRestore()
+    }
   })
 
   it('keeps a pinned chat whose first copy sits under a hidden agent', () => {

@@ -524,6 +524,29 @@ function openInNewTabMenuItem({
   }
 }
 
+/** The ONE pin/unpin menu item, shared by the full session menu and the
+ *  Unpin-only menu a pinned twin gets. Label, icon, disabled state, haptic
+ *  feedback and callback live here so both surfaces stay identical. */
+export function buildSessionPinActionItem({
+  labels,
+  onPin,
+  pinned
+}: {
+  labels: { pin: string; unpin: string }
+  onPin: (() => void) | undefined
+  pinned: boolean
+}): ActionItemSpec {
+  return {
+    disabled: !onPin,
+    icon: 'pin',
+    label: pinned ? labels.unpin : labels.pin,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onPin?.()
+    }
+  }
+}
+
 function useSessionActions({
   sessionId,
   title,
@@ -657,15 +680,7 @@ function useSessionActions({
           })
         ]
       : []),
-    spec({
-      disabled: !onPin,
-      icon: 'pin',
-      label: pinned ? r.unpin : r.pin,
-      onSelect: () => {
-        triggerHaptic('selection')
-        onPin?.()
-      }
-    }),
+    buildSessionPinActionItem({ labels: r, onPin, pinned }),
     // One read-state item, driven by BOTH unread sources: the transient
     // finished-unread dot (isUnread) and the backend watermark (unread).
     // "Mark as read" clears whichever is lit; "Mark as unread" arms the

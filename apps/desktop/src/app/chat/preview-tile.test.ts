@@ -397,6 +397,115 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${ids[0]}`])
   })
 
+  it('starts a page opened for a chat off screen without showing it, and docks it on return', async () => {
+    const { preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
+
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(browserTarget('https://bg.example'), 'sess-back')
+    const pane = `preview-tile:${preview.$previewTabs.get()[0]!.id}`
+
+    expect(registry.getArea('panes').some(entry => entry.id === pane)).toBe(true)
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([])
+
+    session.$selectedStoredSessionId.set('sess-back')
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([pane])
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect($offscreenStartPanes.get().has(pane)).toBe(false)
+  })
+
+  it('leaves Files in front while a chat off screen opens, reopens and closes its page', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(browserTarget('https://front.example'))
+    const page = tree.treePanesWithPrefix('preview-tile:')[0]!
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', page], { active: 'files', id: 'grp-right' })
+      ])
+    )
+    const front = () => model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active
+
+    preview.openPreview(browserTarget('https://bg.example'), 'sess-back', 'rt-back')
+    expect(front()).toBe('files')
+    preview.openPreview(browserTarget('https://bg.example/2'), 'sess-back', 'rt-back')
+    expect(front()).toBe('files')
+    preview.closeAgentPreview({ profile: null, runtimeId: 'rt-back', sessionId: 'sess-back' }, [])
+    expect(preview.$previewTabs.get().map(tab => tab.sessionId)).toEqual(['sess-front'])
+    expect(front()).toBe('files')
+  })
+
+  it('navigates a pinned page of a chat off screen without revealing it or opening the side panel', async () => {
+    const { preview, session, tree } = await setup()
+    const { $rightRailActiveTabId, fileBrowserSide } = await import('@/store/layout')
+    const { $shellChoice } = await import('@/store/shell-variant')
+    $shellChoice.set(true)
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://pin.example'))
+    const pin = preview.$previewTabs.get()[0]!.id
+    preview.setPreviewTabPinned(pin, true)
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(fileTarget('/work/front.ts'))
+    const selected = $rightRailActiveTabId.get()
+    expect(selected).not.toBe(pin)
+    const revealed = preview.$previewReveal.get()
+    tree.setTreeSideCollapsed(fileBrowserSide(), true)
+
+    preview.openPreview(browserTarget('https://pin.example/next'), 'sess-back', 'rt-back')
+    expect(preview.$previewTabs.get().find(tab => tab.id === pin)?.target.url).toBe('https://pin.example/next')
+    expect($rightRailActiveTabId.get()).toBe(selected)
+    expect(preview.$previewReveal.get()).toBe(revealed)
+    expect(tree.$collapsedTreeSides.get().has(fileBrowserSide())).toBe(true)
+  })
+
+  it('starts a pinned page nobody has looked at since a restart, right where it is docked', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://pin.example'))
+    const tab = preview.$previewTabs.get()[0]!
+    preview.setPreviewTabPinned(tab.id, true)
+    session.$selectedStoredSessionId.set('sess-front')
+    const pane = `preview-tile:${tab.id}`
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', pane], { active: 'files', id: 'grp-right' })
+      ])
+    )
+
+    preview.openPreview(browserTarget('https://pin.example/next'), 'sess-back', 'rt-back')
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect(model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active).toBe('files')
+  })
+
+  it('navigates the Browser a chat off screen last had in front, not its newest one', async () => {
+    const { preview, session } = await setup()
+    const { selectRightRailTab } = await import('@/store/layout')
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://one.example'))
+    preview.newBrowserTab()
+    const [one, two] = preview.$previewTabs.get().map(tab => tab.id)
+    selectRightRailTab(one!)
+    session.$selectedStoredSessionId.set('sess-front')
+
+    preview.openPreview(browserTarget('https://one.example/next'), 'sess-back', 'rt-back')
+    const urlOf = (id?: string) => preview.$previewTabs.get().find(tab => tab.id === id)?.target.url
+    expect([urlOf(one), urlOf(two)]).toEqual(['https://one.example/next', 'about:blank'])
+  })
+
   it('brings a session back with its previews beside the chat, not stacked over it', async () => {
     const { model, preview, session, tree } = await setup()
 

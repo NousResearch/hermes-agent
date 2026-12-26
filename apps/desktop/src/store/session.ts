@@ -1811,6 +1811,7 @@ export const releaseComposerModelSelection = (route: { model: string; provider: 
 // override badge) can subscribe. The getter above stays storage-backed —
 // it's read cross-window, where this atom wouldn't see writes.
 export const $currentModelSource = atom<ComposerModelSource>(getCurrentModelSource())
+export const $bareComposerWriteSeq = atom(0)
 
 export const setCurrentModelSource = (source: ComposerModelSource) => {
   const key = composerSelectionKey(COMPOSER_MODEL_SOURCE_KEY)
@@ -1819,6 +1820,7 @@ export const setCurrentModelSource = (source: ComposerModelSource) => {
     persistString(key, source || null)
   }
 
+  if (composerSelectionScope === '') { $bareComposerWriteSeq.set($bareComposerWriteSeq.get() + 1) }
   $currentModelSource.set(source)
 }
 

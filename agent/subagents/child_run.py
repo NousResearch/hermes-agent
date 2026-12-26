@@ -13,9 +13,10 @@ import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
-from agent.compression_marker import elide
+from agent.compaction.compression_marker import elide
 from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
+from agent.turn_failure_copy import is_max_iteration_handoff
 from dataclasses import dataclass, field
 from tools.builtin.files import state as file_state
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
@@ -26,6 +27,7 @@ from agent.subagents.registry import (
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+    settle_child_cost,
 )
 from tools.terminal_tool import set_approval_callback
 
@@ -495,10 +497,11 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any,
+    owner_session_record: Any, status: str = "running", task_index: int = 0,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
-    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them."""
+    ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them.
+    ``status="queued"``: a built child still waiting for its slot, registered so stop by id reaches it."""
     _subagent_id = getattr(child, "_subagent_id", None)
     if not isinstance(_subagent_id, str) or not _subagent_id:
         return None
@@ -519,9 +522,11 @@ def _register_child(
         "depth": max(0, _raw_depth - 1) if isinstance(_raw_depth, int) else 0,
         "goal": goal,
         "goal_preview": goal_preview,
+        "task_index": task_index,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
-        "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
+        "started_at": time.time(), "status": status, "tool_count": 0, "agent": child,
+        "accepting_steer": status == "running",  # a queued child has no turn to deliver steering into yet
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.
@@ -636,6 +641,11 @@ class _SchemaOutcome:
     errors: list[str]
     retries: int
 
+def _has_schema_answer(turn: dict[str, Any]) -> bool:
+    """A failed turn is not a replacement answer, even if it includes provider error text."""
+    return not (turn.get("failed") or turn.get("error") or turn.get("interrupted") or turn.get("completed") is False)
+
+
 def _validate_child_output_schema(
     child: Any, result: dict[str, Any], task_index: int, child_task_id: str, relay_child_text: Any
 ) -> _SchemaOutcome:
@@ -647,7 +657,10 @@ def _validate_child_output_schema(
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
     _first_text = result.get("final_response") or ""
     _schema_valid, _schema_errors = validate_output(_first_text, _output_schema)
-    if _schema_valid or not _first_text.strip() or result.get("interrupted", False):
+    # A summary written at the iteration limit is still an answer to correct. Auto-resume requires a literal
+    # BLOCKED: report when the last tool effect is unknown.
+    _answered = _has_schema_answer(result) or (is_max_iteration_handoff(result) and not result.get("error"))
+    if _schema_valid or not _first_text.strip() or _first_text.lstrip().startswith("BLOCKED:") or not _answered:
         return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 0)
 
     # Exactly one retry turn, continuing the child's conversation. The contract is pasted again:
@@ -672,7 +685,7 @@ def _validate_child_output_schema(
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
         _retry_text = _retry_result.get("final_response") or ""
-        if _retry_text.strip():
+        if _retry_text.strip() and _has_schema_answer(_retry_result):
             result["final_response"] = _retry_text
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
@@ -690,7 +703,7 @@ def _validate_child_output_schema(
             if _start < len(_history) and _retry_messages[:len(_history)] == _history:
                 _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
-        _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
+        _schema_valid, _schema_errors = validate_output(result.get("final_response") or "", _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
 def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
@@ -1395,11 +1408,16 @@ class _ChildRun:
                 from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
                 _release_fence(_child_sid)
             with _quiet("Durable subagent stop record failed: %s"):
-                from agent.subagents.resumable import record_stop, release_unstarted
+                from agent.subagents.resumable import classify, record_stop, release_unstarted
+                if retained and classify(self.final_entry or {}, None)[0] == "completed":
+                    retained.get("resume", {}).pop("output_schema", None)  # delivered: a continue is a new request
                 record_stop(self, self.final_entry)
                 release_unstarted(child)  # a continue that failed before record_start: its claim goes back
             if self.subagent_id:
                 _mark_subagent_resumable(self.subagent_id, retained)
+            # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+            with _quiet("Late subagent cost settlement failed", exc_info=True):
+                settle_child_cost(child)
 
         if close_deferred:
             _defer_close_after_timeout(child, self.deferred_future, cleanup=finish)

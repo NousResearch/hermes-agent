@@ -185,7 +185,7 @@ def test_native_checkpoint_keeps_child_contract_and_goal_after_newer_steer(issue
 
     from agent.codex_responses_adapter import _chat_messages_to_responses_input
     from agent.delegation_context import delegated_child_context
-    from agent.native_compaction import RETAINED_USER_MESSAGE_TOKEN_BUDGET, _approx_tokens
+    from agent.compaction.native_compaction import RETAINED_USER_MESSAGE_TOKEN_BUDGET, _approx_tokens
     from agent.subagents.output_schema import append_output_contract
     from agent.subagents.progress import child_task_message
     from agent.turn_request_assembly import assemble_api_request

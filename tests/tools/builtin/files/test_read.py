@@ -205,6 +205,103 @@ def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
             assert got[True] == got[False], (path.name, offset)
 
 
+@pytest.mark.platforms("posix")
+def test_tail_of_a_log_that_grows_after_every_scan_still_answers(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "live.log"
+    log.write_text("".join(f"row-{i}\n" for i in range(1, 21)), encoding="utf-8")
+    scan = ShellFileOperations._read_file_native
+
+    def scan_then_grow(self, *args, **kwargs):
+        result = scan(self, *args, **kwargs)
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write("later\n")
+        return result
+
+    monkeypatch.setattr(ShellFileOperations, "_read_file_native", scan_then_grow)
+    got = _j(read_file_tool(str(log), offset=-3, task_id="tgrow"))
+    assert got.get("content") == "18|row-18\n19|row-19\n20|row-20", got
+    assert got["total_lines"] == 20 and not got.get("truncated")
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("replacement", [b"aaaa\nxx\ny\n", b"aaaaa\nx\n\n\n", b"replacement\nlog\nregrew\n"])
+def test_tail_relocates_after_rewrite(tmp_path, monkeypatch, replacement):
+    from tools.builtin.files import models
+
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "rewrite.log"
+    log.write_bytes(b"aaaaa\nx\ny\n")
+    locate = models.tail_start_byte
+
+    def rewrite(*args):
+        start = locate(*args)
+        log.write_bytes(replacement)
+        return start
+
+    monkeypatch.setattr(models, "tail_start_byte", rewrite)
+    result = _j(read_file_tool(str(log), offset=-2, task_id="rewrite"))
+    lines = replacement.decode().splitlines()
+    assert result["content"] == f"{len(lines)-1}|{lines[-2]}\n{len(lines)}|{lines[-1]}"
+
+
+@pytest.mark.platforms("posix")
+def test_small_tail_accepts_append_after_sampling(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "tiny.log"
+    log.write_bytes(b"a\nb\nc\n")
+    original = ShellFileOperations._page_stat
+
+    def append_after_sample(*args):
+        with log.open("ab") as stream:
+            stream.write(b"d\n")
+        return original(*args)
+
+    monkeypatch.setattr(ShellFileOperations, "_page_stat", staticmethod(append_after_sample))
+    result = _j(read_file_tool(str(log), offset=-2, task_id="short-log"))
+    assert result.get("content") == "3|c\n4|d"
+
+
+@pytest.mark.platforms("posix")
+def test_tail_dedup_after_append(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "append.log"
+    log.write_bytes(b"a\nb\nc\n")
+    read_file_tool(str(log), offset=2, limit=3, task_id="append")
+    metadata = file_tools._file_metadata
+
+    def grow(path):
+        version = metadata(path)
+        monkeypatch.setattr(file_tools, "_file_metadata", metadata)
+        with log.open("ab") as stream:
+            stream.write(b"d\n")
+        return version
+
+    monkeypatch.setattr(file_tools, "_file_metadata", grow)
+    result = _j(read_file_tool(str(log), offset=-3, limit=3, task_id="append"))
+    assert result["content"] == "2|b\n3|c\n4|d"
+
+
+@pytest.mark.platforms("posix")
+def test_native_tail_matches_counted_read(tmp_path, monkeypatch):
+    """The one-snapshot tail returns what counting and then reading that offset returns."""
+    mib = 1 << 20
+    bodies = [b"", b"\n", b"a", b"a\n", b"\n\n\n", b"a\r\nb\r\nc", b"\xef\xbb\xbfa\nb\n",
+              b"x" * (mib - 1) + b"\nend\n", b"x" * mib + b"\nend", b"a\n" + b"y" * (2 * mib + 5) + b"\nz\n",
+              "\u20ac\n".encode() * 300_000]
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    for n, body in enumerate(bodies):
+        path = tmp_path / f"t{n}.log"
+        path.write_bytes(body)
+        total = ops.read_file(str(path), 1, 1).total_lines
+        for lines in (1, 2, 3, 2000, 262_144, 10**9):
+            limit = min(lines, 2000)
+            start = max(1, total - lines + 1)
+            counted = ops.read_file(str(path), start, limit)
+            offset, page = ops.read_tail(str(path), lines, limit)
+            assert (offset, page.to_dict(), page._snapshot) == (start, counted.to_dict(), counted._snapshot), (n, lines)
+
+
 @settings(max_examples=20)
 @given(
     prefix_len=st.integers(min_value=995, max_value=1002),

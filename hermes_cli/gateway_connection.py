@@ -268,6 +268,8 @@ class GatewayConnection:
         # dial again. Each connect bumps ``epoch``, and its loss is tagged with it (``lost_before``).
         self._detached = False
         self.epoch = 0
+        # Bumped by each ``skills.changed`` broadcast: a skill list read before it is read again.
+        self.skills_rev = 0
         # /bg and /btw answers by task id (hermes_cli/gateway_side.py); created by whichever of the
         # waiter or the frame comes first, so an answer faster than the verb's reply is kept.
         self._side: dict[str, queue.Queue] = {}
@@ -445,6 +447,8 @@ class GatewayConnection:
                             logger.debug("provider auth listener failed", exc_info=True)
                 continue
             if isinstance(params, dict):
+                if params.get("type") == "skills.changed":
+                    self.skills_rev += 1
                 sid = params.get("session_id")
                 if sid in self.states:
                     try:

@@ -19,6 +19,11 @@ _REFUSALS = {
 
 class ChildSessionStore(RuntimeSessionStore):
     binds_delegation_ledger = False
+    parent = None
+
+    def owner_takes_compaction_prompt(self):
+        # Never adopts: its owner is the parent's, across a restart too.
+        return self.parent is not None and self.parent.owner_takes_compaction_prompt()
 
     @property
     def reserved_session_id(self):
@@ -57,4 +62,5 @@ def reserve_child_store(parent, *, persistence=None):
     child_store = ChildSessionStore(partial(call_off_event_loop, parent.rpc), scope, outbox)
     # Same owner as the parent, so the same tool.dispatch support.
     child_store.records_tool_dispatch = parent.records_tool_dispatch
+    child_store.parent = parent
     return child_store

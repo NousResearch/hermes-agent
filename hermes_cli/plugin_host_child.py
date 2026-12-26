@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_sdk.services import ModelHost
+    from hermes_sdk import Services
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
@@ -44,6 +45,7 @@ from hermes_cli.plugin_host_wire import (
     declared_member, declared_return, decode, describe_signature, encode, is_async_callable, restore, restore_arguments,
     serving_request,
 )
+from hermes_cli.plugin_sdk.delivery import on_event_delivered
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 from hermes_cli.skill_catalog.validation import CatalogError
@@ -216,7 +218,7 @@ class _ApiRevision:
 
 @dataclass
 class _ApiCache:
-    # A validation can finish after its caller timed out. Only a request promotes it.
+    # A validation can finish after its caller timed out. Only a request or the committed remount promotes it.
     lock: threading.Lock = field(default_factory=threading.Lock)
     active: Optional[_ApiRevision] = None
     previous: Optional[_ApiRevision] = None
@@ -227,6 +229,11 @@ def _take_api_modules(params: dict) -> dict:
     from hermes_cli.web_server_plugin_remount import api_module_names
     names = api_module_names(str(params["plugin"]), params["dashboard_dir"])
     return {name: sys.modules.pop(name) for name in names if name in sys.modules}
+
+
+def _on_disk(params: dict, revision: str) -> bool:
+    from hermes_cli.plugins_revision import source_digest
+    return source_digest(params["dashboard_dir"]) == revision
 
 
 class HostRuntime:
@@ -354,6 +361,10 @@ class HostRuntime:
         plugin, load = _EXECUTING_PLUGIN.get()
         return self.channel.call("session_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
                                                    "session_id": session_id, "event": event, "payload": payload})
+
+    def interrupted(self) -> bool:
+        """``hermes_sdk.providers.interrupted``: the interrupt of the Hermes thread this request serves."""
+        return serving_request() is not None and self.channel.call("interrupted", {}) is True
 
     def spawn(self, coro: Any, *, name: Optional[str] = None) -> Any:
         if not inspect.iscoroutine(coro):
@@ -557,8 +568,9 @@ class HostRuntime:
                 return active.app
             candidate = cache.candidate
             if not candidate or candidate.revision != revision:
-                if not strict and cache.previous and cache.previous.revision == revision:
-                    return cache.previous.app
+                if (not strict and cache.previous and cache.previous.revision == revision
+                        and not _on_disk(params, revision)):
+                    return cache.previous.app  # a delayed request; a rollback to that code is mounted afresh
                 try:
                     candidate = self._stage_asgi_app(params, revision)
                 except Exception:
@@ -572,6 +584,8 @@ class HostRuntime:
                 _take_api_modules(params)
                 sys.modules.update(candidate.modules)
                 cache.previous, cache.active, cache.candidate = active, candidate, None
+                if active:
+                    active.app.state.dashboard.retired = True
             return candidate.app
 
     def _stage_asgi_app(self, params: dict, revision: str) -> _ApiRevision:
@@ -596,15 +610,18 @@ class HostRuntime:
         sys.modules[module_name] = module
         spec.loader.exec_module(module)
         from hermes_cli.plugin_events import dashboard_router
-        router = dashboard_router(module, str(params["plugin"]))
+        dashboard = _RelayedDashboard(self, params)
+        router = dashboard_router(module, str(params["plugin"]), dashboard)
         app = FastAPI()
+        app.state.dashboard = dashboard
         app.include_router(router)
         return app
 
     def op_asgi_load(self, params: dict[str, Any]) -> Any:
         """Load the plugin's dashboard API at ``revision`` now, raising when it does not import: the
-        dashboard asks before it reports an update as live. A failure leaves the loaded app serving."""
-        self._asgi_app(params, strict=True)
+        dashboard asks before it reports an update as live. A failure leaves the loaded app serving.
+        ``promote``: the dashboard committed to ``revision``, so it replaces the active app now."""
+        self._asgi_app(params, strict=not params.get("promote"))
         return encode(True)
 
     def op_asgi(self, params: dict[str, Any]) -> Any:
@@ -631,6 +648,8 @@ class HostRuntime:
         if fn is None:
             raise LookupError(f"plugin host callable {ref} was released")
         args, kwargs = self._decode_args(params)
+        if params.get("report_delivery"):
+            on_event_delivered.set(functools.partial(self.channel.notify, "event_delivered"))
         return self._encode_result(self.owners.get(ref, ""), self._run(fn(*args, **kwargs)))
 
     def op_obj_invoke(self, params: dict[str, Any]) -> Any:
@@ -843,6 +862,37 @@ def capture_profiles(path: str, module_name: str, *, read_secret: Callable[[str]
     return captured
 
 
+class _RelayedDashboard:
+    """A dashboard router's own ``Services`` and platforms, resolved by Hermes for this host's profile. The
+    plugin need not be loaded here (``plugin_sdk.dashboard.HostedDashboards``). One per mounted revision of the
+    API: work a replaced revision left running gets no services, not even ones it captured."""
+
+    def __init__(self, runtime: HostRuntime, params: dict[str, Any]) -> None:
+        self._runtime = runtime
+        self._route = {"plugin": str(params["plugin"]), "dashboard_dir": str(params["dashboard_dir"])}
+        self._bound: Optional[tuple[str, Services]] = None
+        self.retired = False
+
+    def _ask(self, op: str, **params: Any) -> Any:
+        from hermes_cli.plugin_sdk.adapters import DISPOSED_ERROR
+        if self.retired:
+            raise RuntimeError(DISPOSED_ERROR)
+        return self._runtime.channel.call("dashboard", {**self._route, **params, "op": op})
+
+    def services(self) -> Services:
+        from hermes_cli.plugin_sdk.services import bind_services
+        info = self._ask("services")
+        bound = self._bound
+        if bound is None or bound[0] != info["plugin_key"]:
+            ctx = RemotePluginContext(self._runtime, info["plugin_key"], info)
+            bound = info["plugin_key"], bind_services(ctx, is_disposed=lambda: self.retired)
+            self._bound = bound
+        return bound[1]
+
+    def reconcile_platforms(self, *, wait: bool) -> None:
+        self._ask("reconcile_platforms", wait=wait)
+
+
 class _RelayedModelHost:
     """A model package's host facts, answered by the Hermes process serving the current call."""
 
@@ -851,6 +901,9 @@ class _RelayedModelHost:
 
     def login_dir(self) -> Path:
         return Path(self._fact("login_dir")())
+
+    def cli_prefix(self) -> str:
+        return str(self._fact("cli_prefix")())
 
     def owner_setting(self, key: str) -> tuple[object, ...]:
         return tuple(self._fact("owner_setting")(key))
@@ -934,6 +987,8 @@ def main() -> int:
     runtime = HostRuntime(reader, writer)
     from hermes_cli import plugin_events
     plugin_events._session_event_forwarder = runtime.session_event
+    from hermes_sdk import providers as sdk_providers
+    sdk_providers._remote_interrupt = runtime.interrupted
     runtime.channel.start()
     runtime.stopped.wait()
     runtime.channel.close("host shutdown")

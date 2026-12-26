@@ -10,6 +10,7 @@ transcript, so the re-run is not a duplicate); once dispatched it is never hande
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -426,6 +427,7 @@ def test_inplace_compaction_persists_reattached_steer_after_dispatch(tmp_path):
                 defer_preflight=lambda _n: False, moa_prepared_request=None,
                 system_message="system", user_message="start",
                 max_compression_attempts=3, effective_task_id=None,
+                turn_compaction_guard=TurnCompactionGuard(),
             )
         note_model_dispatch(agent)
         note_model_response(agent)

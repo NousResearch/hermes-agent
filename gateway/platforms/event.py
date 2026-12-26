@@ -198,6 +198,7 @@ class MessageEvent:
     # A drained admission's admitting raw message, for its adapter's per-row reply scope
     # (``session_ingress._adapter_turn``); process-local, None for any row without one.
     _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
+    _admission_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # Distinguish restored native input from viewer and synthetic turns without a raw message.
     _restored_native_input: bool = field(default=False, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.

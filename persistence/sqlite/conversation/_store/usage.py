@@ -44,8 +44,11 @@ _TOKEN_UPDATE_ABSOLUTE_SQL = _token_update_sql(delta=False)
 
 
 _TOKEN_UPDATE_DELTA_SQL = _token_update_sql(delta=True)
-# Rows a compaction or prune archived: the prompt-cache clock's durable context generation.
-_ARCHIVED_ROWS_SQL = "SELECT COUNT(*) FROM messages WHERE session_id = ? AND active = 0 AND compacted = 1"
+# Rows a compaction or prune archived (``active = 0, compacted = 1``): the prompt-cache clock's durable context
+# generation. Written as the display index's own condition, so the count reads that index: ``compacted`` is stored
+# behind the message body, and every resume read all bodies of the chat to count them (13 s on a 45k-row chat).
+_ARCHIVED_ROWS_SQL = ("SELECT COUNT(*) FROM messages INDEXED BY idx_messages_display_page "
+                      "WHERE session_id = ? AND active = 0 AND (active = 1 OR compacted = 1)")
 
 
 _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (

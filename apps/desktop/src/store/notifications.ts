@@ -40,6 +40,8 @@ export interface AppNotification {
   title?: string
   message: string
   detail?: string
+  /** Render `detail` already expanded. */
+  detailOpen?: boolean
   action?: NotificationAction
   /** Second, quieter button beside `action` (e.g. "Disable" next to "Sign in"). */
   secondaryAction?: NotificationAction
@@ -59,6 +61,7 @@ export interface NotificationInput {
   title?: string
   message: string
   detail?: string
+  detailOpen?: boolean
   action?: NotificationAction
   secondaryAction?: NotificationAction
   onDismiss?: () => void
@@ -528,6 +531,7 @@ function showNotification(input: NotificationInput, errorCategory: ErrorToastCat
     title: input.title,
     message: input.message,
     detail: input.detail,
+    detailOpen: input.detailOpen,
     action: input.action,
     secondaryAction: input.secondaryAction,
     onDismiss: input.onDismiss,

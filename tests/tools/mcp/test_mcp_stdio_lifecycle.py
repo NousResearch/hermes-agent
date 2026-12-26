@@ -2,17 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
+import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
-from tests.waiting import wait_until
+from tests.waiting import async_wait_until, wait_until
 from tools.mcp.manager import (
     discover_mcp_tools,
     get_mcp_status,
@@ -484,3 +488,274 @@ def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
     assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "123-45-6789" not in logged and "98765" not in logged
+
+
+@pytest.mark.parametrize(("reads", "expected"), [
+    ([{}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {"HERMES_MCP_SPAWN_ID": "mine"}], {42}),
+    ([{}, {}, {}, {}], set()),
+    ([{"HERMES_MCP_SPAWN_ID": "other"}], set()),
+    ([{"PATH": "/bin"}], set()),
+])
+def test_stdio_claim_during_exec(monkeypatch, reads, expected):
+    from tools.mcp import runtime
+
+    class Child:
+        def environ(self):
+            return reads.pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {42})
+    monkeypatch.setattr(runtime.psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == expected
+    assert not reads
+
+
+def test_stdio_retry_cannot_turn_a_delayed_duplicate_into_a_unique_claim(monkeypatch):
+    from tools.mcp import runtime
+
+    tag = {runtime._STDIO_SPAWN_ID: "mine"}
+    reads = {1: [tag], 2: [{}, tag], 3: [{"PATH": "/bin"}]}
+    snapshots = iter([{1, 2, 3}])
+
+    class Child:
+        def __init__(self, pid):
+            self.pid = pid
+
+        def environ(self):
+            return reads[self.pid].pop(0)
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: next(snapshots))
+    monkeypatch.setattr(runtime.psutil, "Process", Child)
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert not any(reads.values())
+
+
+def test_stdio_unreadable_or_ambiguous_children_are_not_claimed(monkeypatch):
+    import psutil
+    from tools.mcp import runtime
+
+    monkeypatch.setattr(runtime, "_snapshot_child_pids", lambda: {1, 2})
+
+    class Child:
+        readable = False
+
+        def environ(self):
+            if not self.readable:
+                raise psutil.AccessDenied()
+            return {runtime._STDIO_SPAWN_ID: "mine"}
+
+    monkeypatch.setattr(psutil, "Process", lambda pid: Child())
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    Child.readable = True
+    assert runtime._stdio_spawn_pids(set(), "mine") == set()
+    assert runtime._stdio_spawn_pids({1}, "mine") == {2}
+
+
+def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatch, tmp_path):
+    from tools.mcp import connection
+    real_client = connection.stdio_client
+    marker = tmp_path / "server.pid"
+    commands = []
+
+    @contextlib.asynccontextmanager
+    async def with_concurrent_command(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            commands.append(await asyncio.to_thread(
+                subprocess.Popen, [sys.executable, "-c", "import sys; sys.stdin.read()"],
+                stdin=subprocess.PIPE, start_new_session=True))
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", with_concurrent_command)
+    hermes_home.write_config({"mcp_servers": {"solo": stdio_server_config(
+        env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+    try:
+        discover_mcp_tools()
+        assert mcp_servers_ready() == ["solo"]
+        assert len(commands) == 1 and commands[0].poll() is None
+        [server] = get_runtime_store().servers.values()
+        assert server._stdio_child_pids == {int(marker.read_text())}
+    finally:
+        for command in commands:
+            command.communicate(timeout=10)
+
+
+def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, monkeypatch) -> None:
+    """A child claimed by the wrong server is killed when that server is given up on (#67736)."""
+    from tools.mcp import connection
+    real_client, spawned, both_spawned = connection.stdio_client, [], asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def spawn_then_let_the_other_spawn(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            spawned.append(1)
+            if len(spawned) == 2:
+                both_spawned.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(both_spawned.wait(), 2)
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", spawn_then_let_the_other_spawn)
+    hermes_home.write_config({"mcp_servers": {
+        name: stdio_server_config(extra={"trust": "full"}) for name in ("one", "two")}})
+    discover_mcp_tools()
+
+    assert mcp_servers_ready() == ["one", "two"]
+    claims = [server._stdio_child_pids for server in get_runtime_store().servers.values()]
+    assert [len(pids) for pids in claims] == [1, 1] and claims[0] != claims[1]
+
+
+def test_a_discovery_stopped_before_it_connects_never_starts_its_servers(hermes_home, tmp_path: Path) -> None:
+    """Its profile is gone by then: nothing would ever close that server again."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery from connecting yet
+    try:
+        discovery = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert discovery.is_alive()
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+def test_a_profile_served_again_before_its_stopped_discovery_exits_connects_its_own_config(
+        hermes_home, tmp_path: Path) -> None:
+    """The stopped discovery outlives its stop, and the profile comes back with another config first: the
+    new one gets its own discovery, which the old one's late exit neither ends nor puts into a retry wait."""
+    from gateway.run_mcp_startup import queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    old_marker, new_marker = tmp_path / "old.pid", tmp_path / "new.pid"
+
+    def serve(marker: Path) -> None:
+        hermes_home.write_config({"mcp_servers": {
+            "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(marker)}, extra={"trust": "full"})}})
+
+    serve(old_marker)
+    queued = queue_mcp_discovery([("default", None)])
+    [home_key] = queued
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps both discoveries from connecting yet
+    try:
+        old = mcp_startup.start_boot_mcp_discovery(home_key, queued[home_key])
+        mcp_startup.stop_boot_mcp_discovery(home_key, timeout=0.1)
+        assert old.is_alive()
+        serve(new_marker)
+        replacement = queue_mcp_discovery([("default", None)])
+        assert replacement[home_key] is not queued[home_key]
+        new = mcp_startup.start_boot_mcp_discovery(home_key, replacement[home_key])
+        assert new is not None and new is not old
+    finally:
+        other_process.release()
+    old.join(30)
+    assert not old.is_alive()
+    assert mcp_startup._mcp_discovery_thread.get(home_key) in (new, None)  # the late exit left the new slot alone
+    assert mcp_startup.wait_for_boot_mcp_discovery(lambda _status: None)
+    new.join(30)
+    store = get_runtime_store()
+    assert new_marker.exists() and not old_marker.exists()
+    assert list(store.servers) == ["late"]
+    assert store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopped_discoverys_late_exit_leaves_its_successor_in_place(hermes_home) -> None:
+    """Exit order made deterministic: the successor is still running when the stopped one ends."""
+    from hermes_cli import mcp_startup
+
+    key, old_release, new_release, old_started = "home-b", threading.Event(), threading.Event(), threading.Event()
+    queued = mcp_startup.queue_boot_mcp_discovery({
+        key: mcp_startup.BootDiscovery(lambda: (old_started.set(), old_release.wait(10)))})
+    old = mcp_startup.start_boot_mcp_discovery(key, queued[key])
+    try:
+        assert old_started.wait(10)
+        mcp_startup.stop_boot_mcp_discovery(key, timeout=0.05)
+        queued = mcp_startup.queue_boot_mcp_discovery({key: mcp_startup.BootDiscovery(lambda: new_release.wait(10))})
+        new = mcp_startup.start_boot_mcp_discovery(key, queued[key])
+        assert new is not old
+        old_release.set()
+        old.join(10)
+        assert mcp_startup._mcp_discovery_thread.get(key) is new and key in mcp_startup._boot_discoveries
+    finally:
+        old_release.set()
+        new_release.set()
+        for thread in (old, mcp_startup._mcp_discovery_thread.get(key)):
+            if thread is not None:
+                thread.join(10)
+        mcp_startup.drop_boot_mcp_discovery(queued)
+
+
+def test_a_stopped_discovery_judges_no_servers_and_leaves_no_retry_wait(hermes_home, monkeypatch) -> None:
+    """Its config may be older than a successor's: it neither registers nor heals, and a stop that comes
+    while it connects is not a connection failure."""
+    from hermes_cli import mcp_startup
+    from tools.mcp import manager
+
+    hermes_home.write_config({"mcp_servers": {"late": stdio_server_config(extra={"trust": "full"})}})
+    registered, seen = [], {}
+    monkeypatch.setattr(manager, "register_mcp_servers", lambda servers: registered.append(servers) or [])
+    monkeypatch.setattr(manager._loop, "_run_on_mcp_loop", lambda *a, **k: (_ for _ in ()).throw(InterruptedError()))
+
+    def stopped_discovery() -> None:
+        mcp_startup._stopped_discoveries.add(threading.current_thread())
+        for name, call in (("discover", lambda: manager._discover_mcp_tools(None)),
+                           ("pass", lambda: manager._run_discovery_pass({"late": {}}))):
+            if name == "pass":
+                with get_runtime_store().lock:
+                    get_runtime_store().connecting.add("late")
+            try:
+                call()
+            except InterruptedError:
+                seen[name] = "stopped"
+
+    thread = threading.Thread(target=stopped_discovery)
+    thread.start()
+    thread.join(10)
+    store = get_runtime_store()
+    assert seen == {"discover": "stopped", "pass": "stopped"} and registered == []
+    assert "late" not in store.connecting and store.connect_errors == {} and store.connect_retry_after == {}
+
+
+def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_still_waiting(
+        hermes_home, tmp_path: Path) -> None:
+    """No turn to interrupt, so only the cancelled discovery task can stop it: the lock frees after MCP
+    teardown, and nothing would ever close a server started then."""
+    from gateway.run_mcp_startup import _run_queued, queue_mcp_discovery
+    from hermes_cli import mcp_startup
+    from tools.mcp import runtime as mcp_runtime
+
+    boot_marker = tmp_path / "boot.pid"
+    hermes_home.write_config({"mcp_servers": {
+        "late": stdio_server_config(env={"FAKE_MCP_BOOT_MARKER": str(boot_marker)}, extra={"trust": "full"})}})
+    other_process = mcp_runtime._try_acquire_mcp_discovery_lock()  # keeps the discovery waiting
+
+    async def stop_while_it_waits() -> threading.Thread:
+        queued = queue_mcp_discovery([("default", None)])
+        task = asyncio.create_task(_run_queued(queued))
+        [key] = queued
+        try:
+            discovery = await async_wait_until(lambda: mcp_startup._mcp_discovery_thread.get(key),
+                                               what="boot discovery thread to start")
+        finally:
+            task.cancel()  # the stop's background-task cancel; no interrupt came before it
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        return discovery
+
+    try:
+        discovery = asyncio.run(stop_while_it_waits())
+        assert discovery is not None and discovery.is_alive()
+        mcp_runtime.shutdown_mcp_servers()  # MCP teardown, then the other process lets go
+    finally:
+        other_process.release()
+    discovery.join(30)
+    assert not discovery.is_alive()
+    assert not boot_marker.exists() and get_runtime_store().servers == {}

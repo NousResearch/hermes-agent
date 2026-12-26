@@ -132,7 +132,7 @@ process tree on a timeout or when the agent's turn is interrupted.
 
 Ask the agent to "save the attachment to `./invoices` on my computer" or "attach `./report.pdf` from my computer". For supported tools, the agent sets `device="user"`. A relative path starts in the chat's working directory on your computer. The Hermes CLI on that computer must support `hermes connector-transfer`.
 
-For downloads, `pull_to` names a folder. An attachment can go into an existing folder without replacing a file. A whole directory needs a missing or empty folder. To download a second copy, choose another folder. Hermes does not keep a sync record.
+For downloads, `pull_to` names a folder. An attachment can go into an existing folder without replacing a file. A whole directory needs a missing or empty folder. Inside the Hermes home, only its `workspace` folder can receive downloads. To download a second copy, choose another folder. Hermes does not keep a sync record.
 
 If you decline, disconnect, or lack a compatible CLI, the transfer stops. Hermes does not retry on the agent's machine. Without `device="user"`, connectors use the agent's local files or a mounted Docker path. Automatic downloads on a local agent go to `downloads/connectors` under its profile and expire after seven days.
 

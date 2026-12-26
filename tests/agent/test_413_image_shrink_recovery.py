@@ -125,7 +125,7 @@ class TestParsePayloadLimitBytes:
         ],
     )
     def test_parses_declared_limits(self, msg, expected):
-        from agent.conversation_compression_image_shrink import parse_payload_limit_bytes
+        from agent.compaction.conversation_compression_image_shrink import parse_payload_limit_bytes
 
         assert parse_payload_limit_bytes(msg) == expected
 
@@ -141,14 +141,14 @@ class TestParsePayloadLimitBytes:
         ],
     )
     def test_ignores_missing_or_unrelated_numbers(self, msg):
-        from agent.conversation_compression_image_shrink import parse_payload_limit_bytes
+        from agent.compaction.conversation_compression_image_shrink import parse_payload_limit_bytes
 
         assert parse_payload_limit_bytes(msg) is None
 
 
 class TestComputePayloadImageTargetBytes:
     def test_two_large_images_against_10mb_cap(self):
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         msgs = [{
             "role": "user",
@@ -167,7 +167,7 @@ class TestComputePayloadImageTargetBytes:
         assert 128 * 1024 <= target <= 3_800_000
 
     def test_aggregate_sub_4mb_images_still_get_budget(self):
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         msgs = [{
             "role": "user",
@@ -185,7 +185,7 @@ class TestComputePayloadImageTargetBytes:
         assert target < 2_800_000
 
     def test_water_fill_spares_tiny_icon_beside_large_screenshots(self):
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         msgs = [{
             "role": "user",
@@ -206,7 +206,7 @@ class TestComputePayloadImageTargetBytes:
         assert target > 2_500_000
 
     def test_tiny_thumbnail_in_huge_text_returns_none(self):
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         msgs = [
             {"role": "user", "content": "x" * 12_000_000},
@@ -219,7 +219,7 @@ class TestComputePayloadImageTargetBytes:
         assert compute_payload_image_target_bytes(msgs, total_serialized_bytes=total, error_msg="413") is None
 
     def test_unknown_cap_progressive_pass_tightens(self):
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         msgs = [{
             "role": "user",
@@ -237,7 +237,7 @@ class TestComputePayloadImageTargetBytes:
 
 class TestRealPillow413Shrink:
     def test_force_jpeg_shrinks_large_png_while_preserving_copy_on_write(self):
-        from agent.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
+        from agent.compaction.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
 
         big_png = _make_noisy_png_data_url(1600, 1000, seed=7)
         assert len(big_png) > 4_000_000
@@ -257,7 +257,7 @@ class TestRealPillow413Shrink:
         assert history_part["image_url"]["url"] == big_png
 
     def test_allow_partial_succeeds_when_one_image_shrinks_materially_and_one_is_corrupt(self):
-        from agent.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
+        from agent.compaction.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
 
         big_png = _make_noisy_png_data_url(1200, 900, seed=11)
         assert len(big_png) > 2_000_000
@@ -395,7 +395,7 @@ class TestEndToEnd413ImageShrinkRecovery:
 
     def test_cached_shrink_is_route_scoped(self):
         """Switching provider/model must not degrade images for a more lenient route."""
-        from agent.conversation_compression_image_shrink import (
+        from agent.compaction.conversation_compression_image_shrink import (
             apply_cached_image_shrinks,
             record_shrunk_image_replacements,
         )
@@ -419,7 +419,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         """Regression for review finding: pass-2 chaining must update existing original keys in
         place without storing dead intermediate pass-1 keys, and a single shrink batch larger than
         the default LRU cap must not evict its own entries."""
-        from agent.conversation_compression_image_shrink import (
+        from agent.compaction.conversation_compression_image_shrink import (
             apply_cached_image_shrinks,
             record_shrunk_image_replacements,
         )
@@ -467,7 +467,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         route-scoped image shrinks must still be re-applied before send."""
         import logging
         from agent.context_compressor import ContextCompressor
-        from agent.conversation_compression_image_shrink import record_shrunk_image_replacements
+        from agent.compaction.conversation_compression_image_shrink import record_shrunk_image_replacements
         from agent.turn_request_assembly import assemble_api_request
 
         class _CloneSelectingEngine(ContextCompressor):
@@ -514,7 +514,7 @@ class TestEndToEnd413ImageShrinkRecovery:
         """Regression for review F2: when non-image text alone exceeds the safe cap while
         inline images already fit comfortably below it (e.g. 12 MB text + 1.32 MB PNG vs
         10 MB cap), defer straight to history compaction and keep the original PNG intact."""
-        from agent.conversation_compression_image_shrink import compute_payload_image_target_bytes
+        from agent.compaction.conversation_compression_image_shrink import compute_payload_image_target_bytes
 
         agent = _new_test_agent()
         modest_png = _make_noisy_png_data_url(640, 500, seed=55)

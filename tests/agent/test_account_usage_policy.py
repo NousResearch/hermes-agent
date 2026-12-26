@@ -189,6 +189,21 @@ def test_signed_out_or_multi_login_on_demand_rows_are_not_fetched(monkeypatch, s
     assert on_demand_usage_payload() == {"providers": []} and signed_in.calls == 0
 
 
+@pytest.mark.parametrize("chat,chat_provider,visible", [
+    ("cold", "openai-codex", True), ("cold", SLUG, False), ("live", SLUG, True)])
+def test_explicit_picker_read_answers_the_rows_a_chat_catalog_offers(signed_in, chat, chat_provider, visible):
+    from types import SimpleNamespace
+
+    from hermes_cli.inventory import _apply_usage, build_model_options_payload, session_picker_context
+
+    route = SimpleNamespace(provider=chat_provider, model="m", base_url="https://acme.invalid", api_key="k")
+    ctx = session_picker_context(route if chat == "live" else None, policy=route, session_requested=True)
+    row = {"slug": SLUG, "authenticated": True}
+    _apply_usage([row], context=ctx)
+    assert bool(row.get("usage")) is visible
+    assert bool(build_model_options_payload(ctx, picker_usage=True)["providers"]) is visible
+
+
 def test_explicit_picker_read_is_normalized_and_never_leaks_raw(signed_in):
     from hermes_cli.inventory import build_model_options_payload, load_picker_context
     from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult

@@ -763,7 +763,7 @@ export function preserveLocalAssistantErrors(
  * `rowId`, so no page read can bring one of these back.
  */
 export function isLocalSystemNotice(message: ChatMessage): boolean {
-  return message.role === 'system' && message.rowId === undefined
+  return message.role === 'system' && message.rowId === undefined && !message.asyncResultKind
 }
 
 /** Index in `messages` of the row `held` is, by id or stored row. */

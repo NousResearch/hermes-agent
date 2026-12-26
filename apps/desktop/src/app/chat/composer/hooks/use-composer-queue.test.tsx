@@ -1,7 +1,9 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
+import type { HermesGateway } from '@/hermes'
 import { clearComposerTerminalSelections, mainComposerScope, setComposerTerminalSelection } from '@/store/composer'
 import {
   $parkedQueueSessions,
@@ -15,6 +17,7 @@ import {
   resetFrozenQueuedTransportsForTests,
   simulateComposerQueueReloadForTests
 } from '@/store/composer-queue'
+import { setPrimaryGateway } from '@/store/gateway'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { endReplyPause, markReplyPaused } from '@/store/paused-replies'
 import { reconcilePendingSubmissions } from '@/store/pending-submissions'
@@ -619,10 +622,54 @@ describe('useComposerQueue park integration', () => {
         expect(await hook.result.current.deliverQueuedNow(entry.id)).toBe(true)
       })
 
-      expect(onSteer).toHaveBeenCalledWith('fix the header too')
+      expect(onSteer).toHaveBeenCalledWith('fix the header too', 'interrupt')
       expect(onCancel).not.toHaveBeenCalled()
       expect(onSubmit).not.toHaveBeenCalled()
       expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
+    })
+
+    it.each(['accepted', 'refused'])('steers a message the gateway holds and never stops the turn (%s)', async answer => {
+      $queuedPromptsBySession.set({
+        [SESSION_KEY]: [
+          {
+            attachments: [],
+            id: 'adm-1',
+            queuedAt: 1,
+            serverControls: ['steer', 'replace'],
+            serverStatus: 'queued',
+            text: 'what day is it'
+          }
+        ]
+      })
+
+      const request = vi.fn(async (_method: string, _params?: unknown) => {
+        if (answer === 'refused') {
+          throw new JsonRpcGatewayError('runtime_draining', { data: { reason: 'runtime_draining' } })
+        }
+
+        return {}
+      })
+
+      setPrimaryGateway({ request } as unknown as HermesGateway)
+      $sessions.set([{ id: SESSION_KEY } as SessionInfo])
+
+      try {
+        const { hook, onCancel } = renderQueueHook({ busy: true, onSteer: vi.fn(async () => true) })
+
+        await act(async () => {
+          expect(await hook.result.current.deliverQueuedNow('adm-1')).toBe(answer === 'accepted')
+        })
+
+        expect(request).toHaveBeenCalledTimes(1)
+        expect(request.mock.calls[0].slice(0, 2)).toEqual([
+          'prompt.steer_queued',
+          expect.objectContaining({ admission_id: 'adm-1' })
+        ])
+        expect(onCancel).not.toHaveBeenCalled()
+      } finally {
+        setPrimaryGateway(null)
+        $sessions.set([])
+      }
     })
 
     it('falls back to send-now (interrupt) when the live turn refuses the steer', async () => {

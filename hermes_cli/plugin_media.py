@@ -1,15 +1,20 @@
 """Profile-owned speech and generated media for plugin consumers."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import wraps
 from pathlib import Path
-from typing import Literal
+from typing import Concatenate, Literal, ParamSpec, TypeVar
 
-from agent.secret_scope import current_secret_scope_home
+from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from gateway.platform_adapter import Attachment
-from hermes_constants import hermes_home_key
+from hermes_constants import get_hermes_home, get_hermes_home_override, hermes_home_key
 from tools.context import is_interrupted, require_host_feature
+
+_P = ParamSpec("_P")
+_Result = TypeVar("_Result")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,21 +56,39 @@ class NativeImage:
     summary: str
 
 
+def _in_owner_profile(
+    method: "Callable[Concatenate[PluginMedia, _P], _Result]",
+) -> "Callable[Concatenate[PluginMedia, _P], _Result]":
+    @wraps(method)
+    def run(self: "PluginMedia", *args: _P.args, **kwargs: _P.kwargs) -> _Result:
+        with self._owner_scope():
+            return method(self, *args, **kwargs)
+
+    return run
+
+
 class PluginMedia:
     """Use the same routes and profile policy as the native media tools."""
 
     def __init__(self, home: Path) -> None:
-        self._owner = hermes_home_key(home)
+        self._home, self._owner = home, hermes_home_key(home)
 
-    def _check(self) -> None:
+    @contextmanager
+    def _owner_scope(self) -> Iterator[None]:
+        """Run as the owning profile. Refused inside another profile's; a plugin's own thread carries none."""
+        from hermes_cli.plugin_sdk.policy import owner_profile_scope
+
         require_host_feature("media_processing", "Plugin media")
-        bound = current_secret_scope_home()
-        if self._owner != hermes_home_key() or (bound is not None and hermes_home_key(bound) != self._owner):
+        bound, current = current_secret_scope_home(), hermes_home_key() == self._owner
+        unbound = get_hermes_home_override() is None and current_secret_scope() is None
+        if not (current or unbound) or (bound is not None and hermes_home_key(bound) != self._owner):
             raise PermissionError("Media belongs to another profile")
+        with owner_profile_scope(get_hermes_home() if current else self._home):
+            yield
 
+    @_in_owner_profile
     def settings(self) -> SpeechSettings:
         """Read effective speech choices without activating a listener or exposing provider credentials."""
-        self._check()
         from speech.transcription import transcriber
         from speech.wake_word import listener
         from tools import tts_tool
@@ -81,16 +104,16 @@ class PluginMedia:
             tuple(s for s in ("cli", "tui", "gui") if listener.wake_surface_enabled(s, wake)),
         )
 
+    @_in_owner_profile
     def transcribe(self, path: str, *, model: str | None = None) -> Transcript:
         """Transcribe through the profile's selected provider and existing file and upload checks."""
-        self._check()
         from speech.transcription.transcriber import transcribe_audio
 
         return _transcript(transcribe_audio(path, model=model, source="plugin"))
 
+    @_in_owner_profile
     def transcribe_local(self, path: str, *, model: str | None = None) -> Transcript:
         """Use an installed local recognizer only. Never install one or upload the recording."""
-        self._check()
         require_host_feature("transcription", "Transcription")
         from agent.file_safety import raise_if_read_blocked
         from speech.transcription.transcriber import is_stt_enabled, transcribe_audio_local_fallback
@@ -100,9 +123,9 @@ class PluginMedia:
         raise_if_read_blocked(path)
         return _transcript(transcribe_audio_local_fallback(path, model))
 
+    @_in_owner_profile
     def synthesize(self, text: str) -> SpeechAudio:
         """Speak through the configured backend. Keep every file when the host splits a long reply."""
-        self._check()
         from tools.tts_tool import text_to_speech_tool
 
         reply = json.loads(text_to_speech_tool(text))
@@ -114,12 +137,12 @@ class PluginMedia:
             raise ValueError("Invalid speech output")
         return SpeechAudio(tuple(paths), provider, reply.get("voice_compatible") is True)
 
+    @_in_owner_profile
     def stream_pcm(self, text: str, receive: Callable[[bytes, int], bool]) -> bool:
         """Deliver mono signed PCM16 and its sample rate. False means no audio was delivered.
 
         Return False from the synchronous receiver to stop after that chunk.
         """
-        self._check()
         from hermes_cli.plugin_host_wire import is_async_callable
         from speech.synthesis.streaming import resolve_streaming_provider
         from speech.synthesis.text_normalize import prepare_spoken_text
@@ -146,9 +169,9 @@ class PluginMedia:
                 break
         return delivered
 
+    @_in_owner_profile
     def cache(self, kind: Literal["image", "video"], url: str) -> str:
         """Cache an expiring provider URL with the native redirect and size limits."""
-        self._check()
         from agent.image_gen_provider import save_url_image
         from agent.video_gen_provider import save_url_video
 
@@ -158,13 +181,13 @@ class PluginMedia:
             return str(save_url_video(url, require_video_content_type=True))
         raise ValueError("Expected image or video")
 
+    @_in_owner_profile
     def save_inbound(
         self, data: bytes, *, filename: str = "", mime_type: str = "",
         kind: Literal["image", "video", "audio", "document"] | None = None,
     ) -> Attachment:
         """Store a received file in the profile's media cache, classified like the built-in
         platforms' uploads. ``kind`` decides only when the name and type are ambiguous."""
-        self._check()
         from gateway.platforms.base import cache_media_bytes
 
         cached = cache_media_bytes(data, filename=filename, mime_type=mime_type, default_kind=kind)
@@ -172,24 +195,32 @@ class PluginMedia:
             raise ValueError("The image could not be read")
         return Attachment(cached.path, cached.media_type)
 
+    @_in_owner_profile
+    def max_inbound_bytes(self) -> int:
+        """``gateway.max_inbound_media_bytes``, 0 when the user turned the limit off."""
+        from gateway.platforms.base import get_inbound_media_max_bytes
+
+        return max(0, get_inbound_media_max_bytes())
+
+    @_in_owner_profile
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""
-        self._check()
         from tools.vision_tools import _should_use_native_vision_fast_path
 
         return _should_use_native_vision_fast_path()
 
     async def native_image(self, source: str, question: str) -> NativeImage:
         """Prepare an inline image without falling back to a separate model call."""
-        if not self.accepts_images():
-            raise PermissionError("The current model route does not accept tool images")
-        from tools.vision_tools import _vision_analyze_native
+        with self._owner_scope():
+            if not self.accepts_images():
+                raise PermissionError("The current model route does not accept tool images")
+            from tools.vision_tools import _vision_analyze_native
 
-        reply = await _vision_analyze_native(source, question)
-        if not isinstance(reply, dict) or reply.get("_multimodal") is not True:
-            raise _failure(reply, "Could not prepare an inline image")
-        text, image = reply["content"]
-        return NativeImage(text["text"], image["image_url"]["url"], reply["text_summary"])
+            reply = await _vision_analyze_native(source, question)
+            if not isinstance(reply, dict) or reply.get("_multimodal") is not True:
+                raise _failure(reply, "Could not prepare an inline image")
+            text, image = reply["content"]
+            return NativeImage(text["text"], image["image_url"]["url"], reply["text_summary"])
 
 
 def _configured_voice(provider: str, settings: dict[str, object]) -> str | None:

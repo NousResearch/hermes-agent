@@ -9,6 +9,7 @@ preconditions that reach the compression call.
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import time
 from types import SimpleNamespace
 
@@ -91,6 +92,7 @@ def _drive_pre_api(agent: SimpleNamespace) -> None:
         provider_overflow_preflight=False, defer_preflight=lambda _tokens: False,
         moa_prepared_request=None, system_message="sys", user_message="current ask",
         max_compression_attempts=3, effective_task_id="task",
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
 
@@ -101,6 +103,7 @@ def _drive_post_tool(agent: SimpleNamespace) -> None:
         active_system_prompt="sys", conversation_history=None, compression_attempts=0,
         max_compression_attempts=3, effective_task_id="task", final_response=None,
         turn_exit_reason=None, current_turn_user_idx=len(messages) - 1,
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
 

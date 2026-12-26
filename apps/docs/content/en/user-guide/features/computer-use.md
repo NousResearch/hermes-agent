@@ -90,8 +90,9 @@ in total. If a later group stops, earlier actions still count. Never replay them
 
 For a control that appears asynchronously in the same window, use
 `yield refresh("Next")` instead of guessing a sleep duration. Hermes asks the
-installed driver to wait for the text (1.5-second sampling budget), then checks
-for one exact label in a fresh, complete control list. This spends one of the
+installed driver to wait for the text (1.5-second sampling budget). With a
+supported driver, a window change can wake the wait between checks. Hermes
+still requires one exact label in a fresh, complete control list. This spends one of the
 four reads. Missing or duplicate labels, incomplete scans, unsupported drivers
 and changed windows stop the program. Inspect the receipt instead of repeating
 earlier clicks. A label does not prove a control is enabled.

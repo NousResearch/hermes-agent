@@ -341,6 +341,8 @@ class TurnEnded(Turn):
     failure_retryable: bool | None = None
     failure_resets_at: int | float | None = None
     failure_attempts: int | None = None
+    conversation_id: ConversationId | None = None
+    """Stays the same when compression moves the conversation to a new session ID."""
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

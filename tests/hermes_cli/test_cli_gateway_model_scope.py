@@ -134,9 +134,11 @@ def _prepare_for_chat(monkeypatch, cli_mod, stub):
     stub._on_notice_clear = None
     stub._on_reaction = None
     stub._agent_status_print = lambda *_a, **_k: None
+    stub._worker_status_print = stub._print_inline_diff = lambda *_a, **_k: None
     stub._pending_title = None
     stub._auto_load_skills_result = None
     stub._mark_automation_stale = lambda: None
+    stub._reply_before_card = lambda _text: None
 
 
 def _chat_cli(monkeypatch, conn):

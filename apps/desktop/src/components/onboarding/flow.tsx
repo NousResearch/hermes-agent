@@ -3,6 +3,7 @@ import { useRef, useState } from 'react'
 
 import { HandoffResult } from '@/components/free-tier/sign-in-dialog'
 import { ModelPickerDialog } from '@/components/model-picker'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ErrorIcon } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
@@ -10,7 +11,7 @@ import { Loader } from '@/components/ui/loader'
 import { getGlobalModelOptions, profileScopeKey } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { handleExternalAnchorAuxClick, handleExternalAnchorClick } from '@/lib/external-open'
-import { ExternalLink, Loader2 } from '@/lib/icons'
+import { CheckCircle2, ExternalLink, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import {
   cancelOnboardingFlow,
@@ -35,18 +36,18 @@ import {
 import type { OAuthProvider } from '@/types/hermes'
 
 import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
-import { DecodedLabel, GlyphText, HackeryButton, useScramble } from './glyph'
 import { providerTitle } from './providers'
-
 export function FlowPanel({
   ctx,
   flow,
   leaving,
+  manual = false,
   onBegin
 }: {
   ctx: OnboardingContext
   flow: OnboardingFlow
   leaving: boolean
+  manual?: boolean
   onBegin: () => void
 }) {
   const { t } = useI18n()
@@ -61,11 +62,11 @@ export function FlowPanel({
   }
 
   if (flow.status === 'success') {
-    return <DecodedLabel text={t.onboarding.connectedPicking(title)} />
+    return <Status>{t.onboarding.connectedPicking(title)}</Status>
   }
 
   if (flow.status === 'confirming_model') {
-    return <ConfirmingModelPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={onBegin} />
+    return <ConfirmingModelPanel ctx={ctx} flow={flow} leaving={leaving} manual={manual} onBegin={onBegin} />
   }
 
   if (flow.status === 'error') {
@@ -376,17 +377,17 @@ function CancelBtn({ size = 'default' }: { size?: 'default' | 'sm' }) {
 function ConfirmingModelPanel({
   flow,
   leaving,
+  manual,
   onBegin,
   ctx
 }: {
   flow: Extract<OnboardingFlow, { status: 'confirming_model' }>
   leaving: boolean
+  manual: boolean
   onBegin: () => void
   ctx: OnboardingContext
 }) {
   const { t } = useI18n()
-  const scrambledModel = useScramble(flow.currentModel, leaving)
-  const scrambledBegin = useScramble(t.onboarding.startChatting, leaving)
   // Local state controls whether the model picker dialog is open.
   // We reuse the existing ModelPickerDialog component (the same picker
   // available from the chat shell) rather than building an inline
@@ -396,7 +397,7 @@ function ConfirmingModelPanel({
   const changeButton = useRef<HTMLButtonElement>(null)
   const autostart = useGatewayAutostartOffer(ctx.scope?.connectionId)
 
-  // Pull pricing + tier for the just-picked default so the confirm card
+  // Pull pricing + tier for the displayed default so the confirm card
   // shows the same $/Mtok + Free/Pro info the picker and CLI do.
   const options = useQuery({
     queryKey: ['onboarding-model-options', profileScopeKey(ctx.scope ?? ctx.profile), flow.providerSlug],
@@ -411,77 +412,88 @@ function ConfirmingModelPanel({
   const price =
     providerRow?.plan_usage?.kind === 'usage_window' ? undefined : providerRow?.pricing?.[flow.currentModel]
   const freeTier = providerRow?.free_tier
+  const keepingDefault = Boolean(flow.keepExistingDefault)
 
   return (
-    <div className="grid place-items-center gap-7 py-6 text-center">
-      <DecodedLabel leaving={leaving} text={t.onboarding.connectedProvider(flow.label)} />
+    <div
+      className={cn(
+        'grid gap-5 p-1 text-left transition duration-200 ease-out',
+        leaving ? 'opacity-0' : 'opacity-100'
+      )}
+    >
+      <div className="flex items-start gap-3 pr-6">
+        <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full bg-ds-success/12 text-ds-success">
+          <CheckCircle2 className="size-4" />
+        </span>
+        <div className="grid min-w-0 gap-1">
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            {t.onboarding.connectedProvider(flow.label)}
+          </h2>
+          <p className="text-sm text-muted-foreground">
+            {keepingDefault ? t.onboarding.defaultUnchangedDesc : t.onboarding.defaultReadyDesc}
+          </p>
+        </div>
+      </div>
 
       {flow.signedIn ? <SignedInLines leaving={leaving} signedIn={flow.signedIn} /> : null}
 
-      <div
-        className={cn(
-          'grid justify-items-center gap-1.5 transition duration-[360ms] ease-out',
-          leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
-        )}
-      >
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-[0.625rem] uppercase tracking-[0.2em] text-muted-foreground">
-            {t.onboarding.defaultModel}
-          </span>
-          {freeTier === true && (
-            <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
-              {t.onboarding.freeTier}
-            </span>
-          )}
-          {freeTier === false && (
-            <span className="rounded-sm bg-primary/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-primary">
-              {t.onboarding.pro}
-            </span>
+      <div className="flex items-center justify-between gap-3 rounded-xl border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary)/40 px-4 py-3">
+        <div className="grid min-w-0 gap-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-muted-foreground">{t.onboarding.defaultModel}</span>
+            {freeTier === true && (
+              <Badge size="xs" variant="success">
+                {t.onboarding.freeTier}
+              </Badge>
+            )}
+            {freeTier === false && (
+              <Badge size="xs" variant="default">
+                {t.onboarding.pro}
+              </Badge>
+            )}
+          </div>
+          <p className="truncate font-mono text-sm font-medium text-foreground">{flow.currentModel}</p>
+          {price && (price.input || price.output) && (
+            <p className="text-xs text-muted-foreground">
+              {price.free ? t.onboarding.free : t.onboarding.price(price.input || '?', price.output || '?')}
+            </p>
           )}
         </div>
-        <p className="font-mono text-base">
-          <GlyphText text={scrambledModel} />
-        </p>
-        {price && (price.input || price.output) && (
-          <p className="font-mono text-xs text-muted-foreground">
-            {price.free ? t.onboarding.free : t.onboarding.price(price.input || '?', price.output || '?')}
-          </p>
-        )}
         <Button
-          className="mt-0.5 text-xs"
+          className="shrink-0"
           disabled={flow.saving}
           onClick={() => setPickerOpen(true)}
           ref={changeButton}
-          size="inline"
-          variant="text"
+          size="sm"
+          type="button"
+          variant="outline"
         >
           {t.onboarding.change}
         </Button>
       </div>
 
-      <div
-        className={cn(
-          'flex w-full flex-col items-center gap-5 transition duration-[360ms] ease-out',
-          leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
-        )}
-      >
-        <HackeryButton
+      {autostart.offered && (
+        <GatewayAutostartCheckbox
+          checked={autostart.keepRunning}
           disabled={flow.saving}
-          label={<GlyphText text={scrambledBegin} />}
-          loading={flow.saving}
+          onChange={autostart.setKeepRunning}
+        />
+      )}
+
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <Button
+          autoFocus
+          disabled={flow.saving}
           onClick={() => {
             // Best-effort and not awaited: the login service never holds anyone out of chat.
             void autostart.apply()
             onBegin()
           }}
-        />
-        {autostart.offered && (
-          <GatewayAutostartCheckbox
-            checked={autostart.keepRunning}
-            disabled={flow.saving}
-            onChange={autostart.setKeepRunning}
-          />
-        )}
+          type="button"
+        >
+          {flow.saving ? <Loader2 className="size-3.5 animate-spin" /> : null}
+          {keepingDefault || manual ? t.common.done : t.onboarding.startChatting}
+        </Button>
       </div>
 
       {/*
@@ -531,8 +543,8 @@ function SignedInLines({ leaving, signedIn: { email, handoff } }: { leaving: boo
   return (
     <div
       className={cn(
-        'grid justify-items-center gap-1.5 transition duration-[360ms] ease-out',
-        leaving ? 'opacity-0 saturate-0' : 'opacity-100 saturate-100'
+        'grid gap-1.5 transition duration-200 ease-out',
+        leaving ? 'opacity-0' : 'opacity-100'
       )}
     >
       {email ? (

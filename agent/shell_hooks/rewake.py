@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
 from agent import deadline
-from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.delegation_context import is_delegated_child_context
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook
@@ -60,11 +60,12 @@ from hermes_cli import _subprocess_compat
 from hermes_cli.goals import CONTINUATION_PROMPT_TEMPLATE
 from hermes_cli.heartbeat import HEARTBEAT_PROMPT_TEMPLATE
 from hermes_cli.loops import WAKEUP_PROMPT_TEMPLATE, load_loop
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 logger = logging.getLogger(__name__)
 
 WAKE_EXIT_CODE = 2
-WAKE_OUTPUT_LIMIT = 4000
+WAKE_OUTPUT_LIMIT = DEFAULT_RESULT_SIZE_CHARS  # the newest characters a wake carries, like one tool result
 MAX_LIVE_RUNS = 64
 MAX_TRACKED_FILES = 4096  # file revisions kept per process; a dropped file starts again at revision 1
 # SIGTERM first, so a hook can hand back what it took from its source; SIGKILL after this.
@@ -231,7 +232,8 @@ def _wake_event(spec: Any, session_id: str, session_key: str, get_session_env) -
 def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any]) -> None:
     """The only thread that waits on the hook (a second waiter can reap it first and leave this one
     an exit status of 0), so the stop path only signals."""
-    result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc), output_limit=WAKE_OUTPUT_LIMIT)
+    result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc),
+                        output_limit=WAKE_OUTPUT_LIMIT + 1)  # one more than a wake carries, so a cut shows
     _kill_group_leftovers(run.proc)  # a helper the hook left behind would outlive its session
     to_enqueue: Optional[dict[str, Any]] = None
     with _lock:
@@ -245,6 +247,8 @@ def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any]) -> None:
                 "wake_number": number,
                 "wake_limit": spec.max_consecutive_wakes,
                 "output": wake_output(result),
+                # Dropped output was never kept, so the notice can only say that it is gone.
+                "earlier_output_lost": len(_raw_output(result)) > WAKE_OUTPUT_LIMIT,
                 "elapsed": int(result["elapsed_seconds"]),
             }
             # Publish to _held under the SAME lock that removed run from _runs so cancel_hooks
@@ -295,10 +299,13 @@ def _log_quiet_end(spec: Any, result: dict[str, Any]) -> None:
                        spec.event, spec.command)
 
 
+def _raw_output(result: dict[str, Any]) -> str:
+    return next((text for name in ("stderr", "stdout") if (text := result.get(name) or "").strip()), "")
+
+
 def wake_output(result: dict[str, Any]) -> str:
     """What the woken session reads: stderr, else stdout, capped to its newest characters."""
-    text = (result.get("stderr") or "").strip() or (result.get("stdout") or "").strip()
-    return text[-WAKE_OUTPUT_LIMIT:]
+    return _raw_output(result)[-WAKE_OUTPUT_LIMIT:].strip()
 
 
 def _attach(run: _Run, proc: subprocess.Popen) -> None:

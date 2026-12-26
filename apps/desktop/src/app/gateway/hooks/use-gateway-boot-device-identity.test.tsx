@@ -147,10 +147,13 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
       onBootProgress: vi.fn(() => () => undefined),
       onConnectionApplied: vi.fn(() => () => undefined),
       profile: { get: vi.fn(async () => ({ profile: 'default' })) },
-      // Spark's default agent is Off; tower's is on the default (Ask).
       userDevice: {
         onChanged: () => () => undefined,
-        state: async () => ({ agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' }, descriptor })
+        state: async () => ({
+          agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' },
+          defaultMode: 'unset',
+          descriptor
+        })
       }
     }
   })

@@ -22,7 +22,7 @@ _registry = HandlerRegistry()
 method = _registry.method
 
 _SUBAGENT_SNAPSHOT_FIELDS = (
-    "subagent_id", "parent_id", "depth", "goal", "delegation_id", "model",
+    "subagent_id", "parent_id", "depth", "goal", "delegation_id", "task_index", "model",
     "started_at", "status", "tool_count", "last_tool", "accepting_steer",
 )
 _SUBAGENT_TAIL_BYTES = 16384
@@ -48,13 +48,15 @@ def _visible_subagent_records(session_id, transport, owner):
     resume remints the id and rebuilds the session record, and compression rotates the durable key,
     so the exact match alone hid every still-running child from the panel for good (#114909).
     Control RPCs (steer / interrupt / tail) keep the exact generation authority."""
+    from types import SimpleNamespace
+
     from agent.subagents.registry import (
         _active_subagents, _active_subagents_lock, _owns_subagent_record, _subagent_transport_matches,
     )
 
     with _active_subagents_lock:
         records = [dict(r) for r in _active_subagents.values()]
-    agent = owner.get("agent")
+    agent = owner.get("agent") or SimpleNamespace(session_id=_conversation_id(owner))
     # Lineage resolution may read the session DB — evaluated outside the registry lock.
     return [r for r in records
             if (r.get("owner_session_id") == session_id
@@ -63,17 +65,28 @@ def _visible_subagent_records(session_id, transport, owner):
             or _owns_subagent_record(r, agent)]
 
 
+def _conversation_id(owner):
+    """The durable conversation a live session record serves: its agent's session id, else the stored key.
+    A Desktop reload remounts an idle chat through a deferred / lazy resume that builds no agent until the
+    next turn, so reading the agent alone left an idle reloaded chat with no conversation and every
+    finished fan-out task vanished from its card (#171421). Both follow compression rotation."""
+    return str(getattr(owner.get("agent"), "session_id", "") or owner.get("session_key") or "")
+
+
 @method("subagent.list")
 def _(rid, params):
     session_id = _str_param(params, "session_id")
     transport, owner = _current_session_steer_authority(session_id)
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
+    from agent.subagents.registry import snapshot_started_at
     live = _visible_subagent_records(session_id, transport, owner)
+    failed, outcomes = _finished_delegations(session_id, owner)
     return _ok(rid, {
-        "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS},
+        "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS}, "started_at": snapshot_started_at(r),
                        "child_session_id": _child_session_id(r)} for r in live],
-        "delegations": _failed_delegations(session_id, owner),
+        "delegations": failed,
+        "outcomes": outcomes,
     })
 
 
@@ -87,7 +100,7 @@ def _live_work_snapshot():
     """Immutable snapshot of live top-level children and running background processes in this process.
     Children carry their stamped ``owner_profile_home`` and ``goal_preview`` (computed at registration
     outside the registry lock); background processes carry ``(parent_session_id, session_key)``."""
-    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock, snapshot_started_at
     from terminal_backends.process_registry import process_registry
 
     with _active_subagents_lock:
@@ -98,7 +111,7 @@ def _live_work_snapshot():
                 str(r.get("subagent_id") or sid),
                 r.get("goal_preview") if isinstance(r.get("goal_preview"), str) else "",
                 r.get("status"),
-                float(r["started_at"]),
+                snapshot_started_at(r),
             )
             for sid, r in _active_subagents.items()
             if not r.get("depth")
@@ -195,23 +208,23 @@ def _roster(rid, params):
                 row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
                 row["background"] += 1
     for row in counts.values():
-        row["tasks"].sort(key=lambda t: (t["started_at"], t["subagent_id"]))
+        row["tasks"].sort(key=lambda t: (t["started_at"] is None, t["started_at"], t["subagent_id"]))
     return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
 
 
-def _failed_delegations(session_id, owner):
-    """Recently failed async delegation tasks for this session from the durable store (the live
-    roster forgets ended children and dies with a renderer reload, #97202). Read under the session's
-    profile home, where its delegations were persisted; a store error degrades to no rows."""
-    from agent.subagents.background import failed_delegations_for_session
+def _finished_delegations(session_id, owner):
+    """``(failed, outcomes)`` for this session's async delegations from the durable store (the live
+    roster forgets ended children and dies with a renderer or process reload, #97202): recently failed
+    tasks, and every finished task's compact outcome. Read under the session's profile home, where its
+    delegations were persisted; a store error degrades to no rows."""
+    from agent.subagents.background import delegation_outcomes_for_session
 
-    agent_session_id = str(getattr(owner.get("agent"), "session_id", "") or "")
     try:
         with _session_home_scope(owner):
-            return failed_delegations_for_session(session_id, agent_session_id)
+            return delegation_outcomes_for_session(session_id, _conversation_id(owner))
     except Exception:
-        logger.debug("subagent.list: failed-delegation read failed for %s", session_id, exc_info=True)
-        return []
+        logger.debug("subagent.list: finished-delegation read failed for %s", session_id, exc_info=True)
+        return [], []
 
 
 @method("subagent.interrupt")

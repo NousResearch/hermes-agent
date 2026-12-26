@@ -48,6 +48,7 @@ class PendingControls:
         """Publish one approval prompt; returns a copy of what viewers were sent. ``created_at`` and
         ``deadline_at`` (``gateway/session_prompt_restore.py``) let a reconnecting viewer count down from
         the original deadline."""
+        from approval.schedule_card import is_optional_card
         from gateway.run import _redact_approval_command
         with self.events.lock:
             prompt_id = data['request_id']
@@ -61,6 +62,11 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if data.get('kind') and data['kind'] != 'command':
+                prompt['approval_kind'] = data['kind']
+            if data.get('jobs'):  # a batched schedule card: one row per job, answered with ``include``
+                prompt['jobs'] = [{'index': int(job['index']), 'name': _redact_approval_command(str(job['name'])),
+                                   'summary': _redact_approval_command(str(job['summary']))} for job in data['jobs']]
             if isinstance(data.get('runs_on'), str):  # the machine the command runs on (approval/gate.py)
                 prompt['runs_on'] = data['runs_on']
                 if isinstance(data.get('boundary'), dict):  # approval/boundary.py facts for that machine
@@ -75,6 +81,9 @@ class PendingControls:
             if timeout_s is not None:
                 prompt['timeout_s'] = timeout_s
             prompt.update(_stamps(created_at, deadline_at))
+            # A worker's frame says ``optional`` itself; an older worker's is read by the grant its card offers.
+            if is_optional_card(data) or data.get('optional') or (data.get('kind') == 'schedule' and 'session' in prompt['choices']):
+                prompt['optional'] = True
             self.pending[prompt_id] = (route, prompt)
             self.events.publish(session_id, prompt, event_type='approval.request')
             return deepcopy(prompt)
@@ -126,13 +135,17 @@ class PendingControls:
             route, prompt = entry
             if prompt['kind'] != kind:
                 raise AuthorityRefusal('invalid_params')
+            include = _include(prompt, response) if kind == 'approval' else None
+            if include is not None:
+                response = {'choice': response['choice']}
             if prompt_id in self.remote_responders:
                 field = 'answer' if kind == 'clarify' else 'choice'
                 if (not isinstance(response, dict) or set(response) != {field}
                         or not isinstance(response[field], str) or len(response[field]) > 16384
                         or (kind == 'approval' and response[field] not in prompt['choices'])):
                     raise AuthorityRefusal('invalid_params')
-                self.remote_responders[prompt_id](kind, prompt_id, response[field])
+                self.remote_responders[prompt_id](kind, prompt_id, response[field],
+                                                  **({'include': include} if include is not None else {}))
                 del self.remote_responders[prompt_id]
                 del self.pending[prompt_id]
                 self.events.publish(session_id, {'prompt_id': prompt_id, 'execution_generation': generation},
@@ -151,6 +164,22 @@ class PendingControls:
                 raise AuthorityRefusal('invalid_params')
             # The tools lock arbitrates native taps versus attached responders;
             # an exact request ID can never consume the next FIFO approval.
-            resolved = resolve_gateway_approval(route, response['choice'], request_id=prompt_id)
+            resolved = resolve_gateway_approval(route, response['choice'], request_id=prompt_id, include=include)
             self.snapshot(session_id, generation)
             return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
+
+
+def _include(prompt, response):
+    """The 1-based jobs a batched schedule card's answer keeps, or None for a card without jobs (or a
+    deny). Only a prompt that lists ``jobs`` takes one, and every index must be one of its rows. An
+    allow of a card that lists jobs must name them: one without ``include`` is refused, never read as
+    "save every job" (a client that dropped the selection would otherwise save what the user left out)."""
+    if not isinstance(response, dict) or 'include' not in response:
+        if prompt.get('jobs') and isinstance(response, dict) and response.get('choice') != 'deny':
+            raise AuthorityRefusal('invalid_params')
+        return None
+    include, indices = response['include'], {job['index'] for job in prompt.get('jobs') or ()}
+    if (not indices or set(response) != {'choice', 'include'} or not isinstance(include, list) or not include
+            or any(type(i) is not int or i not in indices for i in include)):
+        raise AuthorityRefusal('invalid_params')
+    return sorted(set(include))

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 
 import { test } from 'vitest'
 
@@ -146,6 +147,33 @@ test('a refused port on a backend known to have bound fails at once; an unbound 
   // timeout and wedged every post-update launch.
   assert.equal(await probesUntilSettled(true), 1)
   assert.ok((await probesUntilSettled(false)) > 1)
+})
+
+test('switching away releases the remote boot even while a health probe is pending', async () => {
+  const controller = new AbortController()
+  const probe = () => new Promise<never>(() => {})
+  const ready = waitForHermesReady('https://gateway.test', {
+    signal: controller.signal,
+    fetchPublicJson: probe,
+    fetchJson: probe
+  })
+
+  controller.abort()
+  await assert.rejects(ready, { kind: 'superseded' })
+  assert.equal(getEventListeners(controller.signal, 'abort').length, 0)
+})
+
+test('a slow gateway releases the completed poll timers from its cancellation signal', async () => {
+  const { signal } = new AbortController()
+  let attempts = 0
+  const probe = async () => {
+    if (++attempts < 3) {
+      throw new Error('still starting')
+    }
+  }
+
+  await waitForHermesReady('http://127.0.0.1:9000', { signal, fetchPublicJson: probe, fetchJson: probe, pollMs: 1 })
+  assert.equal(getEventListeners(signal, 'abort').length, 0)
 })
 
 test('aborts as superseded when the bootstrap signal fires', async () => {

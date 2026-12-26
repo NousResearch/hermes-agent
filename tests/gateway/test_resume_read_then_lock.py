@@ -53,6 +53,72 @@ async def test_resume_joins_on_its_first_read_while_the_reply_streams_tokens(tmp
     assert reply['last_sequence'] == stream.sequence  # joins after the chunks it read past
 
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('omit', [False, True])
+async def test_resume_joins_on_first_read_during_ephemeral_progress_and_subagent_frames(tmp_path, monkeypatch, omit):
+    """Busy /goal and subagent runs fire continuous progress, step, usage and subagent frames that
+    never mutate stored state; they must not livelock ``attach`` into ``Overtaken``."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'Q'})
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def publish_ephemeral(_):
+        for event_type in (
+            'tool.generating', 'tool.progress', 'agent.step', 'agent.print',
+            'subagent.started', 'subagent.progress',
+        ):
+            stream.publish(ref.session_id, {'name': 'terminal'}, event_type=event_type)
+    calls = _reads(monkeypatch, authority, publish_ephemeral)
+    reply = await _resume(authority, actor, ref, omit_messages=omit)
+    assert len(calls) == 1
+    assert reply['last_sequence'] == stream.sequence
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('event_type', ['tool.start', 'tool.complete', 'message.interim', 'todo.updated', 'status.update'])
+async def test_transcript_only_frames_do_not_overtake_omitted_resume_but_re_read_full_history(
+    tmp_path, monkeypatch, event_type
+):
+    """``tool.start``, ``tool.complete``, ``message.interim``, ``todo.updated``, and ``status.update``
+    can follow a stored transcript write without changing session handle, pending admissions, or
+    prompts: ``omit_messages=True`` joins on read 1, while ``omit_messages=False`` re-reads so the
+    full snapshot never misses the newly persisted row."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+
+    def publish_mid_turn(n):
+        if n == 0:
+            seed_messages(authority.persistence, physical, {'role': 'assistant', 'content': f'row-{event_type}'})
+            stream.publish(ref.session_id, {'name': 'read_file'}, event_type=event_type)
+
+    omitted_calls = _reads(monkeypatch, authority, publish_mid_turn)
+    omitted_reply = await _resume(authority, actor, ref, omit_messages=True)
+    assert len(omitted_calls) == 1
+    assert omitted_reply['messages_omitted'] is True
+
+    full_calls = _reads(monkeypatch, authority, publish_mid_turn)
+    full_reply = await _resume(authority, actor, ref, omit_messages=False)
+    assert len(full_calls) == 2
+    assert any(row['content'] == f'row-{event_type}' for row in full_reply['messages'])
+
+
+@pytest.mark.asyncio
+async def test_compacted_status_update_invalidates_omitted_resume_so_child_target_is_read(tmp_path, monkeypatch):
+    """Rotating compaction announces ``status.update`` with ``kind='compacted'``; ``attach(history=False)``
+    must re-read so ``_resume_transcript`` resolves the rotated child transcript rather than the parent."""
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    stream = authority.sessions[ref.session_id].event_stream
+    seed_messages(authority.persistence, physical, {'role': 'user', 'content': 'before compaction'})
+
+    def emit_compacted(n):
+        if n == 0:
+            stream.publish(ref.session_id, {'kind': 'compacted', 'text': 'Compacted'}, event_type='status.update')
+
+    calls = _reads(monkeypatch, authority, emit_compacted)
+    reply = await _resume(authority, actor, ref, omit_messages=True)
+    assert len(calls) == 2
+    assert reply['messages_omitted'] is True
 @pytest.mark.asyncio
 async def test_a_durable_frame_during_the_read_makes_the_resume_read_again(tmp_path, monkeypatch):
     """A message completing during the read may be missing from it while its frame is already past the join:

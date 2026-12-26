@@ -417,13 +417,13 @@ export function bulkDelta(items: readonly CollectionItem[], enabled: boolean): C
 }
 
 /** Optimistic enable state in the shared cache, undone on a failed write. */
-function setEnabledInCache<T extends { name: string; enabled: boolean }>(
+function setEnabledInCache<T extends { name: string; enabled: boolean; revoked?: string }>(
   key: readonly unknown[],
   names: Set<string>,
   value: boolean
 ) {
   sharedQueryClient.setQueryData<T[]>(key, rows =>
-    rows?.map(row => (names.has(row.name) ? { ...row, enabled: value } : row))
+    rows?.map(row => (names.has(row.name) && !row.revoked ? { ...row, enabled: value } : row))
   )
 }
 

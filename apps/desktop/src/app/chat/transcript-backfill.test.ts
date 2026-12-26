@@ -7,13 +7,13 @@ import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState }
 import {
   _resetTranscriptBackfillForTests,
   backfillOlderTranscriptPage,
-  extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
   mergeNewerTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable,
   unhideOpeningUserRows
 } from './transcript-backfill'
+import { extendRefreshPageToOverlap } from './transcript-backfill-overlap'
 
 vi.mock('@/hermes', () => ({
   getOlderSessionMessages: vi.fn(),
@@ -467,6 +467,107 @@ describe('extendRefreshPageToOverlap', () => {
 
     expect(readOlderPage).toHaveBeenCalledTimes(1)
     expect(graftRefreshedTailOntoBackfill(extended, previous).map(message => message.rowId)).toEqual([1, 2, 3, 4, 5, 6])
+  })
+
+  it('continues past empty hydrated hidden-row pages and joins boundary tool results across pages', async () => {
+    const previous = [chat('anchor', 1)]
+    const olderCall: ChatMessage = {
+      id: '2-assistant',
+      parts: [{ args: {}, toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }],
+      role: 'assistant',
+      rowId: 2
+    }
+    const newestResult: ChatMessage = {
+      id: '3-tool',
+      parts: [
+        {
+          result: 'ok-output',
+          toolCallId: 'call-split',
+          toolName: 'terminal',
+          type: 'tool-call',
+          unpairedStoredToolResult: true
+        }
+      ],
+      role: 'assistant',
+      rowId: 3
+    }
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([]) // hidden heartbeat / NO_REPLY page
+      .mockResolvedValueOnce([chat('anchor', 1), olderCall])
+
+    const extended = await extendRefreshPageToOverlap([newestResult], previous, readOlderPage)
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(m => m.rowId)).toEqual([1, 2])
+    expect(extended[1]?.parts).toMatchObject([
+      { args: {}, result: 'ok-output', toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }
+    ])
+  })
+
+  // Offset paging measures back from the newest row. When a row lands while
+  // paging, the next offset can return a page whose minimum row id repeats the
+  // previous page's even though the window advanced; only a page that carries
+  // no new row is a true repeat. Stopping on the repeated id dropped reaching
+  // pages and the painted tail they would have reconnected.
+  it('keeps walking when offset drift overlaps an already-read row and deduplicates in transcript order', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('drifted-b', 50), chat('drifted-c', 51)])
+      .mockResolvedValueOnce([chat('drifted-a', 49), chat('drifted-b', 50)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    // Walking the drift page reached the painted rows instead of stopping at it.
+    expect(extended.slice(0, 2).map(message => message.rowId)).toEqual([1, 2])
+    // Overlapped rows keep a single copy in supplied transcript order.
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 49, 50, 51, 100, 101])
+    expect(new Set(extended.map(message => message.rowId)).size).toBe(extended.length)
+    expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
+  })
+
+  it('does not prepend newer suffix rows when concurrent inserts push an offset page forward', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('mid-a', 50), chat('mid-b', 51)])
+      .mockResolvedValueOnce([chat('mid-b', 51), chat('newer-from-drift', 52)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 50, 51, 100, 101])
+  })
+
+  it('stops on a page that repeats every durable row it already read', async () => {
+    const previous = [chat('earlier', 1)]
+    const repeated = [chat('drifted', 50)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce(repeated)
+      .mockResolvedValue(repeated)
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new', 100)],
+      previous,
+      readOlderPage,
+      { maxPages: 20 }
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(message => message.rowId)).toEqual([100])
   })
 })
 

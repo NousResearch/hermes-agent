@@ -48,7 +48,7 @@ const item = (command: string, group = 'Skills'): Unstable_TriggerItem => ({
   metadata: { command, display: command, meta: '', group, action: '', rawText: command }
 })
 
-function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false) {
+function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], slashOff = false, loading = false) {
   const editorRef = createRef<HTMLDivElement>() as { current: HTMLDivElement | null }
   editorRef.current = editor
 
@@ -69,7 +69,7 @@ function mountTrigger(editor: HTMLDivElement, items: Unstable_TriggerItem[], sla
       editorRef,
       requestMainFocus: vi.fn(),
       setComposerText,
-      slash: { adapter: slashOff ? null : adapter, loading: false }
+      slash: { adapter: slashOff ? null : adapter, loading }
     })
   )
 
@@ -147,8 +147,35 @@ describe('useComposerTrigger — slash anywhere in the prompt', () => {
   })
 })
 
+describe('useComposerTrigger — when the slash menu closes', () => {
+  it.each([
+    ['/goal', true],
+    ['/goal ', false],
+    ['/goal\n\nTrace all the work', false],
+    ['/personality ', true],
+    ['/personality cre', true],
+    ['/personality  ', false],
+    ['/resume my chat', true]
+  ])('%j → open: %s', (text, open) => {
+    const { hook } = mountTrigger(mountEditor(text), [item('/personality creative', 'Options')])
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.trigger !== null).toBe(open)
+  })
+
+  it('never shows a loading box once the command name is finished', () => {
+    const { hook } = mountTrigger(mountEditor('/personality zzz'), [], false, true)
+
+    act(() => hook.result.current.refreshTrigger())
+
+    expect(hook.result.current.triggerLoading).toBe(true)
+    expect(hook.result.current.argStageEmpty).toBe(true)
+  })
+})
+
 describe('useComposerTrigger — free-text slash arguments', () => {
-  it('keeps a picked /goal command as editable text while retaining subcommand completion', () => {
+  it('keeps a picked /goal command as editable text and closes the menu', () => {
     const editor = mountEditor('/go')
     const goal = item('/goal', 'Commands')
     const { hook } = mountTrigger(editor, [goal])
@@ -158,7 +185,7 @@ describe('useComposerTrigger — free-text slash arguments', () => {
 
     expect(composerPlainText(editor)).toBe('/goal ')
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
-    expect(hook.result.current.trigger).not.toBeNull()
+    expect(hook.result.current.trigger).toBeNull()
   })
 
   it('does not seal a multi-word /goal into a chip when the option list runs empty', () => {
@@ -167,15 +194,14 @@ describe('useComposerTrigger — free-text slash arguments', () => {
 
     act(() => hook.result.current.refreshTrigger())
 
-    expect(hook.result.current.slashFreeTextArgStage).toBe(true)
     expect(hook.result.current.commitTypedSlashDirective()).toBe(false)
     expect(composerPlainText(editor)).toBe('/goal finish the full prompt')
     expect(editor.querySelector('[data-slash-kind]')).toBeNull()
   })
 
   it('treats the default highlight as a suggestion until the user arrows to a row', () => {
-    const editor = mountEditor('/goal stat')
-    const { hook } = mountTrigger(editor, [item('/goal status', 'Options')])
+    const editor = mountEditor('/resume stat')
+    const { hook } = mountTrigger(editor, [item('/resume status', 'Sessions')])
 
     act(() => hook.result.current.refreshTrigger())
     expect(hook.result.current.triggerActiveExplicit).toBe(false)
@@ -185,13 +211,13 @@ describe('useComposerTrigger — free-text slash arguments', () => {
   })
 
   it('drops a deliberate selection once the query moves on', () => {
-    const editor = mountEditor('/goal stat')
-    const { hook } = mountTrigger(editor, [item('/goal status', 'Options')])
+    const editor = mountEditor('/resume stat')
+    const { hook } = mountTrigger(editor, [item('/resume status', 'Sessions')])
 
     act(() => hook.result.current.refreshTrigger())
     act(() => hook.result.current.moveTriggerActive(1))
 
-    renderComposerContents(editor, '/goal start the migration')
+    renderComposerContents(editor, '/resume start the migration')
     act(() => hook.result.current.refreshTrigger())
 
     expect(hook.result.current.triggerActiveExplicit).toBe(false)

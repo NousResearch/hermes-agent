@@ -348,7 +348,7 @@ def test_split_consecutive_assistants_keep_real_receipts_on_store_read(tmp_path,
 def test_projected_notice_never_absorbs_dropped_durable_row_coverage():
     """A durable row dropped immediately after a projected UNKNOWN notice must retire onto a
     genuine durable survivor so compaction coverage keeps its row id."""
-    from agent.conversation_compression_archive import held_archive_coverage
+    from agent.compaction.conversation_compression_archive import held_archive_coverage
     from session_rules.turns import repair_message_sequence
 
     # Case 1: consecutive assistants [write W, read R, user] -> R merges into W (row 2 absorbed on row 1).
@@ -1516,7 +1516,7 @@ def test_lease_tail_refresh_compaction_coverage_and_codex_boundary(tmp_path):
     read-only assistants (in both include_row_ids modes) without crossing Codex boundaries."""
     import threading
     from types import SimpleNamespace
-    from agent.conversation_compression_archive import held_archive_coverage
+    from agent.compaction.conversation_compression_archive import held_archive_coverage
     from agent.turn_facade_lease import admit_durable_turn_lease
     from persistence.conversation.messages import ConversationRequest
     from session_rules.recovery import is_projected_orphan

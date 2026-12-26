@@ -133,7 +133,7 @@ def test_a_late_miss_after_its_run_ended_with_no_successor_still_decides_step_tw
 
 
 def test_the_compaction_hand_off_carries_a_real_miss_to_the_child_session():
-    from agent.compression_automation import carry_compression_automation
+    from agent.compaction.compression_automation import carry_compression_automation
 
     client = _Client([("chatcmpl-x", 0, 119_950)] * 2)
     agent = _chat(client=client, session_id="parent", _session_db=None)

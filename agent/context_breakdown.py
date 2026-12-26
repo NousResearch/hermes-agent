@@ -155,7 +155,7 @@ def _categories(system_prompt: str, skills: str, tools: Sequence[dict], messages
     """The category list in display order and its estimated total."""
     from agent.codex_responses_adapter import native_responses_replay_items
     from agent.model_metadata import estimate_messages_tokens_rough
-    from agent.native_compaction import has_compaction_checkpoint
+    from agent.compaction.native_compaction import has_compaction_checkpoint
     # A checkpoint on disk need not survive the current request's issuer and model checks.
     # Project only the estimate: a usage anchor must still match the original priced prefix.
     if replay and any(has_compaction_checkpoint(m.get("codex_reasoning_items")) for m in messages):
@@ -207,6 +207,7 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
 def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional[NativeReplayRoute]) -> dict[str, Any]:
     """Measure the live prompt with the replay decision used to key this snapshot."""
     from agent.prompt_cache_clock import cache_window_payload
+    from agent.prompt_cache_lifecycle.miss import miss_payload
     from agent.usage_anchor import anchored_reading
     from agent.system_prompt import build_system_prompt_parts
 
@@ -251,6 +252,7 @@ def live_context_breakdown(agent: Any, messages: list[dict], *, replay: Optional
         "context_estimated": source != "provider_usage",
         "model": getattr(agent, "model", "") or "",
         "prompt_cache": cache_window_payload(agent),
+        "prompt_cache_miss": miss_payload(agent),
     }
 
 
@@ -387,6 +389,9 @@ def render_context_breakdown_lines(
     from agent.prompt_cache_clock import render_prompt_cache_line
     if cache_line := render_prompt_cache_line(payload.get("prompt_cache")):
         lines.append(cache_line)
+    from agent.prompt_cache_lifecycle.miss import render_miss_line
+    if miss_line := render_miss_line(payload.get("prompt_cache_miss")):
+        lines.append(miss_line)
 
     if details is None:
         lines.extend(["", t("gateway.context.hint_all")])

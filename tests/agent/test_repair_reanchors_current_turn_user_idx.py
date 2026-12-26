@@ -83,7 +83,7 @@ def _corpus_turn(data: st.DataObject):
     from datetime import datetime
 
     from agent.completion_notices.rendering import format_process_notification
-    from agent.conversation_compression_scaffolding import close_todo_snapshot
+    from agent.compaction.conversation_compression_scaffolding import close_todo_snapshot
     from agent.prompt_builder import steer_user_row
     from gateway.run_inbound import GatewayInboundMixin, MessageEvent, Platform, SessionSource
     from gateway.run_turn_prepare import GatewayTurnPrepareMixin
@@ -158,7 +158,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     from agent.turn_iteration_prep import prepare_iteration
     from gateway.platforms.api_server_turn_boundary import response_turn_start_index
     from persistence_assembly import close_stores_under
-    from session_rules.results import compact_result
+    from session_rules.results import LIVE_TURN_KEYS, compact_result
     from session_rules.turns import mint_uid, repair_message_sequence
     from tools.todo_tool import TodoStore
 
@@ -167,7 +167,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
                     if uid in (m.get("message_uid"), *(m.get("_absorbed_message_uids") or ()))), default=-1)
 
     def plain(rows):
-        return [{k: v for k, v in m.items() if k not in ("_merged_turn_spans", "_turn_token")} for m in rows]
+        return [{k: v for k, v in m.items() if k not in LIVE_TURN_KEYS} for m in rows]
 
     with TemporaryDirectory() as home, pytest.MonkeyPatch.context() as monkeypatch:
         agent = _agent(Path(home), monkeypatch)
@@ -313,7 +313,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     import functools
     import threading
 
-    from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
+    from agent.compaction.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
     from agent.conversation_compression import CompressionCommitFence, compress_context
     from concurrent.futures import ThreadPoolExecutor
 

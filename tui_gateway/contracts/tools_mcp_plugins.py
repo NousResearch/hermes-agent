@@ -667,7 +667,8 @@ class PluginCapabilityDisclosure(Result):
 
 
 class PluginsManageParams(ProfileParams):
-    """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
+    """``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile
+    elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``
     (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
     ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;
     ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
@@ -675,7 +676,8 @@ class PluginsManageParams(ProfileParams):
     the host that serves this client; ``remove_desktop``: ``name``
     (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
-    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
+    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
+    (+ ``force`` to remove a plugin that runs a profile elsewhere);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
     ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""

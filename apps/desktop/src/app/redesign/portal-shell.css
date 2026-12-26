@@ -1728,10 +1728,10 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   }
 }
 
-/* A live Light/Dark switch paints the new mode at once (themes/context.tsx holds transitions for its
-   first frames): an easing colour would otherwise cross the new background and blank its label. The
-   one !important here: it must beat every transition declaration, whatever its specificity. */
-:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after) {
+/* Paint the new palette at once so labels never ease through their new background.
+   Opacity-only fades don't interpolate colours, and their transitionend can release
+   resources (e.g. the generated image placeholder's canvas). */
+:root[data-shell='portal'][data-theme-switching] :is(*, ::before, ::after):not(.transition-opacity) {
   transition: none !important;
 }
 

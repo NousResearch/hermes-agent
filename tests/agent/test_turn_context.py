@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.agent_init import _USAGE_STATE, _set_defaults
 from agent.message_metadata import TYPED_ASK
 from agent.prompt_builder import steer_user_row
 from agent.turn_context import (
@@ -41,6 +42,9 @@ class _FakeGuardrails:
 
 class _FakeAgent:
     """Minimal stand-in covering only what the prologue touches."""
+
+    # Installed from agent_init._USAGE_STATE in __init__; declared for the type checker.
+    _user_turn_count: int
 
     def __init__(self):
         self.session_id = "sess-1"
@@ -76,9 +80,13 @@ class _FakeAgent:
         self._cached_system_prompt: str | None = "SYSTEM"
         self._memory_store = None
         self._memory_manager = None
+        self.prefill_messages = []
+        self.ephemeral_system_prompt = None
+        self._session_db = None
         self._memory_nudge_interval = 0
         self._turns_since_memory = 0
-        self._user_turn_count = 0
+        # The per-session usage state normal init installs (usage anchors, turn counter, session totals).
+        _set_defaults(self, _USAGE_STATE)
         self._todo_store = _FakeTodoStore()
         self._tool_guardrails = _FakeGuardrails()
         self._compression_warning = None

@@ -187,6 +187,7 @@ class TurnController {
   interrupted = false
   sealedInterrupt: null | SealedInterrupt = null
   lastStatusNote = ''
+  private heldOutcomes: string[] = []
   persistedToolLabels = new Set<string>()
   persistSpawnTree?: (subagents: SubagentProgress[], sessionId: null | string) => Promise<void>
   protocolWarned = false
@@ -669,6 +670,24 @@ class TurnController {
     })
   }
 
+  // What a turn-end job card saved arrives before `message.complete` commits the reply above it. Hold it
+  // for that; false when no reply is still to come and the caller writes the line now.
+  holdOutcome(text: string) {
+    if (!getUiState().busy || this.interrupted) {
+      return false
+    }
+
+    if (!this.heldOutcomes.includes(text)) {
+      this.heldOutcomes.push(text)
+    }
+
+    return true
+  }
+
+  takeHeldOutcomes() {
+    return this.heldOutcomes.splice(0)
+  }
+
   pushTrail(line: string) {
     if (this.interrupted) {
       return
@@ -1062,6 +1081,7 @@ class TurnController {
     this.interrupted = false
     this.sealedInterrupt = null
     this.lastStatusNote = ''
+    this.heldOutcomes = []
     this.activeReasoningText = ''
     this.pendingSegmentTools = []
     this.protocolWarned = false

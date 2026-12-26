@@ -67,6 +67,9 @@ def test_session_payload_checks_refuse_malformed_values_before_the_sequence_adva
         worker.patch_session_sidecars(sequence=1, patch={"_branched_from": "x"})
     for pin in ("ab", 7, ["a" * 257], [""], {"tools": []}, {"version": 1, "tools": []}, {"version": "v", "tools": {}},
                 {"version": "v", "tools": [], "extra": 1}, {"version": "v", "tools": [], "delegation_backend": "b" * 65},
+                {"version": "v", "tools": [], "memory_provider_tool_names": "not-a-list"},
+                {"version": "v", "tools": [], "memory_provider_tool_names": [""]},
+                {"version": "v", "tools": [], "memory_provider_tool_names": ["m" * 257]},
                 {"version": "v", "tools": ["x" * (4 * 1024 * 1024)]}):
         with refused("invalid_params"):
             worker.set_session_tool_pin(sequence=1, tool_pin=pin)
@@ -76,8 +79,21 @@ def test_session_payload_checks_refuse_malformed_values_before_the_sequence_adva
         worker.message_role(sequence=1, row_id="1")
     assert last_sequence(backend, scope_a, worker.epoch) == 0
     worker.set_session_tool_pin(sequence=1, tool_pin=["a"] * 4097)
-    worker.set_session_tool_pin(sequence=2, tool_pin={"version": "v", "tools": [{"name": "t"}], "delegation_backend": "local"})
-    assert worker.store.sessions.get(SESSION).tool_pin == {"version": "v", "tools": [{"name": "t"}], "delegation_backend": "local"}
+    worker.set_session_tool_pin(
+        sequence=2,
+        tool_pin={
+            "version": "v",
+            "tools": [{"name": "t"}],
+            "delegation_backend": "local",
+            "memory_provider_tool_names": ["mem_recall"],
+        },
+    )
+    assert worker.store.sessions.get(SESSION).tool_pin == {
+        "version": "v",
+        "tools": [{"name": "t"}],
+        "delegation_backend": "local",
+        "memory_provider_tool_names": ["mem_recall"],
+    }
 
 
 def test_the_epoch_fence_precedes_an_invalid_payload(backend, scope_a):

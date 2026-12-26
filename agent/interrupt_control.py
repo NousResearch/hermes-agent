@@ -157,10 +157,13 @@ def _ic_slot(agent, lock_attr: str, slot: str):
 
 class SteerPart(NamedTuple):
     """One buffered steer. ``ticket`` names one submission (a gateway transfer); ``voice`` is the mode the
-    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed."""
+    surface said it was spoken in (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``), None when typed.
+    ``submission`` is the id the gateway acknowledged it with; the row it becomes carries it, so a client
+    can tell its own bubble from an equal message."""
     ticket: Any
     text: str
     voice: Optional[str] = None
+    submission: Optional[str] = None
 
 
 def _steer_parts(agent) -> list:
@@ -185,6 +188,16 @@ def last_drained_steer_parts(agent, steer_text: str) -> list:
     if drained != steer_text or not parts:
         return [(steer_text, None)]
     return [(part.text, part.voice) for part in parts]
+
+
+def begin_turn_steering(agent) -> None:
+    """Turn start: reset both marks. ``_turn_user_intervened``: a steer, redirect or any interrupt landed
+    mid-turn (the result reports whether the turn ran untouched). ``_turn_user_steered``: the user's own
+    words joined this turn (a steer or redirect only); one buffered before the loop began (the gateway's
+    latched steers) joins it too, so it already counts."""
+    agent._turn_user_intervened = False
+    with _ic_lock(agent, "_pending_steer_lock"):
+        agent._turn_user_steered = bool(getattr(agent, "_pending_steer", None))
 
 
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
@@ -267,10 +280,39 @@ def reconcile_steer_tickets(agent) -> dict:
     return states
 
 
+def hand_back_unapplied_redirect(agent) -> None:
+    """The restart cap ended the turn with corrections it never took: buffer each as a steer again, with its
+    own voice and submission id, so they become the next user turn (``_drain_leftover_steer``)."""
+    text = agent._drain_pending_redirect(unapplied=True)
+    parts = vars(agent).pop("_redirect_unapplied_parts", None) or ([SteerPart(None, text)] if text else [])
+    for part in parts:
+        agent.steer(part.text, **({"voice": part.voice} if part.voice else {}),
+                    **({"submission": part.submission} if part.submission else {}))
+
+
+def _submission_metadata(parts: list[SteerPart]) -> dict:
+    """The row metadata naming every acknowledged send in *parts*, ``{}`` without one."""
+    ids = [part.submission for part in parts if part.submission]
+    return {"submission_id": ids[0], **({"submission_ids": ids} if len(ids) > 1 else {})} if ids else {}
+
+
+def name_leftover_row(agent, text: Any, row: dict) -> None:
+    """Stamp the row of the turn the steers a finished turn left over became (``_drain_leftover_steer``).
+    Only the very next turn can be it, and only one that runs those words and names no send of its own."""
+    words, metadata = vars(agent).pop("_steer_leftover_named", None) or (None, None)
+    own = row.get("display_metadata") or {}
+    if metadata and isinstance(text, str) and text.strip() == words and "submission_id" not in own:
+        row["display_metadata"] = {**own, **metadata}
+
+
 def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) -> None:
     with _ic_lock(agent, "_pending_steer_lock"):
         drained, parts = vars(agent).get(drain_attr, (None, None))
-        if drained == expected_text and parts and any(part.ticket is not None for part in parts):
+        if drained != expected_text or not parts:
+            return
+        if named := _submission_metadata(parts):
+            row["display_metadata"] = {**(row.get("display_metadata") or {}), **named}
+        if any(part.ticket is not None for part in parts):
             seq = vars(agent).get("_steer_stage_seq", 0) + 1
             vars(agent)["_steer_stage_seq"] = seq
             row[_STEER_STAGE_KEY] = seq
@@ -278,7 +320,8 @@ def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) ->
 
 
 def stage_steer_row(agent, steer_text: str, row: dict) -> None:
-    """Record the row a drain of *steer_text* became, when that drain held a ticketed steer: until a
+    """Stamp the row a drain of *steer_text* became with its submission ids and, when that drain held a
+    ticketed steer, record it: until a
     request carrying it is dispatched, ``take_back_undispatched_steers`` can still return it unread."""
     _stage_drained_row(agent, "_steer_last_drain", steer_text, row)
 
@@ -617,7 +660,8 @@ class InterruptControlMixin:
             _undispatched_steer_rows(self).clear()
         return TurnEndSettlement(leftover, user_stop)
 
-    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def steer(self, text: str, *, ticket=None, voice: Optional[str] = None,
+              submission: Optional[str] = None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
         interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
         names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry.
@@ -626,12 +670,14 @@ class InterruptControlMixin:
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
-            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice, submission)])
+            self._turn_user_steered = True
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
 
-    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None) -> bool:
+    def redirect(self, text: str, *, ticket=None, voice: Optional[str] = None,
+                 submission: Optional[str] = None) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
         request is cancelled (completed messages kept, partial reasoning becomes assistant context, the
         correction is appended as a real user message, the loop retries); during tool execution it degrades
@@ -651,7 +697,7 @@ class InterruptControlMixin:
             try:
                 accepted = bool(_native_steer(cleaned))
                 if accepted:
-                    self._turn_user_intervened = True
+                    self._turn_user_intervened = self._turn_user_steered = True
                     return True
             except Exception as exc:
                 from agent.transports.codex_app_server import CodexAppServerTransportError
@@ -661,7 +707,7 @@ class InterruptControlMixin:
                     # Request was dispatched to Codex and its acknowledgement timed out or the
                     # transport closed after write: delivery is ambiguous, so keep conservative
                     # evidence and never fall back to replay.
-                    self._turn_user_intervened = True
+                    self._turn_user_intervened = self._turn_user_steered = True
                     logger.debug("Codex app-server turn/steer outcome ambiguous; keeping ticket unconfirmed", exc_info=True)
                     return True
                 logger.debug("Codex app-server turn/steer failed", exc_info=True)
@@ -675,7 +721,7 @@ class InterruptControlMixin:
         # `sleep` poller, a build), so ask the tool workers to YIELD: terminal hands the live
         # process to the background registry and returns; tools that don't yield are unaffected.
         if getattr(self, "_executing_tools", False):
-            accepted = self.steer(cleaned, voice=voice, **({"ticket": ticket} if ticket is not None else {}))
+            accepted = self.steer(cleaned, voice=voice, submission=submission, **({"ticket": ticket} if ticket is not None else {}))
             if accepted:
                 tracker = getattr(self, "_tool_worker_threads", None)
                 tracker_lock = getattr(self, "_tool_worker_threads_lock", None)
@@ -696,14 +742,14 @@ class InterruptControlMixin:
             # Until the next iteration takes this correction, Stop may still erase the draft.
             # Leave its admission withdrawable even if the redirect is cleared without a drain.
             earlier = vars(self).get("_pending_redirect_parts") or ([SteerPart(None, existing)] if existing else [])
-            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice)]
+            self._pending_redirect_parts = [*earlier, SteerPart(ticket, cleaned, voice, submission)]
             self._pending_redirect = _redirect_text(self._pending_redirect_parts)
             if ticket is not None:
                 with _ic_lock(self, "_pending_steer_lock"):
                     _steer_fates(self)[ticket] = False
             self._interrupt_requested = True
             self._interrupt_message = None
-            self._turn_user_intervened = True
+            self._turn_user_intervened = self._turn_user_steered = True
 
         # Interrupt only the model request — no fan-out to tool workers / child agents as interrupt() does.
         _execution_thread_id = getattr(self, "_execution_thread_id", None)
@@ -728,7 +774,7 @@ class InterruptControlMixin:
             self._pending_redirect = None
             parts = vars(self).pop("_pending_redirect_parts", []) if text else []
             if unapplied and parts:
-                parts = [part for part in parts if part.ticket is None]
+                self._redirect_unapplied_parts = parts = [part for part in parts if part.ticket is None]
                 text = _redirect_text(parts)
             elif parts:
                 with _ic_lock(self, "_pending_steer_lock"):
@@ -760,7 +806,10 @@ class InterruptControlMixin:
             _set_steer_parts(self, [part for part in parts if part.ticket is not None])
         leftover = [part for part in parts if part.ticket is None]
         self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
-        return "\n".join(part.text for part in leftover) or None
+        text = "\n".join(part.text for part in leftover) or None
+        if text:  # an empty drain after it must not unname the hand-back
+            self._steer_leftover_named = (text.strip(), _submission_metadata(leftover))
+        return text
 
     def steer_evidence(self, ticket) -> Optional[str]:
         """What a drained ticketed steer reached: ``consumed`` (a model response came back after it was

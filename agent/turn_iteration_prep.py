@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
-from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.interrupt_control import hand_back_unapplied_redirect, interrupt_issuer, interrupted_during_api_call_reason
+from agent.route_verdicts import route_visit
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
 
@@ -112,6 +113,36 @@ class IterationPrep:
     messages: Any
     request_logger: Any
     current_turn_user_idx: Any
+    active_system_prompt: Any = None
+
+
+def _route_prompt_key(agent: Any) -> tuple[Any, ...]:
+    """Stable identity of the active route for binding ``active_system_prompt``."""
+    return (
+        route_visit(agent),
+        agent.model,
+        agent.provider,
+        agent.base_url,
+        agent.api_mode,
+    )
+
+
+def _sync_active_system_prompt_for_route(agent: Any, active_system_prompt: Any, turn_id: Any) -> Any:
+    """Single owner for rebinding the turn loop's ``active_system_prompt`` after a mid-turn route
+    transition. Same-route local overrides (ASCII sanitization, compaction) stay intact; a mid-turn
+    ``None`` cached prompt (wire switch) never clobbers ``active_system_prompt``; a new ``turn_id``
+    binds its initial route key without overwriting the turn's initial prompt."""
+    if turn_id is None:
+        return active_system_prompt
+    route_key = _route_prompt_key(agent)
+    prev = vars(agent).get("_loop_prompt_route_binding")
+    if isinstance(prev, tuple) and len(prev) == 2 and prev[0] == turn_id and prev[1] != route_key:
+        sp = agent._cached_system_prompt
+        if isinstance(sp, str) and sp:
+            active_system_prompt = sp
+    with suppress(Exception):
+        agent._loop_prompt_route_binding = (turn_id, route_key)
+    return active_system_prompt
 
 
 # Retire hidden interrupt placeholders whose text the model echoes on replay
@@ -147,6 +178,7 @@ def _neutralise_replay_echo_ghosts(seq: list[dict[str, Any]]) -> tuple[list[dict
 
 def prepare_iteration(
     agent: Any, *, messages: Any, api_call_count: Any, user_message: Any = None, current_turn_user_idx: Any = None,
+    active_system_prompt: Any = None, turn_id: Any = None,
 ) -> IterationPrep:
     """Prepare ``messages`` for this iteration in the original order. Every mutation here is
     cache-safe by construction: steer text is appended as a new (not yet persisted) user row, the ghost-row
@@ -158,6 +190,8 @@ def prepare_iteration(
     if getattr(agent, "_nous_wire_pending", None):
         from agent.nous_wire import apply_pending_wire_switch
         apply_pending_wire_switch(agent)
+
+    active_system_prompt = _sync_active_system_prompt_for_route(agent, active_system_prompt, turn_id)
 
     # Fire step_callback for gateway hooks (agent:step event).
     if agent.step_callback is not None:
@@ -258,6 +292,7 @@ def prepare_iteration(
     return IterationPrep(
         action="fallthrough", messages=messages, request_logger=request_logger,
         current_turn_user_idx=current_turn_user_idx,
+        active_system_prompt=active_system_prompt,
     )
 
 
@@ -499,11 +534,7 @@ def apply_retry_restarts(
             )
             # The correction that tripped the cap was never applied; hand it back as the
             # next user turn (result["pending_steer"]) instead of losing it to clear_interrupt().
-            _unapplied = agent._drain_pending_redirect(unapplied=True)
-            if _unapplied:
-                from agent.voice_turn_route import spoken_mode
-                _voice = spoken_mode(vars(agent).get("_redirect_last_drain_voices") or [None])
-                agent.steer(_unapplied, **({"voice": _voice} if _voice else {}))
+            hand_back_unapplied_redirect(agent)
             return _verdict("break")
         # Cancelled request produced no valid assistant item: reuse the same logical
         # iteration after the outer loop appends partial context + correction.

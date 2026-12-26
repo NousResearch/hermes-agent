@@ -41,6 +41,10 @@ class TodoStore:
     def write(self, todos: list[dict[str, Any]], merge: bool = False) -> list[dict[str, str]]:
         """Replace the list (default) or merge by id; returns the full list after writing.
         Raises ValueError (leaving the list untouched) if any item is invalid."""
+        return self.write_with_overflow(todos, merge)[0]
+
+    def write_with_overflow(self, todos: list[dict[str, Any]], merge: bool) -> tuple[list[dict[str, str]], int]:
+        """Count omitted entries after merging and deduplication, before enforcing the store bound."""
         before = self.read()
         try:
             if merge:
@@ -50,10 +54,11 @@ class TodoStore:
         except ValueError:
             self._items = before  # rejected write must not leave a partial list behind
             raise
+        requested = len(self._items)
         self._settle()
         if self._items != before:
             self._revision += 1
-        return self.read()
+        return self.read(), requested - len(self._items)
 
     def _settle(self) -> None:
         """Trim and sanitize the list; shared by write() and restore() so a restored snapshot can't
@@ -215,20 +220,31 @@ def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
     """Write ``todos`` (replace, or ``merge`` by id) or read when None -> list + summary JSON."""
     if store is None:
         return tool_error("TodoStore not initialized")
+    omitted = 0
     if todos is None:
         items = store.read()
     else:
         if not isinstance(todos, list):
             return tool_error(f"todos must be a list, got {type(todos).__name__}")
         try:
-            items = store.write(todos, merge)
+            items, omitted = store.write_with_overflow(todos, merge)
         except ValueError as e:
             return tool_error(str(e))
     summary = {"total": len(items)}
     for status in ("pending", "in_progress", "completed", "cancelled"):
         summary[status] = sum(1 for i in items if i["status"] == status)
-    return json.dumps({"todos": items, "revision": store.snapshot()["revision"],
-                       "summary": summary}, ensure_ascii=False)
+    result: dict[str, Any] = {}
+    if omitted:
+        # Put the notice before the list so a head preview still shows it.
+        result["not_saved"] = {
+            "count": omitted,
+            "note": f"The list holds {MAX_TODO_ITEMS} items including finished ones. Check which tasks are "
+                    "missing. Group related work or omit finished tasks, then replace the list with merge=false.",
+        }
+    result.update(todos=items, revision=store.snapshot()["revision"], summary=summary)
+    # On a full list the removed separator spaces more than pay for the notice,
+    # so it cannot push an otherwise restorable snapshot past MAX_TODO_RESULT_CHARS.
+    return json.dumps(result, ensure_ascii=False, separators=(",", ":") if omitted else None)
 
 
 def check_todo_requirements() -> bool:

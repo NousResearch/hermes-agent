@@ -8,6 +8,7 @@ sends a fitting request after a timeout (#113646, #114594); the pre-API gate mus
 
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -148,6 +149,7 @@ def test_timed_out_pre_api_pass_on_a_fitting_request(provider_overflow_preflight
         provider_overflow_preflight=provider_overflow_preflight, defer_preflight=lambda _tokens: False,
         moa_prepared_request=prepared_moa, system_message="sys", user_message="ask",
         max_compression_attempts=3, effective_task_id="task",
+        turn_compaction_guard=TurnCompactionGuard(),
     )
 
     if provider_overflow_preflight:

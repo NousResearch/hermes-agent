@@ -1534,7 +1534,8 @@ def _mount_one_plugin_api(app, plugin: dict[str, Any], enabled_set: set, disable
             _warn_if_override(plugin)
             return False
         from hermes_cli.plugin_events import dashboard_router
-        router = dashboard_router(mod, plugin["name"])
+        from hermes_cli.plugin_sdk.dashboard import LocalDashboard
+        router = dashboard_router(mod, plugin["name"], LocalDashboard(plugin["name"], dashboard_dir))
         app.include_router(
             router,
             prefix=f"/api/plugins/{plugin['name']}",

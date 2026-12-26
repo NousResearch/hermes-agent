@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -13,6 +14,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger("hermes_cli.plugins")
 
 
+class UninspectableEvent(ValueError):
+    """Hermes could not build a hook's event, so the plugin never saw it. The text is the same on every
+    call, because repeated failures are logged once per message."""
+
+
+on_event_delivered: ContextVar[Callable[[], None] | None] = ContextVar("on_event_delivered", default=None)
+"""Called once the plugin has its event. Until then the time spent is Hermes's, not the plugin's."""
+
+
+def event_delivered() -> None:
+    report = on_event_delivered.get()
+    if report is not None:
+        report()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class SdkCallback:
     callback: Callable
@@ -21,19 +37,18 @@ class SdkCallback:
 
     def __call__(self, **kwargs: Any) -> Any:
         # Project before the host wire turns live provider and gateway objects into opaque values.
-        from hermes_sdk.projection import UnrepresentableValue
-
         if self.hook.name in _PRICED:
             from .facts import event_cost
 
             kwargs = {**kwargs, "cost": event_cost(kwargs)}
         try:
             event = self.hook.snapshot(kwargs)
-        except (UnrepresentableValue, TypeError):
-            if self.hook.phase in ("edit", "observe"):
-                return None
-            raise
-        return self.callback(event, str(kwargs.get("session_id") or ""))
+        except (TypeError, ValueError) as exc:
+            raise UninspectableEvent(str(exc)) from exc
+        answer = self.callback(event, str(kwargs.get("session_id") or ""))
+        if isinstance(answer, dict) and "uninspectable" in answer:  # the plugin host could not rebuild the event
+            raise UninspectableEvent(answer["uninspectable"])
+        return answer
 
 
 _PRICED = frozenset({"post_api_request", "post_auxiliary_call"})
@@ -42,6 +57,13 @@ _TRANSFORM_FIELDS = MappingProxyType({
     "transform_llm_output": "response_text",
     "transform_tool_result": "result",
     "transform_terminal_output": "output",
+})
+
+
+_WITHHELD = MappingProxyType({
+    "transform_llm_output": "This reply",
+    "transform_tool_result": "The tool ran, but its result",
+    "transform_terminal_output": "The output of this command",
 })
 
 
@@ -74,6 +96,8 @@ class Delivery:
         self.payload = payload
         self.results: list[Any] = []
         self.field = _TRANSFORM_FIELDS.get(name)
+        self.held = held
+        self.withheld = False  # once set, the notice is final: no later transform sees or replaces it
         if held and not any(isinstance(cb, SdkCallback) and cb.hold_stream for cb in self.callbacks):
             self.field = None
 
@@ -88,6 +112,8 @@ class Delivery:
                     self.payload = {**self.payload, self.field: value}
                     break
             for callback in self.callbacks:
+                if self.withheld:
+                    return
                 if isinstance(callback, SdkCallback):
                     yield callback, self.payload
             return
@@ -199,7 +225,7 @@ class Delivery:
         return True
 
     def accept(self, callback: Callable, answer: Any) -> None:
-        if answer is None:
+        if answer is None or self.withheld:
             return
         if self.field and isinstance(callback, SdkCallback):
             if isinstance(answer, str) and (answer or self.field != "response_text"):
@@ -209,6 +235,27 @@ class Delivery:
         if self.name == "pre_tool_call" and isinstance(callback, SdkCallback):
             self._apply_edit(answer)
         self.results.append(answer)
+
+    def refuse_uninspectable(self, callback: Callable, exc: BaseException, owner: str | None) -> None:
+        """Stop the turn, or withhold the output, that an SDK plugin could have refused or rewritten but never
+        saw. ``pre_tool_call`` blocks on any failure in the dispatcher, ``run_held_transforms`` settles a held
+        reply itself, and other hooks only report it."""
+        if not isinstance(callback, SdkCallback) or not isinstance(exc, UninspectableEvent):
+            return
+        plugin = f"plugin '{owner}'" if owner else "a plugin"
+        if self.name == "pre_llm_call":
+            self.results.append({
+                "action": "block",
+                "message": f"This turn was not started because {plugin} could not inspect it: {exc}",
+            })
+        elif self.name in _WITHHELD and not self.held:
+            notice = f"{_WITHHELD[self.name]} was withheld because {plugin} could not inspect it: {exc}"
+            if self.name == "transform_tool_result":
+                from tools.registry import tool_error
+
+                notice = tool_error(notice)
+            self.results[:] = [notice]
+            self.withheld = True
 
     def _apply_edit(self, answer: object) -> None:
         if _is_edit(answer):

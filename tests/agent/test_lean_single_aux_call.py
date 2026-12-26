@@ -43,6 +43,21 @@ def _mk_compressor(**overrides):
     return c
 
 
+@pytest.mark.parametrize("previous", [None, "Earlier summary"])
+@pytest.mark.parametrize("lean", [True, False])
+@pytest.mark.parametrize("size", [500, 60_000])
+def test_session_log_shares_the_summary_target(previous, lean, size):
+    c = _mk_compressor(tail_mode="lean" if lean else "legacy")
+    c._previous_summary = previous
+    turns = [{"role": "user", "content": "Keep issue #12345. " * size}]
+    budget = c._compute_summary_budget(turns)
+    prompt = c._build_summary_prompt("turns", budget, None, "", True)[0]["content"]
+    assert f"Target ~{budget} tokens" in prompt
+    assert (_LEAN_SESSION_LOG_HEADING in prompt) is lean
+    if lean:
+        assert f"up to ~{budget // 3} tokens" in prompt
+
+
 def _llm_response(text):
     resp = MagicMock()
     resp.choices = [MagicMock()]

@@ -165,6 +165,10 @@ export interface DesktopCommandSpec {
   name: string
   /** Popover/help label; omitted for unavailable commands (never surfaced). */
   description?: string
+  /** Desktop syntax when the shared CLI usage offers options this surface cannot run. */
+  usage?: string
+  /** Terminal-only options to omit from the shared completer's suggestions. */
+  hiddenOptions?: readonly string[]
   aliases?: string[]
   surface: DesktopCommandSurface
   /**
@@ -231,7 +235,9 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
   { name: '/yolo', description: 'Toggle YOLO — auto-approve dangerous commands', surface: action('yolo') },
   {
     name: '/reasoning',
-    description: 'Reasoning effort or display [<level> [--global]|show|hide|full|clamp]',
+    description: 'Reasoning effort or display',
+    usage: '[<level> [--global]|show|hide]',
+    hiddenOptions: ['full', 'clamp'],
     surface: action('reasoning'),
     argumentMode: 'options'
   },
@@ -743,7 +749,6 @@ export function filterDesktopSubcommandCompletions<T extends { text?: string }>(
   stage?: { isArgCompletion: boolean }
 ): T[] {
   const command = normalizeCommand(text)
-  const allowed = desktopSubcommandAllowlist(command)
   const trimmedText = text.trimStart()
   const normalizedText = trimmedText.startsWith('/') ? trimmedText : `/${trimmedText}`
   const rest = normalizedText.slice(command.length)
@@ -753,8 +758,16 @@ export function filterDesktopSubcommandCompletions<T extends { text?: string }>(
 
   // Only the argument stage (`/skills …`, including a bare trailing space)
   // carries subcommand items; command-token completions pass through.
-  if (!allowed || !inArgStage) {
+  if (!inArgStage) {
     return [...items]
+  }
+
+  const { desktopSubcommands: allowed, hiddenOptions } = resolveDesktopCommand(command) ?? {}
+
+  if (!allowed) {
+    return hiddenOptions
+      ? items.filter(item => !hiddenOptions.includes(item.text?.trim().toLowerCase() ?? ''))
+      : [...items]
   }
 
   const argumentText = rest.trimStart()
@@ -987,14 +1000,15 @@ export function desktopSlashDescription(command: string, fallback = ''): string 
   const canonical = canonicalDesktopSlashCommand(command)
   const key = `composer.commandDescs.${canonical}`
   const translated = translateNow(key)
-  const description = translated !== key ? translated : SPEC_BY_NAME.get(canonical)?.description
+  const spec = SPEC_BY_NAME.get(canonical)
+  const description = translated !== key ? translated : spec?.description
 
   if (!description) {
     return fallback
   }
 
-  // Keep backend-owned flags and placeholders verbatim when replacing prose.
-  const usage = fallback.match(/\s+\(usage:\s+(.+)\)$/s)?.[0] ?? ''
+  // Keep backend-owned flags and placeholders verbatim unless Desktop owns the syntax.
+  const usage = spec?.usage ? ` ${spec.usage}` : (fallback.match(/\s+\(usage:\s+(.+)\)$/s)?.[0] ?? '')
 
   return `${description}${usage}`
 }

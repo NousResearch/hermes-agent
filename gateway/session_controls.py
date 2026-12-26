@@ -1082,11 +1082,13 @@ class AuthorityConnection:
         self.authority.authorize(self.actor, ref, 'session:read')
         sequence = params.get('last_sequence', params.get('last_seen', 0))
         epoch = params.get('replay_epoch')
-        if type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str)):
+        max_bytes = params.get('max_bytes')
+        if (type(sequence) is not int or sequence < 0 or (epoch is not None and not isinstance(epoch, str))
+                or (max_bytes is not None and (type(max_bytes) is not int or max_bytes < 0))):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_server_requests import open_requests
         stream = self.authority.sessions[ref.session_id].event_stream
-        replay = stream.since(epoch, sequence)
+        replay = stream.since(epoch, sequence, max_bytes=max_bytes)
         # A read by a viewer holding the session (clarify recovery), or one this connection itself
         # detached (a backgrounded tab's probe), is no reconnect: its next resume is a real open. A
         # read from a connection that never held it cannot be told from a reconnect's, and counts as one.

@@ -2,6 +2,7 @@ import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { $hermesStarting } from '@/store/boot'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
@@ -13,11 +14,14 @@ import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplifie
 /** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
  *  chat: a ⌘/⌃-modified click always stacks, and a plain click stacks once main already holds a
  *  chat — classic's workspace "+" rule (HADESK-437). Simple mode keeps its single-chat promise on
- *  plain clicks (its tab strip is hidden), so only a modifier may stack there. */
+ *  plain clicks (its tab strip is hidden), so only a modifier may stack there. While Hermes is
+ *  still starting nothing can create that tab, and main holds only a saved copy: a click takes main. */
 export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?: boolean }): boolean {
   return (
     Boolean(event?.metaKey || event?.ctrlKey) ||
-    ($showsAdvancedChrome.get() && mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
+    ($showsAdvancedChrome.get() &&
+      !$hermesStarting.get() &&
+      mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
   )
 }
 

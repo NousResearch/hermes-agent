@@ -1,6 +1,7 @@
 import { computed, type ReadableAtom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
+import { stableArray } from '@/lib/stable-array'
 
 import { $sidebarOrdering, type SidebarOrdering } from './layout'
 import { $sessions } from './session'
@@ -9,7 +10,7 @@ import { sessionCostUsd } from './sidebar-archive'
 
 // Same array on every recompute, so the default (unranked) sidebar never churns
 // its subscribers.
-const UNRANKED: string[] = []
+const UNRANKED: readonly string[] = []
 
 function rankBy(
   ordering: SidebarOrdering,
@@ -33,6 +34,12 @@ function rankBy(
   }
 }
 
+let lastRanked: null | {
+  ids: readonly string[]
+  ordering: SidebarOrdering
+  sessions: readonly SessionInfo[]
+} = null
+
 /**
  * The active sort key as a plain id order — the one ranking every sidebar
  * surface reads.
@@ -48,7 +55,7 @@ function rankBy(
  * Empty for `updated` and `manual`: recency is the order sessions already
  * arrive in, and a hand-dragged sequence is the flat list's own business.
  */
-export const $sidebarSessionRankIds: ReadableAtom<string[]> = computed(
+export const $sidebarSessionRankIds: ReadableAtom<readonly string[]> = computed(
   [$sidebarOrdering, $sessions, $sessionDotStateById],
   (ordering, sessions, dotStates) => {
     const rank = rankBy(ordering, dotStates)
@@ -57,6 +64,12 @@ export const $sidebarSessionRankIds: ReadableAtom<string[]> = computed(
       return UNRANKED
     }
 
-    return [...sessions].sort((a, b) => rank(a) - rank(b)).map(session => session.id)
+    // Only the status order reads dot states; the others stand until the rows change.
+    if (ordering === 'status' || lastRanked?.ordering !== ordering || lastRanked.sessions !== sessions) {
+      const ids = [...sessions].sort((a, b) => rank(a) - rank(b)).map(session => session.id)
+      lastRanked = { ids: stableArray(lastRanked?.ids ?? UNRANKED, ids), ordering, sessions }
+    }
+
+    return lastRanked.ids
   }
 )

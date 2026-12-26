@@ -68,7 +68,7 @@ import {
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
-import { ComposerConnectionNotice } from './connection-notice'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -216,14 +216,14 @@ function ComposerStateInput() {
   )
 }
 
-/** Floating notice strip above the composer surface (send target hint, action badges,
- *  prepared-image recovery, and onboarding skip). */
+/** Notice strip above the composer surface: send target, action badges, image recovery, onboarding skip. */
 function ComposerAboveStrip({
   activeQueueSessionKey,
   busy,
   connection,
   disabled,
   hasComposerPayload,
+  hasDraftText,
   onRestoreImage,
   requestBusyConfig,
   setupGuide,
@@ -234,6 +234,7 @@ function ComposerAboveStrip({
   connection: ChatConnectionStatus | undefined
   disabled: boolean
   hasComposerPayload: boolean
+  hasDraftText: boolean
   onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
   requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
   setupGuide: boolean
@@ -249,6 +250,7 @@ function ComposerAboveStrip({
           reconnecting={connection.reconnecting}
         />
       )}
+      <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -943,7 +945,8 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
+    const clipboardText = event.clipboardData.getData('text').trim()
+    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
@@ -978,7 +981,7 @@ export const ChatBar = memo(function ChatBar({
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
-    const pastedText = sanitizeComposerInput(event.clipboardData.getData('text').trim())
+    const pastedText = sanitizeComposerInput(clipboardText)
 
     if (!pastedText) {
       event.preventDefault()
@@ -1138,7 +1141,7 @@ export const ChatBar = memo(function ChatBar({
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      withUndoPoint(() => deleteChipBeforeCaret(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteChipBeforeCaret(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1150,7 +1153,7 @@ export const ChatBar = memo(function ChatBar({
     // drafts (Ctrl+A → Delete froze ~1.3s). Collapsed carets fall through.
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
-      withUndoPoint(() => deleteSelectionInEditor(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteSelectionInEditor(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1164,12 +1167,12 @@ export const ChatBar = memo(function ChatBar({
     // means, instead of submitting as plain text the backend never resolves.
     //
     // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. Taking an undo snapshot for every other key (the old shape)
-    // meant cloning the draft's whole snapshot twice per keystroke for edits
-    // that immediately returned false. One snapshot now covers the pair: the
-    // URL attempt does not mutate on its false path, so the same pre-edit state
-    // is still valid when the path attempt runs.
-    if (event.key === ' ' && withUndoPoint(() => chipTypedUrlOnSpace(event) || chipTypedPathOnSpace(event))) {
+    // otherwise. One undo point covers the pair: the URL attempt does not mutate
+    // on its false path, so the pre-edit state holds when the path attempt runs.
+    if (
+      event.key === ' ' &&
+      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+    ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
 
@@ -1693,15 +1696,14 @@ export const ChatBar = memo(function ChatBar({
           style={composerDockStyle(poppedOut, popoutPosition)}
         >
           {landing?.above}
-          {/* Aligned to the composer SURFACE, which sits inside the composer's
-              5px transparent grab margin — so both strips carry the same inset
-              and share one left edge with it. */}
+          {/* Aligned to the composer SURFACE inside its 5px grab margin so both strips share one left edge. */}
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}
             busy={busy}
             connection={connection}
             disabled={disabled}
             hasComposerPayload={hasComposerPayload}
+            hasDraftText={hasText}
             onRestoreImage={(text, restored, id) => {
               loadIntoComposer(text, restored)
               rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))

@@ -513,6 +513,21 @@ def _spawn_mode(sessions_only: bool) -> dict:
     return {"sessions_only": True} if sessions_only else {}
 
 
+def ready_owner(profile_home: str | Path, *, timeout: float) -> GatewayDiscovery | None:
+    """What a full-gateway ``ensure`` returns on its first look at a ready owner, else None: anything it
+    would wait for, start, replace or refuse is ``ensure``'s own. Loads no service or start machinery."""
+    from hermes_constants import get_default_hermes_root, get_process_hermes_home
+    with lock_decision(profile_home) as repair:
+        home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
+        if _update_fenced({home, get_process_hermes_home(), get_default_hermes_root()}):
+            return None
+        if run_elsewhere_verdict(profile_home) is not None or run_elsewhere_verdict(home) is not None:
+            return None
+        observed = discover_gateway_endpoint(home, timeout=timeout)
+    endpoint = observed.endpoint
+    return observed if observed.state == "ready" and endpoint is not None and not endpoint.sessions_only else None
+
+
 def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None = None,
                            idle_exit: bool = False, sessions_only: bool = False,
                            replace_existing: bool = True) -> GatewayDiscovery:

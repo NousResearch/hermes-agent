@@ -37,6 +37,7 @@ from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
     cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path, keyed_identity,
     scan_session_providers, unreachable_response)
+from hermes_cli.inline_http_middleware import serve_with_headers
 from hermes_cli.web_server_surface import surface
 
 _log = logging.getLogger(__name__)
@@ -264,16 +265,18 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     request.state.session = new_session
-    response = await call_next(request)
-    set_session_cookies(
-        response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
-        access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
-        prefix=prefix_from_request(request), provider=provider,
-        gateway=webapp_sign_in.cookie_gateway(request))
-    webapp_sign_in.renew(response, request)
-    audit_log(AuditEvent.REFRESH_SUCCESS, provider=provider, user_id=new_session.user_id,
-              ip=_client_ip(request))
-    return response
+
+    def write_rotated_cookies(response: Response) -> None:
+        set_session_cookies(
+            response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
+            access_token_expires_in=_expires_in_seconds(new_session), use_https=detect_https(request),
+            prefix=prefix_from_request(request), provider=provider,
+            gateway=webapp_sign_in.cookie_gateway(request))
+        webapp_sign_in.renew(response, request)
+        audit_log(AuditEvent.REFRESH_SUCCESS, provider=provider, user_id=new_session.user_id,
+                  ip=_client_ip(request))
+
+    return await serve_with_headers(request, call_next, write_rotated_cookies)
 
 
 def _session_expired_response(request: Request) -> Response:
@@ -399,12 +402,11 @@ async def gated_auth_middleware(
         return await _serve_refreshed(request, call_next, *refreshed)
 
     request.state.session = session
-    response = await call_next(request)
-    if not provider_hint and session.provider:
-        set_session_provider_cookie(
-            response, provider=session.provider, use_https=detect_https(request),
-            prefix=prefix_from_request(request), gateway=gateway)
-    return response
+    if provider_hint or not session.provider:
+        return await call_next(request)
+    return await serve_with_headers(request, call_next, lambda response: set_session_provider_cookie(
+        response, provider=session.provider, use_https=detect_https(request),
+        prefix=prefix_from_request(request), gateway=gateway))
 
 
 def _attempt_refresh(request: Request, *, refresh_token, provider_hint: str | None = None):

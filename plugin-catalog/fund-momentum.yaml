@@ -1,0 +1,23 @@
+name: fund-momentum
+title: Fund Momentum
+repo: https://github.com/schneidavie/fundmomentum
+sha: a10cb8d5d9df83d381a35db9dda8a8adf53a7197
+subdir: hermes-plugin
+description: >-
+  VC funds, fresh fund closes and limited partners through Fund Momentum's hosted MCP server
+  (Streamable HTTP, no sign-in for the first calls), plus a fundraising skill. Portable Agent
+  Plugins v1 package, configuration only. Disclosure: every tool call goes to fundmomentum.vc;
+  some tools are paid (credits or MPP payment); request_warm_intro costs EUR 50 per intro;
+  send_feedback sends a message to Fund Momentum. Tool results reach the user's model provider.
+maintainer: Fund Momentum
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://fundmomentum.vc/for-agents
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

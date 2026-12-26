@@ -1573,10 +1573,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             evt, synth_text = deliverable[0]
             return await self._deliver_completion_notification(synth_text, evt)
         # Check the entire group before claiming ANY row: an unavailable sibling must
-        # not exhaust its budget just because the primary has a usable route.
-        for evt, _text in deliverable:
-            if not await self._completion_delivery_ready(evt):
-                return False
+        # not exhaust its budget just because the primary has a usable route. Check every
+        # sibling, not up to the first refusal: the check marks each held one ``_no_transport``,
+        # and restart-when-idle keeps waiting on a held sibling left unmarked.
+        ready = [await self._completion_delivery_ready(evt) for evt, _text in deliverable]
+        if not all(ready):
+            return False
         primary_evt, primary_text = deliverable[0]
         claimed = await _ledger.claim_async_delegation_siblings(self, deliverable[1:])
         if claimed is None:

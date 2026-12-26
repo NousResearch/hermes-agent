@@ -14,8 +14,9 @@ from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.turns import HOOK_WAKE_PREFIX, user_row_provenance
+from session_rules.turns import HOOK_WAKE_PREFIX, _is_blank_user_turn, user_row_provenance
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -59,6 +60,27 @@ def is_user_role_scaffolding(message: dict) -> bool:
         return True
     text = strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip()
     return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
+
+
+def live_wake_index(messages: list[dict[str, Any]]) -> int:
+    """Index of the newest user turn when it is a machinery wake (Kanban, background process, delegation), else -1.
+
+    ``display_kind`` decides, not the text: a background-process notice opens with a scaffolding prefix.
+    Synthetic rows after the wake (a task-list snapshot, a nudge, a handoff) are passed over.
+    """
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if not isinstance(msg, dict) or msg.get("role") != "user" or _is_blank_user_turn(msg):
+            continue
+        is_wake = (
+            msg.get("display_kind") in MACHINERY_DISPLAY_KINDS
+            and not has_scaffolding_flag(msg) and not user_row_provenance(msg).is_summary
+        )
+        if is_wake:
+            return i
+        if not is_user_role_scaffolding(msg) and not user_row_provenance(msg).is_synthetic:
+            return -1
+    return -1
 
 
 # A footer closes the block only on a line of its own, and ``close_todo_snapshot`` indents any such

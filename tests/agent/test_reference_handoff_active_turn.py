@@ -225,6 +225,29 @@ class TestSkipGuardRestoresRealUser:
         ]
         assert _should_skip_model_call_for_reference_handoff(messages, None) is True
 
+    def test_wake_kept_after_handoff_reaches_the_model_until_answered(self):
+        """The row that started the turn is a notification: the handoff is not the sole active turn (#160755)."""
+        for text in ("[kanban] Task t_1 completed.", "[IMPORTANT: Background process proc_1 completed normally]"):
+            messages = [_merged_assistant_carrier(), {"role": "user", "content": text, "display_kind": "internal_notification"}]
+            assert _should_skip_model_call_for_reference_handoff(messages, text) is False
+            messages.append({"role": "assistant", "content": "[SILENT]", "finish_reason": "stop"})
+            assert _should_skip_model_call_for_reference_handoff(messages, None) is True
+
+    @pytest.mark.parametrize("id_key", ["platform_message_id", "message_id"])
+    def test_older_notification_is_not_this_turns_request(self, id_key):
+        """Same words, another event: only the id tells an older notice from the one that started the turn."""
+        text = "The export is ready."
+        old = {"role": "user", "content": text, "display_kind": "internal_notification", id_key: "old"}
+        messages = [_merged_assistant_carrier(), old]
+        assert _should_skip_model_call_for_reference_handoff(messages, text, "new") is True
+        assert len(messages) == 2
+        for turn_id in ("old", None):
+            assert _should_skip_model_call_for_reference_handoff(messages, text, turn_id) is False
+        assert _should_skip_model_call_for_reference_handoff([messages[0], {**old, id_key: None}], text, "new") is False
+
+        assert _should_skip_model_call_for_reference_handoff(messages, "Now send it.", "new") is False
+        assert [m["content"] for m in messages[1:]] == [text, "Now send it."]
+
 
 class TestUserOriginatedTurnPredicate:
     def test_standalone_handoff_not_user_originated_even_with_has_user_turn(self):

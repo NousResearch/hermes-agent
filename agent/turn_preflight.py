@@ -267,7 +267,9 @@ def run_preflight_compression(
                 # Never reaches the provider on skip or re-run — refund the call/budget
                 # in BOTH cases, else budget leaks and api_call_count over-reports.
                 v.api_call_count = _refund_api_call(agent, v.api_call_count)
-                if _should_skip_model_call_for_reference_handoff(v.messages, user_message):
+                if _should_skip_model_call_for_reference_handoff(
+                    v.messages, user_message, getattr(agent, "_persist_user_message_platform_id", None)
+                ):
                     # Reference-only handoff must not become the active turn after a
                     # completed assistant response.
                     logger.info(
@@ -445,7 +447,9 @@ def compress_after_tool_results(
             turn_compaction_guard.note_compaction(
                 agent, elective=True, committed=_compaction_committed(agent, messages, _post_tool_input)
             )
-            if _should_skip_model_call_for_reference_handoff(messages, user_message):
+            if _should_skip_model_call_for_reference_handoff(
+                messages, user_message, getattr(agent, "_persist_user_message_platform_id", None)
+            ):
                 logger.info(
                     "Skipping post-tool compaction model call: "
                     "reference-only handoff would be the sole "

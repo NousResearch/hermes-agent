@@ -48,7 +48,7 @@ from agent.compaction.context_compressor_prompt_rules import (
     format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
 )
 from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
-from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding, live_wake_index
 from agent.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
@@ -4114,14 +4114,14 @@ Write only the summary body. Do not include any preamble or prefix."""
         message that still has ``tool_calls`` outstanding means the run was
         interrupted mid-task and the instruction is still owed an answer.
 
-        Handoff carriers and synthetic scaffolding rows are excluded via the
-        same filter pair as ``_find_last_user_message_idx``, so an idle session
-        whose only user-role row is an inherited summary yields ``None`` and is
-        never re-animated (#80622).
+        Handoff carriers and scaffolding rows are excluded, so an idle session whose
+        only user-role row is an inherited summary yields ``None`` and is never
+        re-animated (#80622). A machinery wake counts only while it is the newest
+        user turn (``live_wake_index``); older notifications stay excluded (#92703).
         """
         from agent.conversation_compression import _is_real_user_message
 
-        last_user_idx = -1
+        last_user_idx = live_wake_index(messages)
         # Find the newest user message that carries at least one image part. We anchor on image-bearing user
         # messages (not all user messages) so a plain text follow-up after a big-image turn still strips the
         # old image — matching the problem kilocode#9434 set out to solve.
@@ -4132,7 +4132,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         # body until the provider answers 413 -- and the 413 handler's recovery compaction lands right back
         # here and frees nothing, which is the wedge in #89938. Keep the newest tool image, since that is
         # the one the model is reasoning about, and drop every older one wherever it sits.
-        for i in range(len(messages) - 1, -1, -1):
+        for i in range(len(messages) - 1, last_user_idx, -1):
             msg = messages[i]
             # _is_real_user_message also rejects metadata-flagged scaffolding
             # (_todo_snapshot_synthetic, recovery nudges, ...) that
@@ -4193,10 +4193,10 @@ Write only the summary body. Do not include any preamble or prefix."""
             # No handoff was emitted — nothing reordered the instruction.
             return compressed
 
-        for msg in compressed[carrier_idx + 1:]:
-            if self._is_real_user_turn(msg):
-                # A real request already follows the summary.
-                return compressed
+        following = compressed[carrier_idx + 1:]
+        if any(map(self._is_real_user_turn, following)) or live_wake_index(following) >= 0:
+            # The live request already follows the summary.
+            return compressed
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))

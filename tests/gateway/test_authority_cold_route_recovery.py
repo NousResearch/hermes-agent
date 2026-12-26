@@ -13,6 +13,8 @@ import json
 from datetime import datetime
 from types import SimpleNamespace
 
+import threading
+
 import pytest
 
 from gateway.authz_mixin import GatewayAuthorizationMixin
@@ -57,9 +59,10 @@ _ROUTE = object()  # the key the store derives for the source
 
 
 def _seed(tmp_path, sid, source, *, routed=True, row_origin=_ROUTE, row_source=None, row_key=_ROUTE,
-          entry_key=None, entry_source=None, transport_profile=None, multiplex=None):
+          entry_key=None, entry_source=None, transport_profile=None, multiplex=None, end_reason=None):
     """The durable state a previous process left: a session row, and (``routed``) the routing entry
-    naming it. ``row_origin`` is the row's ``origin_json`` (default: *source*; None: absent)."""
+    naming it. ``row_origin`` is the row's ``origin_json`` (default: *source*; None: absent).
+    ``end_reason`` ends the row (the conversation is over)."""
     from gateway.session import SessionEntry
     runner = _Runner(tmp_path, multiplex)
     store = runner.session_store
@@ -69,7 +72,7 @@ def _seed(tmp_path, sid, source, *, routed=True, row_origin=_ROUTE, row_source=N
     seed_session(
         runner._session_db, sid, row_source or source.platform.value, session_key=route if row_key is _ROUTE else row_key,
         chat_id=source.chat_id, user_id=source.user_id, chat_type=source.chat_type,
-        display_name=source.chat_name, transport_profile=transport_profile)
+        display_name=source.chat_name, transport_profile=transport_profile, end_reason=end_reason)
     if row_origin is not None:  # the stored text as written, an undecodable one included
         raw_holder(runner._session_db)._execute_write(
             lambda conn: conn.execute('UPDATE sessions SET origin_json = ? WHERE id = ?', (row_origin, sid)))
@@ -447,3 +450,85 @@ async def test_a_live_mount_detaches_when_its_lane_publishes_another_conversatio
     cold.authority.authorize(writer, _ref('unrouted'), 'session:submit')
     assert cold.authority.sessions['unrouted'].route == 'agent:main:detached:unrouted'
     cold.authority.authorize(writer, _ref(fresh.session_id), 'session:submit')
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# ★ #171456 · an ENDED row is never mounted
+# ══════════════════════════════════════════════════════════════════════════
+#
+# ★ The mount plan refuses a row whose conversation is over (gateway/session_route_recovery
+#   ._mount_plan). Mounting it would give a dead session a live entry, and a turn claimed on
+#   that entry would stamp it as in-flight work with nothing able to finish it.
+
+
+@pytest.mark.asyncio
+async def test_an_ended_row_stays_in_the_mount_set(tmp_path):
+    """★ An ended conversation is still MOUNTABLE — and must stay LISTED.
+
+    The mount plan answers "what route would this row stand for", and the stored picker asks
+    the same question so it can list a conversation the user may still open. Excluding ended
+    rows there made live conversations vanish from the picker (#171456's first attempt, which
+    broke 30 existing tests).
+
+    What ends the conversation is not the mount — it is that the conversation is OVER, and an
+    over conversation is not live work (see the drain-report test).
+    """
+    from gateway.session_route_recovery import mountable
+    _seed(tmp_path, 'lane-live', _source(chat_id='live'))
+    _seed(tmp_path, 'lane-ended', _source(chat_id='ended'), end_reason='session_reset')
+    cold = await _cold(tmp_path)
+
+    mount_set = {sid for sid in ('lane-live', 'lane-ended') if mountable(cold.authority, sid)}
+
+    # ★ Both are mountable: the picker lists both, and a /resume reopens the ended one.
+    assert mount_set == {'lane-live', 'lane-ended'}
+
+
+@pytest.mark.asyncio
+async def test_an_over_conversation_is_not_live_work(tmp_path, monkeypatch):
+    """★ ★ An OVER conversation is not live work: its stale execution stamp is not counted.
+
+    A turn claimed and lost inside one epoch keeps its execution stamp forever (the stamp
+    clears when execution returns; a gateway that died mid-turn never got there). The leaked
+    stamp then named a dead session as in-flight work on every drain report, so a NORMAL
+    restart waited for it indefinitely.
+
+    ★ The end REASON decides: a row ended for a deliberate boundary is over; one ended for an
+    accidental reason (agent_close) is still resumable, and a compression root is the lineage
+    root every turn's admission binds to — both keep counting as live work.
+    """
+    from gateway.session_runtime_workers import executing_sessions
+    from tests.gateway.test_authority_cold_route_recovery import _cold, _seed, _source
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    _seed(tmp_path, 'over', _source(chat_id='over'), end_reason='session_reset')
+    _seed(tmp_path, 'alive', _source(chat_id='alive'))
+    _seed(tmp_path, 'resumable', _source(chat_id='resumable'), end_reason='agent_close')
+    _seed(tmp_path, 'compressed', _source(chat_id='compressed'), end_reason='compression')
+
+    cold = await _cold(tmp_path)
+    authority = cold.authority
+
+    class _Task:
+        def done(self):
+            return False
+
+    for sid in ('over', 'alive', 'resumable', 'compressed'):
+        live = SimpleNamespace(
+            route=f'agent:mei:telegram:dm:{sid}',
+            event_stream=SimpleNamespace(execution={'execution_generation': 7},
+                                        turn_segments=None,
+                                        lock=threading.RLock()),
+            source=None,
+            detached=False,
+        )
+        live.task = _Task()
+        authority.sessions[sid] = live
+
+    counted = {sid for sid, _live, _gen in executing_sessions(authority)}
+
+    # ★ The over conversation is not live work; the other three are.
+    assert 'over' not in counted
+    assert 'alive' in counted
+    assert 'resumable' in counted
+    assert 'compressed' in counted

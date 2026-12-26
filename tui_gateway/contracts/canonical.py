@@ -158,6 +158,40 @@ canonical_method("session.prune", params=SessionPruneParams, result=SessionPrune
                      "bulk delete of named sessions, or its sweep of empty ones.")
 
 
+class SessionReleaseParams(Params):
+    """The session whose stuck claim is released."""
+
+    session_id: str
+    actor: str | None = None
+
+
+class SessionReleaseState(Result):
+    """What the release found: whether the session was mounted, and the execution stamp it
+    named (the generation and the admission it claimed)."""
+
+    session_id: str
+    mounted: bool
+    execution_generation: int | None = None
+    admission_id: str | None = None
+
+
+class SessionReleaseResult(Result):
+    """The before and after state, so the operator can see exactly what changed."""
+
+    before: SessionReleaseState
+    after: SessionReleaseState
+    stamp_cleared: bool
+    admissions_settled: list[str]
+
+
+canonical_method("session.release", params=SessionReleaseParams, result=SessionReleaseResult,
+                 doc="Local operator only: the owner frees a session whose turn will never finish — "
+                     "its execution stamp is cleared and the dead claim settled, so the session stops "
+                     "being named as in-flight work and the admissions queued behind it run again. "
+                     "Only a session whose conversation is OVER (ended for a deliberate boundary) may "
+                     "be released; a live one is refused, because its turn may still be running.")
+
+
 
 class PromptHistoryListResult(Result):
     """Newest first, unique, at most 1000: the owner's typed prompts from every surface."""

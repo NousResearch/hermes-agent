@@ -391,16 +391,6 @@ export function registerUiPreferencesIpc({
     candidate.generation === current.generation &&
     candidate.revision < current.revision
 
-  const adopt = (candidate: null | UiPreferencesSnapshot): boolean => {
-    if (candidate && isStaleRevision(candidate)) {
-      return false
-    }
-
-    current = candidate
-
-    return true
-  }
-
   const publish = (snapshot: null | UiPreferencesSnapshot) => {
     const next = stamp(snapshot)
 
@@ -413,26 +403,25 @@ export function registerUiPreferencesIpc({
   ipcMain.handle('hermes:ui-preferences:read', () => {
     const snapshot = readUiPreferences(file)
 
-    adopt(snapshot)
+    current = snapshot
 
     return snapshot
   })
   ipcMain.handle('hermes:ui-preferences:write', async (_event, payload) => {
     const snapshot = await writeUiPreferences(file, parseUiPreferencesWrite(payload))
+    // A delayed write result can arrive after onStat saw a newer external
+    // write; re-read disk so we neither regress nor ignore a restored backup.
+    const authoritative = isStaleRevision(snapshot) ? tryReadUiPreferences(file) : snapshot
 
-    if (adopt(snapshot)) {
-      publish(snapshot)
-    }
+    current = authoritative
+    publish(authoritative)
 
     return snapshot
   })
 
   const onStat = () => {
-    const next = tryReadUiPreferences(file)
-
-    if (adopt(next)) {
-      publish(next)
-    }
+    current = tryReadUiPreferences(file)
+    publish(current)
   }
 
   const unwatch = watchFile(file, onStat)
@@ -448,11 +437,8 @@ export function registerUiPreferencesIpc({
       }
 
       if (current === null) {
-        const retried = tryReadUiPreferences(file)
-
-        if (retried && adopt(retried)) {
-          publish(retried)
-        }
+        current = tryReadUiPreferences(file)
+        publish(current)
       }
 
       return current

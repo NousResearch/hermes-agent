@@ -4469,7 +4469,8 @@ const rendererIndexCache = createRendererIndexCache(walkRendererIndex)
 
 // Path-only accessor for the window loaders that do not need the torn-asset list.
 function resolveRendererIndex() {
-  return rendererIndexCache.resolve()
+  // An external renderer can be rebuilt independently while Desktop stays open.
+  return process.env.HERMES_DESKTOP_WEB_DIST ? rendererIndexCache.fresh().index : rendererIndexCache.resolve()
 }
 
 // The index.html copies walkRendererIndex picks from, minus its asset walk.

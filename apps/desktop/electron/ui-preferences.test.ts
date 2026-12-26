@@ -368,17 +368,22 @@ test('a missing store reads as an empty snapshot rather than throwing', () => {
   }
 })
 
-test('recovers from a transient null read, ignores stale same-generation rollbacks, and reads fresh after dispose', async () => {
+test('recovers from transient null reads, follows restored lower-revision files, and reads fresh after dispose', async () => {
   const root = scratchHome()
   const file = uiPreferencesPath(root)
 
   await writeUiPreferences(file, { values: { 'hermes.desktop.mode': 'dark' } })
 
+  const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
   const watchers: Array<() => void> = []
   const broadcasts: UiPreferencesSnapshot[] = []
 
   const handle = registerUiPreferencesIpc({
-    ipcMain: { handle: () => undefined },
+    ipcMain: {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener)
+      }
+    },
     hermesHome: root,
     broadcast: snapshot => broadcasts.push(snapshot),
     watchFile: (_file, onChange) => {
@@ -401,8 +406,9 @@ test('recovers from a transient null read, ignores stale same-generation rollbac
   fs.writeFileSync(file, saved)
   assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'dark')
 
-  // Advance on-disk store to revision 5, then verify a stale rev 3 of the same
-  // generation cannot roll back the cached snapshot.
+  // Advance on-disk store to revision 5, then simulate restoring a backup with
+  // a lower revision of the same generation: disk is authoritative, and the
+  // following write (rev 4) must also be adopted and broadcast.
   const parsed = JSON.parse(saved) as { generation?: string; revision: number; values: Record<string, string> }
   const generation = parsed.generation ?? 'gen-1'
 
@@ -412,23 +418,28 @@ test('recovers from a transient null read, ignores stale same-generation rollbac
   )
   watchers.at(-1)!()
   assert.equal(handle.snapshot()?.revision, 5)
-  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
 
   fs.writeFileSync(
     file,
     JSON.stringify({ ...parsed, generation, revision: 3, values: { 'hermes.desktop.mode': 'dark' } })
   )
   watchers.at(-1)!()
-  assert.equal(handle.snapshot()?.revision, 5)
-  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
-  assert.equal(broadcasts.at(-1)?.revision, 5)
+  assert.equal(handle.snapshot()?.revision, 3)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'dark')
+  assert.equal(broadcasts.at(-1)?.revision, 3)
+
+  const writeHandler = handlers.get('hermes:ui-preferences:write')!
+  await writeHandler(null, { values: { 'hermes.desktop.mode': 'system' } })
+  assert.equal(handle.snapshot()?.revision, 4)
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'system')
+  assert.equal(broadcasts.at(-1)?.revision, 4)
 
   // After dispose(), snapshot() reads fresh from disk instead of freezing.
   handle.dispose()
   fs.writeFileSync(
     file,
-    JSON.stringify({ ...parsed, generation, revision: 6, values: { 'hermes.desktop.mode': 'system' } })
+    JSON.stringify({ ...parsed, generation, revision: 6, values: { 'hermes.desktop.mode': 'light' } })
   )
   assert.equal(handle.snapshot()?.revision, 6)
-  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'system')
+  assert.equal(handle.snapshot()?.values['hermes.desktop.mode'], 'light')
 })

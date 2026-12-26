@@ -12,6 +12,7 @@ import logging
 import re
 import time
 import unicodedata
+from approval import ask_languages
 from approval import context as _ctx
 from approval.detection.patterns import _scan_shell
 
@@ -378,8 +379,16 @@ def _own_words(message: str) -> str:
     return re.sub(r'"[^"]*(?:"|$)', lambda m: '"' * len(m.group()), message)
 
 
+def _taken_back(message: str) -> bool:
+    """Something anywhere in *message* negates, takes back or hedges, so the turn is no clear ask."""
+    clauses = [c.strip(" ,:-'") for c in _CLAUSE_END.split(_own_words(message))]
+    return bool(_NEGATED.search(message) or _SUPERSEDED.search(message)) or ask_languages.refused(message, clauses)
+
+
 def _clause_asks(clause: str) -> bool:
     """*clause* is the user asking Hermes, unnegated, for something at a time."""
+    if not _NEGATED.search(clause) and ask_languages.asks(clause):
+        return True
     lead = _LEAD.match(clause)
     if not clause or lead is None or _NEGATED.search(clause) or not _WHEN.search(clause):
         return False
@@ -399,7 +408,7 @@ def _quoted_request(answer: str, user_message: str) -> bool:
     words, message = quote.group(1).strip(), _normalized(user_message)
     # Whole-turn eligibility first: any negation, cancellation or hedge anywhere in what the user said this
     # turn makes it ambiguous, so the job goes to the card whatever clause the review quoted.
-    if _NEGATED.search(message) or _SUPERSEDED.search(message):
+    if _taken_back(message):
         return False
     spans = [m.start() for m in re.finditer(re.escape(words), message)] if len(words) >= 3 else []
     clauses = [_clauses_around(_own_words(message), i, i + len(words)) for i in spans]
@@ -413,7 +422,7 @@ def _could_approve(user_message: str) -> bool:
     takes back or hedges, and some clause of it asks Hermes for something at a time. ``_quoted_request``
     needs both, so a turn failing here (a trip mentioned, nobody asking) could never pass the review."""
     message = _normalized(user_message)
-    if _NEGATED.search(message) or _SUPERSEDED.search(message):
+    if _taken_back(message):
         return False
     return any(_clause_asks(c.strip(" ,:-'")) for c in _CLAUSE_END.split(_own_words(message)))
 

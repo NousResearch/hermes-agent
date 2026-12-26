@@ -14,6 +14,7 @@ import shlex
 import subprocess
 import sys
 import time
+from enum import Enum
 from xml.sax.saxutils import escape
 from datetime import UTC
 
@@ -21,6 +22,17 @@ from hermes_cli import gateway_service_owner
 from hermes_cli.gateway_launcher_viability import definition_launcher_failure
 
 from agent.deadline import poll_until
+
+
+class LaunchdReload(Enum):
+    NOT_NEEDED = "not_needed"
+    DEFERRED = "deferred"
+    REGISTERED = "registered"
+    FAILED = "failed"
+
+    def __bool__(self) -> bool:
+        """True when a reload is done or handed off, so the caller must not bootstrap the job itself."""
+        return self in (LaunchdReload.DEFERRED, LaunchdReload.REGISTERED)
 
 
 def _gw():
@@ -643,12 +655,13 @@ def refresh_unloaded_launchd_plist() -> bool:
     return True
 
 
-def refresh_launchd_plist_if_needed() -> bool:
-    """Rewrite the installed plist when the generated one differs, then bootout/bootstrap so launchd
-    re-reads it immediately."""
-    if not _rewrite_stale_launchd_plist():
-        return False
+def refresh_launchd_plist_if_needed() -> LaunchdReload:
+    """Rewrite a stale plist and report whether launchd confirmed the refreshed service."""
     plist_path = _gw().get_launchd_plist_path()
+    if not _rewrite_stale_launchd_plist():
+        # Still stale means the rewrite was refused, not that there was nothing to do.
+        stale = plist_path.exists() and not _gw().launchd_plist_is_current()
+        return LaunchdReload.FAILED if stale else LaunchdReload.NOT_NEEDED
     label = _gw().get_launchd_label()
     domain = _gw()._launchd_domain()
     target = f"{domain}/{label}"
@@ -673,7 +686,7 @@ def refresh_launchd_plist_if_needed() -> bool:
             "↻ Updated gateway launchd service definition; reload deferred to "
             "a transient launchd job (survives the bootout of this process)"
         )
-        return True
+        return LaunchdReload.DEFERRED
 
     # Bootout/bootstrap so launchd reads the new definition.
     _reload_budget = _launchd_reload_budget()
@@ -686,9 +699,10 @@ def refresh_launchd_plist_if_needed() -> bool:
             "launchd reload of %s failed — service not registered after %ds of retries; see %s",
             target, int(_reload_budget), _launchd_reload_log_path(),
         )
-        return False
+        print("⚠ Updated plist but launchd did not re-register the gateway service")
+        return LaunchdReload.FAILED
     print("↻ Updated gateway launchd service definition to match the current Hermes install")
-    return True
+    return LaunchdReload.REGISTERED
 
 
 def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_path: bool = False,
@@ -725,7 +739,8 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
             return
         if load:
             print(f"↻ Repairing outdated launchd service at: {plist_path}")
-            if _gw().refresh_launchd_plist_if_needed():
+            reload = _gw().refresh_launchd_plist_if_needed()
+            if reload is not LaunchdReload.FAILED:
                 print("✓ Service definition updated")
             else:
                 # The plist was rewritten but launchd never registered it (or the write was refused):
@@ -829,7 +844,12 @@ def launchd_start():
             _launchd_ok("✓ Service started")
         return
 
-    _gw().refresh_launchd_plist_if_needed()
+    reload = _gw().refresh_launchd_plist_if_needed()
+    if reload is LaunchdReload.REGISTERED:
+        # In-process refresh waited until launchctl confirmed a supervising PID.
+        _launchd_ok("✓ Service started")
+        return
+    # DEFERRED only confirms helper submission; kickstart remains necessary until a PID is confirmed.
     try:
         _launchctl_kickstart_current(label)
     except subprocess.CalledProcessError as e:
@@ -915,7 +935,7 @@ def launchd_restart() -> int | None:
     # kickstart below would hang on the same wall — go straight to the
     # bootout/bootstrap-retry path, which is bounded and reports its own
     # failure instead of stalling the update for 90s.
-    refresh_ok = _gw().refresh_launchd_plist_if_needed()
+    reload = _gw().refresh_launchd_plist_if_needed()
     from gateway.status import get_process_start_time, get_running_pid
     try:
         pid = get_running_pid()
@@ -952,14 +972,13 @@ def launchd_restart() -> int | None:
                     return pid  # the budget bounds the wait, never the work: KeepAlive relaunches it once idle
                 print(f"⚠ Gateway drain timed out after {wait_budget:.0f}s — forcing launchd restart")
         # A refresh that refused an unbootable definition kept a registered job: the kickstart below runs it.
-        if (not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current()
-                and definition_launcher_failure(_gw().generate_launchd_plist()) is None):
+        if reload is LaunchdReload.FAILED and (
+                _gw().launchd_plist_is_current()
+                or definition_launcher_failure(_gw().generate_launchd_plist()) is None):
             # The refresh attempted a reload and launchd never re-registered
             # the (rewritten) job: kickstart would hang on the same wall. The
             # bootout already happened inside the refresh — bootstrap is the
-            # bounded revival path. (False alone is ambiguous: a missing or
-            # already-current plist also returns False, and both must keep
-            # the ordinary kickstart flow.)
+            # bounded revival path.
             print("↻ launchd job was not re-registered by the plist refresh; reloading")
             plist_path = str(_gw().get_launchd_plist_path())
             subprocess.run(["launchctl", "bootstrap", _gw()._launchd_domain(), plist_path], check=True, timeout=30)

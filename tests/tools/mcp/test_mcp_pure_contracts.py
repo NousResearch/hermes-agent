@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from tools.mcp.connection import _paginate_full_list
 from tools.mcp.errors import (
     InvalidMcpUrlError,
     McpCredentialsRejectedError,
@@ -297,3 +299,19 @@ def test_http_rejection_recorder_masks_secret_straddling_body_cut() -> None:
     assert sink["status"] == 429
     assert len(sink["body"]) <= 300
     assert token[40:80] not in sink["body"]
+
+
+@pytest.mark.parametrize("cursors", [["stuck", "stuck"], ["c1", "c2", "c1"]])
+def test_repeated_list_cursor_stops_after_one_replay(cursors) -> None:
+    """A server that echoes (or cycles back to) a cursor already followed is asked for no further
+    pages: the replayed page is the last call, so the list never balloons to the page cap."""
+    calls: list[str | None] = []
+
+    async def list_tools(cursor=None):
+        calls.append(cursor)
+        nxt = cursors[len(calls) - 1] if len(calls) <= len(cursors) else "never-reached"
+        return SimpleNamespace(tools=[f"t{len(calls)}"], nextCursor=nxt)
+
+    items = asyncio.run(_paginate_full_list(list_tools, "tools", "srv"))
+    assert calls == [None, *cursors[:-1]]
+    assert len(items) == len(cursors)

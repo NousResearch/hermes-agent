@@ -185,7 +185,7 @@ def seedance_26(monkeypatch, request):
     monkeypatch.setattr("tools.fal_common.wait_fal_queue_result", lambda handle: {
         "video": {"url": "https://example.org/out.mp4"}, "seed": 7, "last_frame": {"url": "https://example.org/last.png"}})
     monkeypatch.setattr(tool, "_read_configured_video_model", lambda: "seedance-2.6")
-    monkeypatch.setattr(tool, "_resolve_active_provider", fal_plugin.FALVideoGenProvider)
+    monkeypatch.setattr(tool, "_resolve_active_provider", lambda **_: fal_plugin.FALVideoGenProvider())
     monkeypatch.setenv("FAL_VIDEO_MODEL", "seedance-2.6")
     return tool, sent, bool(request.param)
 

@@ -111,12 +111,12 @@ def check_video_generation_requirements() -> bool:
     return any(_provider_call(p, "is_available", False) for p in registry_mod.list_providers())
 
 
-def _resolve_active_provider():
-    """Active provider or None; a miss forces a discovery refresh (sessions older than the plugin install)."""
+def _resolve_active_provider(*, refresh_on_miss: bool = True):
+    """Only actual calls need a refresh for plugins installed after the session started."""
     try:
         registry_mod, ensure_discovered = _discovered_registry()
         provider = registry_mod.get_active_provider()
-        if provider is None:
+        if provider is None and refresh_on_miss:
             ensure_discovered(force=True)
             provider = registry_mod.get_active_provider()
         return provider
@@ -543,7 +543,8 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
     static_props = VIDEO_GENERATE_SCHEMA["parameters"]["properties"]
     parts: list[str] = [_GENERIC_DESCRIPTION]
     configured_model = _read_configured_video_model()
-    provider = _resolve_active_provider()
+    # Ambiguous providers are a normal miss. Reloading plugins here invalidates the gateway agent cache.
+    provider = _resolve_active_provider(refresh_on_miss=False)
     if provider is None:
         parts.append(
             "\nNo video backend is available. Calls will return an error "

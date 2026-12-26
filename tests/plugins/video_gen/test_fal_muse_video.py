@@ -26,7 +26,7 @@ def call(request, monkeypatch):
                                        managed_mode=True) if request.param else None
     provider = fal_plugin.FALVideoGenProvider()
     monkeypatch.setenv("FAL_VIDEO_MODEL", "muse-video-2")
-    monkeypatch.setattr(tool, "_resolve_active_provider", lambda: provider)
+    monkeypatch.setattr(tool, "_resolve_active_provider", lambda **_: provider)
     monkeypatch.setattr(fal_plugin, "_fal_video_available", lambda: True)
     monkeypatch.setattr(fal_plugin, "_load_fal_client", object)
     monkeypatch.setattr(fal_plugin, "_resolve_managed_fal_video_gateway", lambda: gateway)

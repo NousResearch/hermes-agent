@@ -1,6 +1,8 @@
-import { fileUrlToNativePath } from '../../shared/src/file-url'
+import { fileUrlToNativePath, isRootedPosixPath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
+import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { isMissingFileError } from './hardening'
 import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
 
@@ -19,6 +21,9 @@ const STREAMABLE_MEDIA_EXTENSIONS = [
 ] as const
 
 const FORWARDED_MEDIA_REQUEST_HEADERS = ['accept', 'if-modified-since', 'if-none-match', 'if-range', 'range'] as const
+
+// A scheme or drive, a root, or a home prefix: resolvable without a session.
+const ABSOLUTE_PATH_RE = /^(?:[a-z][a-z\d+.-]*:|[\\/~])/i
 
 export const MEDIA_PROTOCOL = 'hermes-media'
 
@@ -200,7 +205,7 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
     const headers = mediaRequestHeaders(request.headers)
 
-    const streamLocal = async (): Promise<Response> => {
+    const streamLocal = async (streamGateway: () => Promise<Response>): Promise<Response> => {
       // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
       const filePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
 
@@ -212,33 +217,30 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         }
 
         return await dependencies.fetchLocal(resolvedPath, headers, method)
-      } catch {
+      } catch (error) {
+        // A Docker agent's `/workspace/…` is no path on this disk; only its gateway knows the
+        // host directory behind it (#174094). Without the session it could answer with another
+        // sandbox's file of the same name.
+        if (target.sessionId && filePath && isRootedPosixPath(filePath) && isMissingFileError(error)) {
+          return streamGateway()
+        }
+
         return new Response('Media not found', { status: 404 })
       }
     }
 
-    if (target.mode === 'stream') {
-      return streamLocal()
-    }
+    const resolveConnection = () =>
+      dependencies.resolveRemoteConnection({ connectionId: target.connectionId, profile: target.profile })
 
-    try {
-      const connection = await dependencies.resolveRemoteConnection({
-        connectionId: target.connectionId,
-        profile: target.profile
-      })
-
-      // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
-      // resolves to this machine reads the clip from local disk.
-      if (connection.mode !== 'remote') {
-        return await streamLocal()
-      }
-
+    const streamGateway = async (connection: MediaRemoteConnection, sessionId?: string): Promise<Response> => {
       // Shared backends serve every profile, so the clip names its owner's profile per request.
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
-        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
-        target.sessionId
+        connection.sharedRemote || connection.sharedPrimary || connection.mode !== 'remote'
+          ? target.profile
+          : undefined,
+        sessionId
       )
 
       // The gateway's configured extra headers (access-proxy gates) travel on
@@ -295,6 +297,26 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       headers.set('x-hermes-session-token', connection.token)
 
       return await dependencies.fetchRemote(endpoint, headers, method)
+    }
+
+    try {
+      if (target.mode === 'stream') {
+        return await streamLocal(async () => streamGateway(await resolveConnection(), target.sessionId))
+      }
+
+      const connection = await resolveConnection()
+
+      // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
+      // resolves to this machine reads the clip from local disk.
+      if (connection.mode !== 'remote') {
+        return await streamLocal(() => streamGateway(connection, target.sessionId))
+      }
+
+      // A `local` owner names its session for its own gateway. The override may not know that
+      // session and would refuse the clip, so only a session-relative path still names it.
+      const namesSession = target.connectionId !== LOCAL_CONNECTION_ID || !ABSOLUTE_PATH_RE.test(target.filePath)
+
+      return await streamGateway(connection, namesSession ? target.sessionId : undefined)
     } catch (error) {
       const status = readStatusCode(error)
 

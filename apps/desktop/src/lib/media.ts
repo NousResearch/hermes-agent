@@ -1,4 +1,4 @@
-import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { fileUrlToNativePath, isRootedPosixPath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import {
   ambientOwnerConnectionId,
@@ -231,7 +231,9 @@ export type MediaReadIntent = 'automatic' | 'open'
 async function readNativeHostMediaDataUrl(
   readFileDataUrl: NativeReadFileDataUrl,
   path: string,
-  intent: MediaReadIntent
+  intent: MediaReadIntent,
+  via: OwnerScope = {},
+  sessionId?: string
 ): Promise<string> {
   if (intent === 'automatic' && deferNetworkPreview(path)) {
     return ''
@@ -240,6 +242,13 @@ async function readNativeHostMediaDataUrl(
   const dataUrl = await readFileDataUrl(filePathFromMediaPath(path), intent === 'open' ? undefined : 'automatic')
 
   if (isReadFileErrorResult(dataUrl)) {
+    // A Docker agent's `/workspace/…` is no path on this disk; only its gateway knows the host
+    // directory behind it (#174094). Without the session it could answer with another sandbox's
+    // file of the same name.
+    if (sessionId && isRootedPosixPath(filePathFromMediaPath(path))) {
+      return readOwnerMediaDataUrl(path, via, sessionId)
+    }
+
     throw new Error(dataUrl.message || `Media file read failed: ${dataUrl.error}`)
   }
 
@@ -292,7 +301,7 @@ export async function resolveMediaDisplaySrc(
   // the serving backend instead, whose bridge reads follow the foreground
   // profile; it takes the owner-pinned read below.
   if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
-    return readNativeHostMediaDataUrl(nativeReader, path, intent)
+    return readNativeHostMediaDataUrl(nativeReader, path, intent, via, scopedSessionId)
   }
 
   // A tile can belong to a different gateway than the foreground. Pin both
@@ -397,6 +406,12 @@ function isSessionRelativePath(path: string): boolean {
   return !/^(?:[a-z][a-z\d+.-]*:|[\\/~])/i.test(path.trim())
 }
 
+/** The session a clip's owner URL names: always for a local owner, since a Docker agent's
+ *  `/workspace` is that session's own sandbox, else only for a path that needs it. */
+function gatewayClipSession(path: string, owner?: OwnerScope, sessionId?: string): string | undefined {
+  return owner?.connectionId === LOCAL_CONNECTION_ID || isSessionRelativePath(path) ? sessionId : undefined
+}
+
 // Audio/video need a seekable source instead of a whole-file data URL. Keep
 // remote URLs untouched. The Webapp supplies an authenticated HTTP source;
 // Electron's media protocol reads local files or proxies remote gateways.
@@ -435,9 +450,11 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
 
     // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
     // that owner's backend before reading the clip from this disk or its gateway.
+    const ownedSessionId = session ? sessionId : undefined
+
     return via?.connectionId?.trim() || isRemoteGateway()
-      ? mediaGatewayStreamUrl(path, via, session && isSessionRelativePath(path) ? sessionId : undefined)
-      : mediaStreamUrl(path)
+      ? mediaGatewayStreamUrl(path, via, gatewayClipSession(path, via, ownedSessionId))
+      : mediaStreamUrl(path, via, ownedSessionId)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -484,25 +501,30 @@ export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope, sessionI
     const connectionId = ownerConnectionId ?? conn?.connectionId
     const profile = ownerConnectionId ? ownerProfile : ownerProfile || conn?.profile
 
-    const scope = [
-      connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',
-      profile ? `profile=${encodeURIComponent(profile)}` : '',
-      sessionId ? `sessionId=${encodeURIComponent(sessionId)}` : ''
-    ]
-      .filter(Boolean)
-      .join('&')
-
-    return `hermes-media://remote/${file}${scope ? `?${scope}` : ''}`
+    return `hermes-media://remote/${file}${mediaScopeQuery({ connectionId, profile, sessionId })}`
   }
 
   return mediaExternalUrl(path)
 }
 
+function mediaScopeQuery(scope: Record<string, null | string | undefined>): string {
+  const query = Object.entries(scope)
+    .filter(([, value]) => value)
+    .map(([name, value]) => `${name}=${encodeURIComponent(value ?? '')}`)
+    .join('&')
+
+  return query ? `?${query}` : ''
+}
+
 // Custom Electron scheme (registered in electron/main.ts) that streams a local
 // file with Range support. Used for audio/video so playback bypasses the data
 // URL size cap and supports seeking. `path` may be a plain path or `file://…`.
-export function mediaStreamUrl(path: string): string {
-  return `hermes-media://stream/${encodeURIComponent(filePathFromMediaPath(path))}`
+// The owner's profile and session let main ask the gateway for a path that is
+// not on this disk.
+export function mediaStreamUrl(path: string, owner?: OwnerScope, sessionId?: string): string {
+  const file = encodeURIComponent(filePathFromMediaPath(path))
+
+  return `hermes-media://stream/${file}${mediaScopeQuery({ profile: owner?.profile, sessionId })}`
 }
 
 export function mediaPathFromMarkdownHref(href?: string): string | null {

@@ -118,5 +118,7 @@ it('routes an Electron local tile through its owner backend on an untagged remot
   const { result } = renderHook(() => useMediaPlaybackSrc('/tmp/clip.mp4'), { wrapper })
 
   await waitFor(() => expect(result.current.src).not.toBe(''))
-  expect(result.current.src).toBe('hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop')
+  expect(result.current.src).toBe(
+    'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
+  )
 })

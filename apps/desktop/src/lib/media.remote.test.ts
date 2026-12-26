@@ -230,6 +230,48 @@ describe('resolveMediaDisplaySrc', () => {
     expect(readFileDataUrl.mock.calls).toEqual([['C:\\Users\\me\\a b.png', 'automatic']])
   })
 
+  describe('an image that is not on this disk', () => {
+    const readFileDataUrl = vi.fn(async (path: string) => ({ error: 'ENOENT', message: 'not here', ok: false, path }))
+
+    beforeEach(() => {
+      document.documentElement.removeAttribute('data-hermes-desktop-host')
+      vi.stubGlobal('window', { hermesDesktop: { api, readFileDataUrl } })
+      $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    })
+
+    afterEach(() => setSessionOwnerResolver(null))
+
+    it('is read from the gateway in the session sandbox of the Docker agent that made it (#174094)', async () => {
+      setSessionOwnerResolver(id => (id === 'sess-docker' ? 'work' : null))
+
+      await expect(resolveMediaDisplaySrc('/workspace/a b.png', undefined, 'sess-docker')).resolves.toBe(
+        'data:image/png;base64,ZHVtbXk='
+      )
+      expect(api).toHaveBeenCalledExactlyOnceWith({
+        connectionId: 'local',
+        path: '/api/fs/read-data-url?path=%2Fworkspace%2Fa%20b.png&session_id=sess-docker',
+        profile: 'work'
+      })
+    })
+
+    it('stays missing when no known session says whose sandbox it is in', async () => {
+      await expect(resolveMediaDisplaySrc('/workspace/a.png')).rejects.toThrow('not here')
+      await expect(resolveMediaDisplaySrc('/workspace/a.png', undefined, 'sess-unknown')).rejects.toThrow('not here')
+      expect(api).not.toHaveBeenCalled()
+    })
+
+    it('stays missing on a drive or a network share, and blocked when the read was refused', async () => {
+      setSessionOwnerResolver(() => 'work')
+      const open = (path: string) => resolveMediaDisplaySrc(path, undefined, 'sess-docker', 'open')
+
+      await expect(open('C:\\shots\\a.png')).rejects.toThrow('not here')
+      await expect(open('/\\nas\\share\\a.png')).rejects.toThrow('not here')
+      readFileDataUrl.mockRejectedValueOnce(new Error('blocked for sensitive file'))
+      await expect(open('/workspace/a.png')).rejects.toThrow('sensitive')
+      expect(api).not.toHaveBeenCalled()
+    })
+  })
+
   it('reads an owner-pinned Windows file URL through the gateway by its native path', async () => {
     vi.stubGlobal('window', { hermesDesktop: { api } })
     $connection.set({ mode: 'remote' } as never)
@@ -280,6 +322,19 @@ describe('resolveMediaPlaybackSrc', () => {
     )
   })
 
+  it('names the owning session of a local clip, whose Docker sandbox only the gateway can map (#174094)', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-docker' ? 'work' : null))
+
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', undefined, 'sess-docker')).resolves.toBe(
+      'hermes-media://stream/%2Fworkspace%2Fclip.mp4?profile=work&sessionId=sess-docker'
+    )
+    await expect(resolveMediaPlaybackSrc('/workspace/clip.mp4', undefined, 'sess-unknown')).resolves.toBe(
+      'hermes-media://stream/%2Fworkspace%2Fclip.mp4'
+    )
+  })
+
   it('routes Electron playback by explicit owner or session scope instead of the foreground connection', async () => {
     vi.stubGlobal('window', { hermesDesktop: {} })
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'work' } as never)
@@ -318,7 +373,7 @@ describe('resolveMediaPlaybackSrc', () => {
     $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
     setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
 
-    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop'
+    const ownerResolved = 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop&sessionId=sess-local'
 
     await expect(
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')

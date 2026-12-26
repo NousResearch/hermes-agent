@@ -35,3 +35,10 @@ def test_title_search_without_the_punctuation_keeps_letters_that_fold_into_marks
     page = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, search_text="μαΐου2026"),
                                         SessionWindow(limit=10))
     assert [row.session.session_id for row in page] == ["el"]
+
+
+def test_search_still_finds_a_session_id_that_casefold_would_rewrite(store):
+    store.sessions.create(NewSession("api-straße", "api_server"))
+    page = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, search_text="api-straße"),
+                                        SessionWindow(limit=10))
+    assert [row.session.session_id for row in page] == ["api-straße"]

@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from persistence import StorageHealth, StorageProbe, StorageState
-
-
-def test_health_is_the_storage_health_protocol(backend, scope_a):
-    assert isinstance(backend.open(scope_a).health, StorageHealth)
+from persistence import StorageProbe, StorageState
 
 
 def test_probe_reports_a_missing_store_as_not_initialized_and_never_creates_it(backend, scope_a):

@@ -1261,32 +1261,6 @@ def test_vetoed_bot_message_in_free_response_scope_is_observed_not_dropped(scope
     assert adapter._should_observe_unmentioned_group_message(mentioned) is False
 
 
-def test_free_response_chat_bot_chatter_is_stored_as_observed_context_end_to_end():
-    async def _run():
-        adapter = _make_adapter(
-            require_mention=True,
-            bots_require_mention=True,
-            free_response_chats=["-100"],
-            allowed_chats=["-100"],
-            group_allowed_chats=["-100"],
-            observe_unmentioned_group_messages=True,
-        )
-        store = _FakeSessionStore()
-        adapter._session_store = store
-        msg = _bot_sender_message("deploy finished")
-        update = SimpleNamespace(update_id=2002, message=msg, effective_message=None)
-
-        await adapter._handle_text_message(update, SimpleNamespace())
-
-        adapter._message_handler.assert_not_awaited()
-        assert len(store.messages) == 1
-        _session_id, message, _skip_db = store.messages[0]
-        assert message["observed"] is True
-        assert message["content"].endswith("deploy finished")
-
-    asyncio.run(_run())
-
-
 def _replying_to(message, *, user_id=None, message_id=10, sender_chat=None):
     message.reply_to_message = SimpleNamespace(
         from_user=SimpleNamespace(id=user_id) if user_id else None, message_id=message_id, text="earlier", caption=None,

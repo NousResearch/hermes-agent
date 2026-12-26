@@ -16,6 +16,7 @@ from tools.results import tool_may_have_side_effect
 from session_rules.recovery import DANGLING_NOTICES
 from session_rules.tool_outcomes import is_interrupted_tool_result
 from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from session_rules.voice_transcripts import without_voice_transcript
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -207,7 +208,7 @@ def strip_stale_dangerous_confirmations(
             "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
             age, expiry_seconds, (msg.get("content") or "")[:80],
         )
-        redacted = dict(msg)
+        redacted = dict(without_voice_transcript(msg))  # the spoken words may hold the confirmation too
         redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
         # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
         drop_stale_api_content(redacted)

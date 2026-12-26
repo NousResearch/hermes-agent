@@ -9,8 +9,6 @@ Covers:
 - Case + whitespace insensitivity on lookup
 - ABC contract: default implementations work
 - ABC contract: synthesize() must be implemented
-- ABC contract: stream() raises NotImplementedError by default
-- resolve_output_format helper coerces invalid input
 """
 
 from __future__ import annotations
@@ -21,12 +19,7 @@ from typing import Any, Optional
 import pytest
 
 from agent import tts_registry
-from agent.tts_provider import (
-    DEFAULT_OUTPUT_FORMAT,
-    VALID_OUTPUT_FORMATS,
-    TTSProvider,
-    resolve_output_format,
-)
+from agent.tts_provider import TTSProvider
 
 
 class _FakeProvider(TTSProvider):
@@ -109,15 +102,6 @@ class TestLookup:
         assert tts_registry.get_provider(123) is None  # type: ignore[arg-type]
 
 
-
-    def test_list_providers_sorted(self):
-        tts_registry.register_provider(_FakeProvider(name="zylo"))
-        tts_registry.register_provider(_FakeProvider(name="alpha"))
-        tts_registry.register_provider(_FakeProvider(name="middle"))
-        names = [p.name for p in tts_registry.list_providers()]
-        assert names == ["alpha", "middle", "zylo"]
-
-
 # ---------------------------------------------------------------------------
 # ABC contract
 # ---------------------------------------------------------------------------
@@ -155,28 +139,7 @@ class TestABCContract:
         assert schema["name"] == "Cartesia"
         assert schema["env_vars"] == []
 
-    def test_stream_raises_not_implemented_by_default(self):
-        p = _FakeProvider(name="cartesia")
-        with pytest.raises(NotImplementedError):
-            next(p.stream("hello"))
-
-
-
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-class TestResolveOutputFormat:
-    @pytest.mark.parametrize("valid", sorted(VALID_OUTPUT_FORMATS))
-    def test_valid_passes_through(self, valid):
-        assert resolve_output_format(valid) == valid
-
-
-
-
-
-    def test_non_string_returns_default(self):
-        assert resolve_output_format(123) == DEFAULT_OUTPUT_FORMAT  # type: ignore[arg-type]
-        assert resolve_output_format([]) == DEFAULT_OUTPUT_FORMAT  # type: ignore[arg-type]

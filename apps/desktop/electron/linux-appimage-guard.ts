@@ -30,8 +30,14 @@ import {
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
-import { ownAppImage } from './relaunch-target'
+import { APPIMAGE_IN_APP_UPDATE_ENV, markPendingAppImageRollbackRequested, ownAppImage } from './relaunch-target'
 import { bundleStampVersion, isStableBundledDesktop, isStableBundledStamp } from './stable-bundle-guard'
+import {
+  formatStateCompatBlockDetail,
+  type StateCompatCheckResult,
+  type StateCompatStopClass,
+  unverifiedStateCompat
+} from './state-compat-guard'
 
 export interface ExistingLinuxBundleInfo {
   version: string
@@ -49,7 +55,12 @@ export interface LinuxInstalledStopResult {
 
 export type LinuxAppImageGuardResult =
   | { action: 'relaunching'; target: string; upgraded: true }
-  | { action: 'exit'; reason: 'downgrade-refused' | 'same-version-installed' | 'user-declined-secondary' }
+  | {
+      action: 'exit'
+      reason: 'downgrade-refused' | 'same-version-installed' | 'state-compat-blocked' | 'user-declined-secondary'
+      stopClass?: StateCompatStopClass
+      error?: string
+    }
   | {
       action: 'continue'
       reason:
@@ -115,6 +126,8 @@ export interface LinuxAppImageGuardDeps {
   replaceAppImageFile?: (runningAppImage: string, previousAppImage: string) => { activeAppImage: string; replaced: boolean }
   /** Clean up the idle superseded Stable payload copy (overrideable in tests). */
   pruneStalePayloads?: (bundlesRoot: string, currentBuildDir: string, supersededBuildKey: string | null) => Promise<void>
+  /** Fail-closed D7b saved-state compatibility check; receives the staged payload root when available. */
+  checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
   log: (message: string) => void
 }
 
@@ -555,7 +568,6 @@ async function runPendingUpgradeRefresh(
 
 async function finalizeLinuxUpgradeAfterSwap(
   deps: LinuxAppImageGuardDeps,
-  env: NodeJS.ProcessEnv,
   opts: {
     existing: ExistingLinuxBundleInfo
     runningVersion: string
@@ -610,20 +622,44 @@ async function finalizeLinuxUpgradeAfterSwap(
     }
   }
 
-  if (prepared.payloadRoot && deps.pruneStalePayloads) {
-    await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir, existing.buildKey)
-  }
-
   return null
 }
 
-async function performLinuxUpgrade(
+async function pruneSupersededPayload(
+  deps: LinuxAppImageGuardDeps,
+  env: NodeJS.ProcessEnv,
+  buildDir: string,
+  supersededBuildKey: string | null
+): Promise<void> {
+  try {
+    await deps.pruneStalePayloads?.(payloadCopiesRoot(env, deps.homeDir), buildDir, supersededBuildKey)
+  } catch (error) {
+    deps.log(`[install] could not remove the superseded payload copy: ${String(error)}`)
+  }
+}
+
+/**
+ * Restart to update was the user's yes, and the updater has already replaced the installed file.
+ * Hermes' children can inherit the flag, so an installed file this launch would still replace asks.
+ */
+function finishesInAppUpdate(
+  env: NodeJS.ProcessEnv,
+  existing: ExistingLinuxBundleInfo,
+  runningAppImage: string
+): boolean {
+  return (
+    env[APPIMAGE_IN_APP_UPDATE_ENV] === 'true' &&
+    (!existing.appImagePath ||
+      sameResolvedFile(existing.appImagePath, runningAppImage) ||
+      !fs.existsSync(existing.appImagePath))
+  )
+}
+
+async function confirmLinuxUpgrade(
   deps: LinuxAppImageGuardDeps,
   existing: ExistingLinuxBundleInfo,
-  runningAppImage: string,
-  runningVersion: string,
-  env: NodeJS.ProcessEnv
-): Promise<LinuxAppImageGuardResult> {
+  runningVersion: string
+): Promise<boolean> {
   const { response } = await deps.dialog.showMessageBox({
     type: 'question',
     title: `Update ${deps.appName}`,
@@ -635,7 +671,73 @@ async function performLinuxUpgrade(
     noLink: true
   })
 
-  if (response !== 0) {
+  return response === 0
+}
+
+async function verifyLinuxStateCompat(
+  deps: Pick<
+    LinuxAppImageGuardDeps,
+    'appName' | 'dialog' | 'checkStateCompat' | 'execPath' | 'env' | 'platform' | 'log'
+  >,
+  payloadRoot?: string | null
+): Promise<LinuxAppImageGuardResult | null> {
+  let result: StateCompatCheckResult
+
+  try {
+    result = deps.checkStateCompat
+      ? await deps.checkStateCompat(payloadRoot)
+      : unverifiedStateCompat('saved-state compatibility check is not configured')
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
+    result = unverifiedStateCompat(`saved-state compatibility check failed: ${message}`)
+  }
+
+  if (result.ok) {
+    return null
+  }
+
+  deps.log(`[install] Linux AppImage activation blocked (${result.stopClass}): ${result.reason}`)
+  markPendingAppImageRollbackRequested(deps.execPath, deps.env ?? process.env, deps.platform ?? process.platform)
+
+  try {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: deps.appName,
+      message: result.explanation.message,
+      detail: formatStateCompatBlockDetail(
+        result,
+        `Automatic activation paused. Your existing ${deps.appName} AppImage, CLI links, and background service were left active.`
+      ),
+      buttons: ['Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  } catch (dialogError) {
+    const message = dialogError instanceof Error ? dialogError.message : String(dialogError)
+
+    deps.log(`[install] could not display state-compat refusal dialog: ${message}`)
+  }
+
+  return {
+    action: 'exit',
+    reason: 'state-compat-blocked',
+    stopClass: result.stopClass,
+    error: result.reason
+  }
+}
+
+async function performLinuxUpgrade(
+  deps: LinuxAppImageGuardDeps,
+  existing: ExistingLinuxBundleInfo,
+  runningAppImage: string,
+  runningVersion: string,
+  env: NodeJS.ProcessEnv
+): Promise<LinuxAppImageGuardResult> {
+  const inAppUpdate = finishesInAppUpdate(env, existing, runningAppImage)
+
+  if (!inAppUpdate && !(await confirmLinuxUpgrade(deps, existing, runningVersion))) {
     deps.log(`[install] user declined Linux AppImage upgrade (${existing.version} -> ${runningVersion})`)
 
     return deps.isSecondaryHandoff
@@ -698,21 +800,25 @@ async function performLinuxUpgrade(
     }
   }
 
+  const preSwapBlocked = await verifyLinuxStateCompat(deps, prepared?.payloadRoot)
+
+  if (preSwapBlocked) {
+    return preSwapBlocked
+  }
+
   const stopBlocked = await stopLinuxInstalledForUpgrade(deps, existing)
 
   if (stopBlocked) {
     return stopBlocked
   }
 
-  const { activeAppImage, replacedInPlace } = await swapPreviousAppImage(
-    deps,
-    runningAppImage,
-    existing.appImagePath,
-    runningVersion
-  )
+  // Nobody agreed to touch a file that turned up since; the updater's swap is done.
+  const { activeAppImage, replacedInPlace } = inAppUpdate
+    ? { activeAppImage: runningAppImage, replacedInPlace: false }
+    : await swapPreviousAppImage(deps, runningAppImage, existing.appImagePath, runningVersion)
 
   if (prepared) {
-    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, env, {
+    const finalizeFailure = await finalizeLinuxUpgradeAfterSwap(deps, {
       existing,
       runningVersion,
       activeAppImage,
@@ -728,7 +834,13 @@ async function performLinuxUpgrade(
     `[install] upgraded Linux AppImage from ${existing.version} to ${runningVersion} (active: ${activeAppImage})`
   )
 
+  const pruned = prepared?.payloadRoot
+    ? pruneSupersededPayload(deps, env, prepared.buildDir, existing.buildKey)
+    : undefined
+
   if ((replacedInPlace || deps.isSecondaryHandoff) && deps.relaunchTarget) {
+    // This process exits now, which would cut the deletion short.
+    await pruned
     deps.relaunchTarget(activeAppImage)
 
     return { action: 'relaunching', target: activeAppImage, upgraded: true }
@@ -755,18 +867,25 @@ async function adoptStagedSoleInstall(
 
   const payloadRoot = path.join(buildDir, 'agent-payload')
 
-  if (stagedUpgrade) {
-    if (!fs.existsSync(payloadRoot)) {
-      deps.log(`[install] staged sole AppImage payload missing at ${payloadRoot}; keeping staged state`)
+  if (stagedUpgrade && !fs.existsSync(payloadRoot)) {
+    deps.log(`[install] staged sole AppImage payload missing at ${payloadRoot}; keeping staged state`)
 
-      return {
-        action: 'continue',
-        reason: 'upgrade-failed',
-        suppressCliProvision: true,
-        error: 'staged payload directory missing'
-      }
+    return {
+      action: 'continue',
+      reason: 'upgrade-failed',
+      suppressCliProvision: true,
+      error: 'staged payload directory missing'
     }
+  }
 
+  // Gate every staged marker (with or without stagedUpgrade metadata) before clearing staged or refreshing services.
+  const stagedBlocked = await verifyLinuxStateCompat(deps, payloadRoot)
+
+  if (stagedBlocked) {
+    return stagedBlocked
+  }
+
+  if (stagedUpgrade) {
     const refreshFailure = await runPendingUpgradeRefresh(
       deps,
       payloadRoot,
@@ -794,9 +913,7 @@ async function adoptStagedSoleInstall(
   }
 
   if (stagedUpgrade) {
-    if (deps.pruneStalePayloads) {
-      await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), buildDir, stagedUpgrade.previousBuildKey)
-    }
+    void pruneSupersededPayload(deps, env, buildDir, stagedUpgrade.previousBuildKey)
 
     return { action: 'continue', reason: 'upgraded' }
   }
@@ -819,6 +936,44 @@ async function repairActiveGatewayService(
   }
 
   return { action: 'continue', reason: 'already-active' }
+}
+
+async function dispatchLinuxBundleComparison(
+  deps: LinuxAppImageGuardDeps,
+  existing: ExistingLinuxBundleInfo,
+  runningAppImage: string,
+  runningVersion: string,
+  env: NodeJS.ProcessEnv
+): Promise<LinuxAppImageGuardResult> {
+  const blocked = await verifyLinuxStateCompat(deps)
+
+  if (blocked) {
+    return blocked
+  }
+
+  const cmp = compareBundleVersions(runningVersion, existing.version)
+
+  if (cmp === 0 && sameResolvedFile(existing.appImagePath, runningAppImage)) {
+    return await repairActiveGatewayService(deps, existing)
+  }
+
+  if (cmp === null) {
+    deps.log(
+      `[install] Linux AppImage version comparison inconclusive (${runningVersion} vs installed ${existing.version})`
+    )
+
+    return { action: 'continue', reason: 'uncomparable-version' }
+  }
+
+  if (cmp < 0) {
+    return await handleLinuxDowngrade(deps, existing, runningVersion)
+  }
+
+  if (cmp === 0) {
+    return await handleLinuxSameVersion(deps, existing, runningVersion)
+  }
+
+  return await performLinuxUpgrade(deps, existing, runningAppImage, runningVersion, env)
 }
 
 export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Promise<LinuxAppImageGuardResult> {
@@ -867,29 +1022,7 @@ export async function guardLinuxAppImageLaunch(deps: LinuxAppImageGuardDeps): Pr
       return await repairActiveGatewayService(deps, existing)
     }
 
-    const cmp = compareBundleVersions(runningVersion, existing.version)
-
-    if (cmp === null) {
-      deps.log(
-        `[install] Linux AppImage version comparison inconclusive (${runningVersion} vs installed ${existing.version})`
-      )
-
-      return { action: 'continue', reason: 'uncomparable-version' }
-    }
-
-    if (cmp < 0) {
-      return await handleLinuxDowngrade(deps, existing, runningVersion)
-    }
-
-    if (cmp === 0) {
-      if (sameResolvedFile(existing.appImagePath, runningAppImage)) {
-        return await repairActiveGatewayService(deps, existing)
-      }
-
-      return await handleLinuxSameVersion(deps, existing, runningVersion)
-    }
-
-    return await performLinuxUpgrade(deps, existing, runningAppImage, runningVersion, env)
+    return await dispatchLinuxBundleComparison(deps, existing, runningAppImage, runningVersion, env)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 

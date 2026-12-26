@@ -123,21 +123,25 @@ class SessionFingerprint:
     placement: bytes
     end_reason: str = ""
     parent_session_id: str = ""
-
-
+    source: str = ""
+    is_branch: bool = False
 def _digest_values(values: tuple[Any, ...]) -> bytes:
     h = hashlib.blake2b(digest_size=12)
     h.update(repr(values).encode("utf-8", "backslashreplace"))
     return h.digest()
 
 
-def session_fingerprints(rows: Iterable[Sequence[Any]], fields: Sequence[str]) -> dict[str, SessionFingerprint]:
+def session_fingerprints(
+    rows: Iterable[Sequence[Any]], fields: Sequence[str], *, branch_idx: int | None = None
+) -> dict[str, SessionFingerprint]:
     """Fingerprint ``rows`` of ``fields`` values (``fields`` holds ``"id"``) by session id; a row with an empty id is skipped."""
     id_idx = fields.index("id")
     placement_indices = tuple(i for i, col in enumerate(fields) if col in SESSION_PLACEMENT_FIELDS)
     msg_idx = fields.index("message_count") if "message_count" in fields else -1
     end_idx = fields.index("end_reason") if "end_reason" in fields else -1
     parent_idx = fields.index("parent_session_id") if "parent_session_id" in fields else -1
+    source_idx = fields.index("source") if "source" in fields else -1
+    field_count = len(fields)
 
     result: dict[str, SessionFingerprint] = {}
     for row in rows:
@@ -145,17 +149,19 @@ def session_fingerprints(rows: Iterable[Sequence[Any]], fields: Sequence[str]) -
         sid = row[id_idx]
         if not sid:
             continue
-        placement_vals = tuple(row[i] for i in placement_indices)
+        content_row = row[:field_count]
+        placement_vals = tuple(content_row[i] for i in placement_indices)
         if msg_idx >= 0:
-            placement_vals = (*placement_vals, bool((row[msg_idx] or 0) > 0))
+            placement_vals = (*placement_vals, bool((content_row[msg_idx] or 0) > 0))
         result[str(sid)] = SessionFingerprint(
-            content=_digest_values(row),
+            content=_digest_values(content_row),
             placement=_digest_values(placement_vals),
-            end_reason=str(row[end_idx] or "") if end_idx >= 0 else "",
-            parent_session_id=str(row[parent_idx] or "") if parent_idx >= 0 else "",
+            end_reason=str(content_row[end_idx] or "") if end_idx >= 0 else "",
+            parent_session_id=str(content_row[parent_idx] or "") if parent_idx >= 0 else "",
+            source=str(content_row[source_idx] or "").strip().lower() if source_idx >= 0 else "",
+            is_branch=bool(row[branch_idx]) if branch_idx is not None and branch_idx < len(row) else False,
         )
     return result
-
 
 @dataclass(frozen=True, slots=True)
 class SessionChangeWindow:
@@ -418,7 +424,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def prune_empty_ghost_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:
-        """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; return the deleted ids. ``media_root`` as for ``SessionRepository.delete``."""
+        """Delete every ended, untitled ``GHOST_SESSION_SOURCE`` row that started more than ``GHOST_SESSION_MIN_AGE`` ago and holds no message row, skipping rows whose ledger holds work, in one write; spared: pinned rows (and continuations of a pinned segment), as every bulk sweep keeps a pin. ``media_root`` as for ``SessionRepository.delete``."""
         ...
 
     def prune_stale_open_empty_sessions(self, *, media_root: str) -> tuple[SessionId, ...]:

@@ -206,6 +206,23 @@ def test_split_keeps_the_definition_schema_in_jobs_json_and_round_trips(hermes_e
     assert _merge_job(*_split_job(job)) == job
 
 
+def test_ownership_and_tool_default_mark_survive_losing_runtime_db(hermes_env):
+    """Neither is scheduler state: a lost runtime.db must not orphan a plugin's job or turn a
+    suggested tool list into one the operator pinned."""
+    from cron.jobs import create_job, get_job, load_jobs, save_jobs
+    from cron.jobs_normalize import TOOLSETS_DEFAULTED
+
+    job = create_job(prompt="p", schedule="every 2h", enabled_toolsets=["web"], owner_plugin="acme")
+    save_jobs([{**j, TOOLSETS_DEFAULTED: True} for j in load_jobs()])
+
+    record = _disk_records(hermes_env)[0]
+    assert (record["owner_plugin"], record[TOOLSETS_DEFAULTED]) == ("acme", True)
+    for path in (hermes_env / "cron").glob("runtime.db*"):
+        path.unlink()
+    after = get_job(job["id"])
+    assert (after["owner_plugin"], after[TOOLSETS_DEFAULTED]) == ("acme", True)
+
+
 def test_profile_import_keeps_runtime_state_of_a_split_store(hermes_env):
     """Profile distributions refresh authored fields through load_jobs/save_jobs; the counter and
     the quota hold that live only in runtime.db must survive the import."""

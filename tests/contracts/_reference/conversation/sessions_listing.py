@@ -277,6 +277,7 @@ class SessionListingMixin:
             session_id=tip.session_id, ended_at=tip.ended_at, end_reason=tip.end_reason, message_count=tip.message_count,
             tool_call_count=tip.tool_call_count, title=tip.title if tip.title is not None else root.title, model=tip.model,
             system_prompt=tip.system_prompt, cwd=tip.cwd, git_branch=tip.git_branch, git_repo_root=tip.git_repo_root,
+            transcript_revision=tip.transcript_revision,
         )
 
     def _entry(
@@ -421,7 +422,8 @@ class SessionListingMixin:
         record = self._listed_record(scope, row)
         return SessionListRow(
             session_id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
-            ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
+            ended_at=record.ended_at, end_reason=record.end_reason, parent_session_id=record.parent_session_id,
+            message_count=record.message_count, model=record.model, hidden=record.hidden,
             archived=record.archived,
         )
 

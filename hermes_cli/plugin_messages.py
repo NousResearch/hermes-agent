@@ -174,6 +174,28 @@ async def apost(ctx: Any, text: str) -> PluginMessage:
     return await _post_for(ctx, text, bound_session_key(), bound_route())
 
 
+def edit_bound(ctx: Any, message_id: str, text: str) -> dict[str, Any]:
+    """Edit *message_id* in the chat of the session bound in the calling context, as ``PluginMessage.edit``
+    does. A local session's notice is this plugin's only when its id carries this plugin's prefix."""
+    from dataclasses import replace
+
+    from gateway import plugin_messages
+    from gateway.session_context import bound_session_key
+    runner, _loop = _gateway_loop()
+    if runner is None:
+        return _err("gateway_unavailable", "no live gateway is running in this process")
+    target, refusal = plugin_messages.resolve(
+        runner, session_key=bound_session_key(), route=plugin_messages.bound_route(),
+        plugin_home=ctx._manager.home_path, plugin_id=ctx.plugin_id)
+    if target is None:
+        return refusal or _err("no_conversation")
+    if target.live is not None:
+        if not message_id.startswith(f"plugin-message:{ctx.plugin_id}:"):
+            return _err("not_owned", "the notice was not posted by this plugin")
+        target = replace(target, notice_key=message_id)
+    return PluginMessage(ctx.plugin_id, target, {"ok": True, "message_id": message_id}).edit(text)
+
+
 def post(ctx: Any, text: str) -> PluginMessage:
     """Post *text* to the calling session from a tool handler or hook on a worker thread. The session
     is read here, on the caller's own context, then the send runs on the gateway loop."""

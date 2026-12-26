@@ -46,7 +46,7 @@ from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
     INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
-    backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
+    backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
     get_session_delete_targets, get_session_list_row, get_session_model_config_value, list_recent_sessions_bounded,
@@ -692,11 +692,6 @@ class SQLiteSessionRepository:
         with refusals(holder):
             return int(backfill_null_session_profiles(holder, owner) or 0)
 
-    def backfill_acp_session_cwds(self) -> int:
-        holder = self._store.holder()
-        with refusals(holder):
-            return int(backfill_acp_session_cwd(holder) or 0)
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         holder = self._store.holder()
         with refusals(holder):
@@ -972,7 +967,8 @@ class SQLiteSessionRepository:
             return None
         return SessionListRow(
             session_id=SessionId(row["id"]), source=row["source"] or "", title=row["title"],
-            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"],
+            started_at=float(row["started_at"] or 0.0), ended_at=row["ended_at"], end_reason=row["end_reason"],
+            parent_session_id=SessionId(row["parent_session_id"]) if row["parent_session_id"] else None,
             message_count=row["message_count"], model=row["model"], hidden=bool(row["hidden"]),
             archived=bool(row["archived"]),
         )

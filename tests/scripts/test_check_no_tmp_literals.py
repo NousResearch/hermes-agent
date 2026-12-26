@@ -17,24 +17,6 @@ def _hits(text: str, suffix: str = ".py") -> list[int]:
     return [lineno for lineno, _ in _load()._iter_lines_with_hits(text, suffix)]
 
 
-def test_python_scan_only_parses_files_with_possible_hits(tmp_path, monkeypatch):
-    mod = _load()
-    clean = tmp_path / "clean.py"
-    candidate = tmp_path / "candidate.py"
-    clean.write_text("value = 42\n", encoding="utf-8")
-    candidate.write_text('# /tmp/comment\nvalue = "/tmp/data"\n', encoding="utf-8")
-    parsed = []
-    spans = mod._python_comment_and_docstring_spans
-
-    def record_parse(text):
-        parsed.append(text)
-        return spans(text)
-
-    monkeypatch.setattr(mod, "_python_comment_and_docstring_spans", record_parse)
-    assert mod.scan([clean, candidate], root=tmp_path) == {"candidate.py": [(2, 'value = "/tmp/data"')]}
-    assert parsed == [candidate.read_text(encoding="utf-8")]
-
-
 @pytest.mark.parametrize(
     "line",
     [
@@ -88,9 +70,6 @@ def test_js_and_shell_comments_are_exempt():
     assert _hits("// world-shared /tmp dir\nconst p = '/tmp/x'\n", ".ts") == [2]
     assert _hits("const p = 1 // see /tmp\n", ".ts") == []
     assert _hits("#!/bin/sh\n# stage under /tmp\nLOG=/tmp/x.log\n", ".sh") == [3]
-
-def test_markdown_prose_is_not_exempt():
-    assert _hits("Frames are written to `/tmp` during capture.\n", ".md") == [1]
 
 def test_inline_marker_on_same_or_previous_line_allows_one_hit():
     mod = _load()

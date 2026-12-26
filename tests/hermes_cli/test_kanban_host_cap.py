@@ -15,6 +15,7 @@ Three gaps found in review of the original memory-guard PR:
 
 from __future__ import annotations
 
+import signal
 import sqlite3
 import threading
 import time
@@ -80,7 +81,13 @@ def test_run_daemon_resolves_and_passes_max_in_progress(
     def on_tick(res):
         stop.set()
 
-    kbd.run_daemon(interval=0.01, stop_event=stop, on_tick=on_tick)
+    # The daemon takes over Ctrl-C for the rest of its process; later test files share this one.
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        kbd.run_daemon(interval=0.01, stop_event=stop, on_tick=on_tick)
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
 
     assert captured.get("max_in_progress") == 3
 

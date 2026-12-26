@@ -41,6 +41,12 @@ describe('shouldPassThroughToGlobalHandler', () => {
     expect(shouldPassThroughToGlobalHandler('o', key(), parseVoiceRecordKey('ctrl+o'))).toBe(false)
   })
 
+  it('passes through Alt+K to the queue retry and keeps Ctrl+K in the composer', () => {
+    expect(shouldPassThroughToGlobalHandler('k', key({ meta: true }))).toBe(true)
+    expect(shouldPassThroughToGlobalHandler('K', key({ meta: true, shift: true }))).toBe(true)
+    expect(shouldPassThroughToGlobalHandler('k', key({ ctrl: true }))).toBe(false)
+  })
+
   it('always passes through non-voice global control keys', () => {
     expect(shouldPassThroughToGlobalHandler('c', key({ ctrl: true }))).toBe(true)
     expect(shouldPassThroughToGlobalHandler('x', key({ ctrl: true }))).toBe(true)

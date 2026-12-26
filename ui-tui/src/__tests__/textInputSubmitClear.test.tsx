@@ -258,3 +258,48 @@ describe('TextInput submit clearing', () => {
     })
   })
 })
+
+describe('TextInput leaves Alt+K to the queue retry', () => {
+  it.each([
+    ['ESC k', '\x1bk'],
+    ['ESC K (Alt+Shift+K)', '\x1bK'],
+    ['CSI-u', '\x1b[107;3u'],
+    ['modifyOtherKeys', '\x1b[27;3;107~']
+  ])('keeps the draft and the cursor on %s', async (_, chord) => {
+    const streams = makeStreams()
+    let current = ''
+
+    function Harness() {
+      const [value, setValue] = useState('')
+      current = value
+
+      return <TextInput columns={80} onChange={setValue} onSubmit={() => {}} value={value} />
+    }
+
+    const instance = renderSync(React.createElement(Harness), {
+      patchConsole: false,
+      stderr: streams.stderr as unknown as NodeJS.WriteStream,
+      stdin: streams.stdin as unknown as NodeJS.ReadStream,
+      stdout: streams.stdout as unknown as NodeJS.WriteStream
+    })
+
+    await settle()
+    streams.stdin.send('abcdef')
+    await settle(25)
+    streams.stdin.send('\x1b[D\x1b[D\x1b[D')
+    await settle(25)
+    streams.stdin.send(chord)
+    await settle(25)
+    const afterChord = current
+
+    // Ctrl+K still kills from the cursor, which stayed after "abc".
+    streams.stdin.send('\x0b')
+    await settle(25)
+
+    instance.unmount()
+    instance.cleanup()
+
+    expect(afterChord).toBe('abcdef')
+    expect(current).toBe('abc')
+  })
+})

@@ -519,11 +519,10 @@ def _(rid, params: dict) -> dict:
         return refused("owned", owner_surface=existing_surface or None)
     except NoHearablePhrase as e:  # the engine logged each phrase it dropped
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
-    except ValueError as e:  # the wake_word config names a model or provider that cannot run
-        logger.warning("wake.start(%s): %s", surface, e)
-        return refused("misconfigured", hint=str(e))
     except Exception as e:
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
+        if isinstance(e, ValueError):  # the wake_word config names a model or provider that cannot run
+            return refused("misconfigured", hint=str(e))
         return _err(rid, 5026, str(e))
     with _wake_lock:
         _wake_owner_transport, _wake_owner_surface = transport, surface

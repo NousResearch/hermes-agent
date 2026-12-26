@@ -321,6 +321,13 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     install()
 `
     )
+    // The Python checks resolve the Hermes root from HOME: a HERMES_HOME under ~/.hermes belongs
+    // to that root, and the downgrade guard then scans every real profile's state.db. os.tmpdir()
+    // can sit under ~/.hermes (agent scratch dirs do), so give the children a home of their own.
+    const userHome: string = path.join(temporary, 'user-home')
+    fs.mkdirSync(userHome)
+    vi.stubEnv('HOME', userHome)
+    vi.stubEnv('USERPROFILE', userHome)
     vi.stubEnv('HERMES_MANAGED', '')
     vi.stubEnv('HERMES_RUNTIME_DIR', path.join(temporary, 'wrong-runtime'))
     vi.stubEnv('PYTHONPATH', path.join(temporary, 'wrong-checkout'))

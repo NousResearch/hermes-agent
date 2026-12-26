@@ -16,7 +16,6 @@ export interface RouteRequest {
   seq: number
   /** In-app hash route, e.g. `/settings?tab=keys&key=OPENAI_API_KEY`. */
   path: string
-  replace?: boolean
 }
 
 export const $routeRequest = atom<RouteRequest | null>(null)
@@ -26,9 +25,9 @@ export const SAFETY_SETTINGS_ROUTE = '/settings?tab=config:safety'
 
 let routeSeq = 0
 
-export function requestRoute(path: string, replace = false): void {
+export function requestRoute(path: string): void {
   routeSeq += 1
-  $routeRequest.set(replace ? { seq: routeSeq, path, replace } : { seq: routeSeq, path })
+  $routeRequest.set({ seq: routeSeq, path })
 }
 
 /** Restart the local Hermes service for the profile currently in view. */

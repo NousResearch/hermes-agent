@@ -9,7 +9,6 @@ import { isBrowserHostedDesktop } from '@/lib/platform'
 import type { RemoteLaunchTarget } from '../../electron/feature-flags'
 
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
-import { requestRoute } from './recovery-requests'
 import { savedResumeLastSession } from './resume-last-session'
 import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessionResumeRequest, $sessions, getSessionOwnerHints, sessionMatchesStoredId, setMessages, setSelectedStoredSessionId, setSessions } from './session'
 import { isSidebarSnapshotRow, markSidebarSnapshotRow } from './sidebar-snapshot'
@@ -131,9 +130,10 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   if (!abort || !wasProvisional) { return }
   const hashPath = window.location.hash.replace(/^#/, '').split(/[?#]/, 1)[0] || '/'
   if (routeSessionId(hashPath)) {
-    window.location.hash = '#/'
+    // Replace, never push: a new entry would leave the dropped chat one Back away. `idx` is the router's
+    // place in history; the popstate is how HashRouter hears of a URL it did not write.
+    window.history.replaceState({ idx: window.history.state?.idx ?? 0 }, '', '#/')
     window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
-    requestRoute('/', true)
   }
   const req = $sessionResumeRequest.get()
   if (req && prevIds?.has(req.sessionId)) { $sessionResumeRequest.set(null) }

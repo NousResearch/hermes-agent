@@ -230,7 +230,7 @@ function useRouteRequestNavigation(navigate: ReturnType<typeof useNavigate>): vo
     }
 
     routeRequestSeenRef.current = routeRequest.seq
-    void navigate(routeRequest.path, routeRequest.replace ? { replace: true } : undefined)
+    navigate(routeRequest.path)
   }, [navigate, routeRequest])
 }
 

@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
-import { useStore } from '@nanostores/react'
 import { act, render } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { useEffect, useRef } from 'react'
+import { useRef } from 'react'
 import { HashRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { routeSessionId } from '@/app/routes'
 import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 
-import { $routeRequest } from './recovery-requests'
 import { _resetRemoteLaunchForTests, installRemoteLaunchBoot, onRemoteLaunchLiveSessions, type RemoteLaunchTarget } from './remote-launch'
 import { $gatewayState, $sessionResumeRequest, setSessions } from './session'
 
@@ -35,23 +34,13 @@ function seedAndSetup() {
   window.history.replaceState(null, '', '/#/one')
 }
 
-function Harness({ gatewayState, resumeSession, withRouteRequest }: { gatewayState: 'connecting' | 'open'; resumeSession: ReturnType<typeof vi.fn>; withRouteRequest: boolean }) {
+function Harness({ gatewayState, resumeSession }: { gatewayState: 'connecting' | 'open'; resumeSession: ReturnType<typeof vi.fn> }) {
   const location = useLocation()
-  const navigate = useNavigate()
-  const routeRequest = useStore($routeRequest)
-  const seenRef = useRef(routeRequest?.seq ?? 0)
   const activeRef = useRef<string | null>(null)
   const creatingRef = useRef(false)
   const runtimeMapRef = useRef(new Map<string, string>())
   const selectedRef = useRef<string | null>(null)
-  const routedSessionId = location.pathname.length > 1 ? location.pathname.slice(1) : null
-
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- matches wiring.tsx one-shot request-seen sentinel
-  useEffect(() => {
-    if (!withRouteRequest || !routeRequest || routeRequest.seq === seenRef.current) { return }
-    seenRef.current = routeRequest.seq
-    void navigate(routeRequest.path, routeRequest.replace ? { replace: true } : undefined)
-  }, [navigate, routeRequest, withRouteRequest])
+  const routedSessionId = routeSessionId(location.pathname)
 
   useRouteResume({
     activeSessionId: null,
@@ -77,40 +66,80 @@ function Harness({ gatewayState, resumeSession, withRouteRequest }: { gatewaySta
 }
 
 describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y)', () => {
-  beforeEach(() => { localStorage.clear(); _resetRemoteLaunchForTests(); $routeRequest.set(null) })
+  beforeEach(() => { localStorage.clear(); _resetRemoteLaunchForTests() })
   afterEach(() => { _resetRemoteLaunchForTests(); delete (window as unknown as Record<string, unknown>).hermesDesktop })
 
-  for (const withRouteRequest of [true, false]) {
-    it(`updates hash and useLocation and does not resume old chat after failed launch (withRouteRequest=${withRouteRequest})`, async () => {
-      seedAndSetup()
-      const boot = atom({ error: null as null | string, phase: 'init' })
-      expect(installRemoteLaunchBoot(boot)).toBe(true)
-      const resumeSession = vi.fn()
+  it('updates hash and useLocation and does not resume old chat after failed launch', async () => {
+    seedAndSetup()
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(true)
+    const resumeSession = vi.fn()
 
-      const { getByTestId, rerender } = render(
+    const { getByTestId, rerender } = render(
+      <HashRouter>
+        <Harness gatewayState="connecting" resumeSession={resumeSession} />
+      </HashRouter>
+    )
+    expect(getByTestId('path').textContent).toBe('/one')
+
+    await act(async () => {
+      boot.set({ error: 'auth failed', phase: 'renderer.boot.error' })
+      await Promise.resolve()
+    })
+    expect(window.location.hash).toBe('#/')
+    expect(getByTestId('path').textContent).toBe('/')
+
+    await act(async () => {
+      rerender(
         <HashRouter>
-          <Harness gatewayState="connecting" resumeSession={resumeSession} withRouteRequest={withRouteRequest} />
+          <Harness gatewayState="open" resumeSession={resumeSession} />
         </HashRouter>
       )
-      expect(getByTestId('path').textContent).toBe('/one')
-
-      await act(async () => {
-        boot.set({ error: 'auth failed', phase: 'renderer.boot.error' })
-        await Promise.resolve()
-      })
-      expect(window.location.hash).toBe('#/')
-      expect(getByTestId('path').textContent).toBe('/')
-
-      await act(async () => {
-        rerender(
-          <HashRouter>
-            <Harness gatewayState="open" resumeSession={resumeSession} withRouteRequest={withRouteRequest} />
-          </HashRouter>
-        )
-      })
-      expect(resumeSession).not.toHaveBeenCalled()
     })
-  }
+    expect(resumeSession).not.toHaveBeenCalled()
+  })
+
+  it('leaves no abandoned chat one Back away after an abort and a successful retry', async () => {
+    seedAndSetup()
+    window.history.replaceState(null, '', '/#/settings')
+    const boot = atom({ error: null as null | string, phase: 'init' })
+    expect(installRemoteLaunchBoot(boot)).toBe(true)
+    const resumeSession = vi.fn()
+    let navigate: ReturnType<typeof useNavigate>
+
+    function Navigator() {
+      navigate = useNavigate()
+
+      return null
+    }
+
+    const view = (gatewayState: 'connecting' | 'open') => (
+      <HashRouter>
+        <Navigator />
+        <Harness gatewayState={gatewayState} resumeSession={resumeSession} />
+      </HashRouter>
+    )
+
+    const { getByTestId, rerender } = render(view('connecting'))
+    await act(async () => { await navigate('/one') })
+    expect(getByTestId('path').textContent).toBe('/one')
+    const { idx } = window.history.state
+
+    await act(async () => { boot.set({ error: 'auth failed', phase: 'renderer.boot.error' }) })
+    expect(getByTestId('path').textContent).toBe('/')
+    const { idx: idxAfterAbort } = window.history.state
+
+    await act(async () => { rerender(view('open')) })
+    await act(async () => {
+      const popped = new Promise(resolve => window.addEventListener('popstate', resolve, { once: true }))
+      await navigate(-1)
+      await popped
+    })
+    expect(getByTestId('path').textContent).toBe('/settings')
+    expect(resumeSession).not.toHaveBeenCalled()
+    // The Back/Forward buttons count entries by the router's `idx`.
+    expect(idxAfterAbort).toBe(idx)
+  })
 
   it('resets clicked provisional row B with query params and retry-after-live-list through HashRouter (Iewb7)', async () => {
     seedAndSetup()
@@ -125,7 +154,7 @@ describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y
 
     const { getByTestId, rerender } = render(
       <HashRouter>
-        <Harness gatewayState="connecting" resumeSession={resumeSession} withRouteRequest />
+        <Harness gatewayState="connecting" resumeSession={resumeSession} />
       </HashRouter>
     )
     expect(getByTestId('path').textContent).toBe('/B')
@@ -142,7 +171,7 @@ describe('remote-launch abort updates HashRouter and stops useRouteResume (Ied9y
       $gatewayState.set('open')
       rerender(
         <HashRouter>
-          <Harness gatewayState="open" resumeSession={resumeSession} withRouteRequest />
+          <Harness gatewayState="open" resumeSession={resumeSession} />
         </HashRouter>
       )
     })

@@ -468,7 +468,12 @@ def test_chatgpt_sign_in_dials_the_subscription_live_call(openai_creds, monkeypa
     assert body["sdp"] == "v=0 offer"
     assert body["session"]["model"] == live.CHATGPT_LIVE_MODEL
     assert body["session"]["delegation"] == {"type": "client"}
-    assert body["session"]["initial_items"] == history
+    # The endpoint ignores session.instructions, so the persona and delegation policy ride as the
+    # first developer message, ahead of the conversation so far.
+    persona, *rest = body["session"]["initial_items"]
+    assert persona == {"type": "message", "role": "developer",
+                       "content": [{"type": "input_text", "text": live.live_instructions()}]}
+    assert rest == history
     # An API-only voice is not sent to the subscription endpoint; its own default speaks.
     assert "audio" not in body["session"]
 

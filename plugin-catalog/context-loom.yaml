@@ -1,0 +1,42 @@
+name: context-loom
+title: Context Loom
+repo: https://github.com/yanhuojiyusheng/context-loom
+sha: 9655c543f7769b4d8d2a97f44a70a661bbe58d37
+subdir: extensions/hermes
+version: "0.1.7"
+description: >-
+  Real-time LLM request/response inspector, token/cache breakdown, and non-destructive context
+  editor powered by a local Context Loom server (http://127.0.0.1:18900). Captures Hermes turns,
+  auxiliary calls, errors, and subagent lineage via hermes_sdk hooks and applies optional session
+  context edits via middleware.llm_request without modifying Hermes state.db. Disclosure —
+  local-only observability connector; prompts, tool schemas, responses, and usage are sent only to
+  your locally running Context Loom server over loopback HTTP (127.0.0.1 / localhost; all remote
+  URLs are refused) and persisted in ~/.context-loom/loom.sqlite; no remote telemetry, no external
+  network calls, no secrets read beyond optional LOOM_URL, and strict fail-open when Loom is offline.
+maintainer: yanhuojiyusheng
+tier: community
+category: tools
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/yanhuojiyusheng/context-loom/blob/9655c543f7769b4d8d2a97f44a70a661bbe58d37/extensions/hermes/README.md
+image: https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/9655c543f7769b4d8d2a97f44a70a661bbe58d37/docs/assets/preview-home.png
+screenshots:
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/9655c543f7769b4d8d2a97f44a70a661bbe58d37/docs/assets/preview-home.png
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/9655c543f7769b4d8d2a97f44a70a661bbe58d37/docs/assets/preview-session.png
+  - https://raw.githubusercontent.com/yanhuojiyusheng/context-loom/9655c543f7769b4d8d2a97f44a70a661bbe58d37/docs/assets/preview-editor.png
+readme: true
+platforms:
+  - linux
+  - macos
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - api_request_error
+    - on_session_finalize
+    - post_api_request
+    - post_auxiliary_call
+    - pre_auxiliary_call
+    - subagent_start
+  provides_middleware:
+    - llm_request
+  requires_env: []

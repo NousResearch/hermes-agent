@@ -133,7 +133,8 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     retried = await call('prompt.submit', **params)
                     assert retried['admission_id'] == accepted['admission_id']
                     follower = await call('prompt.submit', session_id=sid, input_id='follower', text='FOLLOWER')
-                    pending = rows('SELECT admission_id,target_session_id,status FROM session_admissions WHERE status!=\'terminal\'')
+                    pending = rows("SELECT admission_id,target_session_id,status FROM session_admissions "
+                                   "WHERE status!='terminal' ORDER BY seq")
                     assert pending == [
                         {'admission_id': accepted['admission_id'], 'target_session_id': sid, 'status': 'started'},
                         {'admission_id': follower['admission_id'], 'target_session_id': sid, 'status': 'queued'}]
@@ -177,7 +178,8 @@ def test_automatic_worker_rotation_retains_retry_identity_and_fifo(tmp_path, end
                     assert 'result' in resumed, resumed
                     retried = await rpc(ws, 'prompt.submit', **replay_params)
                     assert retried.get('result', {}).get('status') == 'unknown', retried
-                    pending = rows("SELECT request_id,target_session_id,status FROM session_admissions WHERE status!='terminal'")
+                    pending = rows("SELECT request_id,target_session_id,status FROM session_admissions "
+                                   "WHERE status!='terminal' ORDER BY seq")
                     assert pending == [
                         {'request_id': replay_params['input_id'], 'target_session_id': replay_params['session_id'], 'status': 'unknown'},
                         {'request_id': 'follower', 'target_session_id': replay_params['session_id'], 'status': 'queued'}]

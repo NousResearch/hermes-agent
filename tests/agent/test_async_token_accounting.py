@@ -67,7 +67,7 @@ def _model_usage(db, session_id):
 class TestOrdering:
     def test_deltas_apply_in_enqueue_order(self, db):
         """The writer applies deltas strictly in enqueue order, including
-        across sessions (which never coalesce with each other)."""
+        across sessions."""
         create_session(db, "s-a", "test")
         create_session(db, "s-b", "test")
 
@@ -83,13 +83,13 @@ class TestOrdering:
             expected = []
             for i in range(1, 7):
                 sid = "s-a" if i % 2 else "s-b"
-                db.queue_token_counts(sid, input_tokens=i, api_call_count=1)
+                db.queue_token_counts(sid, input_tokens=i, api_call_count=1, model=f"m{i}")
                 expected.append((sid, i))
             assert db.flush_token_counts()
         finally:
             sqlite_usage.update_token_counts = original
 
-        # Alternating sessions defeats coalescing, so every delta must be
+        # A new route per delta defeats coalescing, so every delta must be
         # applied individually, in order.
         assert applied == expected
         assert _totals(db, "s-a")["input_tokens"] == 1 + 3 + 5

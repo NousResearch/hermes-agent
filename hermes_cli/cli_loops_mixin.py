@@ -814,6 +814,9 @@ class CLILoopsMixin:
                 return  # not parked
             if mgr.is_waiting(resuming=True):
                 return  # barrier still holds (is_waiting() also applies the age cap)
+            current = mgr.state
+            if current is None or (current.created_at, current.round) != (state.created_at, state.round):
+                return  # goal changed or moved to a new round while checking the barrier
             prompt = mgr.next_continuation_prompt()
             if prompt:
                 from cli import _DIM, _RST, _cprint

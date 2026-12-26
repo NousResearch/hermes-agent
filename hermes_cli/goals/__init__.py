@@ -5,6 +5,7 @@
 - ``kanban_loop``: the kanban worker goal loop (a goal-mode worker driven turn by turn until it
   finishes its card), judged by ``manager``'s judge.
 - ``rotation``: a judged goal or loop write that raced a rotating compression lands on the continuation.
+- ``wait``: wait-barrier evaluation and conditional auto-expiry against the persisted snapshot.
 """
 from hermes_cli.goals.kanban_loop import (
     KANBAN_GOAL_CONTINUATION_TEMPLATE,

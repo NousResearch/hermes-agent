@@ -105,6 +105,7 @@ function updatedLaunch() {
 
   const shown: MessageBoxOptions[] = []
   const pausedAtChecks: boolean[] = []
+  const logged: Array<{ line: string; paused: boolean }> = []
 
   const launch = () =>
     runBundleLaunchGuards({
@@ -137,10 +138,10 @@ function updatedLaunch() {
 
         return { ok: true, status: 'compatible', targetVersion: '0.25.0', profilesChecked: 1, reason: 'compatible' }
       },
-      log: () => undefined
+      log: line => void logged.push({ line, paused: fs.existsSync(marker) })
     })
 
-  return { image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, launch }
+  return { image, store, oldBuild, cliLink, extraction, shown, pausedAtChecks, logged, launch }
 }
 
 describe.skipIf(process.platform !== 'linux')('the first launch after an in-app AppImage update', () => {
@@ -156,14 +157,15 @@ describe.skipIf(process.platform !== 'linux')('the first launch after an in-app 
     await vi.waitFor(() => expect(fs.existsSync(oldBuild)).toBe(false))
   })
 
-  it('holds the rollback timeout only while it unpacks', async () => {
-    const { launch, extraction, pausedAtChecks, image } = updatedLaunch()
+  it('holds the rollback timeout only while it unpacks and checks saved state', async () => {
+    const { launch, extraction, pausedAtChecks, logged, image } = updatedLaunch()
 
     await launch()
 
     expect(fs.readFileSync(extraction, 'utf8').trim()).toBe('paused')
     // Checked once before the unpack and once on the unpacked copy.
-    expect(pausedAtChecks).toEqual([false, false])
+    expect(pausedAtChecks).toEqual([true, true])
+    expect(logged.find(({ line }) => line.includes('upgraded Linux AppImage'))?.paused).toBe(false)
     expect(fs.readdirSync(path.dirname(image))).toEqual(['Hermes.AppImage'])
   })
 

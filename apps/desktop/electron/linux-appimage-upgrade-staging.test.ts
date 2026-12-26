@@ -690,7 +690,8 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     }))
 
     const result = await guardLinuxAppImageLaunch({
-      dialog: { showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })) },
+      // Quit. The first button, Try again, runs the check again.
+      dialog: { showMessageBox: vi.fn(async () => ({ response: 1, checkboxChecked: false })) },
       appName: 'Hermes',
       isPackaged: true,
       installStamp: makeStableStamp('v0.25.0'),

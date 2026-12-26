@@ -61,7 +61,13 @@ const ar: SshAgentToolsCopy = {
   rowBadge: 'أدوات الوكيل'
 }
 
-const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const ko: SshAgentToolsCopy = {
+  toggleTitle: '에이전트 도구 허용',
+  toggleDesc: '에이전트가 SSH로 이 머신에서 터미널 및 파일 도구를 실행하도록 허용합니다.',
+  rowBadge: '에이전트 도구'
+}
+
+const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, ko, zh, 'zh-hant': zhHant, ru, ar }
 
 export const sshAgentToolsCopy = redesignCopy('sshAgentTools', COPY)
 

@@ -24,7 +24,8 @@ const localDevice = [
   ['ru', 'этом устройстве', 'это устройство'],
   ['fr', 'cet appareil', 'cet appareil'],
   ['de', 'diesem Gerät', 'Dieses Gerät'],
-  ['es', 'este dispositivo', 'este dispositivo']
+  ['es', 'este dispositivo', 'este dispositivo'],
+  ['ko', '이 기기', '이 기기']
 ] as const
 
 it.each(localDevice)('uses natural local-device wording and preserves remote names (%s)', (locale, onDevice, device) => {
@@ -44,7 +45,8 @@ const bannedTerms = {
   ru: /комнат|групп[а-яё]* шлюза|исполнител[а-яё]* групп|драйвер[а-яё]*\s+групп[а-яё]*|каноническ/iu,
   fr: /chats? de groupe|\bsalons?\b|groupes? de (?:la )?passerelle|pilote de groupe|canonique/iu,
   de: /\b(?:gruppen|chat)?(?:raum|räume)|Gateway-Gruppe|Gruppentreiber|kanonisch/iu,
-  es: /chats? grupal(?:es)?|(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? de (?:la )?pasarela|controlador de grupo|canónic/iu
+  es: /chats? grupal(?:es)?|(?<![\p{L}\p{M}])salas?(?![\p{L}\p{M}])|grupos? de (?:la )?pasarela|controlador de grupo|canónic/iu,
+  ko: /대화방|채팅방|그룹방|룸|게이트웨이\s*그룹|그룹\s*(?:드라이버|실행기)|정규\s*그룹|표준\s*그룹/u
 } satisfies Record<keyof typeof BOTS_LOCALES, RegExp>
 
 function visibleStrings(value: unknown): string[] {

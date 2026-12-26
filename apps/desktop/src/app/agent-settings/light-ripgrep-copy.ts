@@ -18,6 +18,14 @@ const copy: Record<BundledLocale, Copy> = {
     invalid: 'This copy could not be verified. Remove it before reinstalling.',
     unavailable: 'Not available for this computer.'
   },
+  ko: {
+    description:
+      'GitHub에서 ripgrep을 내려받아 rg로 파일을 검색합니다. 이 컴퓨터에서 터미널 권한이 있는 모든 에이전트가 사용할 수 있습니다. 설치해도 장치 접근 권한은 부여되지 않습니다.',
+    cancelled: '내려받기를 취소했습니다.',
+    failed: 'ripgrep을 내려받거나 검증하지 못했습니다.',
+    invalid: '이 사본을 검증할 수 없습니다. 제거한 뒤 다시 설치하세요.',
+    unavailable: '이 컴퓨터에서는 사용할 수 없습니다.'
+  },
   de: {
     description:
       'Lade ripgrep von GitHub herunter, um Dateien mit rg zu durchsuchen. Alle Agenten mit Terminalberechtigung auf diesem Computer können es nutzen. Die Installation gewährt keinen Gerätezugriff.',

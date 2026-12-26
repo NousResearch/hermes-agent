@@ -37,7 +37,7 @@ function requireOwnTranslations(english: unknown, localized: unknown, path: stri
   }
 }
 
-it.each(['ar', 'ru', 'fr', 'de', 'es', 'ja', 'zh', 'zh-hant'])('owns every group-screen translation in %s without English fallback', locale => {
+it.each(['ar', 'ru', 'fr', 'de', 'es', 'ja', 'ko', 'zh', 'zh-hant'])('owns every group-screen translation in %s without English fallback', locale => {
   const bundle = BOTS_LOCALES[locale] as Record<string, Record<string, unknown>>
   const english = BOTS_LOCALES.en as Record<string, Record<string, unknown>>
 

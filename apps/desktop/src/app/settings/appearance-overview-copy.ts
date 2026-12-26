@@ -126,6 +126,20 @@ const COPY: Record<BundledLocale, AppearanceOverviewCopy> = {
     artworkDescription: 'Muestra una imagen detrás de la app. Desactivada, queda el fondo liso con su grano.',
     artworkDisabledNote: 'La imagen de fondo solo está disponible en el tema Portal predeterminado.',
     switchToPortal: 'Cambiar a Portal'
+  },
+  ko: {
+    intro: 'Hermes의 모양을 선택하세요. 모든 모양 설정이 이 페이지에 있습니다.',
+    reading: '읽기 및 화면 표시',
+    size: '텍스트 크기',
+    sizeDescription: '채팅 텍스트와 입력창의 크기를 조절합니다.',
+    defaultBadge: '기본값',
+    languageDescription: '인터페이스 언어입니다. 채팅은 입력하는 언어 그대로 유지됩니다.',
+    tips: '팁 및 안내 투어',
+    tipsDescription: '앱을 익히는 동안 가끔 힌트를 보여 드립니다. 30일 후에 꺼집니다.',
+    artwork: '배경 아트워크',
+    artworkDescription: '앱 뒤에 아트워크를 그립니다. 끄면 단색 배경과 그 질감만 남습니다.',
+    artworkDisabledNote: '배경 아트워크는 기본 Portal 테마에서만 사용할 수 있습니다.',
+    switchToPortal: 'Portal로 전환'
   }
 }
 

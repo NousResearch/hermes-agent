@@ -1,29 +1,31 @@
 name: pyrakmon
 title: Pyrakmon
 repo: https://github.com/Senci/pyrakmon
-sha: "48e128414d1e92e1d8f2b776c632153947b389b8"
+sha: "4a2957c0d83f9a92ab142fb38ede18349a0b0f20"
 subdir: hermes-plugin
-version: "1.1.0"
+version: "1.2.0"
 description: >-
-  SVG drawing and laser-preparation workspace in the Hermes Desktop sidebar. Draw and edit shapes, Bézier paths and
-  linked mandalas in physical units, with undo and redo, then export an SVG at the same size. Laser Prep previews SVG
-  and G-code read-only and controls no machine. Disclosure - no network calls, shell commands, credentials, agent
-  tools or telemetry; opens only files the user picks, drops or pastes, saves exports as downloads, uses the clipboard
-  on copy, cut and paste, and keeps preferences and the last artwork in the app's localStorage, which removing the
-  plugin does not delete.
+  SVG drawing and laser-preparation workspace in the Hermes Desktop sidebar. Draw and edit shapes, text outlines,
+  gradients, Bézier paths and linked mandalas in physical units, open SVGs from Inkscape or Illustrator, then export an
+  SVG at the same size. Laser Prep previews SVG and G-code read-only and controls no machine. Disclosure - no network
+  calls, shell commands, credentials, agent tools, background processes or telemetry; opens only files the user picks,
+  drops or pastes (artwork, G-code, projects, fonts, palettes, themes), saves exports as downloads, uses the clipboard
+  on copy, cut and paste, and keeps preferences and the last artwork in the app's localStorage and sessionStorage;
+  removing the plugin does not delete the localStorage data.
 maintainer: Senci
 tier: community
 category: desktop
 requires_hermes: ">=1.1.1"
-docs_url: https://github.com/Senci/pyrakmon/tree/main/hermes-plugin
-image: https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/docs/assets/pyrakmon-banner.png
+docs_url: https://github.com/Senci/pyrakmon/tree/4a2957c0d83f9a92ab142fb38ede18349a0b0f20/hermes-plugin
+image: https://raw.githubusercontent.com/Senci/pyrakmon/4a2957c0d83f9a92ab142fb38ede18349a0b0f20/docs/assets/pyrakmon-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/editor.png
-  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/mandala-seed.png
-  - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/laser-prep.png
+  - https://raw.githubusercontent.com/Senci/pyrakmon/4a2957c0d83f9a92ab142fb38ede18349a0b0f20/hermes-plugin/docs/assets/editor.png
+  - https://raw.githubusercontent.com/Senci/pyrakmon/4a2957c0d83f9a92ab142fb38ede18349a0b0f20/hermes-plugin/docs/assets/mandala-seed.png
+  - https://raw.githubusercontent.com/Senci/pyrakmon/4a2957c0d83f9a92ab142fb38ede18349a0b0f20/hermes-plugin/docs/assets/laser-prep.png
 platforms: []
 known_issues:
   - "Hermes keeps some shortcuts such as Ctrl+Z for itself; use Z to undo, Shift+Z to redo, or the toolbar and right-click menu."
+  - "Adding text needs a TTF, OTF or WOFF font file, because Hermes Desktop blocks access to installed fonts."
   - "Tested on Linux only."
 capabilities:
   provides_tools: []

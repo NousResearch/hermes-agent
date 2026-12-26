@@ -150,6 +150,8 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
+    if stamp is None and (job.get("schedule") or {}).get("kind") == "return" and job.get("state") != "completed":
+        return ("Next run", "when you come back")
     overdue_s = _effective_overdue_seconds(job, stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
@@ -775,7 +777,9 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
         issues.append(_missed_fire_issue(job, fire_err))
     if job.get("enabled", True) and job.get("state") not in {"paused", "completed"}:
         next_run = str(job.get("next_run_at") or "").strip()
-        issue = _next_run_overdue_issue(next_run, job=job) if next_run else "active job has no next_run_at"
+        waits_for_return = (job.get("schedule") or {}).get("kind") == "return"
+        issue = (_next_run_overdue_issue(next_run, job=job) if next_run
+                 else None if waits_for_return else "active job has no next_run_at")
         if issue:
             issues.append(issue)
     script = str(job.get("script") or "").strip()
@@ -880,7 +884,7 @@ def cron_create(args):
     if not result.get("job", {}).get("enabled", True):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
-        print(f"  Next run: {result['next_run_at']}")
+        print(f"  Next run: {result['next_run_at'] or 'when you come back'}")
     _warn_if_gateway_not_running()
     return 0
 

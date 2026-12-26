@@ -1,7 +1,8 @@
-// Always hidden across the file tree and review (git) tree, regardless of
-// .gitignore: the VCS internals, heavyweight dep/build/cache dirs, and OS noise.
-// These bloat both trees and are never worth browsing or reviewing — even in
-// repos that track them, and in plain non-git folders.
+// Always hidden in the file tree, regardless of .gitignore: the VCS internals,
+// heavyweight dep/build/cache dirs, and OS noise. These bloat the tree and are
+// never worth browsing — even in repos that track them, and in plain non-git
+// folders. The review (git) tree lists them folded instead: its buttons act on
+// every change.
 export const ALWAYS_EXCLUDED = new Set([
   '.git',
   '.hg',

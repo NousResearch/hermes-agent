@@ -5440,6 +5440,18 @@
             "default": null,
             "title": "Catalog Default"
           },
+          "installed_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Source"
+          },
           "installed_sha": {
             "anyOf": [
               {
@@ -56166,7 +56178,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / misconfigured: ``hint`` names the\nwake_word setting that cannot work / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",

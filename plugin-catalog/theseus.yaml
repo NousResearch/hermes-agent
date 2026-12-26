@@ -1,0 +1,27 @@
+name: theseus
+repo: https://github.com/ErickCHIN000/Theseus
+sha: 82f979d4ce38cc32a9a99f99c007310b1ece2014
+description: "Local inference management for Hermes Desktop: manage llama.cpp, Basalt, and Strata runtimes, discover compatible model files, and create per-model configurations."
+maintainer: ErickCHIN000
+tier: community
+category: models
+title: Theseus
+platforms: [windows]
+requires_hermes: ">=1.0.8"
+version: "0.11.0"
+image: "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/banner.png"
+screenshots:
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/strata.png"
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/llama.png"
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/hub-search.png"
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/hub-quant.png"
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/settings.png"
+  - "https://raw.githubusercontent.com/ErickCHIN000/Theseus/82f979d4ce38cc32a9a99f99c007310b1ece2014/docs/screenshots/model-selector.png"
+known_issues:
+  - "Windows only. Strata chat integration currently supports NemoChonk Nano; model architecture support for other engines depends on the installed runtime."
+  - "Hermes 1.0.8 requires at least 64K context in its model picker; use space-free config display names until its upstream picker issue is fixed."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_api_request]
+  provides_middleware: []
+  requires_env: []

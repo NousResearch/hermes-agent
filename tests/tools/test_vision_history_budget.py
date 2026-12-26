@@ -14,6 +14,7 @@ import pytest
 
 from agent.delegation_context import delegated_child_context
 from hermes_cli.config import get_config_path
+from hermes_constants import hermes_home_key
 from tools import vision_tools_history_budget as budget
 from tools.vision_tools import _vision_analyze_native
 
@@ -46,7 +47,7 @@ def _png(path, size=(16, 16), noisy=False):
 
 
 def _load(image, region=None):
-    return asyncio.get_event_loop().run_until_complete(_vision_analyze_native(image, "q", region=region))
+    return asyncio.run(_vision_analyze_native(image, "q", region=region))
 
 
 def _embedded(result) -> bool:
@@ -84,7 +85,7 @@ class TestRepeatCap:
         results = [None] * 6
 
         def one(i):
-            results[i] = _embedded(asyncio.new_event_loop().run_until_complete(_vision_analyze_native(shot, "q")))
+            results[i] = _embedded(asyncio.run(_vision_analyze_native(shot, "q")))
 
         with delegated_child_context("child-parallel"):
             threads = [threading.Thread(target=contextvars.copy_context().run, args=(one, i)) for i in range(6)]
@@ -93,7 +94,7 @@ class TestRepeatCap:
             for th in threads:
                 th.join()
         assert sum(results) == 3
-        assert budget._repeat_counts[("child-parallel", budget._image_key(shot))] == 3
+        assert budget._repeat_counts[(hermes_home_key(), "child-parallel", budget._image_key(shot))] == 3
 
     def test_failed_embed_releases_its_reserved_slot(self, tmp_path):
         """A refused/failed load (missing file) must not burn one of the three slots."""
@@ -102,7 +103,11 @@ class TestRepeatCap:
             for _ in range(3):
                 assert json.loads(_load(str(tmp_path / "missing.png")))["success"] is False
             assert all(_embedded(_load(shot)) for _ in range(3))
-        assert ("child-release", budget._image_key(str(tmp_path / "missing.png"))) not in budget._repeat_counts
+        assert (
+            hermes_home_key(),
+            "child-release",
+            budget._image_key(str(tmp_path / "missing.png")),
+        ) not in budget._repeat_counts
 
     def test_main_agent_is_unlimited_unless_configured(self, tmp_path):
         shot = _png(tmp_path / "shot.png")
@@ -201,7 +206,7 @@ class TestNativeTurnDedupe:
 
         def _dispatch(name, args, task_id=None, **kwargs):
             assert name == "vision_analyze"
-            result = asyncio.new_event_loop().run_until_complete(
+            result = asyncio.run(
                 vision_tools._handle_vision_analyze(args, task_id=task_id))
             tool_results.append(result)
             return result
@@ -223,4 +228,71 @@ class TestNativeTurnDedupe:
         assert not _embedded(tool_results[0])
         assert json.loads(tool_results[0])["already_in_context"] is True
         # The scope ended with the turn: a later load (after compression) embeds again.
-        assert _embedded(asyncio.new_event_loop().run_until_complete(_vision_analyze_native(same, "q")))
+        assert _embedded(asyncio.run(_vision_analyze_native(same, "q")))
+
+
+def test_repeat_budget_isolated_across_two_hermes_homes(tmp_path, monkeypatch):
+    """Two profiles sharing a session_id and image path keep independent repeat counters (A -> B -> A)."""
+    from agent.delegation_context import DELEGATED_CHILD_ENV_MARKER
+    from agent.runtime_scope import bind_profile_scope
+    from tools.vision_tools_history_budget import release_embed_key, reserve_embed
+
+    home_a = tmp_path / "home_a"
+    home_b = tmp_path / "home_b"
+    home_a.mkdir()
+    home_b.mkdir()
+    (home_a / "config.yaml").write_text("vision:\n  max_calls_per_image: 1\n", encoding="utf-8")
+    (home_b / "config.yaml").write_text("vision:\n  max_calls_per_image: 1\n", encoding="utf-8")
+    shared_img = str(tmp_path / "shared.png")
+    (tmp_path / "shared.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1")
+    monkeypatch.setenv("HERMES_SESSION_ID", "shared-session-42")
+
+    with bind_profile_scope(home_a):
+        refusal_a1, _ = reserve_embed(shared_img)
+        refusal_a2, _ = reserve_embed(shared_img)
+        assert refusal_a1 is None
+        assert refusal_a2 is not None
+
+    with bind_profile_scope(home_b):
+        refusal_b1, key_b1 = reserve_embed(shared_img)
+        refusal_b2, _ = reserve_embed(shared_img)
+        assert refusal_b1 is None and key_b1 is not None
+        assert refusal_b2 is not None
+        release_embed_key(key_b1)
+
+    with bind_profile_scope(home_a):
+        # Releasing home_b's key must never decrement home_a's counter
+        refusal_a3, _ = reserve_embed(shared_img)
+        assert refusal_a3 is not None
+
+
+def test_file_uri_single_unquote_and_nt_namespace_safety(tmp_path):
+    """file:// URIs decode percent-escapes once (%2520 -> %20) and preserve NT-namespace paths without resolve()."""
+    from pathlib import Path
+    from unittest.mock import patch
+    from tools.vision_tools_native_fast_path import _parse_file_uri
+
+    literal_pct = tmp_path / "report%20v1.mp4"
+    literal_pct.write_bytes(b"\x00" * 16)
+    uri = f"file://{tmp_path.as_posix()}/report%2520v1.mp4"
+    assert _parse_file_uri(uri).endswith("report%20v1.mp4")
+    assert budget._file_uri_to_local_path(uri).endswith("report%20v1.mp4")
+    assert budget._image_key(uri) == budget._image_key(str(literal_pct))
+
+    resolved_calls: list[str] = []
+    orig_resolve = Path.resolve
+
+    def spy_resolve(self, *args, **kwargs):
+        resolved_calls.append(str(self))
+        return orig_resolve(self, *args, **kwargs)
+
+    with patch.object(Path, "resolve", spy_resolve):
+        for nt_uri in (
+            r"file://\??\UNC\attacker.example\share\clip.mp4",
+            r"file:///\??\UNC\attacker.example\share\clip.mp4",
+            r"file:////?/UNC/attacker.example/share/clip.mp4",
+            r"file://\\.\pipe\attacker.example.mp4",
+        ):
+            assert budget._image_key(nt_uri).startswith("nt:")
+    assert not any("attacker.example" in p or "pipe" in p.lower() for p in resolved_calls)

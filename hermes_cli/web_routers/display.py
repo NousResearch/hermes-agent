@@ -132,7 +132,8 @@ async def _open_rfb(profile_home: Path):
     Popen; None for a socket). Raises OSError / RuntimeError when nothing is reachable."""
     relay = await asyncio.to_thread(_dial_sandbox, profile_home)  # to_thread copies the context
     if relay is None:
-        sock = profile_home / "bot-desktop" / "rfb.sock"
+        from bots.desktop import runtime as _desktop_runtime
+        sock = _desktop_runtime.reachable_rfb_path_for(profile_home)
         if not sock.exists():
             raise OSError("rfb.sock missing")
         reader, writer = await asyncio.open_unix_connection(str(sock))

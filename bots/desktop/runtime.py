@@ -1,10 +1,11 @@
 """Bot Desktop runtime: one headless Xfce desktop per Hermes profile, served over RFB on a private
 Unix socket, viewed and driven from Hermes Desktop.
 
-Layout under ``<HERMES_HOME>/bot-desktop/``: ``display`` (allocated X display number), ``rfb.sock``
-(Xvnc RFB Unix socket, 0600), ``Xauthority``, ``env`` (DISPLAY/XAUTHORITY/DBUS_SESSION_BUS_ADDRESS
+Layout under ``<HERMES_HOME>/bot-desktop/``: ``display`` (allocated X display number),
+``Xauthority``, ``env`` (DISPLAY/XAUTHORITY/DBUS_SESSION_BUS_ADDRESS
 published by the launcher once Xfce's bus exists), ``launcher.pid``, ``launcher.log``, ``xdg/``
-(per-profile XDG_CONFIG_HOME so two profiles never share xfconf). Everything is profile-scoped via
+(per-profile XDG_CONFIG_HOME so two profiles never share xfconf). The RFB socket (0600) lives
+under a short per-user, per-profile private runtime directory. Everything is profile-scoped via
 ``get_hermes_home()`` so N profiles in one gateway get N desktops: one screen per bot on the shared
 machine.
 
@@ -15,6 +16,7 @@ Chromium spawns merge in so the agent acts on this profile's screen and nowhere 
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import logging
 import math
@@ -75,6 +77,36 @@ PACKAGES = {
 
 def state_dir() -> Path:
     return get_hermes_home() / "bot-desktop"
+
+
+def rfb_path_for(home: Path) -> Path:
+    """Short, private, profile-unique RFB socket path (Xvnc has a ~107-byte sockaddr limit).
+
+    Store the socket in the per-user runtime directory, not profile state; profile identity is
+    encoded by a stable digest so long Hermes homes remain supported without sharing screens.
+    """
+    uid = os.getuid()  # windows-footgun: ok — Bot Desktop runs only on Linux
+    runtime = Path(f"/run/user/{uid}")
+    if runtime.is_symlink() or not runtime.is_dir() or runtime.stat().st_uid != uid or runtime.stat().st_mode & 0o077:
+        runtime = Path(f"/tmp/hermes-bd-{uid}")  # no-tmp: ok — short private fallback when /run/user/<uid> is absent
+        runtime.mkdir(mode=0o700, exist_ok=True)
+    key = hashlib.sha256(str(home.resolve()).encode("utf-8")).hexdigest()[:16]
+    for directory in (runtime, runtime / "hbd", runtime / "hbd" / key):
+        if directory != runtime:
+            directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink() or directory.stat().st_uid != uid or directory.stat().st_mode & 0o077:
+            raise RuntimeError("Bot Desktop socket directory must be owned by this user and private")
+    sock = runtime / "hbd" / key / "rfb.sock"
+    if len(os.fsencode(sock)) >= 108:
+        raise RuntimeError("Bot Desktop RFB socket path exceeds the Unix socket limit")
+    return sock
+
+
+def reachable_rfb_path_for(home: Path) -> Path:
+    """Keep an already-running pre-update screen reachable until its natural stop."""
+    sock = rfb_path_for(home)
+    legacy = home / "bot-desktop" / "rfb.sock"
+    return legacy if not sock.exists() and legacy.exists() else sock
 
 
 def is_supported_host() -> bool:
@@ -248,7 +280,8 @@ def _reap_orphaned_server(sd: Path) -> bool:
     import psutil
 
     def _binds_our_socket(cmdline: list) -> bool:
-        return "Xvnc" in Path(cmdline[0] if cmdline else "").name and str(sd / "rfb.sock") in cmdline
+        return "Xvnc" in Path(cmdline[0] if cmdline else "").name and any(
+            str(sock) in cmdline for sock in (rfb_path_for(get_hermes_home()), sd / "rfb.sock"))
 
     recorded = _read(sd / "display")
     pid = _x_lock_pid(int(recorded)) if recorded and recorded.isdigit() else None
@@ -269,8 +302,10 @@ def _reap_orphaned_server(sd: Path) -> bool:
     _kill_group_then_wait(pgid if pgid == launcher else None, pid)
     if recorded:
         (_X_LOCK_DIR / f".X{recorded}-lock").unlink(missing_ok=True)
-    for name in ("launcher.pid", "env", "rfb.sock"):
+    for name in ("launcher.pid", "env"):
         (sd / name).unlink(missing_ok=True)
+    rfb_path_for(get_hermes_home()).unlink(missing_ok=True)
+    (sd / "rfb.sock").unlink(missing_ok=True)
     return True
 
 
@@ -565,7 +600,7 @@ def rfb_socket_path() -> Optional[Path]:
     from bots.desktop import sandbox_host
     if sandbox_host._read_marker():
         return None
-    sock = state_dir() / "rfb.sock"
+    sock = reachable_rfb_path_for(get_hermes_home())
     return sock if _launcher_pid() is not None and sock.exists() else None
 
 
@@ -809,7 +844,7 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
         child_env.update({
             "HERMES_BD_PROFILE": _profile_name(),
             "HERMES_BD_DISPLAY_NUM": str(num),
-            "HERMES_BD_SOCKET": str(sd / "rfb.sock"),
+            "HERMES_BD_SOCKET": str(rfb_path_for(get_hermes_home())),
             "HERMES_BD_XAUTH": str(sd / "Xauthority"),
             "HERMES_BD_ENV_FILE": str(env_file),
             "HERMES_BD_CONFIG_HOME": str(sd / "xdg"),
@@ -851,7 +886,7 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
             if proc.poll() is not None:
                 tail = (sd / "launcher.log").read_bytes()[-2000:].decode("utf-8", "replace")
                 raise RuntimeError(f"Bot Desktop launcher exited with {proc.returncode}:\n{tail}")
-            if env_file.exists() and (sd / "rfb.sock").exists():
+            if env_file.exists() and rfb_path_for(get_hermes_home()).exists():
                 logger.info("Bot Desktop for profile %s up on :%s", _profile_name(), num)
                 touch_activity()
                 # The screen outlives this call but often not its starter (a gateway): once the launcher
@@ -864,8 +899,9 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
         # session leader, so its group is exactly this launch (Xvnc, dbus, Xfce) and nothing else.
         _kill_group_then_wait(proc.pid, proc.pid)
         proc.wait()
-        for name in ("launcher.pid", "env", "rfb.sock"):
+        for name in ("launcher.pid", "env"):
             (sd / name).unlink(missing_ok=True)
+        rfb_path_for(get_hermes_home()).unlink(missing_ok=True)
         raise RuntimeError(f"Bot Desktop did not publish its display within {wait_seconds:.0f}s (see {sd / 'launcher.log'})")
 
 

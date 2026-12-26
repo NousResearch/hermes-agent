@@ -25,6 +25,7 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
+from agent.kanban_turn_recovery import worker_claim_is_live
 from hermes_cli.quiet_single_query import KANBAN_WORKER_EXIT_TRAILER
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.kanban_worker_log import open_task_worker_log as _open_worker_log
@@ -1349,11 +1350,10 @@ def _record_task_failure(
     event_payload_extra: Optional[dict] = None,
     infrastructure: bool = False,
 ) -> bool:
-    """Record a non-success outcome and maybe trip the circuit breaker; every
-    non-success path funnels through here so ``consecutive_failures`` stays
-    consistent. Returns True when the task was auto-blocked.
+    """Record a non-success outcome and maybe trip the circuit breaker. Every non-success
+    path funnels through here. Returns True when the task was auto-blocked.
 
-    ``release_claim=True, end_run=True``: spawn-failure path (task still
+    ``release_claim=True, end_run=True``: spawn failure, or a worker's own budget timeout (task still
     running with an open run — restore source phase or ``blocked``, release
     claim, close run). Both False: timeout/crash path (caller already restored
     the phase and closed the run; only the counter moves, a trip flips to
@@ -1375,8 +1375,8 @@ def _record_task_failure(
             "SELECT consecutive_failures, status, max_retries, current_run_id "
             "FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
-        if row is None:
-            return False
+        if row is None or (end_run and outcome == "timed_out" and not worker_claim_is_live(task_id=task_id, verify_pid=False)):
+            return False  # a worker's late timeout must not close another worker's run
         retry_status = (
             _kb._retry_status_for_run(conn, task_id, row["current_run_id"])
             if release_claim

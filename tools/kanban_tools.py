@@ -356,9 +356,9 @@ def _ok(**fields: Any) -> str:
 def _ok_landed(kb, conn, tid: str, default_status: str, **extra: Any) -> str:
     """Success payload reporting where the task actually landed (routing may
     not leave it in the requested status)."""
-    run = kb.latest_run(conn, tid)
+    # A successor may already have claimed the task after this worker committed.
     landed = kb.get_task(conn, tid)
-    return _ok(task_id=tid, run_id=run.id if run else None,
+    return _ok(task_id=tid, run_id=_worker_run_id(tid) or getattr(kb.latest_run(conn, tid), "id", None),
                status=landed.status if landed else default_status, **extra)
 
 
@@ -831,12 +831,11 @@ def _handle_complete(args: dict, **kw) -> str:
                     f"{detail}; complete the parents first (done or archived)")
             _check(False, (task.last_failure_error if task else None) or
                    f"could not complete {tid} (unknown id, stale run, or already terminal)")
-        run = kb.latest_run(conn, tid)
         # Artifact staging is atomic with the completion write, so a worker that
         # read `kanban_attachments` before completing saw an empty list and has
         # no way to observe what its completion just registered (#117360).
         # Report the card's durable attachment set in the result.
-        return _ok(task_id=tid, run_id=run.id if run else None,
+        return _ok(task_id=tid, run_id=_worker_run_id(tid) or getattr(kb.latest_run(conn, tid), "id", None),
                    attachments=[
                        _fields(a, _ATTACHMENT_FIELDS)
                        for a in kb.list_attachments(conn, tid)])

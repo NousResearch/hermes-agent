@@ -679,6 +679,9 @@ def _dispatch_authorized_once(
     def _blocked(body: dict[str, Any] | None, error_type: str, decision=None) -> str:
         _advance_start_order()
         state.blocked = True
+        if body is not None and error_type == "plugin_block" and ref.name == "kanban_complete":
+            state.facts = DispatchFacts(effect_disposition="none")
+            body = {**body, "kanban_dispatch": "vetoed"}
         return _blocked_tool_result(agent, ref, block_body=body, block_error_type=error_type, guardrail_decision=decision)
 
     # Deny-by-default for a hosted scope, before plugin hooks, guardrails or any executor: every

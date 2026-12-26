@@ -27,6 +27,7 @@ beforeEach(() => {
     providers: [
       { name: 'GitHub Copilot', slug: 'copilot', models: ['gpt-5-mini', 'gpt-5.4-mini'] },
       { name: 'OpenAI Codex', slug: 'openai-codex', models: ['gpt-5.4-mini'] },
+      { name: 'Anthropic', slug: 'anthropic', models: ['claude-test-fixture'] },
       { name: 'Nous', slug: 'nous', models: ['hermes-4'] }
     ]
   })
@@ -92,6 +93,254 @@ describe('FallbackModelsField', () => {
     fireEvent.click(screen.getAllByLabelText('Remove')[0])
 
     expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'openai-codex', model: 'gpt-5.4-mini' }, routed])
+  })
+
+  it('keeps same-provider routing but does not carry it across a provider switch', async () => {
+    const routed = {
+      ...CHAIN[0],
+      api_mode: 'chat_completions',
+      transport: 'chat_completions',
+      base_url: 'https://fallback-fixture.invalid/v1',
+      key_env: 'FALLBACK_FIXTURE_KEY',
+      api_key_env: 'FALLBACK_FIXTURE_KEY',
+      api_key: 'fixture-row-key',
+      api: 'fixture-row-key',
+      reasoning_echo: true
+    }
+    const onChange = renderField([routed, CHAIN[1]])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'gpt-5.4-mini' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ ...routed, model: 'gpt-5.4-mini' }, CHAIN[1]])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1]])
+
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'anthropic', model: 'claude-test-fixture' }, CHAIN[1]])
+  })
+
+  it('keeps hand-written routing when a row without a provider gets its first one', async () => {
+    // A hand-written row that lacks `provider` has no previous endpoint to leave:
+    // completing it in the editor keeps what the user wrote.
+    const routed = { model: 'draft', base_url: 'https://fallback-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+    const onChange = renderField([routed, CHAIN[1]])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { ...routed, provider: 'anthropic', model: 'claude-test-fixture' },
+      CHAIN[1]
+    ])
+
+    // The row now belongs to that provider, so the next switch leaves its endpoint behind.
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Nous' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'hermes-4' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'nous', model: 'hermes-4' }, CHAIN[1]])
+  })
+
+  it('keeps routing when the same provider is picked again under its catalog name', async () => {
+    // A row saved as `custom:<key>` (or in another letter case) names the catalog row `<key>`:
+    // re-picking that row is not a switch to another provider.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Local Gateway', slug: 'gateway', aliases: ['custom:gateway'], models: ['gateway-fixture'] },
+        { name: 'Nous', slug: 'nous', models: ['hermes-4'] }
+      ]
+    })
+
+    const routing = { base_url: 'https://fallback-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+    const onChange = renderField([
+      { provider: 'custom:Gateway', model: 'gateway-fixture', ...routing },
+      { provider: 'NOUS', model: 'hermes-4', ...routing }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const [row, providerName, modelName] of [
+      [1, 'Local Gateway', 'gateway-fixture'],
+      [2, 'Nous', 'hermes-4']
+    ] as const) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: providerName }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: modelName }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'gateway', model: 'gateway-fixture', ...routing },
+      { provider: 'nous', model: 'hermes-4', ...routing }
+    ])
+  })
+
+  it('resets a row switched to another provider whose display name is the saved provider id', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'OpenRouter', slug: 'openrouter', models: ['openrouter-fixture'] },
+        { name: 'openrouter', slug: 'or-proxy', models: ['proxy-fixture'] }
+      ]
+    })
+
+    const onChange = renderField([
+      { provider: 'openrouter', model: 'openrouter-fixture', base_url: 'https://fallback-fixture.invalid/v1' }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'openrouter' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'proxy-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'or-proxy', model: 'proxy-fixture' }])
+  })
+
+  it('keeps routing when a row saved under an unlisted name is given the provider of its own endpoint', async () => {
+    // `hermes fallback add` saves a keyless endpoint as bare `custom` plus `base_url`, and a
+    // provider grouped into another's catalog row has no name of its own there. The endpoint
+    // on the row identifies the provider: picking the row that serves it is not a switch.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Custom', slug: 'custom', api_url: 'https://main-fixture.invalid/v1', models: ['main-fixture'] },
+        { name: 'Box', slug: 'custom:box', api_url: 'https://box-fixture.invalid/v1/', models: ['box-fixture'] },
+        { name: 'Other', slug: 'other', api_url: 'https://other-fixture.invalid/v1', models: ['other-fixture'] }
+      ]
+    })
+
+    const bare = { base_url: 'https://Box-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY', api_mode: 'chat' }
+    const grouped = { base_url: 'https://box-fixture.invalid/v1', key_env: 'FALLBACK_FIXTURE_KEY' }
+
+    const onChange = renderField([
+      { provider: 'custom', model: 'box-fixture', ...bare },
+      { provider: 'custom:box_b', model: 'box-fixture', ...grouped },
+      { provider: 'custom', model: 'box-fixture', ...bare },
+      { provider: 'custom:box_b', model: 'box-fixture', ...grouped }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const [row, providerName, modelName] of [
+      [1, 'Box', 'box-fixture'],
+      [2, 'Box', 'box-fixture'],
+      [3, 'Other', 'other-fixture'],
+      [4, 'Other', 'other-fixture']
+    ] as const) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: providerName }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: modelName }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'custom:box', model: 'box-fixture', ...bare },
+      { provider: 'custom:box', model: 'box-fixture', ...grouped },
+      { provider: 'other', model: 'other-fixture' },
+      { provider: 'other', model: 'other-fixture' }
+    ])
+  })
+
+  it('resets a row moved between two catalog providers that share one endpoint', async () => {
+    // Both names are listed, so this is a pick of another provider: its key and protocol
+    // overrides were written for the first one.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Box A', slug: 'box-a', api_url: 'https://box-fixture.invalid/v1', models: ['a-fixture'] },
+        { name: 'Box B', slug: 'box-b', api_url: 'https://box-fixture.invalid/v1', models: ['b-fixture'] }
+      ]
+    })
+
+    const onChange = renderField([
+      { provider: 'box-a', model: 'a-fixture', base_url: 'https://box-fixture.invalid/v1', key_env: 'BOX_A_KEY' }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Box B' }))
+    fireEvent.click(screen.getByLabelText('Fallback 1 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'b-fixture' }))
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([{ provider: 'box-b', model: 'b-fixture' }])
+  })
+
+  it('resets a row saved under an unlisted name when two catalog providers serve its endpoint', async () => {
+    // The endpoint identifies the row's provider only when one catalog row serves it. With two,
+    // the key and protocol on the row may belong to either, so a pick resets them.
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { name: 'Tenant A', slug: 'tenant-a', api_url: 'https://box-fixture.invalid/v1', models: ['a-fixture'] },
+        { name: 'Tenant B', slug: 'tenant-b', api_url: 'https://box-fixture.invalid/v1/', models: ['b-fixture'] }
+      ]
+    })
+
+    const routing = { base_url: 'https://box-fixture.invalid/v1', key_env: 'TENANT_A_KEY', api_mode: 'chat' }
+
+    const onChange = renderField([
+      { provider: 'custom', model: 'a-fixture', ...routing },
+      { provider: 'custom:unlisted', model: 'a-fixture', ...routing }
+    ])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+
+    for (const row of [1, 2]) {
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Provider`))
+      fireEvent.click(await screen.findByRole('option', { name: 'Tenant B' }))
+      fireEvent.click(screen.getByLabelText(`Fallback ${row} Model`))
+      fireEvent.click(await screen.findByRole('option', { name: 'b-fixture' }))
+    }
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([
+      { provider: 'tenant-b', model: 'b-fixture' },
+      { provider: 'tenant-b', model: 'b-fixture' }
+    ])
+  })
+
+  it('keeps routing when a provider pick is undone before a model is chosen', async () => {
+    // A pick of another provider is only a draft until a model completes it: going back to the
+    // row's own provider, also after the row was moved, saves the row as it was.
+    const routed = {
+      provider: 'nous',
+      model: 'hermes-4',
+      base_url: 'https://fallback-fixture.invalid/v1',
+      key_env: 'FALLBACK_FIXTURE_KEY',
+      api_mode: 'chat'
+    }
+
+    const onChange = renderField([routed, CHAIN[1]])
+
+    await waitFor(() => expect(getGlobalModelOptions).toHaveBeenCalled())
+    fireEvent.click(screen.getByLabelText('Fallback 1 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1]])
+
+    fireEvent.click(screen.getByRole('button', { name: 'Move fallback 1 down' }))
+    fireEvent.click(screen.getByLabelText('Fallback 2 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Nous' }))
+    fireEvent.click(screen.getByLabelText('Fallback 2 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'hermes-4' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1], routed])
+
+    // A completed switch still resets, and going back afterwards starts from the clean row.
+    fireEvent.click(screen.getByLabelText('Fallback 2 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'GitHub Copilot' }))
+    fireEvent.click(screen.getByLabelText('Fallback 2 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Anthropic' }))
+    fireEvent.click(screen.getByLabelText('Fallback 2 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'claude-test-fixture' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1], { provider: 'anthropic', model: 'claude-test-fixture' }])
+
+    fireEvent.click(screen.getByLabelText('Fallback 2 Provider'))
+    fireEvent.click(await screen.findByRole('option', { name: 'Nous' }))
+    fireEvent.click(screen.getByLabelText('Fallback 2 Model'))
+    fireEvent.click(await screen.findByRole('option', { name: 'hermes-4' }))
+    expect(onChange.mock.calls.at(-1)?.[0]).toEqual([CHAIN[1], { provider: 'nous', model: 'hermes-4' }])
   })
 
   it('adding a blank row does not persist a partial entry', async () => {

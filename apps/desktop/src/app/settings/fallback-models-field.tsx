@@ -7,6 +7,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
+import { catalogProviderMatches } from '@/lib/model-options'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
@@ -16,13 +17,21 @@ import { useSettingsRequestScope } from './profile-scope'
 import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
-// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). The editor only edits
-// the two selects; every other key rides along untouched, or an autosave
-// would rewrite a local-gateway chain as bare provider/model pairs and route
-// fallbacks to the public provider (#89184).
+// (`base_url`, `api_key`, `key_env`, `api_mode`, ...). Preserve that routing
+// when the provider stays the same, including ordinary edits to local-gateway
+// chains (#89184). An explicit provider switch starts a different route.
 interface FallbackEntry extends Record<string, unknown> {
   provider: string
   model: string
+}
+
+// `owner` is the provider the entry's hidden settings were written for. It stays behind while
+// another provider is picked without a model yet, so undoing that pick keeps the settings. It
+// is editor state only and is never emitted.
+interface FallbackRow {
+  entry: FallbackEntry
+  id: number
+  owner: string
 }
 
 // Normalize the raw config value (`fallback_providers`: a list of
@@ -58,6 +67,11 @@ function completeEntries(rows: FallbackEntry[]): FallbackEntry[] {
 
 function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => JSON.stringify(entry) === JSON.stringify(b[index]))
+}
+
+// One endpoint in the form the catalog compares it by: trimmed, no trailing slash, lower case.
+function endpointKey(url: unknown): string {
+  return typeof url === 'string' ? url.trim().replace(/\/+$/, '').toLowerCase() : ''
 }
 
 /**
@@ -102,10 +116,10 @@ export function FallbackModelsField({
     entries.map(entry => {
       nextRowIdRef.current += 1
 
-      return { entry, id: nextRowIdRef.current }
+      return { entry, id: nextRowIdRef.current, owner: entry.provider }
     })
 
-  const [rows, setRows] = useState<{ entry: FallbackEntry; id: number }[]>(() => wrapRows(normalizeEntries(value)))
+  const [rows, setRows] = useState<FallbackRow[]>(() => wrapRows(normalizeEntries(value)))
   const stepRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   // Last complete chain we emitted (or seeded). Autosave echoes the same
   // filtered list back through `value`; ignore that echo so draft rows stay.
@@ -125,7 +139,7 @@ export function FallbackModelsField({
     setRows(wrapRows(persisted))
   }, [value])
 
-  const commit = (next: { entry: FallbackEntry; id: number }[]) => {
+  const commit = (next: FallbackRow[]) => {
     const complete = completeEntries(next.map(item => item.entry))
 
     setRows(next)
@@ -134,7 +148,63 @@ export function FallbackModelsField({
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
-    commit(rows.map((item, i) => (i === index ? { ...item, entry: { ...item.entry, ...patch } } : item)))
+    commit(
+      rows.map((item, i) => {
+        if (i !== index) {
+          return item
+        }
+
+        const entry: FallbackEntry = { ...item.entry, ...patch }
+
+        // A provider without a model is an unfinished pick and is not saved: the settings stay
+        // with their owner until a model completes the pair.
+        if (!entry.provider || !entry.model) {
+          return { ...item, entry }
+        }
+
+        const previous = item.owner
+        const lowered = previous.toLowerCase()
+
+        // One provider is saved under several names (`custom:<key>` for the catalog's `<key>`,
+        // another letter case). Resolve the saved name to its own catalog row, exact id first:
+        // only picking that row again is not a switch.
+        const current =
+          providers.find(provider => provider.slug.toLowerCase() === lowered) ??
+          providers.find(
+            provider => catalogProviderMatches(provider, previous) || catalogProviderMatches(provider, lowered)
+          )
+
+        // Bare `custom`, and a name the catalog does not list, are identified by the endpoint on
+        // the row: the provider that serves that endpoint is the one the row already calls. Two
+        // providers on one endpoint differ by key or protocol, so the endpoint then names neither.
+        const endpoint = endpointKey(item.entry.base_url)
+        const serving = endpoint ? providers.filter(provider => endpointKey(provider.api_url) === endpoint) : []
+
+        const servesEndpoint =
+          (!current || lowered === 'custom') && serving.length === 1 && serving[0].slug === entry.provider
+
+        const sameProvider = entry.provider === previous || current?.slug === entry.provider || servesEndpoint
+
+        if (previous && !sameProvider) {
+          // These overrides belong to the outgoing endpoint, not the new provider. A row that had
+          // no provider yet has no endpoint to leave, so completing it keeps what was written.
+          for (const key of [
+            'base_url',
+            'api_key',
+            'api',
+            'key_env',
+            'api_key_env',
+            'api_mode',
+            'transport',
+            'reasoning_echo'
+          ]) {
+            delete entry[key]
+          }
+        }
+
+        return { ...item, entry, owner: entry.provider }
+      })
+    )
 
   const moveRow = (index: number, delta: -1 | 1) => {
     const target = index + delta
@@ -153,7 +223,7 @@ export function FallbackModelsField({
     requestAnimationFrame(() => stepRefs.current[`${moved.id}:${focusDir}`]?.focus())
   }
 
-  const renderRow = (item: { entry: FallbackEntry; id: number }, index: number) => {
+  const renderRow = (item: FallbackRow, index: number) => {
     const { entry, id } = item
     const providerRow = providers.find(provider => provider.slug === entry.provider)
     const isCard = variant === 'card'

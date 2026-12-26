@@ -20,15 +20,22 @@ class CompressionOutcome:
     dropped_count: Any = None
     failure_reason: Any = None
     saved_not_adopted: bool = False
+    native_checkpoint: bool = False
 
     @classmethod
-    def committed(cls, compressor: Any) -> CompressionOutcome:
+    def committed(cls, compressor: Any, phase: Any) -> CompressionOutcome:
         """The report of *compressor*'s candidate, read before the commit resets it. A feasibility skip chose
         the fallback on purpose, so it is not reported as a failed summary."""
+        from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint
+
+        native_checkpoint = has_new_native_compaction_checkpoint(
+            phase.messages_before_compression or phase.messages, phase.compressed,
+        )
         return cls("committed", getattr(compressor, "_last_summary_fallback_used", False) is True
                    and getattr(compressor, "_last_feasibility_skip", False) is not True,
                    getattr(compressor, "_last_summary_dropped_count", None),
-                   getattr(compressor, "_last_summary_error", None))
+                   getattr(compressor, "_last_summary_error", None),
+                   native_checkpoint=native_checkpoint)
 
 
 def describe_compression_lock_skip(lock_signal: Any) -> str:
@@ -73,6 +80,32 @@ def compression_aborted_warning(summary_error: Any) -> str:
     )
 
 
+def _manual_noop_feedback(native_checkpoint: bool, before_count: int) -> tuple[str, str | None]:
+    return {
+        True: (
+            "Native compaction succeeded: checkpoint saved",
+            "Plaintext history was retained for model switches and fallback routes.",
+        ),
+        False: (f"No changes from compression: {before_count} messages", None),
+    }[native_checkpoint]
+
+
+def _manual_failure_details(
+    outcome: CompressionOutcome | None,
+    commit_failed: bool,
+    fallback_used: bool,
+    dropped_count: Any,
+    failure_reason: Any,
+) -> tuple[bool, Any, Any]:
+    if outcome is not None and outcome.status == "unchanged":
+        return False, None, failure_reason
+    if commit_failed:
+        return False, dropped_count, None
+    if outcome is not None and outcome.status == "committed":
+        return outcome.fallback_used, outcome.dropped_count, outcome.failure_reason
+    return fallback_used, dropped_count, failure_reason
+
+
 def summarize_manual_compression(
     before_messages: Sequence[dict[str, Any]],
     after_messages: Sequence[dict[str, Any]],
@@ -93,6 +126,7 @@ def summarize_manual_compression(
     commit_failed = outcome is not None and outcome.status == "commit_failed"
     before_count = len(before_messages)
     after_count = len(after_messages)
+    native_checkpoint = outcome is not None and outcome.native_checkpoint
     noop = not saved_only and list(after_messages) == list(before_messages)
 
     def flag(name: str) -> bool:
@@ -103,13 +137,9 @@ def summarize_manual_compression(
     fallback_used = flag("_last_summary_fallback_used")
     dropped_count = getattr(compression_state, "_last_summary_dropped_count", None)
     failure_reason = getattr(compression_state, "_last_summary_error", None)
-    if outcome is not None and outcome.status == "unchanged":  # a discarded candidate's fallback was never used
-        fallback_used, dropped_count = False, None
-    elif commit_failed:  # nothing the summary did was kept, and the store's error is in the log
-        fallback_used, failure_reason = False, None
-    elif outcome is not None and outcome.status == "committed":
-        fallback_used, dropped_count = outcome.fallback_used, outcome.dropped_count
-        failure_reason = outcome.failure_reason
+    fallback_used, dropped_count, failure_reason = _manual_failure_details(
+        outcome, commit_failed, fallback_used, dropped_count, failure_reason,
+    )
     if not isinstance(failure_reason, str) or not failure_reason.strip():
         failure_reason = None
 
@@ -142,8 +172,8 @@ def summarize_manual_compression(
             "Summary generation failed; Hermes used limited fallback context "
             f"and removed {dropped_count} message(s)."
         )
-    elif noop:
-        headline = f"No changes from compression: {before_count} messages"
+    elif native_checkpoint or noop:
+        headline, note = _manual_noop_feedback(native_checkpoint, before_count)
     else:
         headline = f"Compressed: {before_count} → {after_count} messages"
         if after_count < before_count and after_tokens > before_tokens:
@@ -154,6 +184,8 @@ def summarize_manual_compression(
 
     if saved_only:  # compression did not change what this session sends
         token_line = f"Approx request size: ~{after_tokens:,} tokens (unchanged)"
+    elif native_checkpoint:
+        token_line = "Effective request size will be available after the next provider response."
     elif (noop and after_tokens == before_tokens) or refused_would_grow:
         token_line = f"Approx request size: ~{before_tokens:,} tokens (unchanged)"
     else:

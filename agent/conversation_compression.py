@@ -4001,7 +4001,7 @@ def compress_context(
                     STALL_INTERRUPTED_FAILURE_CLASS if _stall_backoff else "commit_fence_cancelled", attempt.seed,
                 )
                 return messages, _existing_sp
-        committed_outcome = CompressionOutcome.committed(agent.context_compressor)
+        committed_outcome = CompressionOutcome.committed(agent.context_compressor, phase)
         _warn_summary_or_aux_fallback(agent)
         # A just-delivered reply the engine folded away must stay live or the
         # next render drops it from the surface (#118900). It runs FIRST: the

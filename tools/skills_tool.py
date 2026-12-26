@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_constants import get_hermes_home
+from hermes_platform.host.filesystems import MountTableWatch, filesystem_type
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
@@ -29,7 +30,7 @@ from tools.skills_tool_setup import (
     SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
-from tools import skills_tool_plugin
+from tools import skill_revocation, skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
@@ -59,6 +60,8 @@ def clear_skills_cache() -> None:
     with _PARSE_MEMO_LOCK:  # a parse already in flight must not republish after this purge
         _PARSE_MEMO_GEN += 1
         _PARSE_MEMO.clear()
+        _NAME_STAT_CACHE.clear()
+        _DEVICE_STAMPS_TRUSTED.clear()
 
 
 def _walk_dir_tree_signature(
@@ -124,7 +127,7 @@ def _dir_tree_signature(root, sig, depth=_SIGNATURE_MAX_DEPTH) -> None:
 # The memo is per-pass on purpose: it must not outlive the pass that opened it, or a change
 # between passes would be invisible. It also makes the pass CONSISTENT — every scope in one pass
 # sees the same snapshot of a shared root, where before they could straddle a change.
-_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, tuple]]] = contextvars.ContextVar(
+_ROOT_SIG_MEMO: contextvars.ContextVar[Optional[dict[Any, Any]]] = contextvars.ContextVar(
     "skills_root_sig_memo", default=None)
 
 
@@ -164,7 +167,8 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
 
     Inside a :func:`root_signature_memo` block each root's tree is walked ONCE per physical
     directory (deduplicated by path string and ``(st_dev, st_ino)``) and reused for every scope
-    that references it. Outside one, every root is walked per call, exactly as before.
+    that references it, and its revoked installs are looked up once per home. Outside one, every
+    root is walked per call, exactly as before.
     """
     from agent import skill_utils as _skill_utils
     platform = getattr(getattr(_skill_utils, "sys", None), "platform", "")
@@ -193,7 +197,20 @@ def _skills_scan_signature(dirs_to_scan, disabled) -> tuple:
         if inode_key is not None:
             memo[inode_key] = frozen
         sig.append((key, frozen))
-    return (tuple(sig), frozenset(disabled), platform)
+    # A revoked install hides like a disabled skill, with no file under the roots changing.
+    home = _skills_dir().parent
+    revoked: dict[str, str] = {}
+    for root, rows in sig:
+        key = ("revoked", str(home), root)  # the answer depends on the home as well as the root
+        found = memo.get(key) if memo is not None else None
+        if found is None:
+            found = skill_revocation.revoked_skills(
+                (Path(root, rel, "SKILL.md") for rel, stamp, _names in rows if stamp), home)
+            if memo is not None:
+                memo[key] = found
+        revoked.update(found)
+    lists = (("revoked-lists", skill_revocation.list_version(home)),)
+    return (tuple(sig), frozenset(disabled).union(revoked.items(), lists), platform)
 
 
 HERMES_HOME = get_hermes_home()  # all skills live in ~/.hermes/skills/ (seeded from bundled)
@@ -279,14 +296,18 @@ def check_skills_requirements() -> bool:
     return True  # always available: the directory is created on first use
 
 
-def _get_category_from_path(skill_path: Path) -> Optional[str]:
-    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
-    (respects test monkeypatching), then skills.external_dirs."""
+def _category_search_dirs() -> list[Path]:
+    """Category roots in precedence order, captured once for each catalog scan."""
     dirs_to_check = [_skills_dir()]
     with suppress(Exception):
-        from agent.skill_utils import get_external_skills_dirs
-        dirs_to_check.extend(get_external_skills_dirs())
-    for skills_dir in dirs_to_check:
+        dirs_to_check.extend(skill_utils.get_external_skills_dirs())
+    return dirs_to_check
+
+
+def _get_category_from_path(skill_path: Path, *, roots: list[Path] | None = None) -> Optional[str]:
+    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
+    (respects test monkeypatching), then skills.external_dirs."""
+    for skills_dir in _category_search_dirs() if roots is None else roots:
         with suppress(ValueError):
             if len(parts := skill_path.relative_to(skills_dir).parts) >= 3:
                 return parts[0]
@@ -328,13 +349,113 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
     return value
 
 
-def _declared_skill_name(skill_md: Path):
-    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest."""
+# Declared-name stat cache: {path_str: (stamp, identity, frontmatter_block, name, published_at)}.
+# skill_view's lookup otherwise opens and reads every SKILL.md under every root on every call just to
+# check its `name:`. An entry answers only while the file's (mount_generation, dev, ino, mtime_ns,
+# ctime_ns, size) and the reader and parser identity still match, the entry is younger than
+# _NAME_STAT_TTL_S, and the file is settled on a trusted filesystem (see _settled_stamp). The block
+# answers ``may_declare_name`` (a pure function of the header); ``name`` is the parse of the whole
+# text, _UNPARSED until a lookup needed it. Cleared by clear_skills_cache().
+_NAME_STAT_CACHE: dict = {}
+_NAME_STAT_CACHE_MAX = 4096
+_NAME_BLOCK_MAX_CHARS = 64 * 1024
+_SETTLE_NS = 2_000_000_000
+_NAME_STAT_TTL_S = 300.0
+_UNPARSED = object()
+# Local POSIX filesystems: the kernel stamps ctime from this host's clock on every write, so no tool
+# can restore an unchanged stamp and "settled" is measured against the clock that wrote it. FAT/exFAT
+# (no independent ctime), NFS/SMB/FUSE (server clocks, attribute caches) and anything unrecognised
+# are never trusted: every lookup reads them.
+_LOCAL_POSIX_FILESYSTEMS = frozenset(
+    {"ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "tmpfs", "overlay", "apfs", "hfs", "ufs"})
+# {(mount_generation, st_dev): trusted}. The generation comes from the kernel's mount-change signal,
+# so a mount or unmount (which can hand a st_dev to another filesystem) retires every verdict, and
+# a resolution that raced one lands under a retired generation nobody asks for. Without the signal
+# (not Linux, /proc unreadable) no stamp is trusted (see _settled_stamp). Cleared by
+# clear_skills_cache().
+_DEVICE_STAMPS_TRUSTED: dict = {}
+_DEVICE_STAMPS_MAX = 256
+_MOUNT_WATCH = MountTableWatch()
+
+
+def _device_stamps_trusted(path: str, st_dev: int, before_stat: int) -> bool:
+    """Whether *st_dev* (holding *path*) is an allowlisted local POSIX filesystem. *before_stat* is
+    the mount generation read before the ``os.stat`` that reported *st_dev*: a change across the
+    stat (or the signal lost) means the stamp may describe the old mount, so it is not trusted."""
+    generation = _MOUNT_WATCH.generation()
+    if generation != before_stat:
+        return False
+    key = (generation, st_dev)
+    hit = _DEVICE_STAMPS_TRUSTED.get(key)
+    if hit is not None:
+        return hit
+    gen = _PARSE_MEMO_GEN
+    try:
+        trusted = filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
+    except OSError:
+        return False  # unreadable mount table: untrusted now, asked again next time
+    with _PARSE_MEMO_LOCK:  # a resolution in flight across clear_skills_cache() must not republish
+        if gen == _PARSE_MEMO_GEN:
+            if len(_DEVICE_STAMPS_TRUSTED) >= _DEVICE_STAMPS_MAX:
+                _DEVICE_STAMPS_TRUSTED.clear()
+            _DEVICE_STAMPS_TRUSTED[key] = trusted
+    return trusted
+
+
+def _settled_stamp(path: str) -> Optional[tuple]:
+    """``(mount_generation, dev, ino, mtime_ns, ctime_ns, size)`` of *path* when its stamp can vouch
+    for its contents: not Windows (ctime is creation time there), a mount-change signal on this host
+    (identical metadata on a remounted filesystem says nothing about its contents, and only the
+    generation tells the two mounts apart), on an allowlisted local POSIX filesystem, and unchanged
+    for _SETTLE_NS (a same-size rewrite inside one coarse timestamp tick keeps the stamp). None means
+    "read the file"."""
+    before_stat = _MOUNT_WATCH.generation()
+    if before_stat is None:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if hasattr(st, "st_file_attributes"):
+        return None
+    if not _device_stamps_trusted(path, st.st_dev, before_stat):
+        return None
+    if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
+        return None
+    return (before_stat, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _declared_skill_name(skill_md: Path, wanted: str | None = None):
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest, and no
+    read at all for a settled, unchanged file whose answer is cached (see ``_NAME_STAT_CACHE``).
+    With ``wanted``, a header that cannot declare that name is None without a YAML parse."""
+    key = str(skill_md)
+    identity = (*_parsers_in_effect(), skills_tool_plugin._read_skill_text)
+    now_mono = time.monotonic()
+    stamp = _settled_stamp(key)  # before the read: a write racing it moves the stamp
+    hit = _NAME_STAT_CACHE.get(key) if stamp is not None else None
+    if hit is not None and hit[0] == stamp and hit[1] == identity and now_mono - hit[4] <= _NAME_STAT_TTL_S:
+        if wanted is not None and not skill_utils.may_declare_name(hit[2], wanted):
+            return None
+        if hit[3] is not _UNPARSED:
+            return hit[3]
+    gen = _PARSE_MEMO_GEN
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
     except (OSError, UnicodeError):
         return None
-    return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+    if wanted is not None and not skill_utils.may_declare_name(text, wanted):
+        name, result = _UNPARSED, None
+    else:
+        name = result = _memo_parse(
+            "name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
+    if stamp is not None and len(block := skill_utils.frontmatter_block(text)) <= _NAME_BLOCK_MAX_CHARS:
+        with _PARSE_MEMO_LOCK:  # a lookup in flight across clear_skills_cache() must not republish
+            if gen == _PARSE_MEMO_GEN:
+                if len(_NAME_STAT_CACHE) >= _NAME_STAT_CACHE_MAX:
+                    _NAME_STAT_CACHE.clear()
+                _NAME_STAT_CACHE[key] = (stamp, identity, block, name, now_mono)
+    return result
 
 
 def _catalog_row_fields(text: str) -> tuple:
@@ -390,20 +511,29 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
-def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
+def _skill_catalog(
+    *, skip_disabled: bool = False, include_hidden: bool = False, include_hidden_revoked: bool = False,
+) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
     Resolution runs over ALL files first — skill_view ignores platform/disabled gates when
-    collecting candidates, so it asks for hidden rows too."""
+    collecting candidates, so it asks for hidden rows too. When *skip_disabled* is set, revoked
+    rows blocked by platform/environment/app gates are included only when *include_hidden_revoked*
+    (or *include_hidden*) is also True."""
     from agent.skill_utils import (
         TIER_PROJECT, is_disabled_entry, iter_project_skill_files, iter_skill_index_files, resolve_skill_catalog)
-    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden)
+    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked)
     disabled = set() if skip_disabled else _get_disabled_skill_names()
     roots, _ = skill_search_dirs()
     signature = _skills_scan_signature([d for _t, d in roots], disabled)
     now = time.monotonic()
     cached = _SKILLS_CACHE.get(cache_key)
-    if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
+    # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
+    # holds only while every detector it was filtered with still answers the same. One call reads
+    # each detector once, so a change mid-call cannot split equivalent gates.
+    environment: dict[str, bool] = {}
+    if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS and all(
+            skill_matches_environment({"environments": [tag]}, environment) == active for tag, active in cached[3]):
         # Shallow copies: callers mutate the returned dicts (web_server annotates
         # s["enabled"]/s["usage"]); handing out cached objects would poison the cache.
         return [dict(s) for s in cached[2]]
@@ -413,6 +543,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         and len(signature[0]) == len(roots)
         else None
     )
+    category_roots = _category_search_dirs()
     scanned = []
     for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
         root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
@@ -450,23 +581,30 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
             scanned.append({
                 "name": name,
                 "description": description,
-                "category": _get_category_from_path(skill_md), "tier": tier, "root": scan_dir,
+                "category": _get_category_from_path(skill_md, roots=category_roots), "tier": tier, "root": scan_dir,
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
-                                                  and skill_matches_environment(frontmatter)
+                                                  and skill_matches_environment(frontmatter, environment)
                                                   and skill_matches_apps(frontmatter))})
-    skills = [s for s in resolve_skill_catalog(scanned)
+    others, revoked = skill_revocation.split_revoked(scanned, _skills_dir().parent)
+    skills = [{**s, "revoked": ""} for s in resolve_skill_catalog(others)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
+    if skip_disabled:  # config UIs show revoked ones, marked; first, so a live skill wins a map by name
+        skills[:0] = [{**s, "status": "revoked", "load_name": s["name"], "revoked": notice,
+                       "relative_path": s["path"].parent.relative_to(s["root"]).as_posix()}
+                      for s, notice in revoked if s.pop("visible") or include_hidden or include_hidden_revoked]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
-    _SKILLS_CACHE[cache_key] = (signature, now, skills)
+    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
     return [dict(s) for s in skills]
 
 
 def find_all_skills(*, skip_disabled: bool = False) -> list[dict[str, Any]]:
     """Loadable skills (name, description, category): ``name`` is what skill_view() accepts —
     the declared name, or the exact relative path for a same-tier duplicate. Shadowed and
-    unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI)."""
-    return [{"name": s["load_name"], "description": s["description"], "category": s["category"]}
+    unloadable copies are left out. ``skip_disabled=True`` ignores disabled state (config UI) and marks
+    an install on the revoked list with ``revoked``, the reason."""
+    return [{"name": s["load_name"], "description": s["description"], "category": s["category"],
+             **({"revoked": s["revoked"]} if s["revoked"] else {})}
             for s in _skill_catalog(skip_disabled=skip_disabled) if s["load_name"]]
 
 
@@ -500,7 +638,8 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
             discover_plugins()
             for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
                 frontmatter = plugin_skill.pop("frontmatter", {})
-                if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
+                if (not (skill_matches_platform(frontmatter) and skill_matches_environment(frontmatter)
+                         and skill_matches_apps(frontmatter)) or _is_skill_disabled(plugin_skill["name"])):
                     continue
                 all_skills.append(plugin_skill)
         except Exception:
@@ -689,7 +828,7 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
         # exposes the frontmatter name, so skill_view(name) must accept it too.
         for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
             if (found_skill_md.parent.name == name
-                    or _declared_skill_name(found_skill_md) == name):
+                    or _declared_skill_name(found_skill_md, name) == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
@@ -796,7 +935,7 @@ def _owning_search_dir(skill_md: Path, all_dirs) -> Optional[Path]:
 def locate_skill(name: str, local_category_name: Optional[str], roots):
     """Unique on-disk skill for *name* over ``(tier, dir)`` *roots*: cross-tier precedence
     (project > local > create_dir > external, shadowed copies logged), same-tier collision refusal,
-    same-root identical-copy ranking, quarantine gate, not-found listing. ``(error_json, skill_dir,
+    same-root identical-copy ranking, quarantine gate, not-found listing, revoked-list gate. ``(error_json, skill_dir,
     skill_md)``; skill_md set iff no error."""
     from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, TIER_PROJECT, pick_skill_candidate, skill_candidate_rank
     all_dirs = [d for _t, d in roots]
@@ -804,6 +943,13 @@ def locate_skill(name: str, local_category_name: Optional[str], roots):
         return _fail(
             "Skills directory does not exist yet. It will be created on first install."), None, None
     candidates = _collect_skill_candidates(name, local_category_name, all_dirs)
+    if candidates:  # revoked copies leave first, so they contest no name; alone, they give the reason
+        home = _skills_dir().parent
+        skill_revocation.refresh_in_background(home, candidates[0][1])
+        refusals = [skill_revocation.load_refusal(smd, sd, home) for sd, smd in candidates]
+        if all(refusals):
+            return _fail(refusals[0], revoked=True), None, None
+        candidates = [c for c, refusal in zip(candidates, refusals) if not refusal]
     tier_of = {d: t for t, d in roots}
     if len(candidates) > 1:
         owned = [(c, _owning_search_dir(c[1], all_dirs)) for c in candidates]
@@ -1036,11 +1182,10 @@ def _skill_view_with_bump(args, **kw):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
             if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
-                from tools.skill_usage import bump_use, bump_view
-                bump_view(str(resolved))
+                from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).
-                bump_use(str(resolved), task_id=kw.get("task_id"), session_id=kw.get("session_id"))
+                bump_use(str(resolved), viewed=True, task_id=kw.get("task_id"), session_id=kw.get("session_id"))
     return result
 
 

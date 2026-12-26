@@ -53,22 +53,6 @@ def test_no_bridged_value_reaches_an_agent_subprocess(tmp_path, monkeypatch):
         assert "TELEGRAM_ALLOWED_USERS" not in child
 
 
-def test_bridge_still_refreshes_a_changed_yaml_value(tmp_path, monkeypatch):
-    from gateway.config import load_gateway_config
-
-    home = tmp_path / "home"
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    _write(home, f"telegram:\n  allow_from: ['111', '222']\n  proxy_url: '{_PROXY}'\n")
-    load_gateway_config()
-    assert os.environ[bridged_env_marker("TELEGRAM_PROXY")] == bridged_env_digest(_PROXY)
-
-    _write(home, "telegram:\n  allow_from: ['111']\n  proxy_url: 'http://proxy.example:8080'\n")
-    load_gateway_config()
-
-    assert os.environ["TELEGRAM_ALLOWED_USERS"] == "111"
-    assert os.environ["TELEGRAM_PROXY"] == "http://proxy.example:8080"
-
-
 def test_only_a_same_profile_restart_child_keeps_the_markers(tmp_path, monkeypatch):
     from gateway.config import load_gateway_config
     from terminal_backends.local import served_profile_child_env

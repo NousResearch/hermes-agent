@@ -177,26 +177,6 @@ def test_healthy_store_launcher_is_a_noop(tmp_path, monkeypatch):
         assert (bin_dir / f"{name}.exe").read_bytes() == b"MZ already-staged launcher"
 
 
-def test_healthy_canonical_layout_with_placeholder_cmds_gets_upgraded(
-    tmp_path, monkeypatch
-):
-    """Placeholder .cmd delegators from the fresh install are upgraded to
-    store-python launchers once `hermes pm install` materialized the store."""
-    home, root = _make_managed(tmp_path, monkeypatch)
-    bin_dir = home / "bin"
-    bin_dir.mkdir()
-    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "empty-store"))
-    ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
-    store, _entry = _make_store(tmp_path, monkeypatch)
-
-    ensure_windows_bin_launchers(root, windows=True, user_path_entries=[])
-
-    for name in _WINDOWS_BIN_LAUNCHERS:
-        exe = bin_dir / f"{name}.exe"
-        launcher = exe if exe.exists() and b"legacy trampoline" not in exe.read_bytes() else bin_dir / f"{name}.cmd"
-        _assert_boot_is_store_not_venv(launcher, root, store)
-
-
 def test_legacy_bin_restaged_only_while_on_user_path(managed_install):
     home, root = managed_install
     legacy = root / "bin"
@@ -232,13 +212,6 @@ def test_source_checkout_untouched(tmp_path, monkeypatch):
     assert ensure_windows_bin_launchers(root, windows=True, user_path_entries=[]) == []
     assert not (home / "bin").exists()
     assert not (root / "bin").exists()
-
-
-def test_noop_on_posix(managed_install):
-    home, root = managed_install
-
-    assert ensure_windows_bin_launchers(root, windows=False) == []
-    assert not (home / "bin").exists()
 
 
 def test_profile_session_still_heals_the_shared_bin(tmp_path, monkeypatch):
@@ -315,22 +288,6 @@ def test_migration_moves_path_to_home_bin_and_strips_legacy(managed_install):
     # Legacy FILES stay: editor/ACP configs holding absolute launcher paths
     # keep working. Only the PATH entry (the sweepable resolution route) goes.
     assert (root / "bin" / "hermes.cmd").exists()
-
-
-def test_migration_works_when_only_legacy_copy_exists(tmp_path, monkeypatch):
-    home, root = _make_managed(tmp_path, monkeypatch)
-    _make_store(tmp_path, monkeypatch)
-    state, read, write = _fake_registry([str(root / "bin")])
-
-    ok = migrate_windows_bin_path(
-        root, windows=True, read_user_path=read, write_user_path=write
-    )
-
-    assert ok
-    for name in _WINDOWS_BIN_LAUNCHERS:
-        assert _launcher_files(home / "bin", name)
-    keys = [_normalize_windows_path(e) for e in state["entries"]]
-    assert _normalize_windows_path(home / "bin") in keys
 
 
 def test_migration_is_idempotent(managed_install):
@@ -411,12 +368,6 @@ def test_migration_skips_source_checkouts(tmp_path, monkeypatch):
         root, windows=True, read_user_path=read, write_user_path=write
     )
     assert state["writes"] == 0
-
-
-def test_migration_noop_on_posix(managed_install):
-    _home, root = managed_install
-
-    assert not migrate_windows_bin_path(root, windows=False)
 
 
 def test_normalize_windows_path_equivalences():

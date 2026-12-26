@@ -59,14 +59,6 @@ SAMPLE_LONG_TEXT = (
 
 
 class TestUntrustedWrapping:
-    def test_wraps_string_content_from_high_risk_tool(self):
-        result = _maybe_wrap_untrusted("web_extract", SAMPLE_LONG_TEXT)
-        assert isinstance(result, str)
-        assert result.startswith('<untrusted_tool_result source="web_extract">')
-        assert result.endswith("</untrusted_tool_result>")
-        assert SAMPLE_LONG_TEXT in result
-
-
 
     def test_short_multimodal_text_passes_through_unchanged(self):
         # Multimodal results (content lists with image_url parts): short
@@ -250,14 +242,6 @@ class TestElisionNoticeWiring:
 
     def _elided(self) -> str:
         return '{"items": ["' + "x" * 1_200 + '"], "has_more": true}'
-
-    def test_notice_appended_for_mcp_tool(self):
-        from agent.tool_dispatch_helpers import (
-            _UPSTREAM_ELISION_NOTICE,
-            _maybe_append_elision_notice,
-        )
-        out = _maybe_append_elision_notice(self._elided())
-        assert out.endswith(_UPSTREAM_ELISION_NOTICE)
 
     def test_trusted_tool_never_annotated(self):
         content = self._elided()

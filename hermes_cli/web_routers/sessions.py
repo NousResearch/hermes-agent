@@ -180,11 +180,13 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     """
     body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
                       indent=None, separators=(",", ":")).encode("utf-8")
-    etag = f'"{hashlib.sha256(body).hexdigest()}"'
+    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
+    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
+    etag = f'"{hashlib.sha256(body).hexdigest()}{variant}"'
     headers = {"ETag": etag, "Cache-Control": "no-cache"}
 
     if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers=headers)
+        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
 
     return Response(content=body, media_type="application/json", headers=headers)
 
@@ -786,7 +788,7 @@ async def get_session_stats(profile: Optional[str] = None):
 
 
 @manage_router.get("/api/sessions/{session_id}")
-async def get_session_detail(session_id: str, profile: Optional[str] = None):
+async def get_session_detail(session_id: str, profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
         entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
@@ -816,6 +818,10 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
 
     def _detail_with_repo_root():
         session = _with_db(profile, _detail, read_only=True)
+        if str(session.get("source") or "").strip().lower() == "subagent":
+            from hermes_cli.session_listing import show_subagent_sessions
+
+            session["show_subagents"] = bool(show_subagent_sessions(_history_profile_home(profile)))
         cwd = (session.get("cwd") or "").strip()
         if cwd and "\x00" not in cwd and os.path.isabs(cwd):
             # Mirror `tui_gateway/project_tree.py:_session_repo_root` outside the
@@ -826,7 +832,8 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None):
                 session["git_repo_root"] = info["repo_root"]
         return session
 
-    return await asyncio.to_thread(_detail_with_repo_root)
+    detail = await asyncio.to_thread(_detail_with_repo_root)
+    return detail if request is None else _conditional_list_response(request, detail)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -932,9 +939,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
     every retry (``refusing truncation without fallback``). Hide them the same way the
     Desktop collapses other display-only rows; typed notices stay for the timeline.
     """
-    from agent.compaction_display import project_compaction_message_for_display
+    from agent.compaction.compaction_display import project_compaction_message_for_display
     from session_rules.turns import (
-        is_compaction_summary_message, is_compression_continuation_marker, steer_display_text, withheld_prompt_text,
+        describe_skill_invocation, is_compaction_summary_message, is_compression_continuation_marker,
+        steer_display_text, withheld_prompt_text,
     )
     from agent.history_commentary import project_history_commentary
     from agent.prompt_builder import STEER_DISPLAY_KIND
@@ -975,6 +983,10 @@ def _project_for_display(messages: list, *, home=None, inline_images: bool = Tru
             projected_compaction = project_compaction_message_for_display(message)
             if projected_compaction is not None and projected_compaction["content"] != message.get("content"):
                 message = {**message, "display_content": projected_compaction["content"]}
+        # A /skill, /plan, /learn, /init or /blueprint turn shows the command, not its prompt (same as session.resume).
+        if message.get("role") == "user" and (command := describe_skill_invocation(
+                message.get("display_content", message.get("content")), separator=" ")):
+            message = {**message, "display_content": command}
         # Mid-turn steer: the user's own words, not the model-facing marker (same as session.resume).
         if message.get("role") == "user" and message.get("display_kind") == STEER_DISPLAY_KIND and (
                 steer_text := steer_display_text(message)):
@@ -1118,7 +1130,7 @@ async def get_session_messages(
     if latest_page:
         pagination["has_more"] = has_more
         pagination["next_cursor"] = next_cursor.encode() if next_cursor is not None else None
-    return {
+    payload = {
         "session_id": sid,
         # The same stamp list rows carry, so the Desktop keys a page under the
         # owner it already routes the session by.
@@ -1126,6 +1138,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
+    return payload if request is None else _conditional_list_response(request, payload)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:

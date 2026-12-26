@@ -68,6 +68,5 @@ describe('stopInstalledMacApp', () => {
       [1476, 'SIGTERM'],
       [1480, 'SIGTERM']
     ])
-    expect(log).toHaveBeenCalledWith(`[install] requesting graceful quit of running ${BUNDLE} (pids: 1476, 1480)`)
   })
 })

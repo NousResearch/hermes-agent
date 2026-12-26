@@ -157,15 +157,20 @@ def _queue_token_counts(
         logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
-def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
+def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bool = True) -> dict[str, Any]:
     """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
     + cache-write input; a turn with no usage still counts as one API call.
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
-    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381)."""
+    estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381).
+    ``adjudicate=False`` (a compact-only turn, an estimate-only report, or a stopped, failed or
+    deadline-accepted turn without a real reading) accounts the call but
+    neither feeds the compressor, anchors, nor consumes the pending post-compaction verdict: nothing measured
+    the compacted thread."""
     from agent.prompt_cache_lifecycle import session_totals_lock
     from agent.turn_usage import (
-        add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
+        add_session_usage, cache_clock_column, feed_compressor_usage, unlatch_compressor_on_usage_less_response,
+        usage_cost_or_unknown,
     )
 
     usage = getattr(turn, "token_usage_last", None)
@@ -177,7 +182,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
         with session_totals_lock(agent):
             agent.session_api_calls += 1
             commit_session_id = agent.session_id if agent._session_db else None
-        unlatch_compressor_on_usage_less_response(compressor)
+        unlatch_compressor_on_usage_less_response(compressor, accepted=adjudicate)
         _queue_token_counts(
             agent, "Codex app-server api-call persistence failed (session=%s): %s",
             counts=lambda: billing(billing_mode="subscription_included"),
@@ -206,7 +211,8 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
                   "total_tokens": total_tokens, **token_counts}
     if compressor is not None:
         try:
-            compressor.update_from_response(usage_dict)
+            if adjudicate:
+                feed_compressor_usage(compressor, usage_dict)
             context_window = getattr(turn, "model_context_window", None)
             if isinstance(context_window, int) and context_window > 0:
                 compressor.context_length = context_window
@@ -215,7 +221,7 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
                 confirm_context_length(context_window, getattr(compressor, "model", ""), getattr(compressor, "base_url", ""))
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
-    if isinstance(messages, list):
+    if adjudicate and isinstance(messages, list):
         from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
@@ -251,6 +257,13 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
     return {**usage_dict, "last_prompt_tokens": prompt_tokens, **cost_fields}
 
 
+def _measured_thread(turn) -> bool:
+    """A real reading of the thread: positive ``inputTokens``. After codex compacts a thread its usage report is
+    a post-compaction estimate with ``inputTokens=0``; that is accounted, never treated as a measurement."""
+    usage = getattr(turn, "token_usage_last", None)
+    return isinstance(usage, dict) and (usage.get("inputTokens") or 0) > 0
+
+
 def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | None = None, force: bool = False) -> bool:
     """Record a Codex-native compaction boundary: the app-server owns the compacted thread,
     so local transcript rows are NOT rewritten — only session event/usage counters."""
@@ -273,7 +286,9 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
             record_boundary(compressor, used_fallback=False)
         elif hasattr(compressor, "_verify_compaction_cleared_threshold"):
             compressor._verify_compaction_cleared_threshold = True
-        if not getattr(turn, "token_usage_last", None):
+        # A forced (compact-only) turn never carries a fresh reading of the compacted thread, even with usage;
+        # a native one carries one only when a model call followed the compaction (not just its estimate).
+        if force or not _measured_thread(turn):
             compressor.last_prompt_tokens, compressor.last_completion_tokens = -1, 0
             compressor.awaiting_real_usage_after_compression = True
     # Provider-side context was rewritten; the usage anchor's transcript snapshot no longer matches.
@@ -288,7 +303,7 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
                   }))
     if not force:
         # Hermes-forced compactions are recorded by their compress_context attempt; this one Codex ran alone.
-        from agent.compaction_events import publish_provider_native
+        from agent.compaction.compaction_events import publish_provider_native
         publish_provider_native(agent)
     return True
 
@@ -524,10 +539,14 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 
 
 def _close_codex_session(agent) -> None:
-    """Drop the session so the next turn respawns codex instead of reusing a dead client."""
+    """Drop the session so the next turn respawns codex instead of reusing a dead client. A compaction verdict
+    still pending belongs to the thread going away: the next thread is seeded fresh, so its first reading must
+    neither wait for nor be judged against a compaction it never had."""
     with suppress(Exception):
         agent._codex_session.close()
     agent._codex_session = None
+    from agent.turn_usage import discard_pending_compaction_verdict
+    discard_pending_compaction_verdict(getattr(agent, "context_compressor", None))
 
 
 def _consume_user_interrupt(agent, active: bool = True) -> tuple[bool, Any]:
@@ -777,12 +796,21 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     # run_conversation() already bumped _turns_since_memory / _user_turn_count; only _iters_since_skill is ours.
     agent._iters_since_skill = getattr(agent, "_iters_since_skill", 0) + turn.tool_iterations
     _record_codex_app_server_compaction(agent, turn)
-    usage_result = _record_codex_app_server_usage(agent, turn, messages=messages)
+    # Only a real reading settles the compaction verdict, and an overflow failure is itself the verdict. A turn
+    # that confirmed completion with no usage at all is the usage-less case (#2153). An estimate-only report
+    # (inputTokens=0) or a stopped, failed or unconfirmed (deadline-accepted) turn measured nothing on the thread.
+    confirmed_usage_less = (not getattr(turn, "token_usage_last", None) and not turn.interrupted
+                            and turn.error is None and not getattr(turn, "completion_unconfirmed", False))
+    adjudicate = _measured_thread(turn) or getattr(turn, "context_window_exceeded", False) or confirmed_usage_less
+    usage_result = _record_codex_app_server_usage(agent, turn, messages=messages, adjudicate=adjudicate)
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
                             and "skill_manage" in agent.valid_tool_names)
-    if should_review_skills:
-        agent._iters_since_skill = 0
+    if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
+        if should_review_memory:
+            agent._turns_since_memory = 0
+        if should_review_skills:
+            agent._iters_since_skill = 0
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(
@@ -826,7 +854,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     # Defense in depth for compression.checkpoint_required: agent init refuses the combination, but
     # api_mode is mutable. Explicit-True check matches compress_context().
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.conversation_compression_checkpoint import _checkpoint_blocked
+        from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)
@@ -841,24 +869,29 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         logger.exception("codex app-server turn failed")
         _close_codex_session(agent)
         return _turn_result(
-            _consume_user_interrupt(agent), messages, api_calls=0, completed=False, error=str(exc),
+            _consume_user_interrupt(agent), messages, api_calls=0, completed=False,
+            error=str(exc) or type(exc).__name__,
             final_response=f"Codex app-server turn failed: {exc}. Fall back to default runtime with `/model --runtime auto`.",
         )
     interrupt = _consume_user_interrupt(agent, turn.interrupted)
     # Wedged client (turn deadline blown, OAuth refresh died, subprocess exited): retire it. Post-tool
     # silence alone no longer retires — it only logs a warning (#112928).
-    if getattr(turn, "should_retire", False):
-        logger.warning("codex app-server session retired (turn error: %s)", turn.error)
-        _close_codex_session(agent)
-    reply = _transform_codex_reply(agent, turn, turn_id)
-    # The binding is published only once the transcript it belongs to is durable, and never for a
-    # retired thread (the next agent would only resume into the same wedge).
-    if _persist_projected_messages(agent, turn, messages) and not getattr(turn, "should_retire", False):
-        _store_codex_thread_id(agent, turn.thread_id)
-    usage_result = _finish_codex_turn(
-        agent, turn, messages, original_user_message=original_user_message, should_review_memory=should_review_memory,
-        final_response=reply["final_response"],
-    )
+    retire = bool(getattr(turn, "should_retire", False))
+    try:
+        reply = _transform_codex_reply(agent, turn, turn_id)
+        # The binding is published only once the transcript it belongs to is durable, and never for a
+        # retired thread (the next agent would only resume into the same wedge).
+        if _persist_projected_messages(agent, turn, messages) and not retire:
+            _store_codex_thread_id(agent, turn.thread_id)
+        usage_result = _finish_codex_turn(
+            agent, turn, messages, original_user_message=original_user_message,
+            should_review_memory=should_review_memory, final_response=reply["final_response"],
+        )
+    finally:
+        # Retired after the turn's bookkeeping, so a compaction it recorded cannot outlive the discarded thread.
+        if retire:
+            logger.warning("codex app-server session retired (turn error: %s)", turn.error)
+            _close_codex_session(agent)
     return _turn_result(
         interrupt, messages, api_calls=1, completed=not turn.interrupted and turn.error is None, error=turn.error,
         # We flushed the projected rows ourselves (agent_persisted); the gateway must skip its own DB write.

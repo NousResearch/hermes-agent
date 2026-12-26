@@ -72,3 +72,23 @@ def test_memo_served_description_is_isolated_from_caller_mutation(skills_home, m
     st._SKILLS_CACHE.clear()
     assert st.find_all_skills()[0]["description"] == ["initial"]
     assert seen == []  # served from the memo, yet untouched by the earlier caller's mutation
+
+
+def test_catalog_ranks_only_contested_names(skills_home, monkeypatch):
+    """A name with one owner needs no path ranking; identical copies still resolve to the shallowest."""
+    from agent import skill_utils
+    for i in range(5):
+        _write(skills_home, f"cat/solo-{i}", f"solo-{i}")
+    _write(skills_home, "twin", "twin")
+    _write(skills_home, "cat/twin", "twin")
+    real, ranked = skill_utils.skill_candidate_rank, set()
+
+    def counting(skill_md, root):
+        ranked.add(skill_md.parent.name)
+        return real(skill_md, root)
+
+    monkeypatch.setattr(skill_utils, "skill_candidate_rank", counting)
+    rows = [s for s in st._skill_catalog(include_hidden=True) if s["load_name"]]
+    assert {s["load_name"] for s in rows} == {"twin", *(f"solo-{i}" for i in range(5))}
+    assert next(s["path"] for s in rows if s["name"] == "twin") == skills_home / "twin" / "SKILL.md"
+    assert ranked == {"twin"}

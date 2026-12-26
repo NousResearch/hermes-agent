@@ -260,6 +260,22 @@ def _retire_agent(cli) -> None:
     cli.agent = None
 
 
+def _pending_challenge_url(error: BaseException | None) -> str:
+    """Return the browser-check URL for a pending free-tier challenge, if any."""
+    from hermes_cli.anon_auth import ANON_CHALLENGE_REQUIRED
+    if getattr(error, "code", None) != ANON_CHALLENGE_REQUIRED:
+        return ""
+    for node in (error, getattr(error, "__cause__", None)):
+        challenge = getattr(node, "challenge", None)
+        url = getattr(challenge, "url", None)
+        if isinstance(url, str) and url:
+            return url
+    from hermes_cli.anon_challenge import pending_challenge
+    pending = pending_challenge()
+    url = pending.get("url") if isinstance(pending, dict) else None
+    return url if isinstance(url, str) else ""
+
+
 class CLIAgentSetupMixin:
     """Agent construction + session-resume display methods for ``HermesCLI``."""
 
@@ -267,7 +283,7 @@ class CLIAgentSetupMixin:
         """Re-resolve provider credentials before agent use so key rotation / token
         refresh are picked up without restarting the CLI. Explicit model switches disable fallback.
         False on auth failure."""
-        from cli import ChatConsole, logger
+        from cli import ChatConsole, _cprint, logger
         from hermes_cli.runtime_provider import (
             deferred_token_mint, format_runtime_provider_error, resolve_runtime_provider)
         _primary_exc = None
@@ -288,6 +304,17 @@ class CLIAgentSetupMixin:
                     explicit_base_url=self._explicit_base_url, target_model=self.model or None)
             except Exception as exc:
                 _primary_exc = exc
+            if (
+                isinstance(runtime, dict)
+                and not callable(runtime.get("api_key"))
+                and not (isinstance(runtime.get("api_key"), str) and runtime.get("api_key"))
+                and not _keyless_custom_base(runtime.get("base_url"))
+                and runtime.get("auth_error") is not None
+            ):
+                # "auto" swallows a primary AuthError onto the keyless OpenRouter fallback so
+                # startup can still inspect it; treat it as a failed resolution here too (#175977).
+                _primary_exc = runtime["auth_error"]
+                runtime = None
             if _primary_exc is not None and allow_fallback:
                 runtime = self._resolve_fallback_runtime(_primary_exc)
                 if runtime is not None:
@@ -299,10 +326,15 @@ class CLIAgentSetupMixin:
             # resolver/network failures must not acquire the sticky Kanban block.
             self._credentials_terminal = isinstance(_primary_exc, AuthError) and _primary_exc.relogin_required
             message = format_runtime_provider_error(_primary_exc) if _primary_exc else t("cli.startup.provider_resolution_failed")
+            challenge_url = _pending_challenge_url(_primary_exc)
             if getattr(self, "tool_progress_mode", "full") == "off":
                 print(message, file=sys.stderr)  # quiet/stream-json: stdout is machine-readable
+                if challenge_url:
+                    print(f"  Open: {challenge_url}", file=sys.stderr)
             else:
-                ChatConsole().print(f"[bold red]{message}[/]")
+                ChatConsole().print(f"[bold red]{_escape(message)}[/]")
+                if challenge_url:
+                    _cprint(f"  Open: {challenge_url}")
             return False
         api_key = runtime.get("api_key")
         base_url = runtime.get("base_url")
@@ -390,7 +422,8 @@ class CLIAgentSetupMixin:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         if not isinstance(primary_exc, AuthError):
             return None
-        _fb_chain = self._fallback_model if isinstance(self._fallback_model, list) else []
+        _raw_chain = getattr(self, "_fallback_model", None)
+        _fb_chain = _raw_chain if isinstance(_raw_chain, list) else []
         for _fb in _fb_chain:
             _fb_provider = (_fb.get("provider") or "").strip().lower()
             _fb_model = (_fb.get("model") or "").strip()

@@ -3662,7 +3662,7 @@ export interface SessionCreateResult {
   messages: TranscriptMessage[]
   info: SessionLiveInfo
 }
-/** One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``): ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id`` rewind targets, and for tool rows raw ``content``, ``tool_call_id``, ``name``, ``context`` and ``args``. Assistant detail sidecars (``reasoning``, …) ride as extra keys. */
+/** One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``): ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id`` rewind targets, and for tool rows raw ``content``, ``tool_call_id``, ``name``, ``context`` and ``args``, with ``not_run`` on a ``terminal`` row whose command was denied or blocked. Assistant detail sidecars (``reasoning``, …) ride as extra keys. */
 export interface TranscriptMessage {
   role: string
   text?: string | null
@@ -3676,6 +3676,7 @@ export interface TranscriptMessage {
   context?: string | null
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
+  not_run?: boolean | null
   reasoning?: string | null
   [key: string]: unknown
 }
@@ -6299,6 +6300,7 @@ export interface StoredTranscriptRow {
   context?: string | null
   args?: Record<string, unknown> | null
   labels?: ToolLabel[] | null
+  not_run?: boolean | null
   reasoning?: string | null
   row_kind: 'message' | 'compaction'
   compacted_messages?: number | null

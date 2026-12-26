@@ -158,6 +158,29 @@ def _is_unfinished_text(text: str) -> bool:
     return False
 
 
+# agent/context_compressor.py's one-line stubs for a refused terminal call.
+_REFUSED_STUB = re.compile(r"^\[terminal\] (?:did not run `|(?!ran `).*(?:BLOCKED, not run|awaiting the user's approval, not run))")
+
+
+def is_refused_tool_result(message: Mapping[str, Any]) -> bool:
+    """True when a stored ``terminal`` row says its command never started: the executor skipped or blocked the
+    call (``effect_disposition`` "none"), the user denied it, or a command guard refused it."""
+    if message.get("effect_disposition") == "none":
+        return True
+    content = message.get("content")
+    if not isinstance(content, str):
+        return False
+    envelope = _leading_envelope(content)
+    if envelope is None:
+        return _REFUSED_STUB.match(content) is not None
+    if envelope.get("executed") is False:
+        return True
+    # Some guards answer with status "error", so their "Blocked: ..." text counts too; a run has output or its own exit.
+    return not envelope.get("output") and envelope.get("exit_code") in (-1, 1) and (
+        envelope.get("status") in ("blocked", "pending_approval")
+        or str(envelope.get("error") or "").lower().startswith("blocked"))
+
+
 def is_unfinished_tool_result(message: Mapping[str, Any]) -> bool:
     """True when a stored ``tool`` row does not prove its call finished.
 

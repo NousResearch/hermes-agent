@@ -90,3 +90,54 @@ def test_copy_native_first_when_local():
     mock_osc52.assert_not_called()
 
 
+
+
+def test_copy_scopes_copy_raw_code_block_and_executed_command():
+    """/copy code N copies one fence's raw content (fence lines and other prose excluded) from the
+    latest response that has blocks, not from a compaction summary; /copy cmd N copies a shell command the latest command-running
+    turn executed, never one from an earlier turn or a non-shell tool, and never one the user denied or a
+    guard blocked: those are skipped, and a turn with nothing else falls back to the turn before.
+    The TUI reads the same verdict from the gateway's history row (``not_run``)."""
+    from session_rules.turns import SUMMARY_PREFIX
+    from tools.terminal_tool import _error_json
+    from tools.terminal_tool_guards import _blocked_json
+    from tui_gateway import server
+
+    def refused(cid, command, **row):
+        return [{"role": "assistant", "content": "", "tool_calls": [
+            {"id": cid, "function": {"name": "terminal", "arguments": {"command": command}}}]},
+            {"role": "tool", "tool_call_id": cid, **row}]
+
+    cli_obj = _make_cli()
+    cli_obj.conversation_history = [
+        {"role": "user", "content": "old"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "c0", "function": {"name": "terminal", "arguments": '{"command": "echo stale"}'}}]},
+        {"role": "tool", "tool_call_id": "c0", "content": '{"output": "stale", "exit_code": 0}'},
+        {"role": "user", "content": "do it"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"function": {"name": "read_file", "arguments": '{"path": "x"}'}},
+            {"id": "c1", "function": {"name": "terminal", "arguments": '{"command": "make  test"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"output": "", "exit_code": 1, "error": null}'},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "function": {"name": "terminal", "arguments": {"command": "git status"}}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": '{"output": "clean", "exit_code": 0}'},
+        *refused("c2", "rm -rf a", content=_error_json("BLOCKED: user denied", status="blocked")),
+        {"role": "assistant", "content": "Run:\n```bash\n  pip install x\n```\nthen\n~~~py\nprint(1)\n~~~\n```unclosed"},
+        {"role": "assistant", "content": f"{SUMMARY_PREFIX}\n```py\nfrom_summary\n```", "_compressed_summary": True},
+        {"role": "assistant", "content": "done, no code here"},
+        {"role": "user", "content": "clean up"},
+        *refused("c3", "rm -rf b", content=_blocked_json("Blocked: lifecycle guard", "error")),
+        *refused("c4", "rm -rf c", content="[Tool execution skipped]", effect_disposition="none"),
+        *refused("c5", "rm -rf d", content="[terminal] `rm -rf d` BLOCKED, not run"),
+    ]
+    projected = [m for m in server._history_to_messages(cli_obj.conversation_history) if m.get("name") == "terminal"]
+    assert [m.get("not_run", False) for m in projected] == [False] * 3 + [True] * 4
+
+    with patch("hermes_cli.clipboard.write_clipboard_text", return_value=True) as mock_copy, \
+         patch("hermes_cli.clipboard.is_remote_shell_session", return_value=False):
+        for cmd in ("/copy code 1", "/copy code 2", "/copy cmd 2", "/copy cmd 1", "/copy code 3"):
+            cli_obj.process_command(cmd)
+
+    assert [c.args[0] for c in mock_copy.call_args_list] == [
+        "  pip install x", "print(1)", "git status", "make  test"]

@@ -140,6 +140,28 @@ class TestParseResponse:
             if h.get("action") == want:  # a tie keeps the Hermes directive's own fields
                 assert got == shell_hooks.wire._parse_response("pre_tool_call", json.dumps(h)), reply
 
+    @pytest.mark.parametrize("reply", [{"permission": "ask"}, {"hookSpecificOutput": {"permissionDecision": "ask"}}])
+    def test_an_always_answer_to_a_foreign_ask_covers_only_that_call(self, tmp_path, monkeypatch, reply):
+        """These shapes carry no rule key; falling back to the tool name let one "always" approve every
+        later command the hook asked about. Two different commands ask twice, a repeat of one does not."""
+        from approval import gate
+        from hermes_cli import plugins
+        script = _write_script(tmp_path, "ask.sh", f"#!/bin/sh\ncat >/dev/null\necho '{json.dumps(reply)}'\n")
+        callback = shell_hooks.runner._make_callback(shell_hooks.ShellHookSpec(event="pre_tool_call", command=str(script)))
+        monkeypatch.setattr(plugins.get_plugin_manager(), "_hooks", {"pre_tool_call": [callback]})
+        granted, asked = set(), []
+
+        def person_says_always(*, pattern_key, **_):
+            if pattern_key not in granted:
+                asked.append(pattern_key)
+                granted.add(pattern_key)
+            return {"approved": True}
+
+        monkeypatch.setattr(gate, "_run_approval_gate", person_says_always)
+        for command in ("migrate", "git push --force", "migrate"):
+            assert plugins.resolve_pre_tool_block("terminal", {"command": command}) is None
+        assert len(asked) == 2
+
     @pytest.mark.parametrize("foreign", [
         {"permission": "ask", "user_message": "Tool approval is not a verify directive"},
         {"hookSpecificOutput": {"decision": "block"}},

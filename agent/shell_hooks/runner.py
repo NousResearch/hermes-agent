@@ -11,7 +11,9 @@ from agent.compaction.stubs import elide
 from agent.shell_hooks.rewake import WAKE_EXIT_CODE, start, wake_output
 from agent.shell_hooks.spawn import spawn_hook
 from agent.shell_hooks.spec import _BLOCKING_EVENTS, _TOOL_EVENTS, MAX_TIMEOUT_SECONDS, ShellHookSpec
-from agent.shell_hooks.wire import _DEFAULT_BLOCK_MESSAGE, _is_json_object, _parse_response, _serialize_payload
+from agent.shell_hooks.wire import (
+    _call_rule_key, _DEFAULT_BLOCK_MESSAGE, _is_json_object, _parse_response, _serialize_payload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +38,7 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
             start(spec, getattr(_callback, "shell_hook_key", None), kwargs, _serialize_payload(spec.event, kwargs))
             return None
-        return _evaluate_result(spec, spawn_hook(spec, _serialize_payload(spec.event, kwargs)))
+        return _evaluate_result(spec, spawn_hook(spec, _serialize_payload(spec.event, kwargs)), _call_rule_key(kwargs))
 
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
     return _callback
@@ -47,7 +49,7 @@ def _fail_closed_block(spec: ShellHookSpec, reason: str) -> dict[str, Any]:
 
 
 def _evaluate_result(
-    spec: ShellHookSpec, r: dict[str, Any],
+    spec: ShellHookSpec, r: dict[str, Any], call_key: str = "",
 ) -> Optional[dict[str, Any]]:
     """Turn a :func:`spawn.spawn_hook` diagnostic dict into the hook's contribution.
 
@@ -93,7 +95,7 @@ def _evaluate_result(
         logger.warning("shell hook exited %d (event=%s command=%s); stderr=%s",
                        r["returncode"], spec.event, spec.command, stderr[:_STDERR_LOG_LIMIT])
     stdout = (r["stdout"] or "").strip()
-    parsed = _parse_response(spec.event, stdout)
+    parsed = _parse_response(spec.event, stdout, call_key)
     if parsed is None and fail_closed and r["returncode"] != 0:
         return _fail_closed_block(
             spec, f"hook exited {r['returncode']} with no directive",
@@ -116,5 +118,5 @@ def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
         result["parsed"] = {"wake": wake_output(result) if result["returncode"] == WAKE_EXIT_CODE else None}
         return result
     result = spawn_hook(spec, _serialize_payload(spec.event, kwargs))
-    result["parsed"] = _evaluate_result(spec, result)
+    result["parsed"] = _evaluate_result(spec, result, _call_rule_key(kwargs))
     return result

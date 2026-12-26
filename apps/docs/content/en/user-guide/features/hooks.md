@@ -2198,7 +2198,7 @@ Hook scripts written for other agents' hook systems run unchanged: Hermes also r
 |---|---|---|
 | `{"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "…"}}` | `pre_tool_call` | block with that reason |
 | `{"permission": "deny", "agent_message": "…", "user_message": "…"}` | `pre_tool_call` | block; `agent_message` (else `user_message`) is the reason |
-| `permissionDecision` / `permission` = `"ask"` | `pre_tool_call` | escalate to the human-approval gate |
+| `permissionDecision` / `permission` = `"ask"` | `pre_tool_call` | escalate to the human-approval gate; a "session" or "always" answer covers that exact call only. A rewrite in the same reply is not applied |
 | `"allow"` with `updatedInput` / `updated_input` | `pre_tool_call` | modify the tool args |
 | `"allow"` alone | any | no-op: a hook never auto-approves |
 | `hookSpecificOutput.additionalContext` / `additional_context` | `pre_llm_call` | inject context |

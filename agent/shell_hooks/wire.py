@@ -3,6 +3,7 @@ translated into the Hermes shape per event (``_parse_response``)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from datetime import UTC, datetime
@@ -152,7 +153,13 @@ def _directive_rank(directive: dict[str, Any]) -> int:
     return _DIRECTIVE_RANK.index(verb) if verb in _DIRECTIVE_RANK else len(_DIRECTIVE_RANK)
 
 
-def _flatten_reply_dialects(event: str, data: dict[str, Any]) -> dict[str, Any]:
+def _call_rule_key(kwargs: dict[str, Any]) -> str:
+    """Approval grain of one tool call: the tool and its exact arguments."""
+    args = json.dumps(kwargs.get("args"), sort_keys=True, ensure_ascii=False, default=str)
+    return f"{kwargs.get('tool_name')}:call:{hashlib.sha256(args.encode('utf-8', 'surrogatepass')).hexdigest()[:16]}"
+
+
+def _flatten_reply_dialects(event: str, data: dict[str, Any], call_key: str = "") -> dict[str, Any]:
     """Lower the two other agent-hook reply shapes onto the flat dialect the parsers read.
 
     The nested shape: ``{"hookSpecificOutput": {"permissionDecision", "permissionDecisionReason",
@@ -161,7 +168,9 @@ def _flatten_reply_dialects(event: str, data: dict[str, Any]) -> dict[str, Any]:
     ``continue: false`` to refuse a submitted prompt, and a stop hook's ``followup_message`` to keep going.
     A reply mixing shapes yields exactly one directive: the most severe of every directive it carries
     (block > approval escalation > continue > modify), Hermes-native ones included; a tie goes to the
-    Hermes directive so its own fields (``message``, ``rule_key``, ``args``) survive. Contexts are kept."""
+    Hermes directive so its own fields (``message``, ``rule_key``, ``args``) survive. Contexts are kept.
+    The other shapes have no ``rule_key``, so their ask takes ``call_key``: a session or always answer
+    covers that exact call, never every later ask on the tool."""
     if not _FOREIGN_KEYS & data.keys():
         return data
     native = _RESPONSE_PARSERS.get(event, _parse_context)({k: v for k, v in data.items() if k not in _FOREIGN_KEYS})
@@ -171,7 +180,10 @@ def _flatten_reply_dialects(event: str, data: dict[str, Any]) -> dict[str, Any]:
     # An ask or a message-less Stop block would otherwise suppress it altogether.
     if event == "pre_verify":
         candidates = [d for d in candidates if _parse_pre_verify(d) is not None]
-    winner = {k: v for k, v in min(candidates, key=_directive_rank, default={}).items() if k != "context"}
+    best = min(candidates, key=_directive_rank, default={})
+    winner = {k: v for k, v in best.items() if k != "context"}
+    if call_key and best is not native and best.get("action") == "approve":
+        winner["rule_key"] = call_key
     nested = data.get("hookSpecificOutput")
     contexts = [c for c in ((native or {}).get("context"),
                             nested.get("additionalContext") if isinstance(nested, dict) else None,
@@ -179,7 +191,7 @@ def _flatten_reply_dialects(event: str, data: dict[str, Any]) -> dict[str, Any]:
     return {**winner, "context": "\n\n".join(contexts)} if contexts else winner
 
 
-def _parse_response(event: str, stdout: str) -> Optional[dict[str, Any]]:
+def _parse_response(event: str, stdout: str, call_key: str = "") -> Optional[dict[str, Any]]:
     """Translate stdout JSON into a Hermes wire-shape dict, or ``None``."""
     stdout = (stdout or "").strip()
     if not stdout:
@@ -191,4 +203,4 @@ def _parse_response(event: str, stdout: str) -> Optional[dict[str, Any]]:
         return None
     if not isinstance(data, dict):
         return None
-    return _RESPONSE_PARSERS.get(event, _parse_context)(_flatten_reply_dialects(event, data))
+    return _RESPONSE_PARSERS.get(event, _parse_context)(_flatten_reply_dialects(event, data, call_key))

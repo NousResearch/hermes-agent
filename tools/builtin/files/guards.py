@@ -290,10 +290,21 @@ _PROTECTED_DIFF_MAX_CHARS = 400_000
 _PROTECTED_DIFF_MAX_LINES = 4_000
 
 
-def can_diff(old: str, new: str) -> bool:
-    """Whether the two texts are small enough to diff while the user waits for the prompt."""
-    return (len(old) + len(new) <= _PROTECTED_DIFF_MAX_CHARS
-            and old.count("\n") + new.count("\n") <= _PROTECTED_DIFF_MAX_LINES)
+def _diff_lines(old: str, new: str, context: int) -> list[str] | None:
+    """The unified diff without its ---/+++ header, or None when it is too large to build while the user
+    waits. Only the region between the first and last change is compared, so a small edit in a huge file is
+    still a diff. Lines go in without their endings: a last line lacking one cannot run into the next."""
+    a, b = old.splitlines(), new.splitlines()
+    same = len(os.path.commonprefix([a, b]))
+    tail = len(os.path.commonprefix([a[same:][::-1], b[same:][::-1]]))
+    start = max(0, same - context)
+    a, b = (lines[start:len(lines) - max(0, tail - context)] for lines in (a, b))
+    if (sum(map(len, a)) + sum(map(len, b)) > _PROTECTED_DIFF_MAX_CHARS
+            or len(a) + len(b) > _PROTECTED_DIFF_MAX_LINES):
+        return None
+    diff = list(difflib.unified_diff(a, b, lineterm="", n=context))[2:]
+    return [re.sub(r"(?<=[-+])\d+", lambda n: str(int(n[0]) + start), line) if line.startswith("@@") else line
+            for line in diff]
 
 
 def _head_and_tail(text: str, cap: int, marker: str, joiner: str = "\n") -> str:
@@ -361,12 +372,10 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
         new = payload if new is None else new
         if "PRIVATE KEY-----" in old + new:  # a diff can cut a key block from the markers it is masked by
             body = f"(the file holds a private key, hidden here: showing the new content)\n{new}"
-        elif not can_diff(old, new):
+        elif (diff := _diff_lines(old, new, context)) is None:
             body = f"(current file too large to diff: showing the new content)\n{payload}"
         else:
-            # Lines without their endings, so a last line lacking "\n" cannot run into the next diff line;
-            # the ---/+++ header is dropped, the path is already on the first line.
-            body = "\n".join(list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=context))[2:])
+            body = "\n".join(diff)
             drawable = bool(body)
             body = body or ("(no change)" if old == new else "(only line endings change)")
     elif body is None:

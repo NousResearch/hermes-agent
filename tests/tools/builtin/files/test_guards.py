@@ -828,3 +828,12 @@ def test_a_cut_diff_keeps_the_marker_of_the_line_it_cuts():
     text = "x" * file_tools_write_guards._FILE_DIFF_MAX_CHARS + "-rm\n"
     _, file_diff = file_tools_write_guards._protected_instruction_preview("w", "/f", text, old="")
     assert file_diff["partial"] and all(line[:1] in ("+", " ", "@") for line in file_diff["diff"].split("\n"))
+
+
+def test_a_small_edit_in_a_huge_file_is_still_shown_as_a_diff(tmp_path, monkeypatch):
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("".join(f"- rule {n}\n" for n in range(6000)), encoding="utf-8")
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(
+        path=str(agents), old_string="- rule 3000\n", new_string="", task_id="tprev"))
+    assert shown.splitlines()[1:] == ["@@ -2998,7 +2998,6 @@", " - rule 2997", " - rule 2998", " - rule 2999",
+                                      "-- rule 3000", " - rule 3001", " - rule 3002", " - rule 3003"]

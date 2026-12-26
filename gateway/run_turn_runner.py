@@ -1100,8 +1100,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             return history, None, _collect_history_media_paths(history)
         # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
         # (tool_calls/tool_call_id/reasoning) pass through intact so the API sees valid assistant→tool
-        # sequences. Telegram observed=True rows are withheld from replayable history and attached to
-        # the current addressed message as API-only context.
+        # sequences. Group observed=True rows are withheld from replayable history and attached to the
+        # current addressed message as API-only context.
         agent_history, observed_group_context = _build_gateway_agent_history(
             ctx.history, channel_prompt=ctx.channel_prompt, inject_timestamps=_message_timestamps_enabled(ctx.user_config),
         )
@@ -1161,7 +1161,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """
         from gateway.run import (
             _auto_continue_freshness_window, _is_fresh_gateway_interruption,
-            _last_transcript_timestamp, _prepare_resume_pending_message, _uses_telegram_observed_group_context, build_resume_recovery_note,
+            _last_transcript_timestamp, _prepare_resume_pending_message, _observed_group_context_platform, build_resume_recovery_note,
         )
         ctx = self._ctx
         persist_override: Optional[Any] = ctx.persist_user_message
@@ -1208,7 +1208,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if self._live_resume_history is not None:
                 return ResumeEvidence(self._live_resume_history)
             return resume_evidence_history(self._runner.session_store, entry, ctx, agent_history,
-                                           separate_observed=_uses_telegram_observed_group_context(ctx.channel_prompt))
+                                           separate_observed=_observed_group_context_platform(ctx.channel_prompt) is not None)
 
         if resume_pending and (interruption_is_fresh or mark_is_fresh):
             # Empty message = the startup auto-resume turn; there is no NEW user message.
@@ -1282,7 +1282,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                         persist_user_message_override, persist_user_timestamp_override):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
-        from gateway.run import _wrap_current_message_with_observed_context
+        from gateway.run_observed_context import _wrap_current_message_with_observed_context
         from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
@@ -1308,7 +1308,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if observed_group_context else persist_user_message_override)
             run_message, persist_user_message = _reply_context_model_message(
                 run_message, (ctx.persist_user_display_metadata or {}).get('reply_to'), persist_user_message)
-            api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
+            api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context, ctx.channel_prompt)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
             api = api_execution.get()

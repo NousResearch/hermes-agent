@@ -364,26 +364,57 @@ def _append_skipped_tool_results(
     return True
 
 
+def _provider_injected_tool_names(agent) -> set[str]:
+    """Memory-provider and context-engine tools granted here but absent from the registry.
+
+    Bridge scope is registry-backed, so ``tool_call`` otherwise rejects them as out of
+    session (#34520). Memory names follow ``memory_provider_tools_exposed`` — the same
+    gate as injection, including the #5544 toolset leak guard. Context-engine names are
+    already gated when stored. A name the registry owns is left to that scope: a tool
+    upstream moved into the registry must not re-enter through this union.
+    """
+    names: set[str] = set()
+    manager = getattr(agent, "_memory_manager", None)
+    if manager is not None and getattr(agent, "tools", None) is not None:
+        from agent.memory_manager_tools import memory_provider_tools_exposed
+
+        if memory_provider_tools_exposed(agent):
+            names.update(manager.get_all_tool_names())
+    context_names = getattr(agent, "_context_engine_tool_names", None)
+    if context_names:
+        names.update(context_names)
+    if not names:
+        return set()
+    from tools.tool_search_catalog import _registry_entry
+
+    return {n for n in names if isinstance(n, str) and n and _registry_entry(n) is None}
+
+
 def _tool_search_scoped_names(agent) -> frozenset:
     """Deferrable tool names the session may invoke via ``tool_call``; the unwrap bypasses
     the bridge's scope check in ``tools.calls.handle_function_call``, so restricted sessions
-    validate against this set. Read through the ``get_tool_definitions`` memo on every call
-    and never copied onto the agent: the memo expires with the check_fn verdicts it was
-    filtered on, a per-agent copy keyed on registry generation would not, and a recovered
-    MCP server's tools would stay uncallable for the agent's lifetime."""
+    validate against this set. Also includes registry-invisible memory and context-engine
+    tools this session was actually granted. Read through the ``get_tool_definitions`` memo
+    on every call and never copied onto the agent: the memo expires with the check_fn
+    verdicts it was filtered on, a per-agent copy keyed on registry generation would not,
+    and a recovered MCP server's tools would stay uncallable for the agent's lifetime."""
     try:
         from tools import schemas as tool_schemas
         from tools import deferral as _ts
     except Exception:
         return frozenset()
     try:
-        return _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
+        names = _ts.scoped_deferrable_names(tool_schemas.get_tool_definitions(
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),
             disabled_toolsets=getattr(agent, "disabled_toolsets", None),
             quiet_mode=True, skip_tool_search_assembly=True,
         ) or [])
     except Exception:
-        return frozenset()
+        names = frozenset()
+    provider_names = _provider_injected_tool_names(agent)
+    if provider_names:
+        names = frozenset(set(names) | provider_names)
+    return names
 
 
 def _canonical_tool_name(function_name: str) -> str:
@@ -410,11 +441,14 @@ def _unwrap_tool_search_call(agent, function_name: str, function_args: dict,
         from tools import deferral as _ts
         if function_name != _ts.TOOL_CALL_NAME:
             return function_name, function_args, None
-        underlying, underlying_args, err = _ts.resolve_underlying_call(function_args)
+        scoped = _tool_search_scoped_names(agent)
+        underlying, underlying_args, err = _ts.resolve_underlying_call(
+            function_args, allowed_names=scoped,
+        )
         # Connector batches keep the wrapper: scope/probe/hooks run per entry in the batch dispatcher.
         if err or not underlying or underlying == _ts.CONNECTOR_BATCH_SENTINEL:
             return function_name, function_args, None
-        if underlying not in _tool_search_scoped_names(agent):
+        if underlying not in scoped:
             if underlying.startswith("mcp__"):
                 from tools.mcp.manager import lookup_parked_mcp_tool  # health: allow PLC0415 -- keep MCP runtime lazy on non-MCP calls
                 if lookup_parked_mcp_tool(underlying) is not None:

@@ -13,6 +13,7 @@ import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gatewa
 
 import {
   $portalAgentAvatars,
+  $portalAgentPhotos,
   formatOrbShape,
   isSafeAvatarDataUrl,
   parseOrbShape,
@@ -185,12 +186,18 @@ async function fetchServerAvatarPhoto(
 
 const allAvatarsSyncInFlight = new Map<string, Promise<void>>()
 
+interface AppearanceSnapshot {
+  avatars: ReturnType<typeof $portalAgentAvatars.get>
+  photos: ReturnType<typeof $portalAgentPhotos.get>
+}
+
 async function applyServerRowToLocal(
   owner: PortalAgentOwner,
   row: ProfilesListRow,
   startEpoch: number,
   /** The source that supplied the row; asset reads ride it while the cache stays under `owner`. */
-  fetchOwner: PortalAgentOwner = owner
+  fetchOwner: PortalAgentOwner = owner,
+  initial?: AppearanceSnapshot
 ): Promise<void> {
   const profile = ownerProfile(owner)
   const connectionId = ownerConnection(owner)
@@ -209,35 +216,40 @@ async function applyServerRowToLocal(
     connectionId
   )
 
-  const patch: { color?: null | string; image?: null | string; index?: number; inverted?: boolean } = {}
+  // Bot Mode bypasses the settings write epoch. Check the color at both writes,
+  // since an edit can land during either the list or the asset request.
+  const before = initial?.avatars[key]
+  const canApplyColor = () => 'color' in meta && (!initial || before?.color === $portalAgentAvatars.get()[key]?.color)
+  const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
 
-  if ('color' in meta) {
-    const nextColor = typeof meta.color === 'string' && meta.color.trim() ? meta.color.trim() : null
-    patch.color = nextColor
-
-    if (!connectionId || connectionId === 'local') {
-      setProfileColor(profile, nextColor)
-    }
-  }
-
-  const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
-
-  if (orb) {
-    patch.index = orb.index
-    patch.inverted = orb.inverted
+  if ((!connectionId || connectionId === 'local') && canApplyColor()) {
+    setProfileColor(profile, nextColor)
   }
 
   const nextPhoto = await fetchServerAvatarPhoto(fetchOwner, profile, row, meta, local.image)
-
-  if (nextPhoto !== undefined) {
-    patch.image = nextPhoto
-  }
 
   if ((appearanceWriteEpoch.get(key) ?? 0) !== startEpoch) {
     return
   }
 
-  if (patch.index !== undefined || patch.inverted !== undefined || patch.image !== undefined || 'color' in patch) {
+  const patch: PortalAgentAppearancePatch = {}
+  const current = $portalAgentAvatars.get()[key]
+  const orb = parseOrbShape(typeof meta.shape === 'string' ? meta.shape : null)
+
+  if (canApplyColor()) {
+    patch.color = nextColor
+  }
+
+  if (orb && (!initial || (before?.index === current?.index && before?.inverted === current?.inverted))) {
+    patch.index = orb.index
+    patch.inverted = orb.inverted
+  }
+
+  if (nextPhoto !== undefined && (!initial || initial.photos[key] === $portalAgentPhotos.get()[key])) {
+    patch.image = nextPhoto
+  }
+
+  if (Object.keys(patch).length > 0) {
     setPortalAgentAvatar(profile, patch, connectionId)
   }
 }
@@ -265,6 +277,7 @@ export async function syncProfileAvatarFromGateway(owner: PortalAgentOwner): Pro
 /** Hydrate every profile's custom artwork/appearance from one `profiles.list` call on boot and
  *  gateway reconnect so in-memory `$portalAgentPhotos` never stays empty after reload/restart (#166319). */
 export function syncAllProfileAvatarsFromGateway(options?: {
+  background?: boolean
   connectionId?: null | string
   profile?: null | string
 }): Promise<void> {
@@ -287,6 +300,9 @@ export function syncAllProfileAvatarsFromGateway(options?: {
     // Snapshot before the read: a profile edited while this list is in flight
     // must not be overwritten by the row that read started with (#167888).
     const startEpochs = new Map(appearanceWriteEpoch)
+    const initial = options?.background
+      ? { avatars: $portalAgentAvatars.get(), photos: $portalAgentPhotos.get() }
+      : undefined
 
     try {
       result = await requestOnOwner<ProfilesListResult>(owner, 'profiles.list', {
@@ -311,7 +327,7 @@ export function syncAllProfileAvatarsFromGateway(options?: {
       const startEpoch = startEpochs.get(key) ?? 0
       // One gateway answers `profiles.get_asset` for every profile it listed;
       // per-profile backend reads would open secondary connections.
-      tasks.push(applyServerRowToLocal(rowOwner, row, startEpoch, owner))
+      tasks.push(applyServerRowToLocal(rowOwner, row, startEpoch, owner, initial))
     }
 
     await Promise.allSettled(tasks)

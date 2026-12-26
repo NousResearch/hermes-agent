@@ -16,10 +16,15 @@ from __future__ import annotations
 import ast
 import codecs
 import io
+import logging
 import os
 import subprocess
+import threading
 import tokenize
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from datetime import datetime, timezone, UTC
+from multiprocessing import get_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, List, Optional, Tuple
 
@@ -38,6 +43,8 @@ from tools.skills_guard import (
 
 if TYPE_CHECKING:
     from hermes_cli.plugin_catalog import ReviewedScanFinding
+
+logger = logging.getLogger(__name__)
 
 PLUGIN_SCANNER_VERSION = "plugin-guard-v17"
 
@@ -520,6 +527,31 @@ def reviewed_finding_lines(result: ScanResult) -> list[str]:
             for hit in result.scan_provenance.get("reviewed_findings", ())]
 
 
+def _scan_files(plugin_dir: Path) -> list[Finding]:
+    scanned: list[Finding] = []
+    for f, rel in sorted(_walk(plugin_dir)):
+        if f.is_file() and not f.is_symlink():
+            scanned.extend(_filter_findings(scan_file(f, rel_path=rel), rel, f))
+    return scanned
+
+
+def _scan_files_off_loop(plugin_dir: Path) -> list[Finding]:
+    """:func:`_scan_files`, in its own process when a server runs it on a worker thread (the scan holds the GIL)."""
+    if threading.current_thread() is threading.main_thread():
+        return _scan_files(plugin_dir)
+    try:
+        with ProcessPoolExecutor(1, mp_context=get_context("spawn"), initializer=_be_nice) as pool:
+            return pool.submit(_scan_files, plugin_dir).result()
+    except (BrokenProcessPool, OSError):
+        logger.warning("plugin scan process failed; scanning %s in this process", plugin_dir.name, exc_info=True)
+        return _scan_files(plugin_dir)
+
+
+def _be_nice() -> None:
+    if hasattr(os, "nice"):
+        os.nice(10)
+
+
 def scan_plugin(plugin_dir: Path, source: str = "", reviewed: Iterable[ReviewedScanFinding] = ()) -> ScanResult:
     """Scan a plugin directory (typically the temp clone); every external plugin is ``community`` trust.
 
@@ -531,9 +563,7 @@ def scan_plugin(plugin_dir: Path, source: str = "", reviewed: Iterable[ReviewedS
     scanned: list[Finding] = []
     if plugin_dir.is_dir():
         scanned.extend(_check_plugin_structure(plugin_dir))
-        for f, rel in sorted(_walk(plugin_dir)):
-            if f.is_file() and not f.is_symlink():
-                scanned.extend(_filter_findings(scan_file(f, rel_path=rel), rel, f))
+        scanned.extend(_scan_files_off_loop(plugin_dir))
     all_findings, reviewed_hits = _split_reviewed(scanned, reviewed)
     verdict = _determine_verdict(all_findings)
     if all_findings:

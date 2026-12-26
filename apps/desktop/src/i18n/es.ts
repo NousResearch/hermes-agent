@@ -29,6 +29,7 @@ import { esPluginUpdate } from './es_plugin_update'
 import { esPluginUpdateAll } from './es_plugin_update_all'
 import { esPreviewWeb } from './es_preview_web'
 import { esProjects } from './es_projects'
+import { esPromptCache } from './es_prompt_cache'
 import { esReportExport } from './es_report_export'
 import { esSharedMetrics } from './es_shared_metrics'
 import { esThemePicker } from './es_theme_picker'
@@ -4134,6 +4135,7 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    imageAttachmentLimit: limit => `Un mensaje puede incluir hasta ${limit} imágenes. Quita las que sobren y vuelve a enviarlo.`,
     ...portalComposerCopy.es,
     message: 'Mensaje',
     switchingProfile: profile => `Cambiando a ${profile}…`,
@@ -5103,12 +5105,7 @@ export const esOverrides = {
       closeCommandCenter: 'Cerrar Centro de comandos',
       openCommandCenter: 'Abrir Centro de comandos',
       showTerminal: 'Mostrar terminal',
-      promptCacheLive: 'Caché activa',
-      promptCacheCold: 'Caché fría',
-      promptCacheLiveTitle: until =>
-        `La caché del prompt sigue activa hasta las ${until}: tu próximo mensaje la reutiliza, cuesta menos y empieza antes`,
-      promptCacheColdTitle: 'La caché del prompt está fría: tu próximo mensaje vuelve a procesar todo el prompt a precio completo',
-      togglePromptCache: 'Caché del prompt',
+      promptCache: esPromptCache,
       hideTerminal: 'Ocultar terminal',
       gateway: 'Gateway',
       gatewayReady: 'listo',
@@ -5291,6 +5288,7 @@ export const esOverrides = {
     largeBody: (label, size) => `${label} pesa ${size}. Los archivos grandes pueden tardar un momento en cargarse.`,
     previewAnyway: 'Previsualizar de todos modos',
     truncated: 'Vista previa truncada en el límite de tamaño.',
+    notUtf8: 'Este archivo no está en UTF-8: algunos caracteres no se pueden mostrar, así que aquí es de solo lectura.',
     noInlineTitle: 'Sin vista previa inline',
     noInlineBody: mimeType => `${mimeType || 'Este tipo de archivo'} aún puede adjuntarse como contexto.`,
     edit: 'Editar',
@@ -5813,6 +5811,10 @@ export const esOverrides = {
       failedOne: '1 paso falló',
       failedMany: count => `${count} pasos fallaron`,
       statusRunning: 'En ejecución',
+      delegateDone: (done, total) => `${done} de ${total} listas`,
+      delegateRunning: count => `${count} en ejecución`,
+      delegateWaiting: count => `${count} en espera`,
+      delegateCancelled: count => `${count} cancelados`,
       statusError: 'Error',
       statusRecovered: 'Recuperado',
       statusDone: 'Listo',

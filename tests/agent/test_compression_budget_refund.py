@@ -231,7 +231,7 @@ def _run_marathon_turn(
         patch(
             "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps(
-                {"ok": True, "payload": BIG_TOOL_RESULT}
+                {"ok": True, "payload": f"{args}:{BIG_TOOL_RESULT}"}
             ),
         ),
     ):

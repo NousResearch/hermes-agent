@@ -932,7 +932,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # clarify with the next message; otherwise that text would hit the agent path while
             # it's still blocked in clarify ("Interrupting current task" loop).
             try:
-                flipped = clarify_gateway.mark_awaiting_text(clarify_id)
+                flipped = clarify_gateway.mark_awaiting_text(clarify_id, literal=True)
             except Exception:
                 logger.exception("[whatsapp_cloud] mark_awaiting_text failed for %s", clarify_id)
                 flipped = False

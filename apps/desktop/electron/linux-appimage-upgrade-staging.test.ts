@@ -690,7 +690,8 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
     }))
 
     const result = await guardLinuxAppImageLaunch({
-      dialog: { showMessageBox: vi.fn(async () => ({ response: 0, checkboxChecked: false })) },
+      // Quit. The first button, Try again, runs the check again.
+      dialog: { showMessageBox: vi.fn(async () => ({ response: 1, checkboxChecked: false })) },
       appName: 'Hermes',
       isPackaged: true,
       installStamp: makeStableStamp('v0.25.0'),
@@ -709,7 +710,7 @@ describe('guardLinuxAppImageLaunch staged upgrades', () => {
       reason: 'state-compat-blocked',
       stopClass: 'state_compat_unverified'
     })
-    expect(checkStateCompat).toHaveBeenCalledWith(payloadRoot)
+    expect(checkStateCompat).toHaveBeenCalledExactlyOnceWith(payloadRoot)
     expect(JSON.parse(fs.readFileSync(markerPath, 'utf8')).staged).toBe(true)
   })
 })

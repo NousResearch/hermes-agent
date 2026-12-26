@@ -44,6 +44,7 @@ import type {
   PluginUpdateTranslations
 } from './types_plugin_update'
 import type { SidebarProjectsTranslations } from './types_projects'
+import type { PromptCacheCopy } from './types_prompt_cache'
 import type { RightSidebarTranslations } from './types_right_sidebar'
 import type { SandboxCopy } from './types_sandbox'
 import type { SharedMetricsTranslations } from './types_shared_metrics'
@@ -3378,6 +3379,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     queueStuckBody: string
     queueDroppedTitle: string
     queueDroppedBody: string
+    imageAttachmentLimit: (limit: number) => string
     terminalSelectionMissingTitle: string
     terminalSelectionMissingBody: string
     queuedTerminalSelectionExpiredBody: string
@@ -4074,11 +4076,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
-      promptCacheLive: string
-      promptCacheCold: string
-      promptCacheLiveTitle: (until: string) => string
-      promptCacheColdTitle: string
-      togglePromptCache: string
+      promptCache: PromptCacheCopy
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string
@@ -4198,6 +4196,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     largeBody: (label: string, size: string) => string
     previewAnyway: string
     truncated: string
+    notUtf8: string
     noInlineTitle: string
     noInlineBody: (mimeType: string) => string
     edit: string
@@ -4685,6 +4684,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       failedOne: string
       failedMany: (count: number) => string
       statusRunning: string
+      /** Delegate card summary: settled children of the call, out of all of them. */
+      delegateDone: (done: number, total: number) => string
+      delegateRunning: (count: number) => string
+      /** Children not started yet or not being watched. */
+      delegateWaiting: (count: number) => string
+      delegateCancelled: (count: number) => string
       statusError: string
       statusRecovered: string
       statusDone: string

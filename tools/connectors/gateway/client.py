@@ -888,7 +888,8 @@ def _mask_search(found: dict[str, Any]) -> dict[str, Any]:
 
     for result in found.get("results", []):
         for key in ("tools", "related_tools"):
-            result[key] = [slug for slug in result.get(key) or [] if not _off_slug(slug)]
+            if result.get(key) is not None:
+                result[key] = [slug for slug in result[key] if not _off_slug(slug)]
         result["connectors"] = [c for c in result.get("connectors") or [] if str(c).lower() not in off]
     found["connections"] = [row for row in found.get("connections", [])
                             if str(row.get("connector", "")).lower() not in off]

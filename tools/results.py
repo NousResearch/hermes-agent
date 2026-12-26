@@ -19,7 +19,7 @@ read_file pagination) are different products and stay separate.
 **Storage.** Tool result persistence -- preserves large outputs instead of truncating. Layers against
 context overflow: (1) per-tool caps inside each tool; (2) ``maybe_persist_tool_result`` —
 output over the tool's threshold is persisted and replaced by a preview + path; canonical home
-is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}.txt`` (works for sessions that never
+is ALWAYS host-side ``$HERMES_HOME/cache/spillover/{id}_{digest}.txt`` (works for sessions that never
 ran a terminal), remote backends get the translated in-sandbox path (probed for readability)
 else a copy in the sandbox temp dir; (3) ``enforce_turn_budget``.
 
@@ -39,14 +39,17 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import PurePath
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+import hermes_constants
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -251,6 +254,7 @@ def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> s
 
 PERSISTED_OUTPUT_TAG = "<persisted-output>"
 PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+_LINK_HEAD_BYTES = 16_384
 STORAGE_DIR = os.path.join(tempfile.gettempdir(), "hermes-results")
 _ARCHIVE_SUBDIRS = (SPILLOVER_SUBDIR, PRUNED_SUBDIR)
 # Fallback spillover age only (unreadable config); the real default is the session
@@ -316,11 +320,29 @@ def expired_archive_fields(path: str) -> dict:
 
 def referenced_spillover_names(spill_dir) -> set | None:
     """Basenames under *spill_dir* (``cache/spillover`` or ``cache/pruned``) still referenced by any
-    message in the home's ``state.db``; ``None`` when the reference set is unknown (see
-    :func:`referenced_archive_refs`)."""
-    refs = referenced_archive_refs(spill_dir.parent.parent)
+    message in the home's ``state.db``, or for a spill by a prune original such a message names;
+    ``None`` when the reference set is unknown (see :func:`referenced_archive_refs`)."""
+    home = spill_dir.parent.parent
+    refs = referenced_archive_refs(home)
     prefix = f"cache/{spill_dir.name}/"
+    if refs and prefix == SPILLOVER_SUBDIR + "/":
+        try:
+            for ref in [ref for ref in refs if ref.startswith(PRUNED_SUBDIR + "/")]:
+                refs.update(prefix + name for name in spills_linked_from(home / ref))
+        except OSError:
+            return None  # an unreadable original may link any spill: keep them all
     return None if refs is None else {ref[len(prefix):] for ref in refs if ref.startswith(prefix)}
+
+
+def spills_linked_from(original) -> set:
+    """Spill basenames the prune original at *original* links to. The original of an oversized result is
+    only its preview and the path of the full file. That block is small, so a bounded head is read."""
+    try:
+        with open(original, "rb") as fh:
+            head = fh.read(_LINK_HEAD_BYTES).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    return spillover_names_in_text(head) if PERSISTED_OUTPUT_TAG in head else set()
 
 
 def referenced_archive_refs(home) -> set | None:
@@ -431,14 +453,37 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         spill_dir = get_hermes_home() / subdir
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / filename
-        with open(path, "xb" if exclusive else "wb") as fh:  # exclusive: never overwrite another original
+        # Call IDs repeat across sessions. Claim each filename atomically, including
+        # the fallback: a prior transcript may still refer to either path.
+        while True:
+            try:
+                stream = open(path, "xb")
+            except FileExistsError:
+                if exclusive:
+                    raise
+                if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    # Renew before cleanup: this turn has not recorded its reference yet.
+                    os.utime(path, None)
+                    _prune_spillover_once()
+                    return str(path)
+                if path.name == filename:
+                    path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+                else:
+                    # An identical retry may reach the fallback while it is still being
+                    # written. Save a separate copy rather than waiting or losing the link.
+                    path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
+                    stream = open(path, "xb")
+                    break
+            else:
+                break
+        with stream as fh:
             created = True
             fh.write(data)
         persisted_size = os.stat(path).st_size
         # Size first (cheap), then the bytes: the content is already in memory.
         exact = persisted_size == len(data) and path.read_bytes() == data
     except OSError as exc:
-        if exclusive and created:
+        if created:
             try:
                 path.unlink()
             except OSError as cleanup_error:
@@ -557,10 +602,48 @@ def _archive_stub_path(host_path: str) -> str | None:
     return f"{PurePath(display_hermes_home()).as_posix()}/{rel.as_posix()}"
 
 
+# A saved result whose name ends in the digest of its content (a retry suffix may follow).
+_CONTENT_NAMED_RE = re.compile(
+    r"(?:^|/)(cache/(?:spillover|pruned)/[A-Za-z0-9_.-]*_([0-9a-f]{16})(?:_[0-9a-f]{32})?\.(?:txt|json))\Z")
+
+
+def _content_named(filename: str, content: str) -> str:
+    """*filename* plus a digest of *content*, which is how a moved file proves it is the result a pointer names."""
+    stem, ext = os.path.splitext(filename)
+    return f"{stem}_{hashlib.sha256(content.encode('utf-8', errors='replace')).hexdigest()[:16]}{ext}"
+
+
+@lru_cache(maxsize=32)
+def _file_digest(path: str, _mtime_ns: int, _size: int) -> str:
+    """Digest of the file at *path*, streamed; the stat arguments let every later page of an unchanged file reuse it."""
+    with open(path, "rb") as fh:
+        return hashlib.file_digest(fh, "sha256").hexdigest()[:16]
+
+
+def current_archive_path(path: str, resolved):
+    """The file to read for *path*: *resolved* while it exists, else this home's copy of the saved result it names
+    (a pointer recorded before the home moved), else *resolved*, which reports the miss.
+
+    Session and call ids repeat across homes, so the name alone proves nothing: a copy counts only when its bytes
+    match the digest in its name. Results saved before names carried one are readable in place only."""
+    match = _CONTENT_NAMED_RE.search(path.replace("\\", "/"))
+    if match is None or os.path.exists(resolved):
+        return resolved
+    candidate = hermes_constants.get_hermes_home() / match[1]
+    try:
+        if candidate.is_file():
+            info = candidate.stat()
+            if _file_digest(str(candidate), info.st_mtime_ns, info.st_size) == match[2]:
+                return candidate
+    except OSError as exc:
+        logger.debug("Moved archive %s is unreadable: %s", candidate, exc)
+    return resolved
+
+
 def write_pruned_original(content: str, session_id: str, tool_name: str, tool_call_id: str) -> tuple[str, str] | None:
     """Archive one tool result's full original before the proactive prune shortens it.
 
-    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>.<json|txt>`` (``.json``
+    Writes ``$HERMES_HOME/cache/pruned/<session>_<UTC stamp>_<tool>_<short id>_<digest>.<json|txt>`` (``.json``
     when the body parses as JSON), read back and compared byte-for-byte like a spill. Returns
     ``(host path, stub path)``; the stub path is the ``~/``-relative display path, always ``/``-separated so
     the reference scan finds ``cache/pruned/<name>``; on a sandboxed backend it is the path the sandbox reads
@@ -572,20 +655,22 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
         ext = "json"
     except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
-    from hermes_constants import get_hermes_home
-    if _archive_backend() is None:
+    if (backend := _archive_backend()) is None:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_id = hashlib.sha256(str(tool_call_id or "").encode("utf-8")).hexdigest()[:8]
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    home = hermes_constants.get_hermes_home()
+    archive_dir = home / PRUNED_SUBDIR
     # Resumed histories can repeat a tool_call_id: suffix until the name is free, then create exclusively.
     filename = next(
         name for n in range(1_000)
-        if not (archive_dir / (name := _safe_result_filename(
-            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext))).exists())
+        if not (archive_dir / (name := _content_named(_safe_result_filename(
+            f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext), content))).exists())
     host_path = str(archive_dir / filename)
-    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
+    if (written := _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True)) is None:
         return None
+    if backend == "local" and written == host_path:  # saved under this home: its name is already relative to it
+        return host_path, f"{PurePath(hermes_constants.display_hermes_home(home)).as_posix()}/{PRUNED_SUBDIR}/{filename}"
     stub = _archive_stub_path(host_path)
     return (host_path, stub) if stub else None
 
@@ -596,14 +681,20 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 # back. A result whose write fails keeps its full body; the files share the spillover sweeper above.
 
 ARCHIVE_POINTER_SEP = " — full result: "
-_ARCHIVE_POINTER_RE = re.compile(r" — full result: \S*cache/pruned/[A-Za-z0-9_.-]+")
+# A displayed home may contain spaces. The writer appends the pointer at the end of the stub,
+# before any safety suffix. A read_file result can itself quote a stub, so don't search a whole envelope.
+_ARCHIVE_POINTER_RE = re.compile(
+    r' — full result: (?:\S*|(?:~/|/|[A-Za-z]:/)[^\r\n"]*/)cache/pruned/[A-Za-z0-9_.-]+\Z')
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 
 
 def has_archive_pointer(content: str) -> bool:
     """True for a prune stub that names its archived original: already shortened, never re-summarized
     (the pointer is the only way back to the body)."""
-    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
+    if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
+        return False
+    from agent.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:
@@ -734,18 +825,39 @@ def pruned_archive_refs(rows: Any) -> set[str]:
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
 
 
+def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
+    """Where the sandbox reads each archive. One folder holds them all, so the first translation (backend, container
+    mounts) answers for every plain name; a name that can lead out of the folder is translated on its own."""
+    paths, folder, known = [], None, False
+    for ref in refs:
+        host_path, name = str(home / ref), ref[len(PRUNED_SUBDIR) + 1:]
+        plain = name not in (".", "..") and not os.path.islink(host_path)
+        if plain and known:
+            path = folder and folder + name
+        else:
+            path = _archive_stub_path(host_path)
+            if plain and (path is None or path.endswith("/" + name)):
+                folder, known = path and path[:-len(name)], True
+        if path:
+            paths.append(path)
+    return paths
+
+
 def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
 
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
-    home = get_hermes_home()
-    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+    home = hermes_constants.get_hermes_home()
+    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+        prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+    else:
+        paths = _sandbox_archive_paths(home, sorted(missing))
     return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 
@@ -1142,7 +1254,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     # and the preview carry the pageable text inside an MCP envelope (#90426).
     page = _pageable_text(content)
     persisted_content = page.content
-    filename = _safe_result_filename(tool_use_id)
+    filename = _content_named(_safe_result_filename(tool_use_id), persisted_content)
     preview, has_more = _head_tail_preview(page, config.preview_size) or generate_preview(
         page.preview_lead + persisted_content, max_chars=config.preview_size)
 
@@ -1168,7 +1280,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
         if visible is not None:
             return _persisted(visible, f" [host: {host_path}]")
-        remote_path = f"{_resolve_storage_dir(env)}/{filename}"
+        remote_path = f"{_resolve_storage_dir(env)}/{os.path.basename(host_path or filename)}"
         try:
             if _write_to_sandbox(persisted_content, remote_path, env):
                 return _persisted(remote_path)

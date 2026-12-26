@@ -3,6 +3,7 @@
 from copy import deepcopy
 import json
 
+from agent.anthropic_message_convert import _sanitize_tool_id
 from agent.message_sanitization import deterministic_call_id, uniquify_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id
 from agent.transports.types import ToolCall
@@ -55,7 +56,7 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
             children.append(child)
         replacements[parent_id] = children
     if provider_data and replacements:
-        replace_native_tool_blocks(provider_data, replacements)
+        replace_native_tool_blocks(provider_data, replacements, calls=tool_calls)
     before = [coalesce_tool_call_id(tc) for tc in expanded]
     uniquify_tool_call_ids(expanded)
     if provider_data and replacements:
@@ -64,41 +65,84 @@ def expand_local_tool_batches(tool_calls: list, *, provider_data: dict | None = 
     return expanded
 
 
+def _match_native_positions(blocks: list, tool_id, original: list[str], *, allow_sanitized: bool) -> list[int] | None:
+    """Block indices matching *original* tool IDs verbatim, or sanitized for Anthropic capture."""
+    positions = [i for i, block in enumerate(blocks) if tool_id(block) is not None]
+    seen = [tool_id(blocks[i]) for i in positions]
+    if seen == original:
+        return positions
+    if allow_sanitized and seen == [_sanitize_tool_id(i) for i in original]:
+        return positions
+    return None
+
+
 def sync_native_tool_ids(provider_data: dict, original: list[str], calls: list) -> None:
     """Match the complete pre-repair sequence, including repeated ids, before updating replay."""
     final = [coalesce_tool_call_id(tc) for tc in calls]
     if final == original:
         return
-    from agent.anthropic_message_convert import _sanitize_tool_id
     for key, tool_id in (("anthropic_content_blocks", _anthropic_tool_id),
                          ("bedrock_content_blocks", _bedrock_tool_id)):
         blocks = provider_data.get(key)
         if not isinstance(blocks, list):
             continue
-        positions = [i for i, block in enumerate(blocks) if tool_id(block) is not None]
-        seen = [tool_id(blocks[i]) for i in positions]
+        is_anthropic = key == "anthropic_content_blocks"
         # Anthropic capture stores sanitized ids ([a-zA-Z0-9_-]); calls keep the raw ones.
-        if seen != original and seen != [_sanitize_tool_id(i) for i in original]:
+        positions = _match_native_positions(blocks, tool_id, original, allow_sanitized=is_anthropic)
+        if positions is None:
             continue
         updated = blocks.copy()
         for i, new_id in zip(positions, final):
             block = blocks[i]
-            if tool_id(block) != new_id:
-                if key == "anthropic_content_blocks":
-                    updated[i] = {**block, "id": new_id}
+            target_id = _sanitize_tool_id(new_id) if is_anthropic else new_id
+            if tool_id(block) != target_id:
+                if is_anthropic:
+                    updated[i] = {**block, "id": target_id}
                 else:
-                    updated[i] = {**block, "toolUse": {**block["toolUse"], "toolUseId": new_id}}
+                    updated[i] = {**block, "toolUse": {**block["toolUse"], "toolUseId": target_id}}
         provider_data[key] = updated
 
 
-def replace_native_tool_blocks(provider_data: dict, replacements: dict) -> None:
+def _unambiguous_sanitized_replacements(replacements: dict) -> dict:
+    """Map sanitized IDs to replacement lists only when no two raw keys collide."""
+    by_sanitized: dict[str, list] = {}
+    counts: dict[str, int] = {}
+    for key, children in replacements.items():
+        if isinstance(key, str):
+            sanitized = _sanitize_tool_id(key)
+            counts[sanitized] = counts.get(sanitized, 0) + 1
+            by_sanitized[sanitized] = children
+    return {k: v for k, v in by_sanitized.items() if counts[k] == 1 and k not in replacements}
+
+
+def replace_native_tool_blocks(provider_data: dict, replacements: dict, *, calls: list | None = None) -> None:
     """Native providers replay ordered blocks instead of rebuilding them from
     tool_calls. Replace the matching tool block in place, preserving signed
     thinking/text blocks and their order exactly."""
-    for key, replace in (("anthropic_content_blocks", _anthropic_children),
-                         ("bedrock_content_blocks", _bedrock_children)):
-        if blocks := provider_data.get(key):
-            provider_data[key] = [child for block in blocks for child in replace(block, replacements)]
+    original = [coalesce_tool_call_id(tc) for tc in calls] if calls is not None else None
+    sanitized_fallback = _unambiguous_sanitized_replacements(replacements) if original is None else {}
+    for key, tool_id, render in (("anthropic_content_blocks", _anthropic_tool_id, _render_anthropic_children),
+                                 ("bedrock_content_blocks", _bedrock_tool_id, _render_bedrock_children)):
+        blocks = provider_data.get(key)
+        if not blocks:
+            continue
+        is_anthropic = key == "anthropic_content_blocks"
+        positions = (_match_native_positions(blocks, tool_id, original, allow_sanitized=is_anthropic)
+                     if original is not None else None)
+        if positions is not None and original is not None:
+            by_pos = dict(zip(positions, original))
+            provider_data[key] = [
+                item for idx, block in enumerate(blocks)
+                for item in (render(block, replacements[by_pos[idx]])
+                             if idx in by_pos and by_pos[idx] in replacements else [block])
+            ]
+            continue
+        lookup = {**sanitized_fallback, **replacements} if is_anthropic else replacements
+        updated = []
+        for block in blocks:
+            bid = tool_id(block)
+            updated.extend(render(block, lookup[bid]) if bid in lookup else [block])
+        provider_data[key] = updated
 
 
 def prune_native_tool_blocks(provider_data: dict, emitted: list, kept: list) -> None:
@@ -110,14 +154,31 @@ def prune_native_tool_blocks(provider_data: dict, emitted: list, kept: list) -> 
     Only blocks naming a dropped call go; thinking/text blocks, signatures,
     unattributable tool blocks and block order are kept exactly.
     """
+    emitted_ids = [coalesce_tool_call_id(tc) for tc in emitted]
     kept_ids = {coalesce_tool_call_id(tc) for tc in kept}
-    dropped = {coalesce_tool_call_id(tc) for tc in emitted} - kept_ids - {""}
-    if not dropped:
+    dropped = set(emitted_ids) - kept_ids - {""}
+    kept_obj_ids = {id(tc) for tc in kept}
+    by_identity = kept_obj_ids <= {id(tc) for tc in emitted} and len(kept_obj_ids) < len(emitted)
+    if not dropped and not by_identity:
         return
+    kept_sanitized = {_sanitize_tool_id(i) for i in kept_ids}
+    anthropic_dropped = ({_sanitize_tool_id(i) for i in dropped} | dropped) - kept_sanitized
     for key, tool_id in (("anthropic_content_blocks", _anthropic_tool_id),
                          ("bedrock_content_blocks", _bedrock_tool_id)):
-        if blocks := provider_data.get(key):
-            provider_data[key] = [block for block in blocks if tool_id(block) not in dropped]
+        blocks = provider_data.get(key)
+        if not blocks:
+            continue
+        is_anthropic = key == "anthropic_content_blocks"
+        positions = (_match_native_positions(blocks, tool_id, emitted_ids, allow_sanitized=is_anthropic)
+                     if by_identity else None)
+        if positions is not None:
+            drop_indices = {pos for pos, tc in zip(positions, emitted) if id(tc) not in kept_obj_ids}
+            if drop_indices:
+                provider_data[key] = [block for idx, block in enumerate(blocks) if idx not in drop_indices]
+            continue
+        id_drop = anthropic_dropped if is_anthropic else dropped
+        if id_drop:
+            provider_data[key] = [block for block in blocks if tool_id(block) not in id_drop]
 
 
 def _anthropic_tool_id(block):
@@ -129,18 +190,12 @@ def _bedrock_tool_id(block):
     return tool.get("toolUseId") if isinstance(tool, dict) else None
 
 
-def _anthropic_children(block, replacements):
-    children = replacements.get(block.get("id")) if block.get("type") == "tool_use" else None
-    if children is None:
-        return [block]
-    return [{**block, "id": coalesce_tool_call_id(child), "name": child.function.name,
+def _render_anthropic_children(block, children):
+    return [{**block, "id": _sanitize_tool_id(coalesce_tool_call_id(child)), "name": child.function.name,
              "input": json.loads(child.function.arguments)} for child in children]
 
 
-def _bedrock_children(block, replacements):
-    tool = block.get("toolUse")
-    children = replacements.get(tool.get("toolUseId")) if isinstance(tool, dict) else None
-    if children is None:
-        return [block]
+def _render_bedrock_children(block, children):
+    tool = block["toolUse"]
     return [{**block, "toolUse": {**tool, "toolUseId": coalesce_tool_call_id(child), "name": child.function.name,
                                  "input": json.loads(child.function.arguments)}} for child in children]

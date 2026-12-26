@@ -350,7 +350,7 @@ def validate_tool_calls(
     if repaired_ids and provider_data:
         from agent.tool_call_batches import replace_native_tool_blocks
         replace_native_tool_blocks(provider_data, {coalesce_tool_call_id(tc): [tc] for tc in tool_calls
-                                                   if id(tc) in repaired_ids})
+                                                   if id(tc) in repaired_ids}, calls=tool_calls)
     # Counted here, before any exit or normalization, so every emitted call is seen once as the model sent it.
     from hermes_cli.observability.shared_metrics_model import record_tool_call_quality
     record_tool_call_quality(agent, tool_calls, repaired_ids)

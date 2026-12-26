@@ -260,3 +260,41 @@ def test_expansion_keeps_native_blocks_paired_when_a_sibling_is_renamed():
     assert len(set(ids)) == 3
     assert [b["id"] for b in data["anthropic_content_blocks"][1:]] == ids
     assert data["anthropic_content_blocks"][0] is signed
+
+
+def test_expansion_replaces_sanitized_anthropic_batch_and_keeps_sibling_paired():
+    """Captured Anthropic blocks hold sanitized IDs; expansion and sibling rename must stay paired."""
+    from agent.anthropic_message_convert import _sanitize_tool_id, convert_messages_to_anthropic
+    from agent.message_sanitization import deterministic_call_id
+    from agent.tool_call_batches import expand_local_tool_batches
+    from agent.transports.anthropic import AnthropicTransport
+
+    def _block(**fields):
+        return SimpleNamespace(model_dump=lambda **_: dict(fields), **fields)
+
+    local = {"name": "mcp__fixture__read", "arguments": {"path": "alpha"}}
+    remote = {"name": "connectors__drive__list", "arguments": {}}
+    batch_input = {"calls": [local, remote]}
+    # Raw ID contains '.' so Anthropic capture stores 'batch_1', while tool_calls keep 'batch.1'.
+    colliding_id = deterministic_call_id("tool_call", "batch.1" + json.dumps({"calls": [remote]}, ensure_ascii=False), 1)
+    response = SimpleNamespace(stop_reason="tool_use", content=[
+        _block(type="thinking", thinking="opaque", signature="signed"),
+        _block(type="tool_use", id="batch.1", name="tool_call", input=batch_input),
+        _block(type="tool_use", id=colliding_id, name="read_file", input={"path": "x"}),
+        _block(type="tool_use", id="sib.2", name="read_file", input={"path": "y"}),
+    ])
+    msg = AnthropicTransport().normalize_response(response)
+    expanded = expand_local_tool_batches(msg.tool_calls, provider_data=msg.provider_data)
+    expected_wire_ids = [_sanitize_tool_id(c.id) for c in expanded]
+
+    assert len(set(c.id for c in expanded)) == 4
+    assert [b["id"] for b in msg.provider_data["anthropic_content_blocks"][1:]] == expected_wire_ids
+    row = {"role": "assistant", "content": "", **msg.provider_data, "tool_calls": [
+        {"id": c.id, "type": "function", "function": {"name": c.function.name, "arguments": c.function.arguments}}
+        for c in expanded]}
+    results = [{"role": "tool", "tool_call_id": c.id, "content": "ok"} for c in expanded]
+    _, wire = convert_messages_to_anthropic([{"role": "user", "content": "go"}, row, *results])
+    uses = [b for b in wire[1]["content"] if b.get("type") == "tool_use"]
+    assert [b["id"] for b in uses] == [b["tool_use_id"] for b in wire[2]["content"] if b.get("type") == "tool_result"] == expected_wire_ids
+    assert [b["input"] for b in uses[:2]] == [{"calls": [local]}, {"calls": [remote]}]
+    assert wire[1]["content"][0]["signature"] == "signed"

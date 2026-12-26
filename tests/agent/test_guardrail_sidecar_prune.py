@@ -172,3 +172,33 @@ def test_duplicate_call_leaves_anthropic_sidecar(monkeypatch):
     # The AnthropicBedrock -> Converse fallback replays this sidecar for Claude.
     blocks = _assert_every_tool_use_answered(row)
     assert json.dumps(blocks[0]["reasoningContent"]["reasoningText"]["signature"]) == '"sig-1"'
+
+
+@pytest.mark.parametrize(("ids", "expected_ids"), [
+    (("call.a", "call.dup", "call.b"), ["call_a", "call_b"]),
+    (("call.a", "call:a", "call.b"), ["call_a", "call_b"]),
+])
+def test_duplicate_sanitized_and_colliding_ids_leave_anthropic_sidecar(monkeypatch, ids, expected_ids):
+    """Anthropic capture sanitizes tool IDs; pruning must drop only the dropped call's block."""
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+    from agent.transports.anthropic import AnthropicTransport
+
+    def _block(**fields):
+        return SimpleNamespace(model_dump=lambda **_: dict(fields), **fields)
+
+    response = SimpleNamespace(stop_reason="tool_use", content=[
+        _block(type="thinking", thinking="plan", signature="sig-1"),
+        _block(type="tool_use", id=ids[0], name="read_file", input={"path": "a"}),
+        _block(type="tool_use", id=ids[1], name="read_file", input={"path": "a"}),
+        _block(type="tool_use", id=ids[2], name="read_file", input={"path": "b"}),
+    ])
+    message = AnthropicTransport().normalize_response(response)
+    row = _run_round(monkeypatch, message)
+
+    assert [b["id"] for b in row["anthropic_content_blocks"] if b["type"] == "tool_use"] == expected_ids
+    results = [{"role": "tool", "tool_call_id": tc["id"], "content": "ok"} for tc in row["tool_calls"]]
+    _, wire = convert_messages_to_anthropic([{"role": "user", "content": "go"}, row, *results])
+    uses = [b["id"] for b in wire[1]["content"] if b.get("type") == "tool_use"]
+    answered = [b["tool_use_id"] for b in wire[2]["content"] if b.get("type") == "tool_result"]
+    assert uses == answered == expected_ids
+    assert wire[1]["content"][0]["signature"] == "sig-1"

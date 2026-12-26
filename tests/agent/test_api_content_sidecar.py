@@ -724,7 +724,17 @@ class TestWireInvariant:
             return True
 
         compressor.should_compress = _should_compress
-        compressor.compress = lambda _msgs, **_kw: [dict(m) for m in compacted]
+        def _compress(msgs, **_kw):
+            # Like the built-in compressor, the restated / carried request records the turn's message_uid.
+            out: list[dict] = [dict(m) for m in compacted]
+            uid = next(m["message_uid"] for m in reversed(msgs) if m.get("role") == "user")
+            if row_kind == "standalone_restatement":
+                out[-1]["message_uid"] = uid
+            else:
+                out[-1]["_absorbed_message_uids"] = [uid]
+            return out
+
+        compressor.compress = _compress
         agent1.context_compressor = compressor
 
         handler.response_queue.append(_tc_resp("read_file", '{"file_path": "/nonexistent-path"}'))
@@ -1121,6 +1131,8 @@ class TestSessionRowExistsBeforePreflightCompaction:
             # when compression starts — the DB writes right after this call
             # (archive_and_compact / child create_session) reference it.
             seen["row_at_compress"] = session_row(db, sid)
+            # Like the built-in compressor, the surviving current-turn row keeps its message_uid.
+            compacted[-1]["message_uid"] = _messages[-1]["message_uid"]
             return compacted
 
         compressor = MagicMock()

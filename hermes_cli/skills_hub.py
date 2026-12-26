@@ -6,11 +6,13 @@ import logging
 import re
 import shutil
 import sys
+from copy import copy
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from rich.console import Console
+from rich.markup import render
 from rich.panel import Panel
 from rich.table import Table
 
@@ -28,12 +30,12 @@ _TRUST_RANK = {"builtin": 3, "trusted": 2, "community": 1}
 # silently caps the hub (50 and 5000 both truncated). The index is disk-cached and browse
 # paginates client-side. The external limits only apply when the index is unavailable.
 _BROWSE_LIMITS = {
-    "hermes-index": 1000000, "official": 200, "skills-sh": 200, "well-known": 50,
-    "github": 200, "clawhub": 500, "lobehub": 500, "browse-sh": 500}
+    "hermes-index": 1000000, "official": 200, "well-known": 50,
+    "github": 200, "lobehub": 500, "browse-sh": 500}
 # Programmatic (TUI gateway) browse keeps its own, lower caps.
 _BROWSE_API_LIMITS = {
-    "hermes-index": 5000, "official": 100, "skills-sh": 100, "well-known": 25,
-    "github": 100, "clawhub": 50, "lobehub": 50, "browse-sh": 500}
+    "hermes-index": 5000, "official": 100, "well-known": 25,
+    "github": 100, "lobehub": 50, "browse-sh": 500}
 _EXTRA_META_LABELS = (
     ("repo_url", "Repo"), ("detail_url", "Detail Page"), ("index_url", "Index"),
     ("endpoint", "Endpoint"), ("install_command", "Install Command"),
@@ -78,18 +80,24 @@ def _table(*columns, **table_kw) -> Table:
 
 
 def _try(fn, *args):
-    """`fn(*args)`, or None when it raises (adapter probes are best-effort)."""
+    """`fn(*args)`, or None when it raises (adapter probes are best-effort). A revoked skill is an
+    answer, not a failed probe."""
+    from tools.skill_revocation import SkillRevoked
     try:
         return fn(*args)
+    except SkillRevoked:
+        raise
     except Exception:
         return None
 
 
-def _sources():
-    """Source router over all registries (authenticated GitHub when available)."""
+def _sources(identifier: str = ""):
+    """Source router over all registries (authenticated GitHub when available), or only the adapters
+    that may look ``identifier`` up as given."""
     from tools.skills_hub_github import GitHubAuth
-    from tools.skills_hub_search import create_source_router
-    return create_source_router(GitHubAuth())
+    from tools.skills_hub_search import create_source_router, lookup_sources
+    sources = create_source_router(GitHubAuth())
+    return lookup_sources(sources, identifier) if identifier else sources
 
 
 def _confirm() -> bool:
@@ -173,15 +181,45 @@ def _skill_md_preview(bundle) -> Optional[str]:
     return "\n".join(lines[:50]) + more
 
 
+def _literal_console(console: Optional[Console]) -> Console:
+    """Nested panels and tables read the console default, not print(emoji=False)."""
+    console = console or _console
+    # Keep the caller's recording buffer, theme and output destination without
+    # changing emoji handling for subsequent commands on the same console.
+    inner = getattr(console, "_inner", console)  # slash ChatConsole wraps Rich
+    if not isinstance(inner, Console) or not inner._emoji:
+        return console
+    literal = copy(inner)
+    literal._emoji = False
+    if inner is console:
+        return literal
+    wrapper: Any = copy(console)
+    wrapper._inner = literal
+    return wrapper
+
+
+def _display_value(value: object, *, before_tag: bool = False) -> str:
+    """Quote a single field for Rich markup."""
+    # Escape backslashes too, so a literal backslash-n differs from a newline.
+    text = "".join(ch if ch.isprintable() and ch != "\\" else ch.encode("unicode_escape").decode("ascii")
+                   for ch in str(value))
+    if before_tag:
+        text += text[len(text.rstrip("\\")):]
+    # Rich consumes one backslash even before a non-tag bracket. End the
+    # fragment after each literal '[' so it cannot start a tag.
+    return text.replace("[", r"\[[none][/]")
+
+
 def _format_extra_metadata_lines(extra: dict[str, Any]) -> list[str]:
     lines: list[str] = []
     for key, label in _EXTRA_META_LABELS:
         value = extra.get(key)
         if value is not None and (value or key == "installs"):  # installs: 0 is still shown
-            lines.append(f"[bold]{label}:[/] {value}")
+            lines.append(f"[bold]{label}:[/] {_display_value(value)}")
     security = extra.get("security_audits")
     if isinstance(security, dict) and security:
-        ordered = ", ".join(f"{name}={status}" for name, status in sorted(security.items()))
+        ordered = ", ".join(f"{_display_value(name)}={_display_value(status)}"
+                            for name, status in sorted(security.items(), key=lambda item: str(item[0])))
         lines.append(f"[bold]Security:[/] {ordered}")
     return lines
 
@@ -216,29 +254,34 @@ def _exact_name_hits(results, name: str):
 
 def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[dict] = None) -> str:
     """Short name -> full identifier via search; "" when ambiguous/missing (one exact match wins,
-    several -> the single official one, else they are listed). ``attempt`` (an install's metric
+    several -> the single official one, else they are listed). A match only an unsearched registry has
+    is refused, with its full identifier. ``attempt`` (an install's metric
     record) gets ``failure_class`` ``ambiguous`` / ``not_found`` when it returns ""."""
     attempt = attempt if attempt is not None else {}
-    from tools.skills_hub_search import unified_search
+    from tools.skills_hub_search import short_name_refusal, unsearched_short_name_refusal, unified_search
     c = console or _console
     c.print(f"[dim]Resolving '{name}'...[/]")
     results = unified_search(name, sources, source_filter="all", limit=20)
     exact = _exact_name_hits(results, name)
 
     if len(exact) == 1:
-        c.print(f"[dim]Resolved to: {exact[0].identifier}[/]")
         attempt["registry"] = exact[0].source  # the adapter that served it overrides this
+        if refusal := short_name_refusal(exact[0]):
+            _print_error(c, _display_value(refusal))
+            attempt["failure_class"] = "not_found"
+            return ""
+        c.print(f"[dim]Resolved to: {_display_value(exact[0].identifier, before_tag=True)}[/]", emoji=False)
         return exact[0].identifier
     if len(exact) > 1:
         official = [r for r in exact if r.source == "official"]  # outranks community mirrors
         if len(official) == 1:
-            c.print(f"[dim]Resolved to: {official[0].identifier} (official catalog)[/]")
+            c.print(f"[dim]Resolved to: {_display_value(official[0].identifier)} (official catalog)[/]", emoji=False)
             attempt["registry"] = "official"
             return official[0].identifier
         c.print(f"\n[yellow]Multiple skills named '{name}' found:[/]")
         table = _table("Source", "Trust", _ident_col("bold cyan"))
         for r in exact:
-            table.add_row(r.source, _trust_cell(r.trust_level, r.source), r.identifier)
+            table.add_row(r.source, _trust_cell(r.trust_level, r.source), _display_value(r.identifier))
         c.print(table)
         c.print("[bold]Use the full identifier to install a specific one.[/]\n")
         attempt["failure_class"] = "ambiguous"
@@ -246,11 +289,14 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     if results:
         c.print(f"[yellow]No exact match for '{name}'. Did you mean one of these?[/]")
         for r in results[:5]:
-            c.print(f"  [cyan]{r.name}[/] — {r.identifier}")
+            c.print(f"  [cyan]{_display_value(r.name, before_tag=True)}[/] — {_display_value(r.identifier)}", emoji=False)
         c.print()
         attempt["failure_class"] = "not_found"
         return ""
-    _print_error(c, f"No skill named '{name}' found in any source.")
+    if notice := unsearched_short_name_refusal(name, sources):
+        _print_error(c, notice)
+    else:
+        _print_error(c, f"No skill named '{name}' found in any source.")
     attempt["failure_class"] = "not_found"
     return ""
 
@@ -273,19 +319,30 @@ def _resolve_source_meta_and_bundle(identifier: str, sources):
     return first_meta, None, first_meta_source
 
 
-def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None) -> str:
-    """Identifiers without a slash are short names; "" when they cannot be resolved."""
-    return identifier if "/" in identifier else _resolve_short_name(identifier, sources, c, attempt)
+def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None,
+                     pinned: bool = False) -> str:
+    """Identifiers without a slash are short names; "" when they cannot be resolved. A ``pinned``
+    identifier comes from a lock entry (``do_update``) and is the one its adapter already fetches,
+    so it is returned as is rather than re-resolved through a hub search."""
+    if pinned or "/" in identifier:
+        return identifier
+    return _resolve_short_name(identifier, sources, c, attempt)
 
 
 def _resolve_identifier(identifier: str, sources, c) -> tuple:
     """Short-name resolution + (meta, bundle, source). identifier == "" means unresolved."""
+    from tools.skill_revocation import refuse_resolved
     from tools.skills_hub import skills_hub_http_session
+    from tools.skills_hub_search import lookup_sources
+    sources = lookup_sources(sources, identifier)
     with skills_hub_http_session():
         identifier = _full_identifier(identifier, sources, c)
         if not identifier:
             return "", None, None, None
-        return (identifier, *_resolve_source_meta_and_bundle(identifier, sources))
+        refuse_resolved(identifier)  # before anything is asked of a listed repository
+        meta, bundle, source = _resolve_source_meta_and_bundle(identifier, sources)
+        refuse_resolved(identifier, meta, bundle)
+        return identifier, meta, bundle, source
 
 
 def _is_valid_installed_skill_name(name: str) -> bool:
@@ -351,11 +408,28 @@ def _prompt_for_category(c: Console, existing: list[str]) -> str:
 
 # --- search / browse / inspect ---
 
+def _refuse_unsearched_source(c: Console, source: str, as_json: bool = False) -> bool:
+    """True after telling the user that Hermes does not search ``source``. Like any search without
+    results this is no failure; ``--json`` keeps stdout an (empty) array and explains on stderr."""
+    from tools.skills_hub_search import unsearched_source_notice
+    notice = unsearched_source_notice(source)
+    if not notice:
+        return False
+    if as_json:
+        print(json.dumps([]))
+        print(notice, file=sys.stderr)
+    else:
+        c.print(f"[yellow]{notice}[/]\n", soft_wrap=True)
+    return True
+
+
 def do_search(query: str, source: str = "all", limit: int = 10, console: Optional[Console] = None,
               as_json: bool = False) -> None:
     """Search registries -> Rich table, or a clean JSON array (``as_json``) for scripting."""
     from tools.skills_hub_search import unified_search
     c = console or _console
+    if _refuse_unsearched_source(c, source, as_json):
+        return
     sources = _sources()
     if as_json:
         results = unified_search(query, sources, source_filter=source, limit=limit)
@@ -455,6 +529,8 @@ def do_browse(page: int = 1, page_size: int = 20, source: str = "all",
     """Browse all available skills across registries, paginated; official skills first."""
     page_size = max(1, min(page_size, 100))
     c = console or _console
+    if _refuse_unsearched_source(c, source):
+        return
     all_results, source_counts, timed_out = _fetch_browse_results(c, source)
     from tools.skills_hub_github import _provider_filter_of
     if not all_results:
@@ -488,33 +564,68 @@ def browse_skills(page: int = 1, page_size: int = 20, source: str = "all") -> di
         "page": page, "total_pages": total_pages, "total": len(deduped)}
 
 
+def _revoked_reason(identifier: str, source_id: str = "") -> str:
+    """The revoked list's reason for refusing ``identifier`` by name, else ``""``. It outranks the
+    notice for an excluded registry, and asks nothing of any registry."""
+    from tools.skill_revocation import SkillRevoked, refuse_install
+    try:
+        refuse_install(identifier, source_id)
+    except SkillRevoked as exc:
+        return str(exc)
+    return ""
+
+
 def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     """Preview a skill's SKILL.md content without installing."""
-    c = console or _console
-    identifier, meta, bundle, _src = _resolve_identifier(identifier, _sources(), c)
+    from tools.skill_revocation import SkillRevoked
+    from tools.skills_hub_search import source_refusal_notice
+    c = _literal_console(console)
+    if refusal := source_refusal_notice(identifier):
+        _print_error(c, _revoked_reason(identifier) or refusal)
+        return
+    try:
+        identifier, meta, bundle, _src = _resolve_identifier(identifier, _sources(), c)
+    except SkillRevoked as exc:
+        _print_error(c, str(exc))
+        return
     if not identifier:
         return
     if not meta:
         _print_error(c, f"Could not find '{identifier}' in any source.")
         return
     c.print()
-    info_lines = [f"[bold]Name:[/] {meta.name}", f"[bold]Description:[/] {meta.description}",
-                  f"[bold]Source:[/] {meta.source}",
-                  f"[bold]Trust:[/] {_trust_cell(meta.trust_level, meta.source)}",
-                  f"[bold]Identifier:[/] {meta.identifier}"]
+    info_lines = [f"[bold]Name:[/] {_display_value(meta.name)}",
+                  f"[bold]Description:[/] {_display_value(meta.description)}",
+                  f"[bold]Source:[/] {_display_value(meta.source)}",
+                  f"[bold]Trust:[/] {_trust_cell(_display_value(meta.trust_level, before_tag=True), meta.source)}",
+                  f"[bold]Identifier:[/] {_display_value(meta.identifier)}"]
     if meta.tags:
-        info_lines.append(f"[bold]Tags:[/] {', '.join(meta.tags)}")
+        info_lines.append(f"[bold]Tags:[/] {', '.join(map(_display_value, meta.tags))}")
     info_lines.extend(_format_extra_metadata_lines(meta.extra))
-    c.print(Panel("\n".join(info_lines), title=f"Skill: {meta.name}"))
+    # Panel parses string titles independently of its console.
+    title = render(f"Skill: {_display_value(meta.name)}", emoji=False)
+    c.print(Panel("\n".join(info_lines), title=title), emoji=False)
     preview = _skill_md_preview(bundle)
     if preview is not None:
-        c.print(Panel(preview, title="SKILL.md Preview", subtitle="hermes skills install <id> to install"))
+        lines = preview.replace("\r\n", "\n").split("\n")
+        preview = "\n".join(map(_display_value, lines))
+        c.print(Panel(preview, title="SKILL.md (first 50 lines)",
+                      subtitle="hermes skills install <id> to install"), emoji=False)
+    other_files = sorted(bundle.files.keys() - {"SKILL.md"}) if bundle else []
+    if other_files:
+        c.print("[bold]Other files in this bundle:[/]")
+        for name in other_files:
+            c.print(f"  {_display_value(name)}", emoji=False)
     c.print()
 
 
 def inspect_skill(identifier: str) -> Optional[dict]:
     """Skill metadata (+ SKILL.md preview) for programmatic callers."""
-    ident, meta, bundle, _ = _resolve_identifier(identifier, _sources(), Console(quiet=True))
+    from tools.skill_revocation import SkillRevoked
+    try:
+        ident, meta, bundle, _ = _resolve_identifier(identifier, _sources(), Console(quiet=True))
+    except SkillRevoked as exc:
+        return {"name": identifier, "description": str(exc), "source": "", "identifier": identifier, "tags": []}
     if not ident or not meta:
         return None
     out = {**_row(meta, "name", "description", "source", "identifier"),
@@ -616,9 +727,9 @@ def _announce_blueprint(c: Console, skill_name: str) -> None:
             c.print("[dim]Added to your suggestions — run[/] [bold]/suggestions[/] "
                     "[dim]to schedule or dismiss it.[/]\n")
         else:
-            # Dropped: already offered/dismissed (latched) or the pending list is at its cap.
-            c.print(f"{lead}, but it wasn't added to your suggestions (already offered/dismissed, "
-                    "or the pending list is full — run [bold]/suggestions[/] to review).")
+            # Dropped: cron.proactive not on, already offered/dismissed (latched), or the list is at its cap.
+            c.print(f"{lead}, but it wasn't added to your suggestions (cron.proactive is off, already "
+                    "offered/dismissed, or the pending list is full — run [bold]/suggestions[/] to review).")
             c.print("[dim]You can still schedule it any time by asking the agent "
                     "or via[/] [bold]hermes cron add[/][dim].[/]\n")
     except Exception:  # pragma: no cover - blueprint detection is best-effort
@@ -626,9 +737,13 @@ def _announce_blueprint(c: Console, skill_name: str) -> None:
 
 
 def _pinned_sources(c: Console, sources, source_id: Optional[str], identifier: str):
-    """Restrict `sources` to the adapter matching `source_id`; None when it is unknown."""
+    """Restrict `sources` to the adapter matching `source_id`; None when it is unknown. Without one,
+    the adapters that may look `identifier` up."""
     from tools.skills_hub_install import _source_matches
-    pinned = [src for src in sources if _source_matches(src, source_id)] if source_id else sources
+    from tools.skills_hub_search import lookup_sources
+    if not source_id:
+        return lookup_sources(sources, identifier)
+    pinned = [src for src in sources if _source_matches(src, source_id)]
     if pinned:
         return pinned
     _print_error(c, f"no source adapter for '{source_id}'. "
@@ -659,12 +774,12 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
     # from a skill that exists.
     if meta is not None and not rate_limited and not rejected:
         src_id = getattr(source, "source_id", lambda: "the registry")()
-        c.print(f"[bold red]Error:[/] '{identifier}' is listed in the {src_id} index, "
-                f"but its files no longer exist upstream.")
+        c.print(f"[bold red]Error:[/] '{_display_value(identifier)}' is listed in the {src_id} index, "
+                "but its files no longer exist upstream.", emoji=False)
         c.print("[dim]Stale index entry: the skill was likely renamed or removed by "
                 "its author. Try `hermes skills search` for an alternative.[/]\n")
         return "stale_index"
-    c.print(f"[bold red]Error:[/] Could not download '{identifier}'.")
+    c.print(f"[bold red]Error:[/] Could not download '{_display_value(identifier)}'.", emoji=False)
     if rejected:
         c.print(f"[yellow]Hint:[/] GitHub rejected {' and '.join(rejected)} (401 Bad credentials). "
                 f"Replace or remove the token in {display_hermes_home()}/.env, or re-run [bold]gh auth login[/].")
@@ -674,8 +789,9 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
                 "Set [bold]GITHUB_TOKEN[/] in your .env or install the [bold]gh[/] CLI and run "
                 "[bold]gh auth login[/] to raise the limit to 5,000/hr.\n")
     else:
-        c.print(f"Check the name with [bold]hermes skills search {identifier.rsplit('/', 1)[-1]}[/] "
-                "and check your internet connection. If it keeps failing, run [bold]hermes doctor[/].\n")
+        name = _display_value(identifier.rsplit('/', 1)[-1], before_tag=True)
+        c.print(f"Check the name with [bold]hermes skills search {name}[/] "
+                "and check your internet connection. If it keeps failing, run [bold]hermes doctor[/].\n", emoji=False)
     return "rate_limited" if rate_limited else "auth_rejected" if rejected else "fetch_failed"
 
 
@@ -723,11 +839,11 @@ def _scan_quarantined(c: Console, q_path: Path, bundle, meta, identifier: str, m
     result, prov = scan_skill_cached(
         q_path, source=scan_source, source_url=source_url_for_bundle(bundle),
         cache_dir=HUB_DIR / "scan-cache", trust_level=scan_trust)
-    c.print(format_scan_report(result))
+    c.print(format_scan_report(result), markup=False, emoji=False)
     c.print(f"[dim]Scan provenance: {'fresh' if prov['fresh'] else 'cached'}; scanner "
-            f"{prov['scanner_version']}; hash {prov['bundle_hash']}[/]")
-    c.print(f"[dim]Source: {prov['source_url']}; scanned {prov['scanned_at']}; "
-            f"rules: {', '.join(prov['rules']) or 'none'}[/]")
+            f"{_display_value(prov['scanner_version'])}; hash {_display_value(prov['bundle_hash'], before_tag=True)}[/]", emoji=False)
+    c.print(f"[dim]Source: {_display_value(prov['source_url'])}; scanned {_display_value(prov['scanned_at'])}; "
+            f"rules: {_display_value(', '.join(map(str, prov['rules'])) or 'none', before_tag=True)}[/]", emoji=False)
     return result
 
 
@@ -758,14 +874,15 @@ def _upstream_repo(bundle) -> Optional[str]:
 
 def _confirm_install(c: Console, bundle, category: str, official: bool) -> bool:
     """Source-appropriate disclaimer panel + `Install '<name>'?` prompt."""
-    files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{category + '/' if category else ''}{bundle.name}/[/]"
+    c = _literal_console(c)
+    files_at = f"Files will be at: [cyan]{display_hermes_home()}/skills/{_display_value(category) + '/' if category else ''}{_display_value(bundle.name)}/[/]"
     upstream_repo = _upstream_repo(bundle) if official else None
     kind = "upstream" if upstream_repo else "official" if official else "external"
     body, title, style = _INSTALL_PANELS[kind]
-    body = body.replace("{repo}", str(upstream_repo or ""))
+    body = body.replace("{repo}", _display_value(upstream_repo or "", before_tag=True))
     c.print()
-    c.print(Panel(body + files_at, title=title, border_style=style))
-    return _confirm_or_cancel(c, f"[bold]Install '{bundle.name}'?[/]",
+    c.print(Panel(body + files_at, title=title, border_style=style), emoji=False)
+    return _confirm_or_cancel(c, f"[bold]Install '{_display_value(bundle.name)}'?[/]",
                               cancel="[dim]Installation cancelled.[/]\n")
 
 
@@ -792,30 +909,6 @@ def _install_bundled(c: Console, name: str, invalidate_cache: bool) -> tuple:
     c.print(f"[bold green]Restored built-in skill:[/] {name} [dim]({result['path']})[/]\n")
     _finish_change(c, invalidate_cache, "Skill will be available", "activate")
     return SimpleNamespace(name=name, source="bundled"), "success", True
-
-
-def _registry_prefixes() -> tuple:
-    """Identifier prefixes each adapter accepts, from the adapters themselves (``<SOURCE_ID>/``, the
-    skills.sh spellings, ``well-known:``), so a fetch no adapter answered still names the registry
-    it was meant for. Bare owner/repo/path stays unresolved."""
-    from tools.skills_hub_clawhub import ClawHubSource
-    from tools.skills_hub_official import OptionalSkillSource
-    from tools.skills_hub_skillssh import SkillsShSource
-    from tools.skills_hub_sources import BrowseShSource, LobeHubSource, UrlSource, WellKnownSkillSource
-
-    return (
-        *((f"{cls.SOURCE_ID}/", cls.SOURCE_ID) for cls in (OptionalSkillSource, ClawHubSource, LobeHubSource, BrowseShSource)),
-        *((prefix, SkillsShSource.SOURCE_ID) for prefix in SkillsShSource._ID_PREFIX_ALIASES),
-        (f"{WellKnownSkillSource.SOURCE_ID}:", WellKnownSkillSource.SOURCE_ID),
-        ("http://", UrlSource.SOURCE_ID), ("https://", UrlSource.SOURCE_ID),
-    )
-
-
-def _registry_from_identifier(identifier: str) -> str:
-    lowered = identifier.lower()
-    if lowered.startswith(("http://", "https://")) and "/.well-known/skills/" in lowered:
-        return "well-known"
-    return next((sid for prefix, sid in _registry_prefixes() if lowered.startswith(prefix)), "unresolved")
 
 
 def _record_skill_install(identifier: str, bundle, outcome: str, attempt: Optional[dict] = None,
@@ -856,9 +949,20 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     from contextlib import ExitStack
 
     from hermes_cli.observability.shared_metrics.install_origin import install_origin
-    from tools.skills_hub import HubLockFile
+    from tools import skill_revocation
+    from tools.skills_hub_search import source_refusal_notice
+    from tools.skills_hub import HubLockFile, append_audit_log
     from tools.skills_hub_install import hub_install_lock
 
+    skill_revocation.refresh()
+    if refusal := source_refusal_notice(identifier, source_id or ""):
+        if reason := _revoked_reason(identifier, source_id or ""):
+            _literal_console(console).print(f"[bold red]Not installed:[/] {_display_value(reason)}",
+                                            emoji=False, soft_wrap=True)
+            append_audit_log("BLOCKED", identifier, source_id or "hub", "community", "revoked")
+        else:
+            _print_error(_literal_console(console), refusal)
+        return False
     with ExitStack() as stack:
         stack.enter_context(install_origin("user"))  # CLI, slash, dashboard, TUI; an agent tool names itself
         # Held fetch→lock.json so a concurrent CLI/dashboard install can't swap the target between
@@ -867,7 +971,7 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         try:
             stack.enter_context(hub_install_lock())
         except TimeoutError as exc:
-            (console or _console).print(f"[bold red]Not installed:[/] {exc}\n")
+            _literal_console(console).print(f"[bold red]Not installed:[/] {exc}\n")
             return False
         except OSError:
             logging.getLogger(__name__).warning("Installing %s without the hub install lock", identifier,
@@ -875,9 +979,17 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         fresh = not HubLockFile().get_installed(identifier.rstrip("/").rsplit("/", 1)[-1])
         attempt: dict = {}
         try:
-            bundle, outcome, installed = _install_skill(identifier, category, force, console or _console,
+            bundle, outcome, installed = _install_skill(identifier, category, force, _literal_console(console),
                                                         skip_confirm, invalidate_cache, name_override, source_id,
                                                         attempt=attempt, reinstall_existing=reinstall_existing)
+        except skill_revocation.SkillRevoked as exc:
+            # Last line: Desktop, the TUI and the connectors tool show an install log's tail.
+            _literal_console(console).print(f"[bold red]Not installed:[/] {_display_value(str(exc))}",
+                                            emoji=False, soft_wrap=True)
+            append_audit_log("BLOCKED", identifier, source_id or "hub", "community", "revoked")
+            if fresh:
+                _record_skill_install(identifier, None, "failed", {**attempt, "failure_class": "other"})
+            return False
         except Exception as exc:
             if fresh:
                 _record_skill_install(identifier, None, "failed", attempt, error=exc)
@@ -885,6 +997,34 @@ def do_install(identifier: str, category: str = "", force: bool = False,
         if fresh and outcome:
             _record_skill_install(identifier, bundle, outcome, attempt)
         return installed
+
+
+def _install_target_refusal(c: Console, bundle, category: str, force: bool, reinstall_existing: bool,
+                            attempt: dict) -> tuple:
+    """Return the lock entry and any early result for this destination."""
+    from tools.skills_hub import HubLockFile, _skills_dir
+    from tools.skills_hub_install import resolve_install_dir
+
+    try:
+        install_dir = resolve_install_dir(bundle.name, category)
+    except ValueError as exc:
+        _invalid_path(c, bundle, exc)
+        attempt["failure_class"] = "invalid_bundle"
+        return None, (bundle, "failed", False)
+    existing = HubLockFile().get_installed(install_dir.name)
+    target = install_dir.relative_to(_skills_dir().resolve()).as_posix()
+    tracked = existing and existing.get("install_path") == target
+    if not force and not tracked and (install_dir / "SKILL.md").is_file():
+        c.print(f"Error: Hub does not manage the skill at {target!r}. Move it first or use --force "
+                "to replace it and all its files.", markup=False, emoji=False, soft_wrap=True)
+        attempt["failure_class"] = "other"
+        return existing, (bundle, None if existing else "failed", False)
+    if existing:
+        c.print(f"[yellow]Warning:[/] '{_display_value(bundle.name)}' is already installed at {_display_value(existing['install_path'])}", emoji=False)
+        if not (force or reinstall_existing):
+            c.print("Use --force to reinstall.\n")
+            return existing, (bundle, None, None)
+    return existing, None
 
 
 def _install_skill(identifier: str, category: str, force: bool, c: Console, skip_confirm: bool,
@@ -896,8 +1036,11 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     ``failure_class``."""
     attempt = attempt if attempt is not None else {}
     attempt["registry"] = "none"
-    from tools.skills_hub import HubLockFile, ensure_hub_dirs, skills_hub_http_session
+    from tools.skill_revocation import refuse_install
+    from tools.skills_hub_install import bundle_content_hash
+    from tools.skills_hub import ensure_hub_dirs, skills_hub_http_session
     from tools.skills_hub_install import discard_quarantine, install_from_quarantine, quarantine_bundle
+    from tools.skills_hub_search import registry_from_identifier
     from tools.skills_guard import should_allow_install
     ensure_hub_dirs()
     from tools.skills_sync_bundled_ops import bundled_skill_for_install
@@ -912,7 +1055,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         return None, "failed", False
     # One pooled guarded client for the whole resolve + fetch fan-out (tree, SKILL.md, N support files).
     with skills_hub_http_session():
-        identifier = _full_identifier(identifier, sources, c, attempt)
+        identifier = _full_identifier(identifier, sources, c, attempt, pinned=bool(source_id))
         if not identifier:
             # Search fans out to every adapter and swallows their errors: a name that resolved to
             # nothing while GitHub was refusing us is the refusal, not a missing skill.
@@ -921,15 +1064,17 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
             elif _hub_rejected_credentials(sources):
                 attempt["failure_class"] = "auth_rejected"
             return None, "failed", False
-        c.print(f"\n[bold]Fetching:[/] {identifier}")
+        refuse_install(identifier, source_id or "")  # before any download
+        c.print(f"\n[bold]Fetching:[/] {_display_value(identifier)}", emoji=False)
         meta, bundle, _matched_source = _resolve_source_meta_and_bundle(identifier, sources)
     if _matched_source is not None:
         attempt["registry"] = _matched_source.source_id() or "other"
     elif attempt.get("registry") == "unresolved":
-        attempt["registry"] = _registry_from_identifier(identifier)
+        attempt["registry"] = registry_from_identifier(identifier)
     if not bundle:
         attempt["failure_class"] = _print_fetch_failure(c, sources, identifier, meta=meta, source=_matched_source)
         return None, "failed", False
+    refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
     if not _resolve_url_bundle_name(c, bundle, meta, identifier, name_override, skip_confirm):
         attempt["failure_class"] = "invalid_name"
         return bundle, "failed", False
@@ -944,12 +1089,9 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     if official and not category:
         category = "/".join(bundle.identifier.split("/")[1:-1])
 
-    existing = HubLockFile().get_installed(bundle.name)
-    if existing:
-        c.print(f"[yellow]Warning:[/] '{bundle.name}' is already installed at {existing['install_path']}")
-        if not (force or reinstall_existing):
-            c.print("Use --force to reinstall.\n")
-            return bundle, None, None
+    existing, refusal = _install_target_refusal(c, bundle, category, force, reinstall_existing, attempt)
+    if refusal is not None:
+        return refusal
     failed = None if existing else "failed"
 
     extra_metadata = {**(getattr(meta, "extra", {}) or {}), **bundle.metadata}
@@ -960,7 +1102,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         _invalid_path(c, bundle, exc)
         attempt["failure_class"] = "invalid_bundle"
         return bundle, failed, False
-    c.print(f"[dim]Quarantined to {q_path.relative_to(q_path.parents[3])}[/]")
+    c.print(f"[dim]Quarantined to {_display_value(q_path.relative_to(q_path.parents[3]), before_tag=True)}[/]", emoji=False)
 
     # Each quarantine is a unique staging dir; drop it on every exit (scan error, Ctrl-C at the
     # prompt) so leftovers don't pile up as "pending review" in ``hermes doctor``.
@@ -968,7 +1110,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         result = _scan_quarantined(c, q_path, bundle, meta, identifier, _matched_source)
         allowed, _reason = should_allow_install(result, force=force)
         if not allowed:
-            _install_blocked(c, bundle, _scan_block_message(result, identifier), result.verdict,
+            _install_blocked(c, bundle, _scan_block_message(result, _display_value(identifier)), result.verdict,
                              f"{len(result.findings)}_findings", q_path=q_path, lead="\n", label="Not installed:")
             attempt["failure_class"] = "scan_blocked"
             return bundle, failed, False
@@ -977,7 +1119,7 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
         _print_tier1_advisory(q_path, c)
         metadata_lines = _format_extra_metadata_lines(extra_metadata)
         if metadata_lines:
-            c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"))
+            c.print(Panel("\n".join(metadata_lines), title="Upstream Metadata", border_style="blue"), emoji=False)
 
         # skip_confirm bypasses the prompt (TUI mode, where input() hangs).
         if not force and not skip_confirm and not _confirm_install(c, bundle, category, official):
@@ -992,13 +1134,13 @@ def _install_skill(identifier: str, category: str, force: bool, c: Console, skip
     finally:
         discard_quarantine(q_path)
     from tools.skills_hub import SKILLS_DIR
-    c.print(f"[bold green]Installed:[/] {install_dir.resolve().relative_to(Path(SKILLS_DIR).resolve()).as_posix()}")
-    c.print(f"[dim]Files: {', '.join(bundle.files.keys())}[/]")
+    c.print(f"[bold green]Installed:[/] {_display_value(install_dir.resolve().relative_to(Path(SKILLS_DIR).resolve()).as_posix())}", emoji=False)
+    c.print(f"[dim]Files: {_display_value(', '.join(bundle.files), before_tag=True)}[/]", emoji=False)
     # Unprompted installs never showed the Third-Party panel; print its notice last, so a log view that
     # keeps only the tail (the dashboard's action log) still shows it after a long file list.
     if official and (upstream_repo := _upstream_repo(bundle)) and (force or skip_confirm):
-        c.print(f"[yellow]Third-party content:[/] '{bundle.name}' installs the live default branch of "
-                f"[cyan]https://github.com/{upstream_repo}[/] (not maintained by Nous Research).")
+        c.print(f"[yellow]Third-party content:[/] '{_display_value(bundle.name)}' installs the live default branch of "
+                f"[cyan]https://github.com/{_display_value(upstream_repo, before_tag=True)}[/] (not maintained by Nous Research).", emoji=False)
     c.print()
     _announce_blueprint(c, bundle.name)
     _finish_change(c, invalidate_cache, "Skill will be available", "activate")
@@ -1045,7 +1187,8 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
     hub_installed = {e["name"]: e for e in HubLockFile().list_installed()}
     builtin_names = set(_read_manifest())
     # Rows are what skill_view loads: shadowed copies hidden, same-tier duplicates under their exact path.
-    all_skills = [{**s, "name": s["load_name"]} for s in _skill_catalog(skip_disabled=True) if s["load_name"]]
+    all_skills = [{**s, "name": s["load_name"]}
+                  for s in _skill_catalog(skip_disabled=True, include_hidden_revoked=True) if s["load_name"]]
     root_labels = {TIER_PROJECT: "project", TIER_CREATE_DIR: "create_dir", TIER_EXTERNAL: "external"}
     disabled_names = get_disabled_skill_names()
 
@@ -1063,13 +1206,15 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
         else:
             source_type = source_display = trust = "builtin" if name in builtin_names else "local"
             source_display = root_labels.get(skill["tier"], source_display)
-        is_enabled = name not in disabled_names
+        is_enabled = name not in disabled_names and not skill["revoked"]
         if source_filter not in ("all", source_type) or (enabled_only and not is_enabled):
             continue
         counts[source_type] += 1
         enabled_count += is_enabled
         disabled_count += not is_enabled
         status = "[bold green]enabled[/]" if is_enabled else "[dim red]disabled[/]"
+        if skill["revoked"]:
+            status = "[bold red]revoked[/]"
         # Name taken by a built-in: the skill loads but has no /<name> (see agent.skill_commands).
         if note := skill_command_collision_note(name):
             status += f"\n[yellow]{note}[/]"
@@ -1081,6 +1226,16 @@ def do_list(source_filter: str = "all", enabled_only: bool = False,
             else f"{enabled_count} enabled, {disabled_count} disabled")
     c.print(f"[dim]{counts['hub']} hub-installed, {counts['builtin']} builtin, "
             f"{counts['local']} local — {tail}[/]\n")
+    for notice in filter(None, (skill["revoked"] for skill in all_skills)):
+        c.print(notice, style="red", markup=False, emoji=False, soft_wrap=True)
+
+
+def _print_revoked(c: Console, rows: list[dict]) -> bool:
+    """Print why each ``revoked`` update-check row is refused; whether there was one."""
+    reasons = [row["reason"] for row in rows if row.get("status") == "revoked"]
+    for reason in reasons:
+        c.print(reason, style="red", markup=False, emoji=False, soft_wrap=True)
+    return bool(reasons)
 
 
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
@@ -1097,6 +1252,10 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
     c.print(table)
     update_count = sum(1 for entry in results if entry.get("status") == "update_available")
     c.print(f"[dim]{update_count} update(s) available across {len(results)} checked skill(s)[/]\n")
+    _print_revoked(c, results)
+    for entry in results:
+        if entry.get("status") == "source_unsearched":
+            c.print(f"[yellow]Not checked:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
     orphaned = [entry.get("name", "") for entry in results if entry.get("status") == "orphaned"]
     if orphaned:
         c.print(f"[yellow]Orphaned:[/] {', '.join(orphaned)} — lock-file entries whose local "
@@ -1134,10 +1293,15 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     from tools.skills_hub_install import check_for_skill_updates
     c = console or _console
     lock = HubLockFile()
-    updates = [entry for entry in check_for_skill_updates(name=name) if entry.get("status") == "update_available"]
+    checked = check_for_skill_updates(name=name)
+    for entry in checked:
+        if entry.get("status") == "source_unsearched":
+            c.print(f"[yellow]Not updated:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
+    updates = [entry for entry in checked if entry.get("status") == "update_available"]
     if not updates:
-        c.print("[dim]No updates available.[/]\n")
-        return
+        if not any(entry.get("status") == "source_unsearched" for entry in checked):
+            c.print("[dim]No updates available.[/]\n")
+        return False if _print_revoked(c, checked) else None
 
     skipped_local: list[str] = []
     failed: list[str] = []
@@ -1173,8 +1337,7 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
         c.print("[dim]Overwrite with: hermes skills update <name> --force[/]\n")
     if failed:
         c.print(f"[bold red]Not updated:[/] {', '.join(sorted(failed))} (see the messages above).\n")
-        return False
-    return None
+    return False if _print_revoked(c, checked) or failed else None
 
 
 def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
@@ -1182,7 +1345,7 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
     """Re-scan installed hub skills; ``deep`` adds an AST diagnostic (review aid, not a gate)."""
     from tools.skills_hub import HubLockFile, SKILLS_DIR
     from tools.skills_guard import scan_skill, format_scan_report
-    c = console or _console
+    c = _literal_console(console)
     installed = HubLockFile().list_installed()
     if not installed:
         c.print("[dim]No hub-installed skills to audit.[/]\n")
@@ -1194,13 +1357,17 @@ def do_audit(name: Optional[str] = None, console: Optional[Console] = None,
     c.print(f"\n[bold]Auditing {len(targets)} skill(s)...[/]\n")
     if deep:
         from tools.skills_ast_audit import ast_scan_path, format_ast_report
+    from tools.skill_revocation import installed_notices
+    notices = installed_notices()
     for entry in targets:
         skill_path = SKILLS_DIR / entry["install_path"]
         if not skill_path.exists():
-            c.print(f"[yellow]Warning:[/] {entry['name']} — path missing: {entry['install_path']}")
+            c.print(f"[yellow]Warning:[/] {_display_value(entry['name'])} — path missing: {_display_value(entry['install_path'])}", emoji=False)
             continue
+        if notice := notices.get(skill_path):
+            c.print(notice, style="red", markup=False, emoji=False, soft_wrap=True)
         c.print(format_scan_report(scan_skill(skill_path, source=_untrusted_scan_source(
-            entry.get("identifier", ""), entry.get("source", "")))))
+            entry.get("identifier", ""), entry.get("source", "")))), markup=False, emoji=False)
         if deep:
             c.print(format_ast_report(ast_scan_path(skill_path), skill_name=entry["name"]))
         c.print()
@@ -1425,7 +1592,7 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
     from tools.skills_hub import SKILLS_DIR
     from tools.skills_hub_github import GitHubAuth
     from tools.skills_guard import scan_skill, format_scan_report
-    c = console or _console
+    c = _literal_console(console)
     path = Path(skill_path)
     if not path.is_absolute():
         path = SKILLS_DIR / path
@@ -1439,9 +1606,9 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
         _print_error(c, "SKILL.md must have a 'description' in frontmatter.")
         return
 
-    c.print(f"[bold]Scanning '{name}' before publish...[/]")
+    c.print(f"[bold]Scanning '{_display_value(name)}' before publish...[/]", emoji=False)
     result = scan_skill(path, source="self")
-    c.print(format_scan_report(result))
+    c.print(format_scan_report(result), markup=False, emoji=False)
     if result.verdict == "dangerous":
         c.print("[bold red]Cannot publish a skill with DANGEROUS verdict.[/]\n")
         return
@@ -1457,7 +1624,7 @@ def do_publish(skill_path: str, target: str = "github", repo: str = "",
                             f"Set GITHUB_TOKEN in {display_hermes_home()}/.env "
                             "or run 'gh auth login'.")
             return
-        c.print(f"[bold]Publishing '{name}' to {repo}...[/]")
+        c.print(f"[bold]Publishing '{_display_value(name)}' to {_display_value(repo)}...[/]", emoji=False)
         _report_pair(c, *_github_publish(path, name, repo, auth))
     elif target == "clawhub":
         c.print("[yellow]ClawHub publishing is not yet supported. "
@@ -1589,7 +1756,11 @@ def do_snapshot_import(input_path: str, force: bool = False,
             c.print(f"[yellow]Skipping entry with no identifier: {entry.get('name', '?')}[/]")
             continue
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
-        if do_install(identifier, category=entry.get("category", ""), force=force, console=c) is False:
+        raw_source = str(entry.get("source", "")).strip()
+        from tools.skills_hub_search import unsearched_registry  # health: allow PLC0415 -- hub imports search lazily
+        source_id = raw_source if unsearched_registry(raw_source) else None
+        if do_install(identifier, category=entry.get("category", ""), force=force, console=c,
+                      source_id=source_id) is False:
             failed.append(entry.get("name", identifier))
     if failed:
         c.print(f"[bold red]Snapshot import incomplete.[/] Not installed: {', '.join(failed)} "
@@ -1756,7 +1927,7 @@ _SLASH_ACTIONS = {
 
 # Actions that need at least one argument -> usage lines printed when called bare.
 _SLASH_USAGE = {
-    "search": ("[bold red]Usage:[/] /skills search <query> [--source skills-sh|github|official|nvidia|openai|anthropic|huggingface] [--limit N] [--json]\n",),
+    "search": ("[bold red]Usage:[/] /skills search <query> [--source official|github|browse-sh|nvidia|openai|anthropic|huggingface] [--limit N] [--json]\n",),
     "install": ("[bold red]Usage:[/] /skills install <identifier-or-url> [--name <name>] [--category <cat>] [--force] [--now]\n",),
     "inspect": ("[bold red]Usage:[/] /skills inspect <identifier>\n",),
     "uninstall": ("[bold red]Usage:[/] /skills uninstall <name> [--now]\n",),

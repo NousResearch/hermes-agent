@@ -39,7 +39,7 @@ from hermes_constants import get_default_hermes_root, get_hermes_home, profile_n
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin
 from sqlite_support import read_only_db_uri
-from hermes_cli.config_backend import drop_other_access
+from hermes_cli.config_backend import drop_other_access, nixos_manages_config_mode
 from utils import (
     atomic_replace, mkstemp_beside, preserve_file_mode, preserve_file_owner, restore_file_mode,
     restore_file_owner,
@@ -50,6 +50,9 @@ logger = logging.getLogger(__name__)
 # The database files the storage backend owns, by the names they keep in backups and snapshots: each profile's
 # state.db and the root shared-state.db. Their copies, checks and restores go through the store admin.
 _STORE_FILE_NAMES = frozenset({"state.db", "shared-state.db"})
+
+# Under a home's ``cache/``: the full tool outputs its state.db points at by path.
+SAVED_TOOL_RESULTS = frozenset({"spillover", "pruned"})
 
 
 def _is_store_file(path: Path) -> bool:
@@ -408,6 +411,9 @@ def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
             if not _restore_auth_json(src, dst):
                 logger.error("Failed to restore %s safely", rel)
                 return False
+        elif nixos_manages_config_mode(dst) and dst.is_file():
+            # Activation owns the live mode; the snapshot may predate sharing.
+            shutil.copyfile(src, dst)
         else:
             shutil.copy2(src, dst)
             if dst.name == "config.yaml":  # the snapshot copy carries the mode it was taken with
@@ -683,6 +689,30 @@ def external_restore_roots(has_external: bool) -> ExternalRestoreRoots:
     return ExternalRestoreRoots(home, frozenset(roots), get_hermes_home(), frozenset(names))
 
 
+def result_home(parts: tuple[str, ...]) -> tuple[str, ...] | None:
+    """The home (as archive parts, ``()`` for the root) a saved tool result belongs to; None for any other member."""
+    start = 2 if parts and parts[0] == "profiles" else 0
+    home = parts[start:]
+    if len(home) >= 3 and home[0] == "cache" and home[1] in SAVED_TOOL_RESULTS:
+        return parts[:start]
+    return None
+
+
+class ResultRestore:
+    """Publish databases before saved results. A retained state.db must never receive another home's outputs."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.restored: set[Path] = set()
+
+    def keep_existing(self, parts: tuple[str, ...]) -> bool:
+        home = result_home(parts)
+        if home is None:
+            return False
+        db = self.root.joinpath(*home, "state.db")
+        return db not in self.restored and db.exists()
+
+
 def _default_new_file_mode() -> Optional[int]:
     """Return the mode ``open(path, "wb")`` gives a file it has to create.
 
@@ -715,6 +745,9 @@ def _extract_member_atomically(
     *, content: bytes | None = None,
 ) -> None:
     """Restore one zip member onto *target* with no truncation window.
+
+    Saved tool results are not flushed one by one: a home holds them by the hundred thousand, a flush
+    each turns their restore into most of an hour, and the archive still has them.
 
     ``open(target, "wb")`` truncates the user's existing file to zero *before*
     any replacement bytes exist.  A Ctrl-C, an ENOSPC, a corrupt member, or a
@@ -780,7 +813,8 @@ def _extract_member_atomically(
                 with zf.open(member) as src:
                     shutil.copyfileobj(src, dst)
             dst.flush()
-            os.fsync(dst.fileno())
+            if target.parent.name not in SAVED_TOOL_RESULTS or target.parent.parent.name != "cache":
+                os.fsync(dst.fileno())
         if before := _before_member_publish.get():
             before(Path(tmp_name), target)
         real_path = Path(atomic_replace(tmp_name, target))

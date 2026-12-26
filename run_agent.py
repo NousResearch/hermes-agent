@@ -91,7 +91,7 @@ def _gateway_origin_json(agent: "AIAgent") -> Optional[str]:
 
 from agent.iteration_budget import IterationBudget
 from hermes_cli.env_loader import load_hermes_dotenv
-from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 
 _hermes_home = get_hermes_home()  # read by agent_init via _ra()._hermes_home
 _loaded_env_paths = load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / '.env')
@@ -102,7 +102,7 @@ if not _loaded_env_paths:
 
 
 from tools.schemas import get_toolset_for_tool
-from terminal_backends.lifecycle import cleanup_vm, get_active_env
+from terminal_backends.lifecycle import cleanup_vm
 from tools.context import set_interrupt as _set_interrupt
 from browser.session_lifecycle import cleanup_browser
 from tools.connectors.turn import agent_connection_surface, scoped_connection_surface
@@ -118,7 +118,7 @@ from agent.turn_explainers import TurnExplainersMixin
 from agent.activity_tracking import ActivityTrackingMixin
 from agent.rate_limit_credits import RateLimitCreditsMixin
 from agent.session_persistence import SessionPersistenceMixin
-from agent.compression_facade import CompressionFacadeMixin
+from agent.compaction.compression_facade import CompressionFacadeMixin
 from agent.turn_facade import TurnFacadeMixin
 from agent.vision_message_prep import VisionMessagePrepMixin
 from agent.reasoning_params import ReasoningParamsMixin
@@ -341,9 +341,13 @@ class AIAgent(
                 profile_for_session = None
             # Carry the gateway routing identity: when the gateway SessionStore degraded to JSONL (corrupt
             # state.db) this lazy create is the ONLY durable write, and an identity-less row is unrecoverable.
+            # Read the session's own model and system prompt through session_runtime_view so a lazy
+            # retry mid-voice-turn never stamps the temporary voice route's identity onto the row.
+            from agent.voice_turn_route import session_runtime_view
+            view = session_runtime_view(self)
             row = dict(
-                session_id=self.session_id, source=source, model=self.model,
-                model_config=self._session_row_model_config(), system_prompt=self._cached_system_prompt,
+                session_id=self.session_id, source=source, model=view.model,
+                model_config=self._session_row_model_config(), system_prompt=view._cached_system_prompt,
                 user_id=getattr(self, "_user_id", None), session_key=getattr(self, "_gateway_session_key", None),
                 chat_id=getattr(self, "_chat_id", None), chat_type=getattr(self, "_chat_type", None),
                 thread_id=getattr(self, "_thread_id", None),
@@ -387,6 +391,9 @@ class AIAgent(
             _call_engine_hook(engine, "on_session_end", old_session_id, previous_messages)
         if reset_engine:
             _call_engine_hook(engine, "on_session_reset")
+            # Host-owned: a plugin's on_session_reset need not know the compaction wait the host armed.
+            from agent.turn_usage import discard_pending_compaction_verdict
+            discard_pending_compaction_verdict(engine)
 
         should_start = bool(old_session_id or previous_messages is not None or carry_over_context or extra_context)
         target_session_id = new_session_id or getattr(self, "session_id", "") or ""
@@ -410,8 +417,10 @@ class AIAgent(
         full transition lifecycle instead of a bare reset.
         """
         from agent.prompt_cache_lifecycle import reset_prompt_cache_session, session_totals_lock
+        from agent.turn_usage import flush_pending_moa_usage
 
-        with session_totals_lock(self):  # a keep-alive in flight adds to these under the same lock
+        flush_pending_moa_usage(self, session_id=old_session_id)
+        with session_totals_lock(self):  # a keep-alive or late MoA callback adds under the same lock
             reset_prompt_cache_session(self)  # a fresh session: an old keep-alive miss no longer stops warming
             for counter in (
                 "session_total_tokens", "session_input_tokens", "session_output_tokens", "session_prompt_tokens",
@@ -574,12 +583,13 @@ class AIAgent(
 
     def _resolved_api_call_stale_timeout_base(self) -> tuple[float, bool]:
         """Base non-stream stale timeout: per-model ``stale_timeout_seconds`` > provider-wide >
-        ``HERMES_API_CALL_STALE_TIMEOUT`` > reasoning floor > 90s.
+        ``HERMES_API_CALL_STALE_TIMEOUT`` > the larger of the provider profile's default and the reasoning floor > 90s.
 
         Returns ``(seconds, uses_implicit_default)``; the implicit flag lets callers auto-disable the detector
         for local endpoints only when the user configured nothing.
         """
-        cfg = get_provider_stale_timeout(self.provider, self.model)
+        provider, model = self.provider, self.model
+        cfg = get_provider_stale_timeout(provider, model)
         if cfg is not None:
             return cfg, False
         env_timeout = os.getenv("HERMES_API_CALL_STALE_TIMEOUT")
@@ -588,9 +598,9 @@ class AIAgent(
         # Reasoning-model floor (cloud gateways idle-kill mid-think); not "implicit" so the local-endpoint
         # short-circuit does not disable stale detection here.
         from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor
-        reasoning_floor = get_reasoning_stale_timeout_floor(self.model)
-        if reasoning_floor is not None:
-            return reasoning_floor, False
+        floors = (get_provider_default_stale_timeout(provider), get_reasoning_stale_timeout_floor(model))
+        if known := [floor for floor in floors if floor is not None]:
+            return max(known), False
         return 90.0, True
 
     def _compute_non_stream_stale_timeout(self, api_payload: Any) -> float:
@@ -881,8 +891,11 @@ class AIAgent(
         forever.
         """
         try:
-            # Not cancelled == ran to completion (or was never admitted).
-            if not review_run.cancel_requested.is_set() or kwargs.get("focus") is not None or kwargs.get("explicit"):
+            # Not cancelled == ran to completion (or was never admitted). A cancel that landed after the
+            # fork's loop completed (a live turn during teardown) found the snapshot already examined:
+            # replaying it would consolidate the same conversation again.
+            if (not review_run.cancel_requested.is_set() or getattr(review_run, "examined", False)
+                    or kwargs.get("focus") is not None or kwargs.get("explicit")):
                 return
             if kwargs.get("_requeue_attempts", 0) > self._REVIEW_REQUEUE_MAX_ATTEMPTS:
                 logger.info("Preempted background review dropped after %d requeues", self._REVIEW_REQUEUE_MAX_ATTEMPTS)
@@ -986,6 +999,14 @@ class AIAgent(
             _quietly(self._memory_manager.release_soft)
         from agent.prepared_compaction import release_for_agent
         _quietly(release_for_agent, self)
+        _quietly(self._release_token_memo, getattr(self, "_session_messages", None))
+
+    def _release_token_memo(self, messages) -> None:
+        # History and prompt pieces can be estimated before a turn is bound. The
+        # owner also covers request-only strings no longer reachable from history.
+        from agent.model_metadata_token_memo import forget_message_token_memo
+        forget_message_token_memo((messages, getattr(self, "_cached_system_prompt", None),
+                                   getattr(self, "_cached_system_prompt_static", None)), owner=self)
 
     def close(self) -> None:
         """Release every resource this agent holds (idempotent); each phase is guarded so one failure never
@@ -1007,14 +1028,7 @@ class AIAgent(
         self._session_messages = []
         self._db_flush_scan_prefix = None
         self._streamed_assistant_text_parts = []
-        if isinstance(session_messages, list):
-            # The token-estimate memo pins message strings; a closed conversation's can never hit again. The
-            # system prompt reaches the memo only through api_messages, never through the history, and a
-            # prompt-caching request splits it into the static prefix + a per-request suffix slice: the
-            # prefix's pin evicts that split entry.
-            from agent.model_metadata_token_memo import forget_message_token_memo
-            _quietly(forget_message_token_memo, (session_messages, getattr(self, "_cached_system_prompt", None),
-                                                 getattr(self, "_cached_system_prompt_static", None)))
+        _quietly(self._release_token_memo, session_messages)
         _quietly(self._trim_process_memory)
         from agent.conversation_compression import close_context_engine_session_db
         _quietly(close_context_engine_session_db, self)
@@ -1048,6 +1062,8 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
+            from agent.moa_accounting import retire_moa_facade
+            retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
 
@@ -1205,7 +1221,7 @@ class AIAgent(
         # place; the codex_responses adapter also surfaces commentary text via msg["reasoning"], so the
         # string branch below would otherwise drop a carrier before the sidecar is ever inspected. See
         # #82108.
-        from agent.native_compaction import has_compaction_checkpoint
+        from session_rules.checkpoints import has_compaction_checkpoint
 
         if has_compaction_checkpoint(msg.get("codex_reasoning_items")):
             return False
@@ -1382,10 +1398,8 @@ class AIAgent(
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)
                 else:
-                    from agent.tool_dispatch_helpers import _plan_tool_batch_segments
-                    active_env = get_active_env(effective_task_id)
-                    exec_cwd = Path(active_env.cwd) if active_env is not None and active_env.cwd else None
-                    segments = _plan_tool_batch_segments(tool_calls, execution_cwd=exec_cwd)
+                    from agent.tool_executor import plan_tool_execution
+                    segments = plan_tool_execution(self, tool_calls, effective_task_id)
                     if len(segments) == 1:
                         run = self._execute_tool_calls_concurrent if segments[0][0] == "parallel" else self._execute_tool_calls_sequential
                         run(*args)
@@ -1404,7 +1418,7 @@ class AIAgent(
             from hermes_cli.mem_trim import trim_memory
             trim_memory(reason="large tool result")
 
-    def _dispatch_delegate_task(self, function_args: dict) -> str:
+    def _dispatch_delegate_task(self, function_args: dict, request_id: Optional[str] = None) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
         from tools.delegate_task_tool import _strip_model_hidden_task_fields
         from agent.subagents.spawn import delegate_task as _delegate_task
@@ -1419,6 +1433,7 @@ class AIAgent(
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
+            request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

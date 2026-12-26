@@ -38,7 +38,10 @@ closes (the agent is released or evicted, the session ends, the user switches
 to another chat, or the compressor is rebound to another id) it is saved on the session row (``SAVED_SUMMARY_KEY`` in its
 ``model_config``), and the next agent of that session loads it once, deleting the
 row, as a ready candidate under the same splice rules (fit checks run against
-the transcript it is restored into). A running pass is cancelled at close. /new
+the transcript it is restored into). A rewind that keeps the agent (the CLI's /undo, /retry and /rewind)
+has the held summary or running pass checked the same way at the next pass hook: one that covers cut
+messages is dropped there, so a fresh pass can be prepared instead of the next compaction refusing the
+stale one and summarising inline. A running pass is cancelled at close. /new
 and /reset discard it and delete any saved copy. Manual, focus,
 overflow-recovery and memory-provider-context compactions always summarise
 fresh; the first compaction that needs provider context stops further passes
@@ -58,10 +61,11 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.conversation_compression_deadline import CompressionClock
+from agent.compaction.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.native_compaction import native_compaction_enabled
+from agent.compaction.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
+from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +94,7 @@ _SUMMARY_CALL_TELEMETRY = (
 )
 
 # The session row's ``model_config`` key a closed chat's completed summary is saved under.
-SAVED_SUMMARY_KEY = "_prepared_compaction_summary"
+SAVED_SUMMARY_KEY = PREPARED_SUMMARY_MODEL_CONFIG_KEY
 _SAVED_VERSION = 1
 
 # Per message: (structure, durable uid or None, text digest).
@@ -198,6 +202,112 @@ def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identi
     return tuple(_message_identity(msg) for msg in messages[:end])
 
 
+def _output_cap_inputs(agent: Any) -> tuple[Any, ...]:
+    settings = ("api_mode", "provider", "base_url", "model", "max_tokens", "reasoning_config", "request_overrides")
+    values = (getattr(agent, name, None) for name in settings)
+    return tuple(copy.deepcopy(value) if isinstance(value, dict) else value for value in values)
+
+
+def note_output_reserve(agent: Any, reserve: int) -> None:
+    """Remember the output cap a main-turn request carries. Most routes fill in their own when none is
+    configured (Claude's is 64K-128K), so ``agent.max_tokens`` alone understates what the next one needs."""
+    agent._noted_output_reserve = (_output_cap_inputs(agent), reserve)
+
+
+def _next_output_reserve(agent: Any) -> Optional[int]:
+    """The cap the next request will carry. None when that is unknown: no request has gone out with the
+    current settings, or a one-shot cap is waiting for the next one."""
+    if getattr(agent, "_ephemeral_max_output_tokens", None) is not None:
+        return None
+    noted_for, reserve = getattr(agent, "_noted_output_reserve", None) or (None, None)
+    return reserve if noted_for == _output_cap_inputs(agent) else None
+
+
+def defer_for_running_prepared(
+    agent: Any,
+    messages: list[dict[str, Any]],
+    request_tokens: Any,
+    *,
+    provider_overflow: bool = False,
+) -> bool:
+    """Defer synchronous compression wait when a matching prepared pass is still running
+    and the request fits the model window (reusing ``request_exceeds_model_window`` and
+    arming ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full
+    assembled wire request via ``deferred_request_fits`` before any send side effect)."""
+    if provider_overflow:
+        return False
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
+        return False
+    session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    plan_fn = getattr(compressor, "_plan_compaction_window", None)
+    if callable(plan_fn):
+        working, _pruned, start, _end = plan_fn(messages)
+    else:
+        working, start = messages, 0
+    pending = prepared.matching_running_pass(working, session_id, start)
+    if not isinstance(pending, _PendingPass):
+        return False
+    tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
+    if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
+        return False
+
+    reserve = _next_output_reserve(agent)
+    if (
+        reserve is None
+        or isinstance(request_tokens, bool)
+        or not isinstance(request_tokens, int)
+        or request_tokens < 0
+        or request_exceeds_model_window(agent, request_tokens + reserve) is not False
+    ):
+        return False
+    agent._deferred_prepared_pass = (session_id, pending)
+    return True
+
+
+def has_deferred_prepared_guard(agent: Any) -> bool:
+    """True while the current iteration's retry cycle owes a full-wire fit check because
+    preflight deferred compression for a running prepared pass. Persists across rebuilt
+    retries within the same attempt cycle (even if the background pass finishes mid-cycle)
+    and is cleared at the start of the next preflight decision."""
+    marker = getattr(agent, "_deferred_prepared_pass", None)
+    if not isinstance(marker, tuple) or len(marker) != 2:
+        return False
+    sid, pending = marker
+    if (
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(pending, _PendingPass)
+    ):
+        return True
+    agent._deferred_prepared_pass = None
+    return False
+
+
+def is_deferred_prepared_active(agent: Any) -> bool:
+    """True only while this session's deferred prepared pass is still actively running;
+    clears the marker automatically once the pass completes, cancels, or session changes."""
+    marker = getattr(agent, "_deferred_prepared_pass", None)
+    if not isinstance(marker, tuple) or len(marker) != 2:
+        return False
+    sid, pending = marker
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if (
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(prepared, PreparedCompaction)
+        and isinstance(pending, _PendingPass)
+        and prepared.is_pass_running(pending)
+    ):
+        return True
+    agent._deferred_prepared_pass = None
+    return False
+
+
 def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, start: int) -> Optional[_Miss]:
     """Why *window* cannot splice into ``messages`` with the head ending at ``start``, or None. The fresh tail
     cut is not consulted: the candidate's boundary is where the tail starts (one summary, never redone)."""
@@ -207,6 +317,8 @@ def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, 
         return _Miss("head_moved", f"head moved ({window.compress_start} -> {start})")
     if window.compress_end > len(messages):
         return _Miss("transcript_shorter", "transcript shorter than the prepared window")
+    if len(window.identities) != window.compress_end:
+        return _Miss("shape_changed", "prepared window does not identify every message it covers")
     for idx, ((structure, uid, digest), msg) in enumerate(zip(window.identities, messages)):
         now_structure, now_uid, now_digest = _message_identity(msg)
         if now_structure != structure:
@@ -240,8 +352,13 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
         if row.get("version") != _SAVED_VERSION:
             return None
         identities = tuple((str(s), None if u is None else str(u), str(d)) for s, u, d in row["identities"])
+        start, end = int(row["compress_start"]), int(row["compress_end"])
+        # Every message of the window needs its identity: _mismatch zips identities against the live
+        # transcript, so a short list would vouch only for the messages it covers.
+        if not 0 <= start < end or len(identities) != end:
+            return None
         return PreparedSummary(
-            str(row["session_id"]), int(row["compress_start"]), int(row["compress_end"]), identities,
+            str(row["session_id"]), start, end, identities,
             str(row["summary"]), str(row["body"]), telemetry=dict(row.get("telemetry") or {}), restored=True,
         )
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -300,7 +417,9 @@ class PreparedCompaction:
         self.spliced_attempt_id: Optional[str] = None
         self._boundaries = 0  # discard() calls that dropped something; a wait that spans one was discarded
         self._restored_for: Optional[str] = None  # the session whose saved summary was looked up
-        self._restored_unchecked = False  # a restored candidate not yet checked against the live transcript
+        # The held candidate is not yet checked against the live transcript: it was restored from the
+        # session row, or held across a rewind on this agent (revalidate()).
+        self._unchecked = False
 
     def _count_unspliced(self) -> None:
         """A summary take() handed out that adopt() never spliced (the compaction aborted or no-opped after
@@ -385,7 +504,7 @@ class PreparedCompaction:
             if miss is None and (self._entry is not None or self._pending is not None):
                 miss = _Miss("superseded", "a newer summary is held")
             if miss is None:
-                self._entry, self._restored_unchecked = entry, True
+                self._entry, self._unchecked = entry, True
         if miss is not None or entry is None:
             _record("discarded", reason=getattr(miss, "code", "none"), origin="restored")
             logger.info("prepared compaction: saved summary dropped session=%s reason=%s", session_id, miss)
@@ -395,24 +514,26 @@ class PreparedCompaction:
             entry.compress_end,
         )
 
-    def _check_restored(self, compressor: Any, messages: list[dict[str, Any]]) -> None:
-        """Drop a restored candidate the live transcript no longer matches (rewound, branched, edited), so a new
-        pass can be prepared instead of waiting for a compaction to refuse it."""
-        self._restored_unchecked = False
+    def revalidate(self) -> None:
+        """The live transcript was cut back on this agent (/undo, /retry, /rewind): check the held candidate
+        against it at the next ``maybe_prepare``, as a restored one is. Plans nothing until then."""
+        self._unchecked = True
+
+    def _check_held(self, compressor: Any, messages: list[dict[str, Any]]) -> None:
+        """Drop the held candidate (a completed summary or a running pass) when the live transcript no longer
+        matches the window it covers (rewound, branched, edited), so a new pass can be prepared instead of
+        waiting for a compaction to refuse it and summarise inline. A running pass is cancelled."""
+        self._unchecked = False
         with self._lock:
-            entry = self._entry
-        if entry is None or not entry.restored:
+            entry, pending = self._entry, self._pending
+        window = entry if entry is not None else (pending.window if pending is not None else None)
+        if window is None:
             return
         working = compressor._plan_compaction_window(messages)[0]
-        miss = _mismatch(entry, working, compressor._session_id, entry.compress_start)
-        if miss is None:
-            return
-        with self._lock:
-            if self._entry is not entry:
-                return
-            self._entry = None
-        _record("discarded", reason=miss.code, origin="restored")
-        logger.info("prepared compaction: splice miss session=%s reason=%s (restored)", entry.session_id, miss)
+        miss = _mismatch(window, working, compressor._session_id, window.compress_start)
+        if miss is not None:
+            # Only this thread starts passes, so what is held now is this window (a pass may have published it).
+            self.discard(f"splice miss ({miss})", miss.code)
 
     def stop_for_provider_context(self) -> None:
         """A memory provider supplied summary context: stop preparing summaries that would be discarded."""
@@ -420,6 +541,47 @@ class PreparedCompaction:
             self._needs_provider_context = True
             logger.info("prepared compaction: off for this agent (memory provider supplies compaction context)")
             _record("auto_disabled", reason="provider_context")
+
+    def has_running_pass(self) -> bool:
+        """Fast read-only check before planning a window: True only while an active pass
+        is running and no completed summary is ready to splice yet."""
+        if self._needs_provider_context:
+            return False
+        with self._lock:
+            entry, pending = self._entry, self._pending
+        return (
+            entry is None
+            and pending is not None
+            and not pending.done.is_set()
+            and not pending.cancelled.is_set()
+        )
+
+    def matching_running_pass(
+        self, messages: list[dict[str, Any]], session_id: str, start: int,
+    ) -> Optional[_PendingPass]:
+        """Read-only peek: return the actively running pass when it matches *messages* at
+        planned *start* and no completed summary is ready to splice yet. Never clears
+        ``_entry`` or cancels ``_pending``."""
+        if self._needs_provider_context or not session_id:
+            return None
+        with self._lock:
+            entry, pending = self._entry, self._pending
+        if entry is not None or pending is None:
+            return None
+        if pending.done.is_set() or pending.cancelled.is_set():
+            return None
+        if _mismatch(pending.window, messages, session_id, start) is not None:
+            return None
+        return pending
+
+    def is_pass_running(self, pending: _PendingPass) -> bool:
+        """True only while *pending* is still the active, uncompleted, uncancelled pass."""
+        with self._lock:
+            return (
+                self._pending is pending
+                and not pending.done.is_set()
+                and not pending.cancelled.is_set()
+            )
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,
@@ -533,8 +695,12 @@ class PreparedCompaction:
             return True  # another path owns compaction, or history is rewritten every turn
         if self._needs_provider_context or _blocked_for_platform(agent, origin):
             return True
-        if compressor.awaiting_real_usage_after_compression or compressor._fallback_compression_streak >= 2:
-            return True  # no real usage yet, or the summary model is benched after repeated fallbacks
+        if (
+            compressor.awaiting_real_usage_after_compression
+            or compressor._fallback_compression_streak >= 2
+            or getattr(getattr(compressor, "_refill_watch", None), "tripped", False)
+        ):
+            return True  # no real usage yet, summary model benched, or rapid-refill pause active
         tokens = compressor.last_prompt_tokens
         band_floor = int(compressor.threshold_tokens * (1 - PREPARE_BAND_RATIO))
         if tokens <= 0 or compressor.threshold_tokens <= 0 or tokens < band_floor:
@@ -553,8 +719,8 @@ class PreparedCompaction:
             if self._blocked(agent, compressor, origin):
                 return None
             self.restore(compressor)
-            if self._restored_unchecked:
-                self._check_restored(compressor, messages)
+            if self._unchecked:
+                self._check_held(compressor, messages)
             with self._lock:
                 if self._pending is not None or self._entry is not None:
                     return None  # one summary per compaction: later messages join the tail at the splice
@@ -689,6 +855,15 @@ def release_for_agent(agent: Any) -> None:
     prepared = getattr(compressor, "prepared_compaction", None)
     if prepared is not None:
         prepared.save(compressor, "agent released", "agent_released")
+
+
+def revalidate_for_agent(agent: Any) -> None:
+    """*agent*'s transcript was cut back in place (it keeps serving the session): its held summary or running
+    pass is checked against the cut transcript at the next pass hook."""
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if prepared is not None:
+        prepared.revalidate()
 
 
 def save_for_agent(agent: Any) -> None:

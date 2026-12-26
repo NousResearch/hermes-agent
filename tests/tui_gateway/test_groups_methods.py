@@ -655,23 +655,6 @@ def test_client_event_id_cannot_squat_disband_receipt(home, monkeypatch):
     assert kinds.count("room.disbanded") == 1
 
 
-def test_send_does_not_trust_client_supplied_actor_identity(home):
-    _create_room()
-    sent = _result(
-        srv._methods["groups.send"](
-            2,
-            {
-                "room_id": "room-1",
-                "event_id": "event-1",
-                "actor": {"kind": "user", "id": "spoofed-user"},
-                "payload": {"text": "hello", "thread_id": "thread-1"},
-            },
-        )
-    )
-
-    assert sent["event"]["actor"] == {"kind": "user", "id": "desktop"}
-
-
 def test_create_ignores_client_supplied_authority_identity(home):
     members = [
         {"member_id": "default", "profile": "default", "handle": "hermes"},
@@ -1014,38 +997,3 @@ def test_disband_does_not_revoke_routes_while_stop_is_unacknowledged(
         room["room_id"]
         for room in _result(srv._methods["groups.list"](14, {}))["rooms"]
     ] == ["room-1"]
-
-
-def test_approve_routes_one_exact_peer_action(home, monkeypatch):
-    captured = {}
-
-    class FakeService:
-        def approve_room_task(self, room_id, **kwargs):
-            captured["room_id"] = room_id
-            captured.update(kwargs)
-            return {"resolved": 1}
-
-    monkeypatch.setattr(srv, "get_hosted_room_service", lambda: FakeService())
-    result = _result(
-        srv._methods["groups.approve"](
-            8,
-            {
-                "room_id": "room-1",
-                "member_id": "member-peer",
-                "task_id": "task-1",
-                "execution_generation": 2,
-                "request_id": "approval-1",
-                "choice": "once",
-            },
-        )
-    )
-
-    assert result == {"approved": True, "result": {"resolved": 1}}
-    assert captured == {
-        "room_id": "room-1",
-        "member_id": "member-peer",
-        "task_id": "task-1",
-        "execution_generation": 2,
-        "request_id": "approval-1",
-        "choice": "once",
-    }

@@ -84,6 +84,9 @@ interface VoiceConversationOptions {
   /** Awaited right before the mic is opened. Used to let the wake-word listener
    *  fully release the capture device first, so the two never contend. */
   beforeMicOpen?: () => Promise<void> | void
+  /** The agent the call was pinned to when it started (null: none pinned, the scope's owner), or
+   *  false once the composer no longer resolves to it: that call is ending, so it starts nothing. */
+  callOwner?: () => false | null | OwnerScope
 }
 
 /**
@@ -248,7 +251,8 @@ export function useVoiceConversation({
   consumePendingResponse,
   parkText,
   focusInput,
-  beforeMicOpen
+  beforeMicOpen,
+  callOwner
 }: VoiceConversationOptions) {
   const { t } = useI18n()
   const voiceCopy = t.notifications.voice
@@ -1444,7 +1448,7 @@ export function useVoiceConversation({
     [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech, timing]
   )
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (pinned: false | null | OwnerScope = null) => {
     if (!onTranscribeAudio) {
       notify({
         kind: 'warning',
@@ -1453,6 +1457,13 @@ export function useVoiceConversation({
       })
       onFatalError?.()
 
+      return
+    }
+
+    // `pinned` is the call's owner (`callOwner`). False: the composer already left that agent (in
+    // the same tick), the call is ending, and nothing of it, not even the warm-up, may reach the
+    // agent shown now.
+    if (pinned === false) {
       return
     }
 
@@ -1465,12 +1476,12 @@ export function useVoiceConversation({
     clearVoiceSpeechFailure()
     // A fresh conversation: its owner is resolved now and kept to the end.
     // Replacing the ref also fences any continuation of a previous one.
-    const owner = resolveOwnerNow(ownerRef.current)
+    const owner = resolveOwnerNow(pinned ?? ownerRef.current)
     conversationRef.current = { owner, speaks: true, warmup: Promise.resolve() }
     stopPendingRef.current = false
     listener.probeStreaming(owner)
     whenCallCannotSpeak(conversationRef)
-    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, { fresh: true })
+    void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], owner, { fresh: true })
 
     pendingStartRef.current = true
     await startListening()
@@ -1731,7 +1742,7 @@ export function useVoiceConversation({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (enabled && !wasEnabledRef.current) {
-      void start()
+      void start(callOwner?.() ?? null)
     }
 
     if (!enabled && wasEnabledRef.current) {
@@ -1739,7 +1750,7 @@ export function useVoiceConversation({
     }
 
     wasEnabledRef.current = enabled
-  }, [enabled, end, start])
+  }, [callOwner, enabled, end, start])
 
   return { end, levelStore, liveTranscript: listener.liveTranscript, muted, start, status, stopTurn, toggleMute }
 }

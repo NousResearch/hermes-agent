@@ -6,6 +6,11 @@ description: "How to build a model provider (inference backend) plugin for Herme
 
 # Building a Model Provider Plugin
 
+:::caution[Legacy native API]
+`register_provider` is deprecated for new Python plugins. Use `plugin.provider(...)` or `plugin.model_provider(factory)` with [`ModelProvider`](./plugins/sdk/providers.md#model-provider) or [`ProviderProfile`](./plugins/sdk/provider-profile.md); start with the [Python SDK guide](./plugins/sdk-guide.md).
+Existing plugins keep loading, and this page documents their API.
+:::
+
 Model provider plugins declare an inference backend — an OpenAI-compatible endpoint, an Anthropic Messages server, a Codex-style Responses API, or a Bedrock-native surface — that Hermes can route `AIAgent` calls through. Every built-in provider (OpenRouter, Anthropic, GMI, DeepSeek, Nvidia, …) ships as one of these plugins. Third parties can add their own by dropping a directory under `$HERMES_HOME/plugins/model-providers/` with zero changes to the repo.
 
 :::tip
@@ -37,6 +42,40 @@ plugins/model-providers/my-provider/
 ```
 
 The only required file is `__init__.py`. `plugin.yaml` is used by `hermes plugins` for introspection and by the general PluginManager to route the plugin to the right loader; without it, the general loader falls back to a source-text heuristic.
+
+## Typed model declarations
+
+Use `ModelProvider` for an OpenAI-compatible endpoint or a command-line provider.
+The declaration registers with the same discovery and alias rules as `register_provider`.
+Existing `ProviderProfile` plugins do not need to change.
+
+```python
+from providers import ApiEndpoint, ExternalProcess, ModelProvider
+
+ModelProvider(
+    name="example-http",
+    transport=ApiEndpoint("https://api.example.com/v1", env_vars=("EXAMPLE_API_KEY",)),
+).register()
+
+cli = ModelProvider(
+    name="example-cli",
+    transport=ExternalProcess(command="example", args=("--stdio",), login_args=("login",)),
+)
+cli.register()
+```
+
+Hermes resolves endpoint keys and command overrides. The default process transport uses
+`ACPClient` and its existing subprocess environment policy. For a different wire protocol,
+supply `client=` on `ExternalProcess`. Isolated discovery accepts the built-in ACP
+transport. A plugin-supplied client factory requires in-process loading.
+
+The default ACP client uses the CLI's own login. Pooled accounts require a `client=`
+factory that applies the selected login reference. To sign in from Desktop, also
+declare `login_dir_env_var`, `login_args` and an `auth_handler`.
+In that handler, `cli.logins()` opens the current profile's account list. `add()` accepts
+a login reference, label, kind and optional directory and priority. `logins()` and `find()`
+return account metadata without the reference. `sign_out()` takes a row out of rotation;
+`reinstate()` makes it eligible again. Reopen the handle after a profile change.
 
 ## Minimal example — a simple API-key provider
 
@@ -288,6 +327,8 @@ meaning says otherwise.
 | `save_device_login` | Persists the approved credential (core calls it in the session's agent scope) | `None` |
 | `model_setup_flow` | The provider's own `hermes model` step (credential prompt, catalog, persist) | `None` (generic flow for `auth_type`) |
 | `setup_reasoning_efforts` | Effort levels the setup picker offers for a model; `()` = no reasoning control | `None` (generic ladder) |
+| `request_timeout_seconds` | Default for `providers.<name>.request_timeout_seconds`; the user's setting wins | `None` |
+| `stale_timeout_seconds` | Default for `providers.<name>.stale_timeout_seconds`; the user's setting wins and a run budget caps it | `None` |
 | `fetch_account_usage()` | `/usage` snapshot when no built-in usage fetcher owns the provider | `None` |
 | `resolve_aux_model()` | Live cheap-model id for auxiliary tasks; cached, never raises | `""` (use `default_aux_model`) |
 | `get_hostname()` | Provider hostname for URL detection | `hostname`, else from `base_url` |
@@ -298,7 +339,7 @@ meaning says otherwise.
 | `build_client_kwargs_extras()` | OpenAI-client kwargs defaults (explicit settings win; no I/O) | `{}` |
 | `default_vision_model()` | Provider's default vision model id | `None` |
 | `get_model_context_length()` | Provider-qualified context bound; explicit user overrides win | `None` |
-| `get_usage_cost()` | `CostResult` from canonical usage (estimates are never `actual`) | `None` |
+| `get_usage_cost()` | `hermes_sdk.models.UsageCost` (or `CostResult`) from canonical usage (estimates are never `actual`) | `None` |
 | `get_max_tokens()` | Per-model max_tokens cap when the user set none | `default_max_tokens` |
 | `supported_reasoning_efforts()` | Effort vocabulary for a model: `None` unknown, `()` none, tuple = clamp; no I/O | `None` |
 | `api_mode_for_model()` | Wire this provider serves a model on; `api_key` given only at resolution time | `None` (static `api_mode`) |
@@ -382,7 +423,8 @@ output budget.
 ## Account usage
 
 Model-provider plugins can provide account or plan usage to `/usage` by
-overriding `ProviderProfile.fetch_account_usage`. Import and return the shared
+overriding `ProviderProfile.fetch_account_usage`. Return a
+`hermes_sdk.models.AccountUsage`, or the shared
 `agent.account_usage.AccountUsageSnapshot` (with any `AccountUsageWindow`
 entries); do not format output in the plugin. Returning `None`, or raising an
 exception, leaves `/usage` empty just as it does for providers without usage
@@ -502,7 +544,7 @@ Native clients may persist private assistant replay in `reasoning_details` with 
 
 Providers may override `get_model_context_length(model)` with a qualified positive token bound, or return `None` for the existing lookup chain. Explicit configuration and endpoint-scoped overrides take precedence; the provider bound is consulted before generic caches and HTTP probes. Do not confuse a catalog maximum with an account entitlement.
 
-For a nonstandard cost surface, `get_usage_cost(model, usage)` may return an `agent.usage_pricing.CostResult`, or `None` for normal pricing. `usage` is a `CanonicalUsage` whose `raw_usage` retains response metadata when available. Classify native list-price totals as `estimated`, never `actual` or `included`; missing invoice information is not proof of zero charges. The default hooks return `None`, preserving existing providers.
+For a nonstandard cost surface, `get_usage_cost(model, usage)` may return a `hermes_sdk.models.UsageCost`, an `agent.usage_pricing.CostResult`, or `None` for normal pricing. `usage` is a `CanonicalUsage` whose `raw_usage` retains response metadata when available. Classify native list-price totals as `estimated`, never `actual` or `included`; missing invoice information is not proof of zero charges. The default hooks return `None`, preserving existing providers.
 
 ## Hook reference examples
 

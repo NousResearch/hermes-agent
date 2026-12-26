@@ -60,6 +60,7 @@ import type {
   SessionRedirectResponse
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import { bindAcceptedCorrection } from '../use-session-actions/optimistic-user-dedup'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { uploadComposerMedia } from './attach-media'
@@ -78,6 +79,7 @@ import {
   planRestore,
   rebindSurvivorRowIds,
   retryKeepsDeepConfirm,
+  type RewindInterrupt,
   runRewindSubmit,
   sealAcceptedCorrection,
   type SurvivorUserRowIds
@@ -91,6 +93,7 @@ import {
   finishStop,
   offerStopRetry,
   revertStoppedTurn,
+  stopHoldNotStored,
   stopInterruptParams
 } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
@@ -794,7 +797,9 @@ export function usePromptActions({
         return true
       }
 
-      if (isSlashCommandText(visibleText)) {
+      // A hidden submit is machine text (an inline preview widget's `hermes.send`, a goal kickoff):
+      // a turn for the agent, never a command, since nobody typed it and no bubble shows it.
+      if (options?.displayKind !== 'hidden' && isSlashCommandText(visibleText)) {
         if (attachments.length && rejectsSlashAttachments(visibleText)) {
           notify({
             kind: 'warning',
@@ -851,7 +856,7 @@ export function usePromptActions({
   // One Stop of one chat. Its Retry is bound to that chat: clicked after switching chats, it must not
   // stop the chat now in front. Only the foreground chat's busy flag is written into the view.
   const stopSession = useCallback(
-    async (sessionId: string, storedSessionId: null | string) => {
+    async (sessionId: string, storedSessionId: null | string, intent?: 'advance') => {
       const inFront = () => activeSessionIdRef.current === sessionId
       const currentState = () => updateSessionState(sessionId, state => state)
 
@@ -867,10 +872,11 @@ export function usePromptActions({
       const attempt = beginStop(sessionId, updater => updateSessionState(sessionId, updater))
 
       try {
-        await withSessionNotFoundResume(
+        const { result: reply } = await withSessionNotFoundResume(
           sessionId,
           storedSessionId,
-          liveId => requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId])),
+          liveId =>
+            requestGateway('session.interrupt', stopInterruptParams(liveId, [storedSessionId, sessionId], intent)),
           {
             requestGateway,
             onRecovered: recoveredId => {
@@ -881,6 +887,11 @@ export function usePromptActions({
             }
           }
         )
+
+        if (stopHoldNotStored(reply)) {
+          notify({ kind: 'warning', message: copy.stopHoldNotStored })
+        }
+
         // A new send while the Stop was pending owns the chat now: leave its panels and busy flag.
         if (finishStop(attempt, currentState())) {
           clearStoppedTurnPanels(sessionId)
@@ -909,20 +920,20 @@ export function usePromptActions({
 
         const onRetry = () => {
           if (claimStopRetry(attempt, currentState())) {
-            void stopSessionRef.current(sessionId, storedSessionId)
+            void stopSessionRef.current(sessionId, storedSessionId, intent)
           }
         }
 
         notifyError(err, copy.stopFailed, retry ? { action: { label: copy.stopRetry, onClick: onRetry } } : {})
       }
     },
-    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopRetry, requestGateway, updateSessionState]
+    [activeSessionIdRef, busyRef, copy.stopFailed, copy.stopHoldNotStored, copy.stopRetry, requestGateway, updateSessionState]
   )
 
   const stopSessionRef = useRef(stopSession)
   stopSessionRef.current = stopSession
 
-  const cancelRun = useCallback(async () => {
+  const cancelRun = useCallback(async (intent?: 'advance') => {
     // Read from the ref, not the closure-captured `activeSessionId`. The
     // actions bag is a stable ref mutated in place (Object.assign on each
     // ContribWiring render), and ChatRoutesSurface is memoized on that stable
@@ -945,7 +956,7 @@ export function usePromptActions({
       return
     }
 
-    await stopSession(sessionId, selectedStoredSessionIdRef.current)
+    await stopSession(sessionId, selectedStoredSessionIdRef.current, intent)
   }, [activeSessionIdRef, busyRef, selectedStoredSessionIdRef, stopSession])
 
   // The desktop steering action is an immediate correction: the core cancels
@@ -1028,6 +1039,10 @@ export function usePromptActions({
             discardOptimisticMessage()
 
             return true
+          }
+
+          if (result?.status === 'redirected' || result?.status === 'queued') {
+            updateSessionState(id, state => bindAcceptedCorrection(state, messageId, result.submission_id))
           }
 
           if (result?.status === 'redirected') {
@@ -1175,7 +1190,7 @@ export function usePromptActions({
       text: string,
       truncateOrdinal: number | undefined,
       truncateMessageId: string | undefined,
-      interruptFirst: boolean,
+      interruptFirst: RewindInterrupt,
       truncateRowId?: number,
       sourceText?: string,
       rebindRowIds?: readonly number[],
@@ -1258,7 +1273,7 @@ export function usePromptActions({
           plan.text,
           plan.truncateOrdinal,
           plan.truncateMessageId,
-          false,
+          'never',
           plan.truncateRowId,
           plan.sourceText,
           durableRowIdsForRebind(messages),
@@ -1347,7 +1362,7 @@ export function usePromptActions({
       setMutableRef(busyRef, true)
       setBusy(true)
       setAwaitingResponse(true)
-      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex))
+      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         const survivorRowIds = await submitRewindPrompt(
@@ -1360,7 +1375,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 
@@ -1399,7 +1414,7 @@ export function usePromptActions({
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
-                undefined,
+                retryPlan.submissionId,
                 retryPlan.attachmentRefs
               )
 
@@ -1543,7 +1558,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1636,7 +1651,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

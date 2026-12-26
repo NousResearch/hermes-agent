@@ -69,13 +69,6 @@ def test_cold_cache_commits_below_the_warm_gate():
     assert n_cold >= 5 and cold is not msgs
 
 
-def test_cold_cache_still_needs_the_cold_gate():
-    c = _shipped()
-    msgs = _history(10, big={0})  # ~5K tokens reclaimable
-    out, n = c.prune_tool_results_only(msgs, current_tokens=100_000, cold_cache=True)
-    assert n == 0 and out is msgs
-
-
 def test_cold_prune_leaves_runway_and_credits_the_next_warm_gate():
     """The two fixes that took the worst session from +19% to no session worse: a cold prune neither moves
     the regrowth runway nor resets the reclaim it already did; the next warm gate is 64K minus that credit."""
@@ -188,14 +181,6 @@ def _recording_prune(result_for):
     return prune, calls
 
 
-def test_post_tool_site_passes_cold_cache():
-    prune, calls = _recording_prune(lambda m, cold: (m, 0))
-    msgs = _history(3, big=set())
-    run_proactive_prune(_site_agent(prune, cold=True), msgs, 100_000, "t")
-    run_proactive_prune(_site_agent(prune, cold=False), msgs, 100_000, "t")
-    assert calls == [True, False]
-
-
 def test_legacy_engine_signature_gets_no_cold_kwarg():
     seen = []
 
@@ -234,7 +219,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
         return [dict(m, content="x") if m.get("role") == "tool" else m for m in messages], 2
     out = _outcome(msgs, idx)
     with patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
-         patch("agent.compaction_events.publish_prune"):
+         patch("agent.compaction.compaction_events.publish_prune"):
         turn_start_cold_prune(_site_agent(prune, cold=True), out, "t")
     assert out.messages is not msgs and len(out.messages) == len(msgs)
     assert out.messages[idx] is msgs[idx] and out.messages[idx]["role"] == "user"

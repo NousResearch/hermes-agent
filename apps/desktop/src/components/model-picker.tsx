@@ -42,6 +42,7 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
+import { $showModelPricing } from '@/store/model-pricing'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
 import type { HermesGateway } from '../hermes'
@@ -56,7 +57,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
-import { hasPersistentUsage, usePickerUsage } from './use-picker-usage'
+import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -133,6 +134,8 @@ export function ModelPickerDialog({
     queryFn: catalog => requestModelOptions({ catalog, gateway: gw, profile, request, sessionId }),
     enabled: open
   })
+
+  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch, open)
 
   // Live load state for the managed local server: which model is loading
   // into memory right now, with a REAL percent (per-tensor callback relayed
@@ -335,6 +338,8 @@ function ModelResults({
 }): ReactElement {
   const { t } = useI18n()
   const copy = t.modelPicker
+  // Per-million-token prices are opt-in chrome; the usage-window multiplier/Free chip is not.
+  const showPricing = useStore($showModelPricing)
 
   if (loading) {
     return <LoadingResults />
@@ -490,15 +495,16 @@ function ModelResults({
                   {t.shell.modelMenu.modelResets(resetLabel)}
                 </Badge>
               )}
+              {showPricing && !(provider.plan_usage?.kind === 'usage_window' && price?.free) ? (
+                <ModelPrice isCurrent={isCurrent} price={price} />
+              ) : null}
               {provider.plan_usage?.kind === 'usage_window' ? (
                 <UsageMultiplierChip
                   basis={providerUsageBasis(provider)}
                   chip={usageChip(provider, model)}
                   isCurrent={isCurrent}
                 />
-              ) : (
-                <ModelPrice isCurrent={isCurrent} price={price} />
-              )}
+              ) : null}
             </CommandItem>
           )
         }

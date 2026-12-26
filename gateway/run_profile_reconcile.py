@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -29,7 +30,7 @@ from typing import Any, Dict, Optional
 from gateway.run_platform_reconcile import GatewayPlatformReconcileMixin
 from gateway.run_shutdown import _log_suppressed
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from utils import file_cache_version
+from utils import file_cache_version, file_signature
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +47,13 @@ def _quick_file_sig(home: Path, names: tuple) -> tuple:
         except OSError:
             sig.append(None)
         else:
-            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
+            sig.append(file_signature(st))
     return tuple(sig)
+
+
+def _hook_consent_quick_sig(homes) -> tuple:
+    from agent.shell_hooks import ALLOWLIST_FILENAME
+    return tuple(sorted((str(h), _quick_file_sig(h, (ALLOWLIST_FILENAME, "config.yaml"))) for h in homes))
 
 
 # Bound for one own-gateway liveness probe (``live_gateway_pid_for_home``): the control-socket
@@ -185,11 +191,6 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
-        # Boot already registered this profile's hooks; seed the change detector so the first
-        # unchanged tick skips the full off-loop config/allowlist hash.
-        if self._primary_config_is_file_backed():
-            self._primary_platform_quick_sig = _quick_file_sig(
-                self._primary_platform_home(), ("config.yaml", ".env"))
         while self._running:
             await asyncio.sleep(interval)
             if not self._running:
@@ -225,17 +226,21 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         changed since the last tick, under that home's scope: hooks consented since start register, revoked ones stop
         firing. A home seen for the first time syncs once (consent may have landed after startup
         registered). Hook registration only: adapters and sessions are never touched."""
-        from agent.shell_hooks import ALLOWLIST_FILENAME
         homes = self._hook_consent_homes()
-        quick = tuple(sorted((str(h), _quick_file_sig(h, (ALLOWLIST_FILENAME, "config.yaml"))) for h in homes))
-        if quick == getattr(self, "_hook_consent_quick_sig", None):
+        quick = await asyncio.to_thread(_hook_consent_quick_sig, homes)
+        cached = getattr(self, "_hook_consent_quick_sig", None)
+        if (cached is not None and cached == quick
+                and time.monotonic() - getattr(self, "_hook_consent_quick_at", 0.0) < 60.0):
             return
         result = await asyncio.to_thread(
             self._resync_changed_hook_consent, homes, self._hook_consent_signatures or {})
         self._hook_consent_signatures = result
-        after = tuple(sorted((str(h), _quick_file_sig(h, (ALLOWLIST_FILENAME, "config.yaml"))) for h in homes))
-        if after == quick:
+        after = await asyncio.to_thread(_hook_consent_quick_sig, homes)
+        if after == quick and all(str(h) in result for h in homes):
             self._hook_consent_quick_sig = quick
+            self._hook_consent_quick_at = time.monotonic()
+        else:
+            self._hook_consent_quick_sig = None
 
     def _resync_changed_hook_consent(self, homes, seen: dict) -> dict:
         """Blocking half of ``_sync_hooks_on_consent_change``; returns the signatures it applied. The

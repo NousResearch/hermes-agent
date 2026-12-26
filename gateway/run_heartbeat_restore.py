@@ -33,15 +33,15 @@ async def restore_heartbeat_watches(runner) -> None:
     from hermes_constants import get_hermes_home
 
     store = runner.session_store
-    routing_home = getattr(store, "_routing_home", None) or get_hermes_home()
-    homes = _watched_homes(runner, routing_home)
-    sig = tuple(state_db_signature(h) for h in homes)
-    cached = getattr(runner, "_heartbeat_restore_empty_cache", None)
-    if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
-        return
 
     def scan():
         restored = []
+        routing_home = getattr(store, "_routing_home", None) or get_hermes_home()
+        homes = _watched_homes(runner, routing_home)
+        sig = tuple(state_db_signature(h) for h in homes)
+        cached = getattr(runner, "_heartbeat_restore_empty_cache", None)
+        if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
+            return restored
         # The poller may have been spawned by a named profile's /heartbeat command.
         # Anchor even default origins to the gateway home, not inherited context.
         home = getattr(store, "_routing_home", None) or get_hermes_home()

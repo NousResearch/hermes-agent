@@ -211,7 +211,7 @@ class GatewayAutoResumeMixin:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
             try:
-                if tick_needed(self):
+                if await asyncio.to_thread(tick_needed, self):
                     await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)

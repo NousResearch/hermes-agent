@@ -589,9 +589,9 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             store = getattr(self, "persistence", None)
             if store is None:
                 return
-            db_path = getattr(store, "store_path", None)
-            key = str(db_path) if db_path is not None else ""
-            sig = state_db_signature(Path(db_path).parent) if db_path is not None else None
+            profile_dir = getattr(getattr(store, "scope", None), "profile_dir", None)
+            key = str(profile_dir) if profile_dir is not None else ""
+            sig = state_db_signature(Path(profile_dir)) if profile_dir is not None else None
             if sig is not None:
                 cached = empty_cache.get(key)
                 if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:

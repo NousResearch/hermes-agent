@@ -528,15 +528,24 @@ class GatewayPlatformReconcileMixin:
         if not self._primary_config_is_file_backed():
             return
         from gateway.run_profile_reconcile import profile_serve_signature, _quick_file_sig
+        from hermes_cli.config_backend import supports_file_tooling
         home = self._primary_platform_home()
-        quick = _quick_file_sig(home, ("config.yaml", ".env"))
-        if quick == getattr(self, "_primary_platform_quick_sig", None):
-            return
+        quick = None
+        if supports_file_tooling():
+            quick = await asyncio.to_thread(_quick_file_sig, home, ("config.yaml", ".env"))
+            cached = getattr(self, "_primary_platform_quick_sig", None)
+            if (cached is not None and cached == quick
+                    and time.monotonic() - getattr(self, "_primary_platform_quick_at", 0.0) < 60.0):
+                return
         signature = await asyncio.to_thread(profile_serve_signature, home)
         primary = getattr(self, "_primary_profile_name", None) or "default"
         if signature not in (self._primary_platform_signature, self._unreadable_platform_configs.get(primary)):
             await self.reconcile_profile_platforms(None, reason=reason)
-        self._primary_platform_quick_sig = quick
+        if quick is not None:
+            self._primary_platform_quick_sig = quick
+            self._primary_platform_quick_at = time.monotonic()
+        else:
+            self._primary_platform_quick_sig = None
 
     def _schedule_platform_reconcile(self, profile_name: Optional[str], reason: str) -> None:
         """Loop-thread entry for event triggers (a plugin registering a platform, a cancelled reconnect

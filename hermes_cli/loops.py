@@ -279,16 +279,22 @@ def clear_loop(session_id: str) -> None:
         save_loop(session_id, state)
 
 
-def list_active_loops() -> list[tuple[str, LoopState]]:
+def list_active_loops(*, strict: bool = False) -> list[tuple[str, LoopState]]:
     """``[(session_id, LoopState), ...]`` for every ACTIVE loop; ``[]`` on any DB error.
 
     Used by the gateway's idle wakeup watcher, which scans for due loops on a coarse tick.
+    With ``strict=True`` a missing store or read error is raised instead, so a caller that
+    caches an empty scan can tell "no loops" from "could not read".
     """
     db = _get_session_db()
     if db is None:
+        if strict:
+            raise RuntimeError("session store unavailable")
         return []
+    entries = (db.state_meta.list_prefix(_META_PREFIX) if strict
+               else _db_op("list_meta_prefix", lambda: db.state_meta.list_prefix(_META_PREFIX), ()))
     out: list[tuple[str, LoopState]] = []
-    for entry in _db_op("list_meta_prefix", lambda: db.state_meta.list_prefix(_META_PREFIX), ()):
+    for entry in entries:
         session_id = entry.key[len(_META_PREFIX):]
         state = _parse_state(entry.value) if session_id and entry.value else None
         if state is not None and state.status == "active":

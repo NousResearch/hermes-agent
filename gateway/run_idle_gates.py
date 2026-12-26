@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from utils.files import file_signature
+
 logger = logging.getLogger("gateway.run")
 
 
@@ -24,7 +26,7 @@ def state_db_signature(home: Path) -> tuple:
         except OSError:
             sig.append(None)
         else:
-            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
+            sig.append(file_signature(st))
     return tuple(sig)
 
 

@@ -877,7 +877,8 @@ class GatewayGoalsMixin:
             # run the state.db init on the loop thread before the first read.
             await self._warm_goals_session_db("loop wakeup")
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
-            active_loops = await self._run_in_executor_with_context(list_active_loops)
+            active_loops = await self._run_in_executor_with_context(
+                functools.partial(list_active_loops, strict=True))
             if not active_loops:
                 empty_cache[key] = (sig, time.monotonic())
                 return

@@ -35,6 +35,7 @@ import time
 from typing import Any, Callable, Optional
 
 from agent.subagents.resumable import AUTO_AT, AUTO_ON_BOOT
+from utils.files import file_signature
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -208,7 +209,7 @@ def _db_sig(profile_dir: Path) -> tuple:
         except OSError:
             sig.append(None)
         else:
-            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
+            sig.append(file_signature(st))
     return tuple(sig)
 
 

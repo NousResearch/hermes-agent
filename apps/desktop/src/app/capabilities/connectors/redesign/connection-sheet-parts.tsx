@@ -511,7 +511,7 @@ export function AvailabilitySection({
     return (
       <AvailabilityCard
         checked={local.serverEnabled === true}
-        disabled={!agentControls || togglePending}
+        disabled={!agentControls || togglePending || local.serverToggleDisabled === true}
         onChange={onServerEnabledChange}
         scope="agent"
       />

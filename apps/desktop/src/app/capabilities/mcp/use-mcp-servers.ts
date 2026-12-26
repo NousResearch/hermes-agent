@@ -42,6 +42,7 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   configError: unknown
   configFailed: boolean
   configLoading: boolean
+  configWriteDisabled: boolean
   names: string[]
   profilePending: boolean
   refetchConfig: () => void
@@ -91,6 +92,9 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     errorUpdatedAt: configErroredAt
   })
 
+  // A missing or stale map must not replace saved servers or route a configured server through the plugin API.
+  const configWriteDisabled = !config || configFailed || profilePending
+
   const [saving, setSaving] = useState(false)
 
   const [authing, setAuthing] = useState<null | string>(null)
@@ -98,7 +102,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   const servers = useMemo(() => getServers(config ?? null), [config])
   const names = useMemo(() => Object.keys(servers), [servers])
 
-  const draft = useMcpDraft({ config, names, profilePending, servers, writable: !profilePending })
+  const draft = useMcpDraft({ config, names, profilePending, servers, writable: !configWriteDisabled })
 
   const profileEpoch = useRef(0)
 
@@ -231,7 +235,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   ): Promise<boolean> => {
     const base = servers[serverName]
 
-    if (!base || profilePending) {
+    if (!base || configWriteDisabled) {
       return false
     }
 
@@ -255,7 +259,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const addServerEntry = async (serverName: string, entry: McpServerEntry): Promise<boolean> => {
-    if (profilePending || serverName in servers) {
+    if (configWriteDisabled || serverName in servers) {
       return false
     }
 
@@ -282,15 +286,15 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
+    if (configWriteDisabled) {
+      return
+    }
+
     if (serverName in servers) {
       if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
         void fleet.runProbe(serverName)
       }
 
-      return
-    }
-
-    if (profilePending) {
       return
     }
 
@@ -320,7 +324,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
       return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered))
     }
 
-    if (profilePending) {
+    if (configWriteDisabled) {
       return false
     }
 
@@ -341,7 +345,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const removeServer = async (serverName: string): Promise<boolean> => {
-    if (profilePending) {
+    if (configWriteDisabled) {
       return false
     }
 
@@ -375,7 +379,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const saveDoc = async () => {
-    if (profilePending) {
+    if (configWriteDisabled) {
       return
     }
 
@@ -417,6 +421,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     configError,
     configFailed,
     configLoading,
+    configWriteDisabled,
     costFor: fleet.costFor,
     names,
     probes: fleet.probes,

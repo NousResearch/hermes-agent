@@ -185,6 +185,7 @@ function HeaderActions({
         <Switch
           aria-label={localWay.serverEnabled === true ? copy.turnServerOff(card.name) : copy.turnServerOn(card.name)}
           checked={localWay.serverEnabled ?? false}
+          disabled={localWay.serverToggleDisabled}
           onCheckedChange={onServerToggle}
           size="xs"
         />

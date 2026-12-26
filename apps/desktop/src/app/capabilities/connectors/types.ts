@@ -113,6 +113,7 @@ export interface ConnectorWayLocal {
   reason?: ConnectorReason
   serverEnabled?: boolean
   serverName?: string
+  serverToggleDisabled?: boolean
   state: ConnectorState
   target?: string
   toolsFilter?: McpToolsFilter

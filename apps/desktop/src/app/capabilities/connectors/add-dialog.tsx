@@ -105,12 +105,12 @@ export function AddServerDialog({ controller, onOpenChange, open, profile }: Add
             </Button>
           ) : (
             <>
-              <Button onClick={openRaw} size="sm" variant="outline">
+              <Button disabled={controller.configWriteDisabled} onClick={openRaw} size="sm" variant="outline">
                 {copy.editJson}
               </Button>
               <Button
                 className="ml-auto"
-                disabled={saving || nameTaken || !isDraftComplete(draft) || controller.profilePending}
+                disabled={saving || nameTaken || !isDraftComplete(draft) || controller.configWriteDisabled}
                 loading={saving}
                 onClick={() => void save()}
                 size="sm"

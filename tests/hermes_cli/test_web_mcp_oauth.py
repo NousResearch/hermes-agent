@@ -143,6 +143,21 @@ def test_server_name_with_slash_starts_and_completes_over_http(mcp_webapp):
     )
 
 
+def test_server_name_with_slash_can_be_switched_filtered_and_removed(mcp_webapp):
+    _write_mcp_config(mcp_webapp.home, {"org/reports": {"command": "a"}, "other": {"command": "b"}})
+    one = "/api/mcp/servers/org%2Freports"
+
+    def saved():
+        return mcp_webapp.browser.get("/api/config").json()["mcp_servers"]
+
+    assert mcp_webapp.browser.put(f"{one}/enabled", json={"enabled": False}).status_code == 200
+    assert mcp_webapp.browser.put(f"{one}/tools", json={"exclude": ["x"]}).status_code == 200
+    assert saved()["org/reports"] == {"command": "a", "enabled": False, "tools": {"exclude": ["x"]}}
+
+    assert mcp_webapp.browser.delete(one).status_code == 200
+    assert saved() == {"other": {"command": "b"}}
+
+
 def test_x_forwarded_prefix_shapes_callback_when_public_url_is_unset(mcp_webapp):
     started = mcp_webapp.browser.post(
         "/api/mcp/servers/reports/auth",

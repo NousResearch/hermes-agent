@@ -2,8 +2,11 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
+  deleteMcpServer,
+  getHermesConfigRecord,
   type HermesGateway,
   type McpTestResult,
+  peekConfigReadOrigin,
   type ProfileScope,
   profileScopeKey,
   saveMcpServerEnabled,
@@ -11,6 +14,7 @@ import {
   saveMcpServerTools
 } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { completeMcpOAuth } from '@/lib/mcp-oauth-host'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
 import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
@@ -27,7 +31,7 @@ import { useOnProfileSwitch } from '../../hooks/use-on-profile-switch'
 import { useProfileSwitchLatch } from '../../hooks/use-profile-switch-latch'
 import { pluginServersQueryKey } from '../connectors/data/keys'
 
-import { parseServersDoc, withEnabled } from './mcp-doc'
+import { applyDocEdits, parseServersDoc, withEnabled } from './mcp-doc'
 import { type ServerStatus, statusOf } from './mcp-status'
 import { type McpDraft, useMcpDraft } from './use-mcp-draft'
 import { type McpProbes, useMcpProbes } from './use-mcp-probes'
@@ -59,6 +63,11 @@ export interface McpServersController extends McpDraft, PublishedProbes {
   statuses: Record<string, ServerStatus>
   toggleTool: (name: string, toolName: string) => Promise<void>
 }
+
+/** Gateways up to v1.1.1 match one path segment in the single-server routes, so a name like `org/server` reaches
+ *  no route there. A route that ran and refused (its own 404, a 409) is not this. */
+const lacksRouteFor = (serverName: string, error: unknown) =>
+  serverName.includes('/') && (/(?:^\s*|error:\s*)405\b/i.test(String(error)) || isUnroutedRestPath(error))
 
 export interface UseMcpServersOptions {
   gateway: HermesGateway | null
@@ -203,18 +212,23 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     return table
   }, [fleet.probes, servers])
 
-  const persist = async (nextServers: McpServers): Promise<boolean> => {
+  // Saves the whole map, so `change` runs on the map as it is now: this view's copy may predate servers
+  // added by another window, the CLI or the agent.
+  const persist = async (change: (current: McpServers) => McpServers): Promise<McpServers | null> => {
     const epoch = profileEpoch.current
-    await saveMcpServers(nextServers, profile ?? undefined)
+    const record = await getHermesConfigRecord(profile ?? undefined)
+    const nextServers = change(getServers(record))
+    // To the machine and profile that served the read, even if the app switched meanwhile.
+    await saveMcpServers(nextServers, peekConfigReadOrigin(record) ?? profile ?? undefined)
 
     if (profileEpoch.current !== epoch) {
-      return false
+      return null
     }
 
-    setConfig(current => ({ ...current, mcp_servers: nextServers }))
+    setConfig({ ...record, mcp_servers: nextServers })
     void silentReload()
 
-    return true
+    return nextServers
   }
 
   const mirror = (nextServers: McpServers, patch: (doc: McpServers) => McpServers) => {
@@ -225,9 +239,47 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
+  // `save` wrote one server on its own: change it here the same way, then read what else changed on disk.
+  const saveOne = async (
+    serverName: string,
+    save: () => Promise<{ ok: boolean }>,
+    change: (doc: McpServers) => McpServers
+  ) => {
+    const epoch = profileEpoch.current
+
+    try {
+      await save()
+    } catch (err) {
+      // After a switch, `persist` would read and write the other gateway.
+      if (!lacksRouteFor(serverName, err) || profileEpoch.current !== epoch) {
+        throw err
+      }
+
+      const saved = await persist(change)
+
+      if (saved) {
+        mirror(saved, change)
+      }
+
+      return saved !== null
+    }
+
+    if (profileEpoch.current !== epoch) {
+      return false
+    }
+
+    setConfig(current => (current ? { ...current, mcp_servers: change(getServers(current)) } : current))
+    mirror(change(servers), change)
+    void refetchConfigQuery()
+    void silentReload()
+
+    return true
+  }
+
   const writeEntry = async (
     serverName: string,
-    transform: (entry: McpServerEntry) => McpServerEntry
+    transform: (entry: McpServerEntry) => McpServerEntry,
+    save: (entry: McpServerEntry) => Promise<{ ok: boolean }>
   ): Promise<boolean> => {
     const base = servers[serverName]
 
@@ -235,18 +287,12 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
       return false
     }
 
-    const next = transform(base)
-
     try {
-      if (!(await persist({ ...servers, [serverName]: next }))) {
-        return false
-      }
-
-      mirror({ ...servers, [serverName]: next }, doc =>
-        doc[serverName] ? { ...doc, [serverName]: transform(doc[serverName]) } : doc
+      return await saveOne(
+        serverName,
+        () => save(transform(base)),
+        doc => (doc[serverName] ? { ...doc, [serverName]: transform(doc[serverName]) } : doc)
       )
-
-      return true
     } catch (err) {
       notifyError(err, m.saveFailed)
 
@@ -254,17 +300,26 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     }
   }
 
+  const saveTools = (serverName: string) => (entry: McpServerEntry) =>
+    saveMcpServerTools(serverName, readToolsFilter(entry), profile ?? undefined)
+
   const addServerEntry = async (serverName: string, entry: McpServerEntry): Promise<boolean> => {
     if (profilePending || serverName in servers) {
       return false
     }
 
-    const next = { ...servers, [serverName]: entry }
-
     setSaving(true)
 
     try {
-      if (!(await persist(next))) {
+      const next = await persist(current => {
+        if (serverName in current) {
+          throw new Error(m.deepLinkNameConflict(serverName))
+        }
+
+        return { ...current, [serverName]: entry }
+      })
+
+      if (!next) {
         return false
       }
 
@@ -283,7 +338,13 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
     if (serverName in servers) {
-      if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
+      const saved = await writeEntry(
+        serverName,
+        entry => withEnabled(entry, enabled),
+        () => saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
+      )
+
+      if (saved && enabled) {
         void fleet.runProbe(serverName)
       }
 
@@ -307,7 +368,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const toggleTool = async (serverName: string, toolName: string) => {
-    await writeEntry(serverName, entry => toggleToolInServer(entry, toolName))
+    await writeEntry(serverName, entry => toggleToolInServer(entry, toolName), saveTools(serverName))
   }
 
   const setServerTools = async (
@@ -317,7 +378,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     baseFilter?: McpToolsFilter
   ): Promise<boolean> => {
     if (serverName in servers) {
-      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered))
+      return writeEntry(serverName, entry => setDisabledTools(entry, disabled, discovered), saveTools(serverName))
     }
 
     if (profilePending) {
@@ -348,23 +409,17 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     setSaving(true)
 
     try {
-      const next = { ...servers }
-      delete next[serverName]
+      const removed = await saveOne(
+        serverName,
+        () => deleteMcpServer(serverName, profile ?? undefined),
+        ({ [serverName]: _removed, ...rest }) => rest
+      )
 
-      if (!(await persist(next))) {
-        return false
+      if (removed) {
+        draft.setCursor(0)
       }
 
-      mirror(next, doc => {
-        const patched = { ...doc }
-        delete patched[serverName]
-
-        return patched
-      })
-
-      draft.setCursor(0)
-
-      return true
+      return removed
     } catch (err) {
       notifyError(err, m.removeFailed)
 
@@ -394,12 +449,14 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     const prevServers = servers
 
     try {
-      if (!(await persist(entries))) {
+      const saved = await persist(current => applyDocEdits(parseServersDoc(draft.baseline), entries, current))
+
+      if (!saved) {
         return
       }
 
-      draft.resetDraft(entries)
-      fleet.retainProbes(entries, prevServers)
+      draft.resetDraft(saved)
+      fleet.retainProbes(saved, prevServers)
       notify({ kind: 'success', title: m.savedTitle, message: m.savedMessage('mcp.json') })
     } catch (err) {
       notifyError(err, m.saveFailed)

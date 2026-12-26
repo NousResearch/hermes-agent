@@ -10,8 +10,13 @@ export interface McpToolsFilter {
 
 type ServerConfig = Record<string, unknown>
 
-const asNames = (value: unknown): string[] | undefined =>
-  Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : undefined
+// A lone string is a one-item list, as the runtime reads it. Blank names match no tool and the save route refuses
+// them, so they go; a blank `include` still blocks everything.
+const asNames = (value: unknown): string[] | undefined => {
+  const names: unknown = typeof value === 'string' ? [value] : value
+
+  return Array.isArray(names) ? names.filter((v): v is string => typeof v === 'string' && v.trim() !== '') : undefined
+}
 
 const toolsObject = (server: ServerConfig | null | undefined): Record<string, unknown> => {
   const tools = server?.tools

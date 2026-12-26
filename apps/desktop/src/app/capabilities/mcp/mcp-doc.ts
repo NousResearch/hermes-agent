@@ -26,6 +26,26 @@ export function parseServersDoc(raw: string): McpServers {
   return Object.fromEntries(Object.entries(map).map(([name, entry]) => [name, normalizeEntry(entry)]))
 }
 
+/** What the editor changed between `base` and `edited`, applied to `current`: a server it did not touch keeps
+ *  its current entry, including one it never showed. */
+export function applyDocEdits(base: McpServers, edited: McpServers, current: McpServers): McpServers {
+  const next = { ...current }
+
+  for (const name of new Set([...Object.keys(base), ...Object.keys(edited)])) {
+    if (JSON.stringify(base[name]) === JSON.stringify(edited[name])) {
+      continue
+    }
+
+    if (name in edited) {
+      next[name] = edited[name]
+    } else {
+      delete next[name]
+    }
+  }
+
+  return next
+}
+
 export function withEnabled(server: McpServerEntry, enabled: boolean): McpServerEntry {
   const next = { ...server }
 

@@ -18,9 +18,7 @@ const createRemoteDir = vi.hoisted(() =>
   })
 )
 
-vi.mock('@/lib/desktop-fs', () => ({
-  createRemoteDir,
-  readDesktopDir: async (path: string) => {
+let readDesktopDirImpl: (path: string) => Promise<Record<string, unknown>> = async (path: string) => {
     const prefix = path === '/' ? '/' : `${path}/`
 
     const entries = [...dirs]
@@ -28,7 +26,11 @@ vi.mock('@/lib/desktop-fs', () => ({
       .map(dir => ({ isDirectory: true, name: dir.slice(prefix.length), path: dir }))
 
     return { entries }
-  },
+  }
+
+vi.mock('@/lib/desktop-fs', () => ({
+  createRemoteDir,
+  readDesktopDir: (path: string) => readDesktopDirImpl(path),
   setDesktopFsRemotePicker: (next: DesktopFsRemotePicker | null) => {
     picker.current = next
   }
@@ -50,6 +52,14 @@ beforeEach(() => {
   dirs.add('/home/me')
   dirs.add('/home/me/existing')
   createRemoteDir.mockClear()
+  readDesktopDirImpl = async (path: string) => {
+    const prefix = path === '/' ? '/' : `${path}/`
+    const entries = [...dirs]
+      .filter(dir => dir.startsWith(prefix) && !dir.slice(prefix.length).includes('/') && dir !== path)
+      .map(dir => ({ isDirectory: true, name: dir.slice(prefix.length), path: dir }))
+
+    return { entries }
+  }
 })
 
 afterEach(cleanup)
@@ -170,6 +180,53 @@ describe('RemoteFolderPicker', () => {
     expect(screen.queryByRole('textbox', { name: 'Folder name' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Select folder' })).toBeTruthy()
     expect(createRemoteDir).not.toHaveBeenCalled()
+  })
+
+  it('lists Windows drives at the virtual root and steps from a drive root back to them', async () => {
+    const listed: string[] = []
+    readDesktopDirImpl = async (path: string) => {
+      listed.push(path)
+
+      if (path === '/') {
+        return {
+          entries: [
+            { isDirectory: true, name: 'C:', path: 'C:\\' },
+            { isDirectory: true, name: 'Z:', path: 'Z:\\' }
+          ],
+          parent: null,
+          root: '/'
+        }
+      }
+
+      if (path === 'C:/') {
+        return { entries: [{ isDirectory: true, name: 'Users', path: 'C:\\Users' }], parent: null, root: '/' }
+      }
+
+      if (path === 'C:/Users') {
+        return { entries: [], parent: 'C:\\', root: '/' }
+      }
+
+      return { entries: [{ isDirectory: true, name: 'me', path: 'Z:\\me' }], parent: null, root: '/' }
+    }
+    render(<RemoteFolderPicker />)
+    const selection = openPicker('C:/Users')
+
+    await screen.findByText('me')
+    expect(screen.getByRole('button', { name: 'C:' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '..' }))
+    await screen.findByText('Users')
+    expect(listed.at(-1)).toBe('C:/')
+
+    fireEvent.click(screen.getByRole('button', { name: 'C:' }))
+    await screen.findByText('Z:')
+    // The virtual root is not a selectable working directory.
+    expect((screen.getByRole('button', { name: 'Select folder' }) as HTMLButtonElement).disabled).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Z:' }))
+    await screen.findByText('me')
+    fireEvent.click(screen.getByRole('button', { name: 'Select folder' }))
+
+    await expect(selection).resolves.toEqual(['Z:/'])
   })
 
   it('surfaces a backend failure inline and keeps the picker where it was', async () => {

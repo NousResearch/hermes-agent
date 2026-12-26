@@ -12,19 +12,37 @@ import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 
 function clean(path: string) {
+  // Windows drive roots (`C:\` from the backend) stay addressable as `C:/`.
+  if (/^[A-Za-z]:[\\/]*$/.test(path)) {
+    return `${path.slice(0, 2)}/`
+  }
+
   return path.replace(/\/+$/, '') || '/'
+}
+
+function isWindowsDrive(path: string) {
+  return /^[A-Za-z]:\//.test(path)
+}
+
+function isRootPath(path: string) {
+  return path === '/' || /^[A-Za-z]:\/$/.test(path)
 }
 
 function parentDir(path: string) {
   const value = clean(path)
 
-  if (value === '/') {
+  if (isRootPath(value)) {
     return '/'
   }
 
   const parent = value.slice(0, value.lastIndexOf('/'))
 
-  return parent || '/'
+  if (parent || !isWindowsDrive(value)) {
+    return parent || '/'
+  }
+
+  // `C:/Users` has the virtual drive-list root above it, not an unreachable "/Users".
+  return '/'
 }
 
 function pathName(path: string) {
@@ -57,7 +75,9 @@ export function RemoteFolderPicker() {
   const [currentPath, setCurrentPath] = useState('/')
   const [entries, setEntries] = useState<Array<{ name: string; path: string }>>([])
   const [error, setError] = useState<string | null>(null)
+  const [parent, setParent] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
+  const [isLister, setIsLister] = useState(true)
   // null = not naming a new folder; a string is the name being typed.
   const [newFolderName, setNewFolderName] = useState<string | null>(null)
   const [newFolderError, setNewFolderError] = useState<string | null>(null)
@@ -104,6 +124,11 @@ export function RemoteFolderPicker() {
           return
         }
 
+        // The drive-list root `/` answers with drives on hosts that support it; an older
+        // backend has no folder there, so show its honest error and keep Select off.
+        setIsLister(result.entries !== undefined && result.parent !== undefined)
+        setParent(result.parent ?? null)
+
         if (result.error) {
           setError(result.error)
           setEntries([])
@@ -112,7 +137,9 @@ export function RemoteFolderPicker() {
         }
 
         setEntries(
-          result.entries.filter(entry => entry.isDirectory).map(entry => ({ name: entry.name, path: entry.path }))
+          (result.entries ?? [])
+            .filter(entry => entry.isDirectory)
+            .map(entry => ({ name: entry.name, path: entry.path }))
         )
       })
       .catch(err => {
@@ -133,17 +160,24 @@ export function RemoteFolderPicker() {
   }, [currentPath, pending])
 
   const crumbs = useMemo(() => {
-    const parts = clean(currentPath).split('/').filter(Boolean)
+    const value = clean(currentPath)
     const out = [{ label: '/', path: '/' }]
-    let acc = ''
+    const windows = isWindowsDrive(value)
 
-    for (const part of parts) {
-      acc += `/${part}`
-      out.push({ label: part, path: acc })
+    if (windows) {
+      // The virtual root lists drives; `C:/` is the drive, and its children follow.
+      out.push({ label: value.slice(0, 2), path: value })
+    }
+
+    for (const part of value.slice(windows ? 3 : 0).split('/').filter(Boolean)) {
+      const previous = out[out.length - 1].path
+      out.push({ label: part, path: previous === '/' ? `/${part}` : `${previous}/${part}` })
     }
 
     return out
   }, [currentPath])
+
+  const canUsePath = !isRootPath(clean(currentPath)) || (isLister && currentPath !== '/')
 
   const cancelNewFolder = () => {
     setNewFolderName(null)
@@ -241,7 +275,11 @@ export function RemoteFolderPicker() {
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto p-2">
-            <FolderRow disabled={currentPath === '/'} name=".." onClick={() => navigate(parentDir(currentPath))} />
+            <FolderRow
+              disabled={currentPath !== '/' && parent === null}
+              name=".."
+              onClick={() => navigate(parent ? clean(parent) : currentPath === '/' ? '/' : parentDir(currentPath))}
+            />
             {newFolderName !== null && (
               <div className="px-2 py-1">
                 <div className="flex items-center gap-2">
@@ -314,7 +352,7 @@ export function RemoteFolderPicker() {
             <Button onClick={() => close()} size="sm" variant="ghost">
               {t.common.cancel}
             </Button>
-            <Button onClick={() => close([currentPath])} size="sm">
+            <Button disabled={!canUsePath} onClick={() => close([currentPath])} size="sm">
               {r.remotePickerSelect}
             </Button>
           </div>

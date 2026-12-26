@@ -566,13 +566,16 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
     task = task_id or "default"
     bs = _bs()
     with bs._cleanup_lock:
-        if bs.is_local_sidecar_key(task):
-            keys = [task] if task in bs._active_sessions else []
-        else:
-            keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
+        session_keys = tuple(bs._active_sessions)
+    # An externally owned CDP endpoint can have a watchdog without a session record.
+    candidates = dict.fromkeys((*session_keys, *SUPERVISOR_REGISTRY.task_ids()))
+    if bs.is_local_sidecar_key(task):
+        keys = [task] if task in candidates else []
+    else:
+        keys = [key for key in candidates if key == task or bs.owner_task_id(key) == task]
     for key in keys:
         cleanup_single_session(key)
-    if not keys:
+    if task not in keys:
         _forget_session_tracking(task)
 
 

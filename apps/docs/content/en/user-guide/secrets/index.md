@@ -5,7 +5,7 @@ Hermes can pull API keys from external secret managers at process startup instea
 Supported:
 
 - [Bitwarden Secrets Manager](./bitwarden) — `bws` CLI, lazy-installed, free tier works.
-- [1Password](./onepassword) — `op://` references via the official `op` CLI; service-account or desktop session auth.
+- [1Password](./onepassword) — map Vault fields and Environment variables with the official `op` CLI using a service account or desktop session.
 - [Command helper](./command) — any CLI vault (`keepassxc-cli`, `secret-tool`, `pass`, custom scripts) via a user-configured helper that prints `KEY=VALUE` lines.
 
 ## Multiple sources at once

@@ -1,9 +1,9 @@
 name: fledly
 title: Fledly
 repo: https://github.com/synthentica/fledly
-sha: 37b8f9541083ab57663d9bc728d6300116a917fd
-version: "0.2.0"
-description: "iOS App Store market data in Hermes: young apps that already earn, app ideas scored from market data, top charts, App Store keyword research, keyword field checks, and daily rank and competitor tracking through Fledly's hosted MCP server (https://fledly.app/mcp, OAuth sign-in, no keys in config). Bundles the fledly workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call goes to Fledly's hosted server (fledly.app) and acts on the user's own Fledly account; the tool set is served by that server at runtime and is not covered by the pinned sha. track_app, track_keywords, untrack_keyword, track_competitor, untrack_competitor and save_idea change the user's tracked apps, searches, competitors and saved ideas; every other tool only reads, and nothing spends money. Sign-in runs the pinned mcp-remote@0.15.2 through npx (Node.js 20+ and npm required), which opens a browser and a local callback port on first use and stores OAuth tokens under ~/.mcp-auth. No telemetry."
+sha: a2f09483283d5083c93e8f70f5abe3563217e727
+version: "0.5.0"
+description: "Compare iPhone app ideas, research App Store keywords and competitors, track rankings, investigate download drops and choose a market for localization. Includes 19 skills and Fledly’s hosted MCP server (https://fledly.app/mcp). Some reports require a paid plan and connected data. Portable Agent Plugins v1 package (plugin.json, mcp.json and skills/). Each call goes to fledly.app under your Fledly account. The server supplies tools at runtime, outside the pinned commit. track_app, track_keywords, untrack_keyword, track_competitor, untrack_competitor, save_idea, save_my_profile and mark_tip_done change tracking, saved ideas, profile or tip status. test_idea_with_buyers starts a simulated buyer panel and uses one monthly panel credit. Other tools read data. Sign-in runs mcp-remote@0.15.2 through npx (Node.js 20+ and npm), opens a browser and a local callback port on first use, and stores OAuth tokens under ~/.mcp-auth. The package sends no telemetry."
 maintainer: synthentica
 tier: community
 category: tools

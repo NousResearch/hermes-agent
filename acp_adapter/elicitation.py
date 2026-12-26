@@ -31,12 +31,18 @@ def client_supports_form_elicitation(initialize_params: Any) -> bool:
 def build_clarify_elicitation(session_id: str, prompt: dict) -> dict[str, Any]:
     choices = list(prompt.get("choices") or [])
     schema: dict[str, Any] = {"type": "string"}
+    properties: dict[str, Any] = {"answer": schema}
+    required = ["answer"]
     if choices:
         schema = {"type": "string", "enum": choices}
         if prompt.get("multi_select"):
             schema = {"type": "array", "items": schema}
+        properties = {"answer": schema,
+                      "other": {"type": "string", "title": "Other",
+                                "description": "Type your own answer instead"}}
+        required = []
     return {"sessionId": session_id, "mode": "form", "message": prompt["question"],
-            "requestedSchema": {"type": "object", "properties": {"answer": schema}, "required": ["answer"]}}
+            "requestedSchema": {"type": "object", "properties": properties, "required": required}}
 
 
 def elicited_answer(response: Any) -> str | None:
@@ -46,9 +52,17 @@ def elicited_answer(response: Any) -> str | None:
         return None
     if response["action"] != "accept":
         return ""
-    value = (response.get("content") or {}).get("answer")
+    content = response.get("content")
+    content = content if isinstance(content, dict) else {}
+    value = content.get("answer")
+    other = content.get("other")
+    other = other.strip() if isinstance(other, str) else ""
     if isinstance(value, list) and all(isinstance(item, str) for item in value):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(value + ([other] if other else []), ensure_ascii=False)
+    if other:
+        return other
+    if value is None:
+        return ""
     return value if isinstance(value, str) else None
 
 

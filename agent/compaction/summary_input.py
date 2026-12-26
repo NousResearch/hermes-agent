@@ -28,7 +28,7 @@ import logging
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
-from agent.compaction.compression_marker import _elision_marker, elide_middle
+from agent.compaction.stubs import _elision_marker, elide_middle
 from agent.model_metadata import estimate_messages_tokens_rough
 from persistence.workers.vocabulary import FALLBACK_PROBE_AT_MODEL_CONFIG_KEY
 

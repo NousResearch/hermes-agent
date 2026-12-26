@@ -80,7 +80,7 @@ def test_ensure_compressed_has_user_turn_inserts_or_preserves_anchor(user_text: 
     )
 )
 def test_pruned_skill_reload_notice_lists_every_pruned_skill(skills: list[str]):
-    from agent.compaction.context_compressor_tool_summaries import _skill_pruned_marker
+    from agent.compaction.stubs import _skill_pruned_marker
 
     msgs = [{"role": "user", "content": "\n".join(_skill_pruned_marker(s) for s in skills)}]
     notice = _pruned_skill_reload_notice(msgs)

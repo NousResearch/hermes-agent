@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from .method_ctx import HandlerRegistry, bind_module
+from .transport import post_frame
 
 if TYPE_CHECKING:
     def _ok(rid: Any, result: dict) -> dict: ...
@@ -106,7 +107,7 @@ def _deliver_provider_auth_event(health: Any, owner_home: Path) -> None:
                     frame = event_frame("provider.auth.changed", "", payload)
                     for peer in recipients:
                         try:
-                            peer.write(frame)
+                            post_frame(peer, frame)
                         except Exception:
                             logger.debug("Peer write failed for provider.auth.changed", exc_info=True)
                 return

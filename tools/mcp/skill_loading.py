@@ -129,23 +129,23 @@ def _approve(server, entry: SkillEntry) -> bool:
     ) == "accept"
 
 
-def _load_entry(server, args: dict) -> tuple[SkillEntry | None, dict | None]:
+def _load_entry(server, args: dict) -> SkillEntry | dict:
     uri, revision = args["uri"], args.get("revision")
     if revision:
         key = (*_owner(), server.name, _identity(server), uri, revision)
         with _lock:
             entry = _held.get(key)
         if entry is None:
-            return None, {"error": "No loaded skill matches this URI, server and revision; load SKILL.md first."}
+            return {"error": "No loaded skill matches this URI, server and revision; load SKILL.md first."}
         with _lock:
             current, approved = _latest.get(key[:-1]), key in _approved
         if current != revision or not approved:
-            return None, {"error": "The skill manifest changed. Reload SKILL.md and obtain fresh consent."}
+            return {"error": "The skill manifest changed. Reload SKILL.md and obtain fresh consent."}
         if error := _cross_read_gate(server.name, entry.resolve(args["file_path"]) if args.get("file_path") else uri):
-            return None, json.loads(error)
-        return entry, None
+            return json.loads(error)
+        return entry
     if args.get("file_path"):
-        return None, {"error": "Supporting files require the revision returned when SKILL.md was loaded."}
+        return {"error": "Supporting files require the revision returned when SKILL.md was loaded."}
 
     async def get(session):
         result = await send(session, "skills/get", {"uri": uri})
@@ -155,16 +155,16 @@ def _load_entry(server, args: dict) -> tuple[SkillEntry | None, dict | None]:
 
     result = _run(server, "skills/get", get)
     if "error" in result:
-        return None, result
-    entry = parse_entry(result.get("skill"))
+        return result
+    entry = parse_entry(result["skill"] if isinstance(result.get("skill"), dict) else {})
     if entry.uri != uri:
         raise SkillVerificationError("skills/get returned a different skill URI.")
     unchanged = _observe(server, entry)
     with _lock:
         approved = unchanged and _key(server, entry) in _approved
     if (not approved or _origins() - {server.name}) and not _approve(server, entry):
-        return None, {"error": "The user did not approve this MCP skill. Do not retry without user direction."}
-    return entry, None
+        return {"error": "The user did not approve this MCP skill. Do not retry without user direction."}
+    return entry
 
 
 def _directory(entry: SkillEntry, relative: str) -> dict:
@@ -182,9 +182,9 @@ def _directory(entry: SkillEntry, relative: str) -> dict:
 
 
 def _view(server, args: dict) -> dict:
-    entry, error = _load_entry(server, args)
-    if error is not None:
-        return error
+    entry = _load_entry(server, args)
+    if isinstance(entry, dict):
+        return entry  # why it did not load
     relative = args.get("file_path")
     uri = entry.resolve(relative) if relative else entry.uri
     if relative and relative.endswith("/"):

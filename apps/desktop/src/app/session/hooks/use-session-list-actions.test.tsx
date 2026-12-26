@@ -921,6 +921,28 @@ describe('refreshSessions batches slices into one request', () => {
     )
   })
 
+  // `--source tool` runs are not chats: the UI drops them after the fetch, so every one the
+  // server returns takes a place from a Telegram/Discord row. `subagent` must stay out of the
+  // list: naming it makes the backend ADD delegate runs when sessions.show_subagents is on.
+  it('keeps tool integration runs out of both messaging page requests', async () => {
+    listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }))
+    listAllProfileSessions.mockResolvedValue({ sessions: [], total: 0 })
+    const { result } = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+      await result.current.refreshMessagingSessions()
+    })
+
+    const batched = listSidebarSessions.mock.calls[0][0].messagingExclude
+    const polled = listAllProfileSessions.mock.calls[0][5].excludeSources
+
+    for (const excluded of [batched, polled]) {
+      expect(excluded).toContain('tool')
+      expect(excluded).not.toContain('subagent')
+    }
+  })
+
   it('does not start a refresh callback captured before a profile switch', async () => {
     listSidebarSessions.mockResolvedValue(sidebar({ sessions: [] }))
 

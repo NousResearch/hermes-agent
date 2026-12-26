@@ -41,7 +41,13 @@ const UNTRACKED_LINE_COUNT_MAX_BYTES = 1024 * 1024
 // transport and askpass helpers `git push` authenticates with, and
 // GIT_TERMINAL_PROMPT, which stops a credential prompt from blocking a git
 // process that has no terminal.
-export const SIMPLE_GIT_ALLOWED_ENV = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT']
+export const SIMPLE_GIT_ALLOWED_ENV = [
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+  'GIT_TERMINAL_PROMPT'
+]
 
 // simple-git's vulnerability check additionally rejects GIT_SSH/GIT_SSH_COMMAND
 // and GIT_ASKPASS/SSH_ASKPASS in an explicit `.env()` (the Windows host path
@@ -130,7 +136,12 @@ function gitFor(cwd, gitBin) {
 // filter drivers, configured hooks and hooks directory pinned off. Null when the repository's program
 // names cannot be discovered: the caller treats that like a folder git cannot read.
 async function readGitFor(cwd, gitBin) {
-  const env = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
+  const env = await repoProgramEnv(
+    cwd,
+    gitBin || 'git',
+    simpleGitHostEnv(process.env, gitBin || 'git'),
+    READ_GIT_CONFIG
+  )
 
   if (!env) {
     return null
@@ -503,11 +514,15 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   // Untracked file: no worktree diff exists, so synthesize an all-add diff via
   // --no-index (exits non-zero by design when files differ, so go around
   // simple-git's reject-on-nonzero with a raw execFile).
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
+  return execGit(
+    gitBin || 'git',
+    readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]),
+    {
+      cwd,
+      env,
+      timeoutMs: 30_000
+    }
+  ).then(
     result => result.stdout,
     () => ''
   )
@@ -551,11 +566,15 @@ async function fileDiffVsHead(repoPath, filePath, gitBin) {
     return ''
   }
 
-  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
-    cwd,
-    env,
-    timeoutMs: 30_000
-  }).then(
+  return execGit(
+    gitBin || 'git',
+    readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]),
+    {
+      cwd,
+      env,
+      timeoutMs: 30_000
+    }
+  ).then(
     result => result.stdout,
     () => ''
   )
@@ -572,7 +591,9 @@ async function reviewStage(repoPath, filePath, gitBin) {
 async function reviewUnstage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
 
-  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
+  await gitFor(cwd, requireGit(gitBin)).raw(
+    filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD']
+  )
 
   return { ok: true }
 }

@@ -118,7 +118,9 @@ function setup(alreadyRunning = false, activatable = !alreadyRunning) {
         StartServiceByName: 1,
         GetNameOwner: owner,
         NameHasOwner: activated,
-        ListActivatableNames: activatable ? ['org.freedesktop.DBus', 'org.freedesktop.Notifications'] : ['org.freedesktop.DBus'],
+        ListActivatableNames: activatable
+          ? ['org.freedesktop.DBus', 'org.freedesktop.Notifications']
+          : ['org.freedesktop.DBus'],
         GetCapabilities: ['actions', 'body'],
         Notify: message.member === 'Notify' ? ++id : id
       }
@@ -177,7 +179,11 @@ function setup(alreadyRunning = false, activatable = !alreadyRunning) {
 
   const supported = () =>
     Promise.resolve(
-      (host.handle.mock.calls.find(([channel]) => channel === 'hermes:notify:supported')?.[1] as (() => unknown) | undefined)?.()
+      (
+        host.handle.mock.calls.find(([channel]) => channel === 'hermes:notify:supported')?.[1] as
+          | (() => unknown)
+          | undefined
+      )?.()
     )
 
   const signal = (member: string, body: unknown[], sender = owner) =>

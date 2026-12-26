@@ -29,7 +29,10 @@ const delta = (runtimeId: string, text: string) => {
   const states = $sessionStates.get()
   $sessionStates.set({
     ...states,
-    [runtimeId]: { ...states[runtimeId]!, messages: [{ id: 'm', parts: [{ text, type: 'text' }], role: 'assistant' }] as never }
+    [runtimeId]: {
+      ...states[runtimeId]!,
+      messages: [{ id: 'm', parts: [{ text, type: 'text' }], role: 'assistant' }] as never
+    }
   })
 }
 
@@ -91,7 +94,11 @@ describe('streamed tokens', () => {
 describe('status edges still show at once', () => {
   it('follows busy, a prompt, a parked card, a rebind, the first message and a dropped runtime', () => {
     $sessions.set([])
-    stops.push($workingSessionIds.listen(() => {}), $attentionSessionIds.listen(() => {}), $draftSessionIds.listen(() => {}))
+    stops.push(
+      $workingSessionIds.listen(() => {}),
+      $attentionSessionIds.listen(() => {}),
+      $draftSessionIds.listen(() => {})
+    )
     const patch = (over: Partial<ClientSessionState>) =>
       $sessionStates.set({ ...$sessionStates.get(), r1: { ...$sessionStates.get().r1!, ...over } })
 
@@ -117,7 +124,8 @@ describe('status edges still show at once', () => {
   })
 
   it('lights a profile once its socket is proven, moves it with a new owner, and clears it on drop', () => {
-    const seen = (connectionId: string) => $profileDotStateByScope.get()[profileDotScopeKey(connectionId, 'writer')]?.state
+    const seen = (connectionId: string) =>
+      $profileDotStateByScope.get()[profileDotScopeKey(connectionId, 'writer')]?.state
     stops.push($profileDotStateByScope.listen(() => {}))
     $sessionStates.set({ r1: state('hidden', { busy: true }) })
     expect($profileDotStateByScope.get()).toEqual({})

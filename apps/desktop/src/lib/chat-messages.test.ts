@@ -265,7 +265,11 @@ describe('toChatMessages', () => {
 
   it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
     const [message] = toChatMessages([
-      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+      {
+        role: 'user',
+        content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook',
+        timestamp: 1
+      }
     ])
 
     expect(chatMessageText(message)).toBe('look')

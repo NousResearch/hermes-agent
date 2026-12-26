@@ -116,8 +116,7 @@ export function selectPortalOwnersForSyncQueue(
 
     const normConn = normalizeChangeConnectionId(owner.connectionId)
     const ownerKey = changeNoticeOwnerKey(owner.connectionId, owner.profile)
-    const needsSync =
-      queue.unscoped || queue.unscopedConnections.has(normConn) || queue.owners.has(ownerKey)
+    const needsSync = queue.unscoped || queue.unscopedConnections.has(normConn) || queue.owners.has(ownerKey)
 
     if (needsSync) {
       seen.add(key)

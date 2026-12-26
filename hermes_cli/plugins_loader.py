@@ -1047,7 +1047,11 @@ class PluginLoaderMixin:
         ``image_gen/openai`` cannot collide with ``tts/openai``)."""
         if manifest.path is None:
             raise ValueError("A directory plugin requires a path")
-        return load_package(Path(manifest.path), module_name or self._directory_module_name(manifest))
+        plugin_dir = Path(manifest.path)
+        if manifest.source in {"user", "project"}:
+            # The discovery alias may disappear before the package imports a submodule.
+            plugin_dir = plugin_dir.resolve()
+        return load_package(plugin_dir, module_name or self._directory_module_name(manifest))
 
     def _load_entrypoint_module(self, manifest: PluginManifest) -> types.ModuleType | Callable[..., Any]:
         """Load a pip-installed plugin via its entry-point reference: the module for a bare ``module`` target,

@@ -837,7 +837,8 @@ def _import_plugin(params: dict[str, Any]) -> Any:
         raise ImportError(f"Entry point '{params.get('name')}' not found in group '{_ENTRY_POINTS_GROUP}'")
     from hermes_cli.plugins_loader import load_package
 
-    return load_package(Path(str(params["path"])), str(params["module_name"]))
+    # Keep relative imports working if the discovery alias is unlinked later.
+    return load_package(Path(str(params["path"])).resolve(), str(params["module_name"]))
 
 
 def _take_protocol_streams():

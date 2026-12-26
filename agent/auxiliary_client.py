@@ -1712,7 +1712,16 @@ class _AnthropicCompletionsAdapter:
             # the fast get_final_message path.
             on_stream_event=(_anthropic_aux_stream_event_hook() if _aux_progress_active() else None),
         )
-        _nr = get_transport("anthropic_messages").normalize_response(response, strip_tool_prefix=self._is_oauth)
+        offered_tool_names = tuple(
+            name for t in (kwargs.get("tools") or ())
+            if isinstance(t, dict)
+            and isinstance(t.get("function"), dict)
+            and isinstance(name := t["function"].get("name"), str)
+            and name
+        )
+        _nr = get_transport("anthropic_messages").normalize_response(
+            response, strip_tool_prefix=self._is_oauth, tool_names=offered_tool_names,
+        )
         usage = None
         if hasattr(response, "usage") and response.usage:
             prompt_tokens = getattr(response.usage, "input_tokens", 0) or 0

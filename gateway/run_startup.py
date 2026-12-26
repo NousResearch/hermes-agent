@@ -356,9 +356,9 @@ class GatewayStartupMixin:
         """
         from gateway.run import _startup_restore_drain_timeout_secs
         from gateway.run_restored_delivery import boot_owes_a_message
-        claimed = await self._claim_pending_obligations()
-        if settle and (planned_restart_notification_pending or boot_owes_a_message(self, claimed)):
+        if settle and (planned_restart_notification_pending or await boot_owes_a_message(self)):
             await asyncio.sleep(1.0)  # let fresh adapters settle first (helps Discord thread deliveries)
+        claimed = await self._claim_pending_obligations()
 
         async def _boot_sends() -> None:
             await self._send_restart_notification()

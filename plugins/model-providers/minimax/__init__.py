@@ -1,41 +1,68 @@
 """MiniMax provider profiles (international, China, OAuth).
 
 Default routes use anthropic_messages (base URLs end in /anthropic). Users can
-opt MiniMax-M3 / M4 / M3.1-Flash into the OpenAI-compatible https://api.minimax.io/v1 route,
-which needs MiniMax-specific reasoning controls in extra_body.
+opt MiniMax models into OpenAI-compatible /v1 routes. M4, M4-Highspeed and
+M3.1-Flash accept top-level reasoning_effort; US hosting supports only M4 and
+M4-Highspeed. Existing global split-thinking controls are preserved.
 """
 
 from typing import Any
 from urllib.parse import urlparse
 
+from agent.reasoning_effort import clamp_effort
 from providers import register_provider
 from providers.base import ProviderProfile
 
 
-def _is_minimax_global_openai_base_url(base_url: str | None) -> bool:
+_MINIMAX_ADAPTIVE_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_MINIMAX_US_MODELS = {"minimax-m4", "minimax-m4-highspeed"}
+_MINIMAX_ADAPTIVE_MODELS = _MINIMAX_US_MODELS | {"minimax-m3.1-flash"}
+_MINIMAX_OPENAI_HOSTS = {"api.minimax.io", "api.minimaxi.com", "api.minimax.cn", "api-us.minimax.io"}
+_MINIMAX_GLOBAL_SPLIT_MODELS = {"minimax-m3", "minimax-m4", "minimax-m3.1-flash"}
+
+
+def _minimax_openai_host(base_url: str | None) -> str:
     parsed = urlparse(str(base_url or "").strip())
-    return (parsed.hostname or "").lower() == "api.minimax.io" and parsed.path.rstrip("/").lower() == "/v1"
+    host = (parsed.hostname or "").lower()
+    return host if host in _MINIMAX_OPENAI_HOSTS and parsed.path.rstrip("/").lower() == "/v1" else ""
 
 
 class MiniMaxProfile(ProviderProfile):
-    """MiniMax — M3 OpenAI-compatible reasoning controls."""
+    """MiniMax OpenAI-compatible reasoning controls."""
 
     def build_api_kwargs_extras(
         self, *, reasoning_config: dict | None = None, model: str | None = None,
         base_url: str | None = None, **context: Any,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """M3 on api.minimax.io/v1 keeps thinking inline unless ``reasoning_split``
-        is sent; effort levels only select adaptive vs disabled ``thinking``."""
+        """Shape reasoning controls for the known MiniMax Chat Completions routes."""
         name = str(model or "").strip().lower().removeprefix("minimax/")
-        if not _is_minimax_global_openai_base_url(base_url) or name not in {"minimax-m3", "minimax-m4", "minimax-m3.1-flash"}:
+        host = _minimax_openai_host(base_url)
+        if not host or name not in _MINIMAX_ADAPTIVE_MODELS | {"minimax-m3"}:
             return {}, {}
-        extra_body: dict[str, Any] = {"reasoning_split": True}
-        # M4 and M3.1-Flash always think and 400 on ``disabled``.
-        if name == "minimax-m3" and isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
-            extra_body["thinking"] = {"type": "disabled"}
-        elif reasoning_config is not None:
-            extra_body["thinking"] = {"type": "adaptive"}
-        return extra_body, {}
+        # US hosting documents only the M4 variants, not M3 or M3.1-Flash.
+        if host == "api-us.minimax.io" and name not in _MINIMAX_US_MODELS:
+            return {}, {}
+
+        config = reasoning_config if isinstance(reasoning_config, dict) else {}
+        disabled = config.get("enabled") is False
+        extra_body: dict[str, Any] = {}
+        top_level: dict[str, Any] = {}
+        # Keep split-thinking controls only where the profile already used them.
+        if host == "api.minimax.io" and name in _MINIMAX_GLOBAL_SPLIT_MODELS:
+            extra_body["reasoning_split"] = True
+            if name == "minimax-m3" and disabled:
+                extra_body["thinking"] = {"type": "disabled"}
+            elif reasoning_config is not None:
+                extra_body["thinking"] = {"type": "adaptive"}
+
+        # M4 variants and M3.1-Flash always think. Explicit disable requests use the
+        # minimum supported effort, while unset config leaves the server default.
+        if name in _MINIMAX_ADAPTIVE_MODELS:
+            effort = "low" if disabled else str(config.get("effort") or "").strip().lower()
+            clamped = clamp_effort(effort, _MINIMAX_ADAPTIVE_EFFORTS)
+            if clamped in _MINIMAX_ADAPTIVE_EFFORTS:
+                top_level["reasoning_effort"] = clamped
+        return extra_body, top_level
 
 
 minimax = MiniMaxProfile(

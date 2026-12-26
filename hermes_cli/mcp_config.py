@@ -429,12 +429,14 @@ def probe_connect_timeout(config: dict) -> float:
 
 
 def _probe_single_server(
-    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None
+    name: str, config: dict, connect_timeout: Optional[float] = None, *, details: Optional[dict] = None,
+    inventory: bool = True,
 ) -> list[tuple[str, str]]:
     """Temporarily connect to one MCP server, list its tools, disconnect.
 
     Returns ``(tool_name, description)`` tuples; raises on connection failure. ``details`` is an
-    out-param filled with ``schema_chars``/``prompts``/``resources`` so the return shape stays stable.
+    out-param filled with ``initialized`` and, with ``inventory``, ``schema_chars``/``prompts``/``resources``
+    so the return shape stays stable.
     """
     from hermes_cli.profiles_run_elsewhere import require_home_runs_here
     require_home_runs_here()
@@ -480,7 +482,7 @@ def _probe_single_server(
                 if len(desc) > 80:
                     desc = desc[:77] + "..."
                 tools_found.append((t.name, desc))
-            if details is not None:
+            if details is not None and inventory:
                 try:
                     import json as _json
                     from tools.mcp.schema import _convert_mcp_schema
@@ -1257,6 +1259,29 @@ def _app_published_token(name: str) -> bool:
     return liveness_for(name).kind == "server_json"
 
 
+def _probe_signing_in(name: str, config: dict, *, staged: bool) -> tuple[list[tuple[str, str]], bool]:
+    """Connect as an interactive login and return ``(tools, whether a token is stored)``.
+
+    A *staged* sign-in replaces the stored one once the server accepted its token. A token that landed
+    before the connection failed is kept only when there was no earlier sign-in to protect."""
+    from tools.mcp.auth.coordinator import interactive_login, staged_sign_in  # health: allow PLC0415 -- loads the MCP SDK
+    from tools.mcp.auth.flows import login_connect_timeout  # health: allow PLC0415 -- loads with the coordinator
+
+    had_sign_in, details = _oauth_tokens_present(name), {}
+    with staged_sign_in(name) if staged else contextlib.nullcontext(lambda: None) as publish, interactive_login():
+        try:
+            tools = _probe_single_server(
+                name, config, connect_timeout=login_connect_timeout(config), details=details, inventory=False)
+        except Exception:
+            if _oauth_tokens_present(name) and (details.get("initialized") or not had_sign_in):
+                publish()
+            raise
+        signed_in = _oauth_tokens_present(name)
+        if signed_in:
+            publish()
+    return tools, signed_in
+
+
 def _reauth_oauth_server(
     name: str,
     server_config: dict,
@@ -1266,8 +1291,9 @@ def _reauth_oauth_server(
 ) -> bool:
     """Force a fresh OAuth flow for one server. Returns True on success.
 
-    Browser login clears cached state and re-probes. Device login replaces state only after
-    approval. Both verify a token landed. Shared by ``login`` and ``reauth``.
+    Neither flow touches the stored sign-in until the new one succeeded: browser login runs staged
+    (``staged_sign_in``), device login writes only after approval. Both verify a token landed. Shared
+    by ``login`` and ``reauth``.
     """
     from hermes_cli.profiles_run_elsewhere import run_elsewhere_for_home
     if (elsewhere := run_elsewhere_for_home(get_hermes_home())) is not None:
@@ -1296,35 +1322,16 @@ def _reauth_oauth_server(
     if selected_flow not in {"browser", "device"}:
         _error("oauth.flow must be browser or device")
         return False
-    try:
-        from tools.mcp.auth.coordinator import get_manager
-        if selected_flow == "browser":
-            # Tokens, client registration and the CIMD refusal go; the cached authorization-server
-            # metadata stays. A fresh discovery still overwrites it, but when the metadata document
-            # cannot be re-fetched (WAF-fronted split-host servers) it is the only thing that keeps
-            # the announced authorize URL off the SDK's `{mcp-origin}/authorize` guess (#115329).
-            from tools.mcp.auth import HermesTokenStorage
-            get_manager().evict(name)
-            HermesTokenStorage(name).remove(keep_metadata=True)
-    except Exception as exc:
-        _warning(f"Could not clear existing OAuth state: {exc}")
-
     print()
     _info(f"Starting OAuth flow for '{name}'...")
 
     try:
-        from tools.mcp.auth import login_connect_timeout
-        from tools.mcp.auth.coordinator import interactive_login
-
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
             asyncio.run(login_device(name, url, oauth_cfg))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
-        with interactive_login():
-            tools = _probe_single_server(
-                name, probe_config, connect_timeout=login_connect_timeout(probe_config)
-            )
-        if not _oauth_tokens_present(name):
+        tools, signed_in = _probe_signing_in(name, probe_config, staged=selected_flow == "browser")
+        if not signed_in:
             _warning("Server responded, but no OAuth token was obtained — authentication did not complete.")
             print()
             _info(
@@ -1360,18 +1367,22 @@ def _reauth_oauth_server(
 
 
 def cmd_mcp_login(args):
-    """Run an explicit browser or device authorization for an OAuth-based MCP server."""
+    """Run an explicit browser or device authorization for an OAuth-based MCP server.
+
+    Returns the exit code, as ``hermes mcp test`` does: 0 signed in, 1 not, 3 server not in the config."""
     merged, plugins = server_configs_with_sources(_get_mcp_servers())
     cfg = merged.get(args.name)
     if cfg is None:
         cfg = _lookup_server(args.name, _get_mcp_servers())
-    if cfg is not None:
-        _reauth_oauth_server(
-            args.name,
-            cfg,
-            flow=getattr(args, "flow", None),
-            persist_config=plugins.get(args.name) is None,
-        )
+    if cfg is None:
+        return 3
+    signed_in = _reauth_oauth_server(
+        args.name,
+        cfg,
+        flow=getattr(args, "flow", None),
+        persist_config=plugins.get(args.name) is None,
+    )
+    return 0 if signed_in else 1
 
 
 def cmd_mcp_reauth(args):
@@ -1389,7 +1400,7 @@ def cmd_mcp_reauth(args):
         oauth_servers = [(n, c) for n, c in servers.items() if c.get("auth") == "oauth" and c.get("url")]
         if not oauth_servers:
             _info("No OAuth-based MCP servers found in config.")
-            return
+            return 0
         print()
         _info(f"Re-authenticating {len(oauth_servers)} OAuth server(s) one at a time...")
         succeeded = 0
@@ -1399,15 +1410,17 @@ def cmd_mcp_reauth(args):
             if (_reauth_oauth_server(n, c, flow=flow) if flow is not None else _reauth_oauth_server(n, c)):
                 succeeded += 1
         print()
-        _success(f"Re-authenticated {succeeded}/{len(oauth_servers)} server(s)")
-        return
+        all_signed_in = succeeded == len(oauth_servers)
+        (_success if all_signed_in else _warning)(f"Re-authenticated {succeeded}/{len(oauth_servers)} server(s)")
+        return 0 if all_signed_in else 1
     if not name:
         _error("Specify a server name, or use --all to re-auth every OAuth server.")
         _info("Usage: hermes mcp reauth <name>   |   hermes mcp reauth --all")
-        return
+        return 2
     cfg = _lookup_server(name, servers)
-    if cfg is not None:
-        _reauth_oauth_server(name, cfg, flow=flow) if flow is not None else _reauth_oauth_server(name, cfg)
+    if cfg is None:
+        return 3
+    return 0 if _reauth_oauth_server(name, cfg, flow=flow) else 1
 
 
 def _rebuild_exclude_list(

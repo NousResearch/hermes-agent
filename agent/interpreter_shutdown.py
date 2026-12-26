@@ -22,4 +22,11 @@ def interpreter_shutting_down(exc: Optional[BaseException] = None) -> bool:
     flag can be set a hair before ``sys.is_finalizing()`` flips."""
     if sys.is_finalizing():
         return True
-    return exc is not None and "cannot schedule new futures" in str(exc).lower()
+    # An HTTP error can quote the provider's own executor shutdown. Preserve
+    # the normal API retry path instead of treating its text as local evidence.
+    if exc is None or (
+        getattr(exc, "response", None) is not None
+        or getattr(exc, "status_code", None) is not None
+    ):
+        return False
+    return "cannot schedule new futures" in str(exc).lower()

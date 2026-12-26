@@ -115,6 +115,17 @@ def test_sdk_wrapped_cert_verify_failure_fails_fast(detail):
     assert result.retryable is False
 
 
+def test_gateway_that_answered_keeps_its_status_and_message():
+    """A 502 relaying "connection refused" was reached: name the gateway's error, not a failed connect to it."""
+    import openai
+    request = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+    body = {"error": {"message": "connection refused to upstream"}}
+    error = openai.APIStatusError("connection refused to upstream", body=body,
+                                  response=httpx.Response(502, json=body, request=request))
+
+    assert AIAgent._summarize_api_error(error) == "HTTP 502: connection refused to upstream"
+
+
 def test_unread_streaming_response_does_not_crash_and_falls_back_to_exception_message():
     """Unread streaming responses must not replace the real provider error."""
 

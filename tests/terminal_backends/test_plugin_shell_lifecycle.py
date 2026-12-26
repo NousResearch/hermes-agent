@@ -478,6 +478,21 @@ def test_other_spellings_of_a_declared_key_never_reach_the_next_command(
         shell.cleanup()
 
 
+def test_profile_suffixed_spelling_of_a_declared_key_never_reaches_the_next_command(tmp_path: Path, monkeypatch) -> None:
+    home = tmp_path / "hermes" / "profiles" / "work"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    shell = _open(Prefixed(), tmp_path)
+    try:
+        shell.execute("export DECLARED_KEY_WORK=a declared_key_work=b DECLARED_KEY_OTHER=kept DECLARED_URL_WORK=kept")
+        monkeypatch.setattr("terminal_backends.local._home_declared_key_env", lambda: frozenset({"DECLARED_KEY", "DECLARED_URL"}))
+        names = "DECLARED_KEY_WORK declared_key_work DECLARED_KEY_OTHER DECLARED_URL_WORK"
+        reply = shell.execute(f'for n in {names}; do echo "${{!n-unset}}"; done')
+        assert reply["output"].split("\n")[:4] == ["unset", "unset", "kept", "kept"]
+    finally:
+        shell.cleanup()
+
+
 def test_cleanup_removes_only_its_own_snapshots(tmp_path: Path) -> None:
     scratch = tmp_path / "it's scratch"
     scratch.mkdir()

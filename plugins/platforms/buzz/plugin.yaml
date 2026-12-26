@@ -62,3 +62,7 @@ optional_env:
     description: "Thread replies under the triggering message (true/false, default: true); false posts flat to the channel timeline"
     prompt: "Reply in thread? (true/false)"
     password: false
+  - name: BUZZ_THREAD_REQUIRE_MENTION
+    description: "Require an @mention even inside threads the agent already joined (true/false, default: false)"
+    prompt: "Require mention in threads? (true/false)"
+    password: false

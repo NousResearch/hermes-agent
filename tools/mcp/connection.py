@@ -1036,7 +1036,6 @@ class MCPServerTask:
         for handler in (self._sampling, self._elicitation):
             if handler:
                 kwargs.update(handler.session_kwargs())
-        kwargs.setdefault("extensions", {})[_files.EXTENSION] = _files.CLIENT_SETTINGS
         return kwargs
 
     def _remember_endpoint(self, endpoint: _files.Endpoint) -> None:
@@ -1044,8 +1043,6 @@ class MCPServerTask:
 
     async def _negotiate_session(self, session, connect_timeout: float):
         def call(method: str):
-            if method == "initialize":
-                session._extensions = None  # extensions need a 2026-07-28 session; older servers keep today's handshake
             return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
 
         mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
@@ -1091,6 +1088,9 @@ class MCPServerTask:
         # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
         install_lenient_output_validation(session, self.name)
         self.initialize_result = await self._negotiate_session(session, connect_timeout)
+        if _files.server_files(self) is not None:  # declared on every later request, only to a server that offers it
+            session._extensions = {_files.EXTENSION: _files.CLIENT_SETTINGS}
+            session.adopt(self.initialize_result)
         self._reconnecting = False
         self.session = session
         if mark_lifecycle:

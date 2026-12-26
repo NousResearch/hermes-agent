@@ -439,6 +439,8 @@ def get_cached_entry(server_name: str, fingerprint: str) -> Optional[dict]:
         entry = _load_all().get(server_name)
     if not isinstance(entry, dict) or entry.get("fingerprint") != fingerprint:
         return None
+    if "file_inputs" not in entry and '"x-mcp-file"' in json.dumps(entry.get("tools")):
+        return None  # cached before file support: nobody recorded whether these arguments are paths or objects
     ttl_ms = entry.get("ttl_ms")
     written_at = entry.get("written_at")
     expired = (
@@ -457,11 +459,11 @@ def write_cache_entry(
     utility_tools: Optional[list[dict]] = None,
     ttl_ms: Optional[float] = None,
     cache_scope: Optional[str] = None,
-    file_inputs: bool = False,
+    file_inputs: Optional[bool] = None,
 ) -> None:
     entry: dict[str, Any] = {"fingerprint": fingerprint, "tools": tools, "utility_tools": utility_tools or []}
-    if file_inputs:
-        entry["file_inputs"] = True
+    if file_inputs is not None:
+        entry["file_inputs"] = file_inputs
     if isinstance(ttl_ms, (int, float)):
         entry["ttl_ms"] = ttl_ms
         entry["written_at"] = time.time()

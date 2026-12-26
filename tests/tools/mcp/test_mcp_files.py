@@ -3,16 +3,21 @@ endpoint, driven through ``handle_function_call``. The only stand-ins are the st
 
 from __future__ import annotations
 
+import base64
 import json
+import logging
 import sys
 
 import pytest
 
+import hermes_logging
 from approval.context import get_current_session_key
 from approval.gate import clear_session
 from model_tools import handle_function_call
 from tests.tools.mcp.fixtures import files_server, reset_mcp_state
 from tools.mcp.manager import discover_mcp_tools
+from tools.mcp.models import get_runtime_store
+from tools.mcp.schema import config_fingerprint, write_cache_entry
 from tools.registry import registry
 from tools.terminal_tool import set_approval_callback
 from utils import url_safety
@@ -84,6 +89,7 @@ def test_a_local_path_reaches_the_tool_as_a_file_outside_the_chat(world, transpo
 
     assert out["result"] == f"saved Q3 report.txt ({len(CONTENT)} bytes, intact=True) to inbox"
     first, retry = world.storage.calls()
+    assert first["declared"] == retry["declared"] == {files_server.EXTENSION: {"upload": {}, "download": {}}}
     assert first["arguments"] == retry["arguments"] and "data" not in first["arguments"]["file"]
     assert (first["state"], retry["state"]) == (None, json.dumps({"issued": "file-1"}))
     assert len(world.prompts) == 1 and str(world.file) in world.prompts[0] and "'docs'" in world.prompts[0]
@@ -159,4 +165,40 @@ def test_a_server_without_the_extension_is_left_alone(world) -> None:
     world.connect(settings=None)
     assert registry.get_schema(SAVE)["parameters"]["properties"]["file"]["type"] == "object"
     world.save(file="plain text")
-    assert world.prompts == [] and world.storage.calls()[0]["arguments"]["file"] == "plain text"
+    call = world.storage.calls()[0]
+    assert world.prompts == [] and call["arguments"]["file"] == "plain text" and call["declared"] is None
+
+
+@pytest.mark.parametrize("value", ["doc-17", "file:{path}"])
+def test_a_file_or_text_argument_is_usable_through_the_deferred_call(world, value) -> None:
+    world.connect()
+    world.file.write_bytes(b"short note\n")
+    args = {"folder": "inbox", "file": str(world.file), "source": value.format(path=world.file)}
+    out = handle_function_call("tool_call", {"name": SAVE, "arguments": args}, enabled_tools=[SAVE, "tool_call"])
+    assert "saved Q3 report.txt" in out
+    sent = world.storage.calls()[0]["arguments"]["source"]
+    assert sent == value if value == "doc-17" else sent["name"] == "Q3 report.txt"
+
+
+def test_debug_logs_hold_no_file_bytes_or_upload_address(world, caplog) -> None:
+    hermes_logging._quiet_noisy_loggers()
+    with caplog.at_level(logging.DEBUG):
+        world.connect("http")
+        world.save()
+        world.file.write_bytes(b"short note\n")
+        world.save()
+    names = {record.name for record in caplog.records}
+    assert "tools.mcp.client" in names, "Hermes' own debug lines stay"
+    assert not [name for name in names if name.startswith(("mcp.", "httpcore2"))]
+    for private in ("upload.test", "SECRET-", "issued", base64.b64encode(b"short note").decode()[:12]):
+        assert private not in caplog.text
+
+
+@pytest.mark.parametrize(("recorded", "shown"), [(None, "string"), (False, "object")], ids=["before-upgrade", "decided"])
+def test_a_tools_list_cached_before_file_support_is_read_again(world, recorded, shown) -> None:
+    fingerprint = config_fingerprint({"command": sys.executable, "args": [files_server.__file__, "stdio"]})
+    tools = [{"name": "save_file", "description": "", "inputSchema": files_server.SAVE}]
+    write_cache_entry("docs", fingerprint, tools=tools, file_inputs=recorded)
+    world.connect(lazy=True)
+    assert registry.get_schema(SAVE)["parameters"]["properties"]["file"]["type"] == shown
+    assert bool(get_runtime_store().servers) is (recorded is None), "a decided list still needs no connection"

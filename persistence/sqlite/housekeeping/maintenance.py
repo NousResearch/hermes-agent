@@ -382,7 +382,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                     rows = rconn.execute(f"SELECT s.id FROM sessions s WHERE {where}", where_params).fetchall()
                     candidate_ids = sorted({row["id"] for row in rows})
                     parents = _continuation_parents(rconn, candidate_ids)
-                    conversations = _local_conversations(rconn)[0] if candidate_ids else {}
+                    conversations = _local_conversations(rconn, candidate_ids)[0]
                 batches = _group_lineage_batches(candidate_ids, conversations, parents=parents)
                 # Phase 2: commit each batch in its own short write transaction so concurrent writers
                 # (turn-lease refreshes, heartbeats, active turns) interleave between batches.
@@ -443,7 +443,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                     f"SELECT id FROM sessions WHERE {_GHOST_PREDICATE}", (cutoff,)
                 ).fetchall()]
                 parents = _continuation_parents(rconn, candidate_ids)
-                conversations = _local_conversations(rconn)[0] if candidate_ids else {}
+                conversations = _local_conversations(rconn, candidate_ids)[0]
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
                     def _do_batch(conn, _batch=batch):
@@ -497,7 +497,7 @@ class SQLiteSessionMaintenance(SessionPortability):
                     f"SELECT id FROM sessions WHERE {stale_predicate}", stale_params
                 ).fetchall()]
                 parents = _continuation_parents(rconn, candidate_ids)
-                conversations = _local_conversations(rconn)[0] if candidate_ids else {}
+                conversations = _local_conversations(rconn, candidate_ids)[0]
             try:
                 for batch in _group_lineage_batches(candidate_ids, conversations, parents=parents):
                     def _do_batch(conn, _batch=batch):

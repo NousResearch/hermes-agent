@@ -8,6 +8,7 @@ from persistence.conversation.sessions import PROVIDER_OUTAGE_PREFIX
 from persistence.sqlite._state.keys import admission_fingerprint, prefix_range
 from persistence.core.canonical import canonical_json as _json
 from persistence.sqlite.authority._queue_hold import QUEUE_HOLD_PREFIX
+from persistence.sqlite._schema_ddl import LOCAL_LINEAGE_LEN_EXPR, POLICY_PREFIX
 
 
 RETIRED_PREFIX = 'gateway.retired_session.v1.'
@@ -147,14 +148,31 @@ _DERIVED_LOCAL_PREFIXES = ('bot-chat:', 'a2a:')
 _DERIVED_API_SQL = ("(source='bot_room' OR (source='api_server' AND id GLOB 'api-" + '[0-9a-f]' * 16 + "'))")
 
 
-def _local_conversations(conn):
-    """``(members, derived)``: member id -> every id of its local conversation (the creation id
-    (policy, FIFO, generation), each receipt lineage segment and the current target), and the ids
-    of every derived (Bot Chat, A2A) conversation. One prefix scan, not a lookup per swept id.
+# Values of the receipts naming an id of ?1 (a JSON array), ?2 being the key prefix. A receipt is keyed by its
+# creation id, which heads its lineage (``validate_local_lineage``), so any other id it names is its routed
+# target (idx_state_meta_local_target) or inside a lineage longer than one (idx_state_meta_local_lineage).
+_RECEIPTS_NAMING_SQL = f"""SELECT value FROM state_meta WHERE key IN (
+    SELECT ?2 || value FROM json_each(?1)
+    UNION ALL
+    SELECT m.key FROM json_each(?1) AS wanted CROSS JOIN state_meta m INDEXED BY idx_state_meta_local_target
+        ON CAST(CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.entry.session_id') END AS TEXT)
+            = wanted.value
+        WHERE m.key GLOB '{POLICY_PREFIX}*'
+    UNION ALL
+    SELECT key FROM state_meta WHERE {LOCAL_LINEAGE_LEN_EXPR} > 1 AND EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(state_meta.value) THEN state_meta.value END, '$.lineage') AS seg
+        WHERE seg.value IN (SELECT value FROM json_each(?1)))
+) ORDER BY key"""
+
+
+def _local_conversations(conn, session_ids):
+    """``(members, derived)`` for the local conversations holding any of *session_ids*: member id ->
+    every id of its conversation (the creation id (policy, FIFO, generation), each receipt lineage
+    segment and the current target), and the ids of every derived (Bot Chat, A2A) one among them.
+    Reads only the receipts naming those ids, so a chunked sweep stays linear in the store's receipts.
     Malformed receipts name nothing."""
-    from persistence.sqlite.conversation._store.local import POLICY_PREFIX
     members, derived = {}, set()
-    for (raw,) in conn.execute('SELECT value FROM state_meta WHERE key GLOB ?', (POLICY_PREFIX + '*',)):
+    for (raw,) in conn.execute(_RECEIPTS_NAMING_SQL, (json.dumps(list(session_ids)), POLICY_PREFIX)):
         try:
             receipt = json.loads(raw)
         except (TypeError, ValueError):
@@ -191,7 +209,7 @@ def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
     first unfenced id, so an aged-out marker would send the next turn back to the swept generation.
     A Bot Chat's mailbox receipts also outlive the horizon. A caller-named API id is not derived:
     its marker ages out, so the caller can use that id again, as for any other swept session."""
-    swept, (conversations, derived) = set(session_ids), _local_conversations(conn)
+    swept, (conversations, derived) = set(session_ids), _local_conversations(conn, session_ids)
 
     def removable(sid):
         whole = conversations.get(sid, (sid,))

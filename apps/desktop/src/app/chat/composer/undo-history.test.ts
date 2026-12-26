@@ -257,6 +257,70 @@ describe('caret offsets in composerPlainText coordinates', () => {
     expect(caretOffsetInEditor(editor)).toBe(5)
   })
 
+  /** What the offset means: the serialized text of a copy of everything before the caret. */
+  const offsetOfCopy = (node: Node, offset: number) => {
+    const before = document.createRange()
+    before.selectNodeContents(editor)
+    before.setEnd(node, offset)
+
+    const copy = document.createElement('div')
+    copy.dataset.slot = RICH_INPUT_SLOT
+    copy.append(before.cloneContents())
+
+    return composerPlainText(copy).length
+  }
+
+  it('matches a serialized copy at every caret position of every shape Chromium leaves', () => {
+    let seed = 7
+    const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below
+
+    const build = (depth: number): Node => {
+      const kind = random(depth > 2 ? 5 : 8)
+
+      if (kind < 5) {
+        return [
+          () => document.createTextNode('word '.repeat(random(3) + 1)),
+          () => document.createTextNode(''),
+          () => document.createElement('br'),
+          () => refChipElement('file', '`x.ts`'),
+          () => document.createComment('litter')
+        ][kind]!()
+      }
+
+      const wrapper = document.createElement(['div', 'p', 'span'][kind - 5]!)
+      wrapper.append(...Array.from({ length: random(4) }, () => build(depth + 1)))
+
+      return wrapper
+    }
+
+    let checked = 0
+
+    for (let round = 0; round < 40; round += 1) {
+      editor.replaceChildren(...Array.from({ length: random(6) }, () => build(0)))
+
+      const nodes: Node[] = [editor]
+      const walker = document.createTreeWalker(editor)
+
+      while (walker.nextNode()) {
+        nodes.push(walker.currentNode)
+      }
+
+      for (const node of nodes) {
+        const end = node instanceof CharacterData ? node.length : node.childNodes.length
+
+        for (let offset = 0; offset <= end; offset += 1) {
+          caretAfter(node, offset)
+          expect(caretOffsetInEditor(editor), `${editor.innerHTML} @ ${node.nodeName}:${offset}`).toBe(
+            offsetOfCopy(node, offset)
+          )
+          checked += 1
+        }
+      }
+    }
+
+    expect(checked).toBeGreaterThan(1000)
+  })
+
   it('reports the end when the selection is outside the editor', () => {
     renderComposerContents(editor, 'hello')
 

@@ -943,7 +943,8 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
+    const clipboardText = event.clipboardData.getData('text').trim()
+    const imageBlobs = extractClipboardImageBlobs(event.clipboardData, clipboardText)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
@@ -978,7 +979,7 @@ export const ChatBar = memo(function ChatBar({
     // blank lines (common when selecting from terminals, code blocks, web pages)
     // doesn't dump multiline padding into the composer. Internal newlines are
     // preserved — only the edges are cleaned up.
-    const pastedText = sanitizeComposerInput(event.clipboardData.getData('text').trim())
+    const pastedText = sanitizeComposerInput(clipboardText)
 
     if (!pastedText) {
       event.preventDefault()
@@ -1138,7 +1139,7 @@ export const ChatBar = memo(function ChatBar({
       !event.metaKey &&
       !event.ctrlKey &&
       !event.altKey &&
-      withUndoPoint(() => deleteChipBeforeCaret(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteChipBeforeCaret(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1150,7 +1151,7 @@ export const ChatBar = memo(function ChatBar({
     // drafts (Ctrl+A → Delete froze ~1.3s). Collapsed carets fall through.
     if (
       (event.key === 'Backspace' || event.key === 'Delete') &&
-      withUndoPoint(() => deleteSelectionInEditor(event.currentTarget))
+      withUndoPoint(beforeEdit => deleteSelectionInEditor(event.currentTarget, beforeEdit))
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1164,12 +1165,12 @@ export const ChatBar = memo(function ChatBar({
     // means, instead of submitting as plain text the backend never resolves.
     //
     // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. Taking an undo snapshot for every other key (the old shape)
-    // meant cloning the draft's whole snapshot twice per keystroke for edits
-    // that immediately returned false. One snapshot now covers the pair: the
-    // URL attempt does not mutate on its false path, so the same pre-edit state
-    // is still valid when the path attempt runs.
-    if (event.key === ' ' && withUndoPoint(() => chipTypedUrlOnSpace(event) || chipTypedPathOnSpace(event))) {
+    // otherwise. One undo point covers the pair: the URL attempt does not mutate
+    // on its false path, so the pre-edit state holds when the path attempt runs.
+    if (
+      event.key === ' ' &&
+      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+    ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
 

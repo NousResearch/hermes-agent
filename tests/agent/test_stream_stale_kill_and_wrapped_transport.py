@@ -237,7 +237,17 @@ def test_wrapped_ssl_cert_verify_error_fails_fast_even_when_wrapper_hides_cause_
             assert classified.retryable is False
 
 
-def test_call_loop_stores_converted_stale_kill_error_on_retry_and_route_switch(monkeypatch):
+def test_explicit_cause_depth_limit_includes_the_outer_error():
+    chain = [RuntimeError(str(i)) for i in range(6)]
+    for i, wrapper in enumerate(chain[:-1]):
+        wrapper.__cause__ = chain[i + 1]
+
+    assert list(iter_explicit_causes(chain[0])) == chain[:5]
+    assert list(iter_explicit_causes(chain[0], max_depth=2)) == chain[:2]
+
+
+@pytest.mark.parametrize("held_receipt", [False, True], ids=["before-booking", "after-booking"])
+def test_call_loop_stores_converted_stale_kill_error_on_retry_and_route_switch(monkeypatch, held_receipt):
     call = _bare_call(attempt=1)
     call.result = {"response": None, "error": None}
     call._stream_attempt = -1
@@ -249,14 +259,16 @@ def test_call_loop_stores_converted_stale_kill_error_on_retry_and_route_switch(m
     call._start_stream_attempt = lambda: 1
     call._check_retry_dispatch_allowed = lambda: None
     call._close_managed_stream = lambda: None
-    call._has_held_receipt = lambda: False
-    call._route_switched_under_request = lambda: True
+    call._has_held_receipt = lambda: held_receipt
+    call._book_owned_receipts = MagicMock()
+    call._route_switched_under_request = lambda: not held_receipt or call._book_owned_receipts.called
+    socket_error = httpx.ReadError("[Errno 32] Broken pipe")
 
     def _boom(_attempt_id):
         call._stale_kill = (1, 185.0, 180.0)
-        raise httpx.ReadError("[Errno 32] Broken pipe")
+        raise socket_error
 
-    call._call_wire = _boom
+    call._call_wire = MagicMock(side_effect=_boom)
     monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
     with (
         patch.object(cch, "_with_stream_emitters", lambda _agent, fn: fn()),
@@ -265,9 +277,18 @@ def test_call_loop_stores_converted_stale_kill_error_on_retry_and_route_switch(m
         call._call()
 
     assert isinstance(call.result.get("error"), StreamStaleKilled)
-    assert isinstance(call.result["error"].__cause__, httpx.ReadError)
+    assert call.result["error"].__cause__ is socket_error
+    call._call_wire.assert_called_once_with(1)
+    assert call._handoff is None
+    if held_receipt:
+        call._book_owned_receipts.assert_called_once_with()
+        assert call.result["error"] is call._last_retry_error
+    else:
+        call._book_owned_receipts.assert_not_called()
 
-    # Without a route switch, _last_retry_error and threaded _handoff also hold StreamStaleKilled.
+
+def test_threaded_retry_hands_off_converted_stale_kill_error(monkeypatch):
+    monkeypatch.setenv("HERMES_STREAM_RETRIES", "1")
     handoff = _bare_call(attempt=1)
     handoff.result = {"response": None, "error": None}
     handoff._stream_attempt = -1

@@ -241,6 +241,7 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     """``gateway/session_local_inventory.py::snapshot_info``: ``local_session_info`` + the inventory."""
 
     source: str
+    stored_session_id: str | None = None
     model: str | None = None
     lazy: bool
     profile_id: str

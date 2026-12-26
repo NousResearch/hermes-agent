@@ -878,6 +878,44 @@ def test_fallback_session_info_always_emits_branch(monkeypatch):
     assert info["branch"] == ""
 
 
+def test_agentless_fallback_and_live_payload_carry_stored_session_id(monkeypatch):
+    """Regression for #173895: agent-less fallback replies must carry ``stored_session_id`` on both
+    the nested ``info`` dict and top-level ``_live_session_payload`` (matching ``_session_info``)."""
+    import threading
+    from tui_gateway.contracts.sessions import LiveSessionSnapshot
+
+    monkeypatch.setattr(server, "_default_session_cwd", lambda: "/gateway/launch/dir")
+    monkeypatch.setattr(server.git_probe, "branch", lambda cwd: "main")
+    monkeypatch.setattr(server, "_project_info_for_cwd", lambda cwd: None)
+    monkeypatch.setattr(server, "_resolve_model", lambda: "test-model")
+
+    info = server._fallback_session_info({"cwd": "/projects/app", "session_key": "stored-123"})
+    assert info["stored_session_id"] == "stored-123"
+    assert server._fallback_session_info({"cwd": "/projects/app"})["stored_session_id"] == ""
+
+    session = {
+        "agent": None,
+        "cwd": "/projects/app",
+        "session_key": "stored-123",
+        "history": [],
+        "display_history_prefix": [],
+        "history_lock": threading.Lock(),
+        "created_at": 100.0,
+        "running": False,
+    }
+    payload = server._live_session_payload("runtime-1", session, omit_messages=True)
+    assert payload["stored_session_id"] == "stored-123"
+    assert payload["info"]["stored_session_id"] == "stored-123"
+    assert LiveSessionSnapshot.model_validate(payload).stored_session_id == "stored-123"
+
+    # Sibling agent-less info builders keep the same contract.
+    lazy_info = server._lazy_resume_info("/projects/app", model="test-model", stored_session_id="stored-123")
+    assert lazy_info["stored_session_id"] == "stored-123"
+    cwd_info = server._cwd_info(session, "/projects/app", branch="main")
+    assert cwd_info["stored_session_id"] == "stored-123"
+
+
+
 BRANCH_REASONING = "the parent's chain of thought"
 
 

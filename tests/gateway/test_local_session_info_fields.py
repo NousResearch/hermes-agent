@@ -403,3 +403,72 @@ async def test_session_info_names_the_model_the_next_turn_starts_on_after_a_fall
     assert shown() == ('picked', 'anthropic')
     agent._rate_limited_until = hermes_time.deadline_clock() + 60
     assert shown() == ('backup', 'openrouter')
+
+
+@pytest.mark.asyncio
+async def test_session_info_rpc_and_event_publishers_carry_stored_session_id(tmp_path, monkeypatch):
+    """Regression for #173895: ``session.info`` RPC, create/resume info, and idle/settled event
+    frames must carry ``stored_session_id`` matching ``ref.session_id`` (the receipt identity)."""
+    from gateway.session_contract import SessionRef
+    from gateway.session_local import local_session_info, publish_local_session_info
+    from gateway.session_local_inventory import publish_settled_info
+    from tests.gateway.test_session_create_tier_cwd import _owner
+    from tui_gateway.contracts.canonical import CanonicalSessionInfo
+    from tui_gateway.contracts.canonical_sessions import CanonicalSnapshotInfo
+
+    monkeypatch.chdir(tmp_path)
+    store, runner, authority, owner = _owner(
+        tmp_path / 'owner', monkeypatch, {'model': {'default': 'base-model', 'provider': 'openrouter'}},
+    )
+    try:
+        created = await owner.dispatch({'id': 'c1', 'method': 'session.create', 'params': {
+            'request_id': 'c1', 'source': 'gui', 'cwd': str(tmp_path), 'toolsets': [],
+        }})
+        sid = created['result']['session_id']
+        ref = SessionRef(authority.profile_id, sid)
+
+        # Create snapshot info declares and carries stored_session_id (CanonicalSnapshotInfo forbids extras).
+        assert created['result']['stored_session_id'] == sid
+        assert created['result']['info']['stored_session_id'] == sid
+        assert CanonicalSnapshotInfo.model_validate(created['result']['info']).stored_session_id == sid
+
+        # session.info RPC carries stored_session_id and validates cleanly against CanonicalSessionInfo.
+        rpc_reply = await owner.dispatch({'id': 'i1', 'method': 'session.info', 'params': {'session_id': sid}})
+        assert rpc_reply['result']['stored_session_id'] == sid
+        validated_rpc = CanonicalSessionInfo.model_validate(rpc_reply['result'])
+        assert 'stored_session_id' in CanonicalSessionInfo.model_fields
+        assert validated_rpc.stored_session_id == sid
+
+        # publish_local_session_info carries stored_session_id.
+        publish_local_session_info(authority, ref)
+        stream = authority.sessions[sid].event_stream
+        idle_frames = [
+            e['payload'] for e in stream.since(stream.watermark()[0], 0)['events']
+            if e.get('type') == 'session.info' and 'model' in e.get('payload', {})
+        ]
+        assert idle_frames and idle_frames[-1]['stored_session_id'] == sid
+
+        # publish_settled_info carries stored_session_id.
+        settled = []
+        turn = SimpleNamespace(
+            _approval_owner=(authority, sid, 1),
+            _ctx=SimpleNamespace(inbound_message_id=None),
+            _runner=runner,
+            _publish_execution=lambda event_type, payload: settled.append((event_type, payload)),
+        )
+        agent = SimpleNamespace(model='base-model', provider='openrouter', tools=[], _cached_system_prompt='')
+        publish_settled_info(turn, agent)
+        assert settled and settled[-1][0] == 'session.info'
+        assert settled[-1][1]['stored_session_id'] == sid
+
+        # Even if a reset moves the binding's physical transcript row to a child id, stored_session_id
+        # stays pinned to ref.session_id (matching resume, _publish_pending, and AdmissionReceipt).
+        from dataclasses import replace
+        real_receipt = authority.persistence.bindings.receipt
+        child_receipt = replace(real_receipt(sid), entry={**real_receipt(sid).entry, 'session_id': 'child-transcript-row'})
+        monkeypatch.setattr(authority.persistence.bindings, 'receipt',
+                            lambda session_id: child_receipt if session_id == sid else real_receipt(session_id))
+        assert local_session_info(authority, ref)['stored_session_id'] == sid
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

@@ -632,6 +632,7 @@ def local_session_info(authority, ref):
         source = policy.source if policy else live.source.platform.value
     from agent.voice_turn_route import next_turn_view
     info = {'source': source,
+            'stored_session_id': ref.session_id,
             'model': (getattr(next_turn_view(agent), 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
             'provider': _session_provider(authority, agent, policy),

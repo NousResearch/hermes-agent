@@ -458,7 +458,9 @@ def _with_checkpoints(session, fn):
 # ── Methods: session ─────────────────────────────────────────────────
 
 
-def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
+def _lazy_resume_info(
+    cwd: str, *, model: str = "", provider: str = "", profile: str | None = None, stored_session_id: str = "",
+) -> dict:
     """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
     if not model:
         model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
@@ -466,7 +468,7 @@ def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile:
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd),
         **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
-        "tools": {}, "skills": {}, "lazy": True,
+        "tools": {}, "skills": {}, "lazy": True, "stored_session_id": stored_session_id,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
     }
 
@@ -744,7 +746,8 @@ def _fallback_session_info(session: dict) -> dict:
     cwd = _session_cwd(session)
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd), "lazy": True,
-        **_lazy_info_route(session, {}), "skills": {}, "tools": {}, "desktop_contract": DESKTOP_BACKEND_CONTRACT,
+        **_lazy_info_route(session, {}), "skills": {}, "tools": {},
+        "stored_session_id": _session_lookup_key(session), "desktop_contract": DESKTOP_BACKEND_CONTRACT,
     }
 
 
@@ -884,6 +887,7 @@ def _live_session_payload(
         "messages": messages,
         "messages_omitted": omit_messages, "running": running, "turn_started_at": turn_started_at,
         "session_id": sid, "session_key": _session_lookup_key(session, fallback=sid),
+        "stored_session_id": _session_lookup_key(session),
         "started_at": float(session.get("created_at") or time.time()),
         "status": _session_live_status(sid, session),
     }

@@ -38,6 +38,63 @@ _GC_INTERVAL_SECONDS = 3600.0
 _HEALTH_WINDOW = 6
 
 
+def _task_workspace_root(task: Any) -> Optional[Path]:
+    """Resolved absolute workspace root for *task*, or None when unavailable."""
+    raw = getattr(task, "workspace_path", None) if task is not None else None
+    if not isinstance(raw, (str, Path)):
+        return None
+    text = os.fspath(raw)
+    if not text or not text.strip() or "\x00" in text:
+        return None
+    try:
+        candidate = Path(text).expanduser() if text.startswith("~") else Path(text)
+        return candidate.resolve() if candidate.is_absolute() else None
+    except (OSError, RuntimeError, ValueError):
+        return None
+
+
+def _resolve_notifier_artifact_path(path: str, workspace_root: Optional[Path]) -> str:
+    """Expand *path*, resolving bare relative paths strictly inside *workspace_root*."""
+    cleaned = path.strip()
+    if not cleaned or "\x00" in cleaned:
+        return ""
+    try:
+        if cleaned.startswith("~"):
+            src = Path(cleaned).expanduser()
+            return str(src) if src.is_absolute() else ""
+        src = Path(cleaned)
+    except (OSError, RuntimeError, ValueError):
+        return ""
+    if not src.is_absolute():
+        if src.drive or src.root or workspace_root is None:
+            return ""
+        try:
+            resolved = (workspace_root / src).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return ""
+        return str(resolved) if resolved.is_relative_to(workspace_root) else ""
+    return str(src)
+
+
+def _collect_notifier_candidates(
+    declared_paths: list[str], prose_paths: list[str], workspace_root: Optional[Path],
+) -> list[str]:
+    """Resolve declared artifacts before prose dedup so rejected traversals never mask prose files."""
+    candidates: list[str] = []
+    for path in declared_paths:
+        expanded = _resolve_notifier_artifact_path(path, workspace_root)
+        if expanded and expanded not in candidates and os.path.isfile(expanded):
+            candidates.append(expanded)
+    staged_names = {os.path.basename(p) for p in candidates}
+    for path in prose_paths:
+        if os.path.basename(path) in staged_names:
+            continue
+        expanded = _resolve_notifier_artifact_path(path, workspace_root)
+        if expanded and expanded not in candidates and os.path.isfile(expanded):
+            candidates.append(expanded)
+    return candidates
+
+
 class GatewayKanbanWatchersMixin:
     """Kanban watcher / notifier / dispatcher loops for GatewayRunner."""
 
@@ -172,18 +229,14 @@ class GatewayKanbanWatchersMixin:
         # A staged copy and the scratch original it was copied from are the
         # same deliverable; on a review handoff the original still exists, so
         # prose mentions of it must not upload the file a second time.
-        staged_names = {os.path.basename(p) for p in raw_paths}
-        raw_paths += [p for p in prose_paths if os.path.basename(p) not in staged_names]
-        candidates: list[str] = []
-        for path in raw_paths:
-            expanded = os.path.expanduser(path) if path else ""
-            if expanded and expanded not in candidates and os.path.isfile(expanded):
-                candidates.append(expanded)
+        candidates = _collect_notifier_candidates(
+            raw_paths, prose_paths, _task_workspace_root(task),
+        )
         if not candidates:
             return
 
         from gateway.platforms.base import BasePlatformAdapter
-        candidates = BasePlatformAdapter.filter_local_delivery_paths(candidates)
+        candidates = list(dict.fromkeys(BasePlatformAdapter.filter_local_delivery_paths(candidates)))
         if not candidates:
             return
 

@@ -2886,8 +2886,9 @@ def _persist_scratch_completion_artifacts(
 
     attachment_dir = task_attachments_dir(task_id, board=board)
     persisted: list[str] = []
+    staged: list[str] = []
     used_destinations: set[Path] = set()
-    changed = False
+    seen_sources: set[Path] = set()
 
     def _discard_copies() -> None:
         _discard_staged_copies(used_destinations, attachment_dir)
@@ -2896,17 +2897,13 @@ def _persist_scratch_completion_artifacts(
         artifact = str(item).strip() if isinstance(item, str) else ""
         if not artifact:
             continue
-        src = Path(artifact).expanduser()
-        try:
-            resolved_src = src.resolve()
-        except OSError:
+        resolved = _resolve_workspace_artifact_path(artifact, workspace_root)
+        if resolved is None or not resolved[1].is_relative_to(workspace_root):
             persisted.append(artifact)
             continue
-
-        if not resolved_src.is_relative_to(workspace_root):
-            persisted.append(artifact)
+        src, resolved_src = resolved
+        if resolved_src in seen_sources:
             continue
-
         problem = None
         if not src.is_file():
             problem = f"declared scratch artifact is unavailable or not a regular file: {artifact}"
@@ -2935,14 +2932,14 @@ def _persist_scratch_completion_artifacts(
                 f"could not preserve declared scratch artifact {artifact}: {exc}"
             ) from exc
         used_destinations.add(dest)
-        persisted.append(str(dest.resolve()))
-        changed = True
+        seen_sources.add(resolved_src)
+        staged_path = str(dest.resolve())
+        persisted.append(staged_path)
+        staged.append(staged_path)
 
-    if changed:
+    if staged:
         metadata["artifacts"] = persisted
-        metadata["_staged_artifacts"] = [
-            path for path in persisted if path.startswith(str(attachment_dir.resolve()))
-        ]
+        metadata["_staged_artifacts"] = staged
 
 
 def _discard_staged_copies(copies: Iterable[Path], attachment_dir: Path) -> None:
@@ -4123,6 +4120,7 @@ from hermes_cli.kanban_db_workspace import (
     _cleanup_workspace,
     _is_managed_scratch_path,
     _managed_scratch_path_info,
+    _resolve_workspace_artifact_path,
     _scratch_workspace,
 )
 from hermes_cli.kanban_db_schedule import schedule_task, wake_due_scheduled

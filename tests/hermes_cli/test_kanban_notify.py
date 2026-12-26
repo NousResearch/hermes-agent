@@ -912,6 +912,81 @@ async def test_notifier_uploads_review_handoff_artifacts(kanban_home, tmp_path, 
     assert documents_uploaded == [staged_path]
     assert str(scratch) not in documents_uploaded
 
+
+@pytest.mark.asyncio
+async def test_notifier_resolves_relative_workspace_artifacts_not_cwd(tmp_path, monkeypatch):
+    """Non-scratch tasks declaring relative artifact paths upload files resolved
+    against task.workspace_path rather than gateway cwd, deduplicate canonical
+    hits, skip bare relative paths without a workspace, and reject traversal
+    without masking legitimate prose files."""
+    from gateway.kanban_watchers import GatewayKanbanWatchersMixin
+    from gateway.platforms.base import BasePlatformAdapter
+
+    ws = tmp_path / "repo"
+    (ws / "out").mkdir(parents=True)
+    ws_report = ws / "out" / "report.pdf"
+    ws_report.write_bytes(b"%PDF-workspace")
+    ws_summary = ws / "out" / "summary.pdf"
+    ws_summary.write_bytes(b"%PDF-summary")
+    (tmp_path / "secret.pdf").write_bytes(b"%PDF-outside")
+    prose_dir = tmp_path / "prose"
+    prose_dir.mkdir()
+    prose_secret = prose_dir / "secret.pdf"
+    prose_secret.write_bytes(b"%PDF-prose")
+
+    other_cwd = tmp_path / "gateway-cwd"
+    (other_cwd / "out").mkdir(parents=True)
+    (other_cwd / "out" / "report.pdf").write_bytes(b"%PDF-cwd-decoy")
+
+    monkeypatch.setenv("HERMES_MEDIA_ALLOW_DIRS", str(tmp_path))
+    monkeypatch.chdir(other_cwd)
+
+    uploaded: list[str] = []
+    adapter = MagicMock()
+    adapter.extract_local_files = BasePlatformAdapter.extract_local_files
+
+    async def _send_document(chat_id, file_path, metadata=None, **_kw):
+        uploaded.append(file_path)
+
+    adapter.send_document = AsyncMock(side_effect=_send_document)
+    adapter.send_multiple_images = AsyncMock()
+    adapter.send_video = AsyncMock()
+
+    task = SimpleNamespace(workspace_kind="dir", workspace_path=str(ws), result=None)
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None,
+        adapter=adapter,
+        chat_id="chat1",
+        metadata={},
+        event_payload={
+            "artifacts": [
+                "out/report.pdf",
+                f"{ws}/out/../out/report.pdf",
+                "out/summary.pdf",
+                "../secret.pdf",
+            ],
+            "summary": f"See {prose_secret}",
+        },
+        task=task,
+    )
+
+    assert uploaded == [
+        str(ws_report.resolve()),
+        str(ws_summary.resolve()),
+        str(prose_secret.resolve()),
+    ]
+
+    uploaded.clear()
+    await GatewayKanbanWatchersMixin._deliver_kanban_artifacts(
+        None,
+        adapter=adapter,
+        chat_id="chat1",
+        metadata={},
+        event_payload={"artifacts": ["out/report.pdf"]},
+        task=None,
+    )
+    assert uploaded == []
+
 # ---------------------------------------------------------------------------
 # Migration backfill: pre-delivery_mode gateway subscriptions keep active wake.
 #

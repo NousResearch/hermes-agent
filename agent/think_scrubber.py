@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from typing import Tuple
 
-__all__ = ["THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_TAG_NAMES", "StreamingThinkScrubber"]
+__all__ = ["NAMED_INVOKE_BLOCK_PATTERN", "THINK_CLOSE_TAGS", "THINK_OPEN_TAGS", "THINK_TAG_NAMES", "StreamingThinkScrubber"]
 
 # The one list of model reasoning tag names. Every surface that hides reasoning (this scrubber,
 # the CLI stream filter, the gateway stream filter, the final-response regex stripper) binds to
@@ -27,6 +27,13 @@ THINK_TAG_NAMES: tuple[str, ...] = (
 )
 THINK_OPEN_TAGS: tuple[str, ...] = tuple(f"<{name.lower()}>" for name in THINK_TAG_NAMES)
 THINK_CLOSE_TAGS: tuple[str, ...] = tuple(f"</{name.lower()}>" for name in THINK_TAG_NAMES)
+
+# Standalone <invoke name=...> blocks (optionally namespaced) with no <function_calls> wrapper (#167680);
+# boundary- and name-gated like the <function> pattern so prose mentions survive.
+NAMED_INVOKE_BLOCK_PATTERN = re.compile(
+    r'(?:(?<=^)|(?<=[\n\r.!?:]))[ \t]*<(?:[\w.-]+:)?invoke\b[^>]*\bname\s*=[^>]*>.*?</(?:[\w.-]+:)?invoke>[ \t]*',
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 class StreamingThinkScrubber:

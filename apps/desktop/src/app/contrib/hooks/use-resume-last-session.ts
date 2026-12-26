@@ -1,0 +1,58 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
+import { useEffect } from 'react'
+
+import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
+import { peekConfigReadOrigin } from '@/hermes'
+import type { ConnectionScopeDescriptor } from '@/lib/connection-scoped'
+import { normalizeProfileKey } from '@/store/profile'
+import { writeResumeLastSession } from '@/store/resume-last-session'
+import { $connection } from '@/store/session'
+
+function originMatchesConnection(
+  originConnectionId: string | undefined,
+  connection: ConnectionScopeDescriptor
+): boolean {
+  const actual = originConnectionId?.trim() || ''
+
+  if (connection.mode === 'remote') {
+    return actual === (connection.connectionId?.trim() || '')
+  }
+
+  return actual === '' || actual === LOCAL_CONNECTION_ID
+}
+
+/**
+ * `display.resume_last_session` gates the launch's return to the last chat. `undefined` while the
+ * record is still loading holds the restore latch open; a failed fetch falls back to the default
+ * (resume).
+ */
+export function useResumeLastSession(profile: string): boolean | undefined {
+  const connection = useStore($connection)
+  // Track dataUpdatedAt and isFetching so a refetch that keeps the same object reference via
+  // structuralSharing (after re-stamping the read-origin WeakMap) still re-renders and invalidates
+  // React Compiler memoization, even when two responses land in the same millisecond.
+  const { data, dataUpdatedAt, isError, isFetching, isPending } = useHermesConfigRecord()
+  const targetProfile = normalizeProfileKey(profile)
+  const origin = dataUpdatedAt >= 0 || !isFetching ? peekConfigReadOrigin(data) : undefined
+  const matchesTarget = Boolean(
+    data &&
+    connection &&
+    origin?.profile &&
+    normalizeProfileKey(origin.profile) === targetProfile &&
+    originMatchesConnection(origin.connectionId, connection)
+  )
+  const resume = (data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
+
+  useEffect(() => {
+    if (matchesTarget && connection) {
+      writeResumeLastSession(targetProfile, resume, connection)
+    }
+  }, [connection, matchesTarget, resume, targetProfile])
+
+  if (isPending || (data && !matchesTarget && !isError)) {
+    return undefined
+  }
+
+  return isError && !matchesTarget ? true : resume
+}

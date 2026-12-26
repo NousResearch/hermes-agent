@@ -68,7 +68,7 @@ import {
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
-import { ComposerConnectionNotice } from './connection-notice'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -216,14 +216,14 @@ function ComposerStateInput() {
   )
 }
 
-/** Floating notice strip above the composer surface (send target hint, action badges,
- *  prepared-image recovery, and onboarding skip). */
+/** Notice strip above the composer surface: send target, action badges, image recovery, onboarding skip. */
 function ComposerAboveStrip({
   activeQueueSessionKey,
   busy,
   connection,
   disabled,
   hasComposerPayload,
+  hasDraftText,
   onRestoreImage,
   requestBusyConfig,
   setupGuide,
@@ -234,6 +234,7 @@ function ComposerAboveStrip({
   connection: ChatConnectionStatus | undefined
   disabled: boolean
   hasComposerPayload: boolean
+  hasDraftText: boolean
   onRestoreImage: Parameters<typeof PreparedImageRecovery>[0]['onRestore']
   requestBusyConfig: Parameters<typeof PreparedImageRecovery>[0]['request']
   setupGuide: boolean
@@ -249,6 +250,7 @@ function ComposerAboveStrip({
           reconnecting={connection.reconnecting}
         />
       )}
+      <ComposerStartingNotice visible={!connection?.banner && hasDraftText && disabled} />
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -1693,15 +1695,14 @@ export const ChatBar = memo(function ChatBar({
           style={composerDockStyle(poppedOut, popoutPosition)}
         >
           {landing?.above}
-          {/* Aligned to the composer SURFACE, which sits inside the composer's
-              5px transparent grab margin — so both strips carry the same inset
-              and share one left edge with it. */}
+          {/* Aligned to the composer SURFACE inside its 5px grab margin so both strips share one left edge. */}
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}
             busy={busy}
             connection={connection}
             disabled={disabled}
             hasComposerPayload={hasComposerPayload}
+            hasDraftText={hasText}
             onRestoreImage={(text, restored, id) => {
               loadIntoComposer(text, restored)
               rememberDraftRetry(activeQueueSessionKey, draftRetry(id, text, restored))

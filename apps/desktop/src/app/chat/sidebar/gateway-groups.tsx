@@ -31,7 +31,7 @@ import { $sessionProfilesUsage } from '@/store/session'
 import { $sidebarSessionRankIds } from '@/store/sidebar-sort'
 
 import { SidebarGroupRow, SidebarRowGrab, SidebarRowLink, SidebarRowStack } from './chrome'
-import { gatewayLabel, showsProfileTotals } from './gateway-group-model'
+import { gatewayLabel, localMachineTitle, showsProfileTotals } from './gateway-group-model'
 import {
   $gatewayGroupAliases,
   $gatewayGroupCollapsed,
@@ -93,7 +93,7 @@ export function GatewayProfileGroups({
       sections.push({
         id,
         connectionId: owner,
-        label: gatewayLabel(owner, registry, t.settings.gateway.webappHostTitle),
+        label: gatewayLabel(owner, registry, localMachineTitle(t)),
         mode: 'profile',
         path: null,
         sessions: []

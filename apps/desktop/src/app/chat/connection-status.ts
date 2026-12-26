@@ -4,6 +4,7 @@ import { useCallback, useMemo } from 'react'
 import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { useI18n } from '@/i18n'
 import { $backendTransitions, transitionProfileKey } from '@/store/backend-transition'
+import { $hermesStarting } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId } from '@/store/connections'
 import { ensureGatewayForAgent } from '@/store/gateway'
@@ -170,6 +171,7 @@ export function useChatConnectionStatus({
   const activeConnectionId = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
   const transition = useStore($backendTransitions)[transitionProfileKey(resolvedProfile || activeProfile)]?.kind
+  const starting = useStore($hermesStarting)
   const restarting = isRestarting(transition)
   const exhaustedSessionId = useStore($resumeExhaustedSessionId)
   const effectiveProfile = String(resolvedProfile || activeProfile).trim() || 'default'
@@ -190,7 +192,8 @@ export function useChatConnectionStatus({
   const failure = connectionNotice({
     connectionLost, connectionName, hasPaintedTranscript, restarting, resumeError, resumeExhausted, t
   })
-  const waiting = !restarting && pending && !resumeFailed && !connectionLost
+  // A launch still starting Hermes is waiting for all of it, which the composer says.
+  const waiting = pending && ![starting, restarting, resumeFailed, connectionLost].includes(true)
   // Pending on a reachable machine is progress, not an error: say what is
   // happening in calm words. Failures keep their own specific copy.
   const notice = waiting ? t.desktop.chatReconnecting : failure

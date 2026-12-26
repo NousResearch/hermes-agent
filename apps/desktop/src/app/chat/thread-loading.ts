@@ -17,9 +17,11 @@ export function threadLoadingState(
   loadingSession: boolean,
   busy: boolean,
   awaitingResponse: boolean,
-  lastVisibleIsUser: boolean
+  lastVisibleIsUser: boolean,
+  /** The launch is still on its way to this chat (`useLaunchDraft`). */
+  reopening = false
 ): ThreadLoadingState | undefined {
-  if (loadingSession) {
+  if (loadingSession || reopening) {
     return 'session'
   }
 

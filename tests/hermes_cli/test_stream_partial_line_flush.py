@@ -40,6 +40,19 @@ def cli_stub(monkeypatch):
 
 
 class TestLogicalLineStreaming:
+    def test_visible_text_across_split_tags_and_tool_boundaries(self, cli_stub):
+        cli, emitted = cli_stub
+        for chunk in ("first", " line\n", "<", "Thi", "Nk>", "hidden", "</thi", "nk>", "second", None,
+                      "<思", "考>", "hidden", "</思考>", "x < y", "\n", "done ✅"):
+            cli._stream_delta(chunk)
+        cli._flush_stream()
+        assert "hidden" not in "".join(emitted)
+        assert cli._streamed_text_this_turn == "first line\nsecondx < y\ndone ✅"
+        cli._streamed_text_this_turn = ""
+        cli._reset_stream_state()
+        cli._stream_delta("new turn")
+        assert cli._streamed_text_this_turn == "new turn"
+
     def test_long_paragraph_not_hard_wrapped_before_newline(self, cli_stub):
         cli, emitted = cli_stub
         text = (

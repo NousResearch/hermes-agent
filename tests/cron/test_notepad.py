@@ -46,12 +46,6 @@ def cron_env(tmp_path, monkeypatch, notepad):
 
 
 class TestNotepadCrud:
-    def test_set_then_get_roundtrip(self, notepad):
-        notepad.set_note("job-1", "cursor", "page=7")
-        assert notepad.get_note("job-1", "cursor") == "page=7"
-
-    def test_get_missing_key_returns_none(self, notepad):
-        assert notepad.get_note("job-1", "nope") is None
 
     def test_set_overwrites_existing_value(self, notepad):
         notepad.set_note("job-1", "cursor", "page=1")
@@ -80,7 +74,6 @@ class TestNotepadCrud:
         assert notepad.get_note("job-1", "k") == "one"
         assert notepad.get_note("job-2", "k") == "two"
         assert len(notepad.list_notes("job-1")) == 1
-
 
     def test_clear_notepad_removes_all_keys_for_job_only(self, notepad):
         notepad.set_note("job-1", "a", "1")

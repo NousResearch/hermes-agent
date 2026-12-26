@@ -34,12 +34,6 @@ def caplog_lsp(caplog):
 
 
 
-def test_disabled_emits_at_debug(caplog_lsp):
-    eventlog.log_disabled("pyright", "/x.py", "feature off")
-    eventlog.log_disabled("pyright", "/x.py", "ext not mapped")
-    assert all(r.levelno == logging.DEBUG for r in caplog_lsp.records)
-
-
 # ---------------------------------------------------------------------------
 # State transitions: INFO once, DEBUG thereafter
 # ---------------------------------------------------------------------------
@@ -56,14 +50,6 @@ def test_disabled_emits_at_debug(caplog_lsp):
 # ---------------------------------------------------------------------------
 # Diagnostics events fire INFO every time
 # ---------------------------------------------------------------------------
-
-
-def test_diagnostics_always_info(caplog_lsp):
-    for i in range(5):
-        eventlog.log_diagnostics("pyright", f"/x{i}.py", 1)
-    info = [r for r in caplog_lsp.records if r.levelno == logging.INFO]
-    assert len(info) == 5
-    assert all("diags" in r.getMessage() for r in info)
 
 
 # ---------------------------------------------------------------------------

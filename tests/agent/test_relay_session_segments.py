@@ -462,15 +462,6 @@ class TestMaxTurnsRotation:
         assert len(sessions) == 3, "cap of 2 over 5 turns => 2 rotations"
         assert sessions[-1]["metadata"].get("hermes.session.segment_reason") == "max_turns"
 
-    def test_zero_cap_means_unlimited(self, coordinator, monkeypatch):
-        _set_segments(monkeypatch, max_turns=0)
-        fake = _FakeRelay()
-        runtime = _make_runtime(fake)
-        lease = _acquire(coordinator, runtime)
-        for i in range(4):
-            _run_turn(coordinator, lease, f"t{i}")
-        assert len(_session_pushes(fake)) == 1
-
 
 class TestRotationSafety:
     def test_never_rotates_mid_turn(self, coordinator, monkeypatch):

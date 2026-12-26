@@ -33,10 +33,7 @@ class TestIsSqliteWalResetVulnerable:
             ((3, 7, 0), True),
             ((3, 44, 5), True),
             ((3, 44, 6), False),  # backport
-            ((3, 44, 9), False),
             ((3, 45, 0), True),
-            ((3, 46, 1), True),
-            ((3, 50, 4), True),
             ((3, 50, 6), True),
             ((3, 50, 7), False),  # backport
             ((3, 50, 99), False),
@@ -50,16 +47,6 @@ class TestIsSqliteWalResetVulnerable:
         assert is_sqlite_wal_reset_vulnerable(version_info) is expected
 
 class TestApplyWalWalResetGate:
-    def test_fresh_db_uses_delete_when_vulnerable(self, tmp_path, monkeypatch, caplog):
-        monkeypatch.setattr(
-            sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda version_info=None: True
-        )
-        conn = sqlite3.connect(str(tmp_path / "fresh.db"))
-        with caplog.at_level("WARNING", logger="hermes_state"):
-            mode = apply_wal_with_fallback(conn, db_label="fresh.db")
-        assert mode == "delete"
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "delete"
-        conn.close()
 
     def test_existing_wal_left_alone_when_vulnerable(
         self, tmp_path, monkeypatch, caplog

@@ -1,4 +1,4 @@
-import { setTtsLease } from '@/hermes'
+import { type ResolvedOwner, setTtsLease } from '@/hermes'
 
 // The desktop's speech-output toggles — "Read replies aloud" and voice
 // conversation mode — are the user telling us TTS is about to be needed (or no
@@ -21,12 +21,23 @@ const RENDERER_ID = Math.random().toString(36).slice(2, 10)
 export const READ_ALOUD_LEASE = 'desktop:read-aloud'
 export const CONVERSATION_LEASE = `desktop:conversation:${RENDERER_ID}`
 
-const sent = new Map<string, boolean>()
+// One rule keeps the queue honest: every call takes the next revision, and its queued step acts
+// only while that revision is still the latest, re-checked after every await. The only shared
+// state is the agent the backend holds each lease on, changed only by a request that succeeded:
+// a release, or a newer owner, goes to that holder.
+const holders = new Map<string, { owner?: ResolvedOwner }>()
+const latest = new Map<string, number>()
+// Each lease's latest requested state, for anyTtsLeaseActive only: a holder kept after a failed
+// release (for the next call to retry) is not speech output the renderer still wants.
+const requested = new Map<string, boolean>()
 const inFlight = new Map<string, Promise<void>>()
+let revision = 0
 
-/** True while any speech-output lease is held (read-aloud or a conversation). */
+const ownerKey = (owner?: ResolvedOwner) => (owner ? JSON.stringify([owner.connectionId, owner.profile]) : null)
+
+/** True while any speech-output lease's latest request is on (read-aloud or a conversation). */
 export function anyTtsLeaseActive(): boolean {
-  for (const active of sent.values()) {
+  for (const active of requested.values()) {
     if (active) {
       return true
     }
@@ -36,37 +47,46 @@ export function anyTtsLeaseActive(): boolean {
 }
 
 /**
- * Bring the backend's view of `lease` in line with `active`. Idempotent: a
- * repeat of the last sent state is a no-op. The initial `false` (nothing was
- * ever acquired) is also skipped — releasing a lease we never held would only
- * churn the backend on app start.
+ * Bring the backend's view of `lease` in line with `active`, for `owner` (the agent an acquire
+ * warms; omitted: the active route). Only the latest call's state reaches the wire: a lease that
+ * already matches is left alone (so repeats are free), a `false` with nothing held sends nothing,
+ * and a new owner while held is a release to the holder, then an acquire for the new owner.
+ * Failures send nothing more; the next call retries from the holder.
  */
-export function syncTtsLease(lease: string, active: boolean): Promise<void> {
-  const last = sent.get(lease)
+export function syncTtsLease(lease: string, active: boolean, owner?: ResolvedOwner): Promise<void> {
+  const mine = ++revision
+  latest.set(lease, mine)
+  requested.set(lease, active)
+  const current = () => latest.get(lease) === mine
 
-  if (last === active || (last === undefined && !active)) {
-    return inFlight.get(lease) ?? Promise.resolve()
+  const step = async () => {
+    const held = holders.get(lease)
+
+    if (held && (!active || ownerKey(held.owner) !== ownerKey(owner))) {
+      await setTtsLease(lease, false, held.owner)
+      holders.delete(lease)
+
+      if (!current()) {
+        return
+      }
+    }
+
+    if (active && !holders.has(lease)) {
+      await setTtsLease(lease, true, owner)
+      holders.set(lease, { owner })
+    }
   }
-
-  sent.set(lease, active)
 
   const previous = inFlight.get(lease) ?? Promise.resolve()
 
   const next = previous
-    .then(async () => {
-      // Latest intent wins: if the toggle flipped again while we were queued,
-      // the newer call sends its own state and this one has nothing to say.
-      if (sent.get(lease) !== active) {
-        return
-      }
-
-      await setTtsLease(lease, active)
-    })
+    .then(() => (current() ? step() : undefined))
+    // Backend not up yet / older backend without the endpoint / warm-up failure: the holder is
+    // unchanged, so the next call (or a newer one already queued) retries from it. The latest
+    // request is forgotten (as main did), so a failed acquire does not read as speech output.
     .catch(() => {
-      // Backend not up yet / older backend without the endpoint / warm-up
-      // failure: forget what we "sent" so the next flip retries honestly.
-      if (sent.get(lease) === active) {
-        sent.delete(lease)
+      if (current()) {
+        requested.delete(lease)
       }
     })
     .finally(() => {
@@ -80,8 +100,10 @@ export function syncTtsLease(lease: string, active: boolean): Promise<void> {
   return next
 }
 
-/** Test seam — forget every sent state. */
+/** Test seam — forget every lease. */
 export function resetTtsLeasesForTests() {
-  sent.clear()
+  holders.clear()
+  latest.clear()
+  requested.clear()
   inFlight.clear()
 }

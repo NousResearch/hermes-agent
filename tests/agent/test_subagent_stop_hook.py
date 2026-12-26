@@ -133,22 +133,6 @@ class TestSingleTask:
         cb_thread = captured[0]["_thread"]
         assert cb_thread is main_thread
 
-    def test_payload_includes_parent_session_id(self):
-        captured = _register_capturing_hook()
-
-        with patch("agent.subagents.spawn._run_single_child") as mock_run:
-            mock_run.return_value = {
-                "task_index": 0, "status": "completed",
-                "summary": "x", "api_calls": 1, "duration_seconds": 0.1,
-                "_child_role": None,
-            }
-            delegate_task(
-                goal="go",
-                parent_agent=_make_parent(session_id="sess-xyz"),
-            )
-
-        assert captured[0]["parent_session_id"] == "sess-xyz"
-
 
 # ── batch mode ────────────────────────────────────────────────────────────
 

@@ -1,3 +1,4 @@
+import { arPromptCache } from './ar_prompt_cache'
 import type { TranslationOverrides } from './define-locale'
 
 export const arChrome = {
@@ -362,8 +363,6 @@ export const arChrome = {
       statusNeedsInput: 'يتطلب إدخالاً',
       statusDelegatingSimple: count => `${count} قيد التشغيل`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'}`,
-      statusBackgroundSimple: 'قيد التشغيل',
-      statusBackgroundAdvanced: 'مهمة خلفية',
       popoverWorkingSimple: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'مهمة' : 'مهام'} قيد التشغيل`,
       popoverWorkingAdvanced: count => `جارٍ كتابة الرد · ${count} ${count === 1 ? 'وكيل فرعي' : 'وكلاء فرعيين'} قيد التشغيل`,
       popoverDelegatingSimple: count => `قيد الإنهاء · متبقي ${count}`,
@@ -532,12 +531,7 @@ export const arChrome = {
       closeCommandCenter: 'إغلاق مركز الأوامر',
       openCommandCenter: 'فتح مركز الأوامر',
       showTerminal: 'إظهار الطرفية',
-      promptCacheLive: 'الذاكرة المؤقتة نشطة',
-      promptCacheCold: 'الذاكرة المؤقتة باردة',
-      promptCacheLiveTitle: until =>
-        `تبقى ذاكرة الموجّه المؤقتة نشطة حتى ${until} — رسالتك التالية تعيد استخدامها فتكلّف أقل وتبدأ أسرع`,
-      promptCacheColdTitle: 'ذاكرة الموجّه المؤقتة باردة — رسالتك التالية ستعيد معالجة الموجّه كاملًا بالسعر الكامل',
-      togglePromptCache: 'ذاكرة الموجّه المؤقتة',
+      promptCache: arPromptCache,
       hideTerminal: 'إخفاء الطرفية',
       gateway: 'البوابة',
       backend: 'الخلفية',
@@ -657,6 +651,7 @@ export const arChrome = {
     zoneMenuLabel: title => `خيارات المنطقة لـ ${title}`,
     lastTabKeptTitle: 'يبقى آخر تبويب',
     resizePanes: 'تغيير حجم الأجزاء',
+    closePane: 'إغلاق الجزء والاحتفاظ بعلامات التبويب',
     lastTabKeptBody:
       'تحتاج هذه المنطقة إلى تبويب مرئي واحد على الأقل. أظهر تبويبا آخر أولا، أو اطو الشريط الجانبي بأكمله.',
     toggleStripTab: title => `تبديل تبويب ${title}`,

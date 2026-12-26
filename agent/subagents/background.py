@@ -959,9 +959,14 @@ def owed_result_count(session_key: str = "", origin_ui_session_id: str = "", par
                if not r.get("_result_published"))
 
 
+def active_count_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> int:
+    """Count live delegation units once each, even when several selectors match."""
+    return len(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
+
+
 def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> bool:
     """Whether a session still owns any live (running/stalling/finalizing) delegation."""
-    return bool(_session_records(_LIVE_STATES, session_key, origin_ui_session_id, parent_session_id))
+    return active_count_for_session(session_key, origin_ui_session_id, parent_session_id) > 0
 
 
 def _new_delegation_id() -> str:

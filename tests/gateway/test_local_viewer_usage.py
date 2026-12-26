@@ -96,6 +96,46 @@ async def test_session_stats_returns_the_same_dict(tmp_path, monkeypatch):
         await connection.close()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('own', [False, True])
+async def test_usage_counts_only_this_sessions_live_delegations(tmp_path, monkeypatch, own):
+    from agent.subagents import background
+    from gateway.session_contract import SessionRef
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_usage import idle_usage_publisher, publish_usage, snapshot_usage
+    from tests.gateway.test_surface_admission import _authority
+
+    async def answer(event):
+        return 'ok'
+    authority = await _authority(tmp_path, monkeypatch, answer)
+    live = authority.sessions['s']
+    agent = _agent()
+    authority.runner._cached_agent_for = lambda route: agent
+    records = {'other': dict(status='running', session_key='elsewhere', parent_session_id='other'),
+               'done': dict(status='completed', session_key=live.route)}
+    if own:
+        records.update(both=dict(status='running', session_key=live.route, parent_session_id=agent.session_id),
+                       routed=dict(status='stalling', session_key=live.route),
+                       durable=dict(status='finalizing', parent_session_id=agent.session_id))
+    monkeypatch.setattr(background, '_records', records)
+
+    published, idle = [], []
+    turn = _turn(Platform.LOCAL, published, agent)
+    turn._ctx.session_key = live.route
+    turn._approval_owner = (authority, 's', 1)
+    publish_usage(turn, agent)
+    live.event_stream.observers.add(idle.append)
+    idle_usage_publisher(turn._approval_owner, agent)()
+    connection = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    try:
+        reply = await connection.dispatch({'id': 1, 'method': 'session.stats', 'params': {'session_id': 's'}})
+        snapshot = snapshot_usage(authority, SessionRef(authority.profile_id, 's'), agent)
+        for usage in (published[-1][1], idle[-1]['params']['payload'], reply['result'], snapshot):
+            assert usage['active_subagents'] == (3 if own else 0)
+    finally:
+        await connection.close()
+
+
 def test_completion_carries_main_tui_usage_from_the_turn_end_stats():
     """``message.complete.usage`` on a local-viewer turn is main's TUI ``Usage`` (``_get_usage``):
     context used/max/percent, ◷ latency, t/s, compressions — what the status bar paints."""

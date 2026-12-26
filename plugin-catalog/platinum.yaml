@@ -1,0 +1,25 @@
+name: platinum
+title: Platinum
+repo: https://github.com/kortix-ai/hermes-platinum
+sha: "a53eb851cff82ef5fc035f873c165040cfd47372"
+subdir: ""
+description: "Platinum terminal backend: Hermes's terminal, file and code tools run in a Platinum cloud sandbox (a Linux microVM), one per Hermes task or per hosted agent (`hermes config set terminal.backend platinum`). Persistent mode stops the sandbox at the end of a session and resumes it next time; otherwise it is deleted. Passes Hermes's hosted-backend conformance checks against Platinum. Disclosure: every terminal command, file path and file content the agent handles goes to the Platinum API (api.platinum.dev or the configured URL) with your PLATINUM_API_KEY, read through Hermes's secret service and stripped from the commands the agent runs. The first command of a task creates a sandbox billed to the key's organization with no approval prompt; persistent mode keeps one stopped sandbox per task, and sandboxes stop after 30 idle minutes by default. Each sandbox carries the Hermes task id in its metadata. Dangerous-command approval is skipped inside the sandbox, commands run as root there, and outbound internet is open unless the plugin settings block it or set an allow-list. Host environment variables, Hermes skills, cache and credential files are not copied into the sandbox. No telemetry."
+maintainer: Platinum
+tier: community
+category: tools
+# v1.0.8 is the first release with ScriptBackend (tested on v1.0.8 and on main).
+requires_hermes: ">=1.0.8"
+docs_url: https://github.com/kortix-ai/hermes-platinum#readme
+version: "0.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "Needs plugins.isolation set to in_process (the default); Hermes refuses this backend under host isolation."
+  - "Hermes skills, cache and credential files are not synced into the sandbox."
+  - "A long-lived stdio process (hosted MCP) reads output through Platinum's live stream, which keeps 256 KiB per stream; a faster burst loses bytes. Commands are not affected."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - PLATINUM_API_KEY

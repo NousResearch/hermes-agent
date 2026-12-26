@@ -1,0 +1,31 @@
+name: visual-memory
+title: Visual Memory
+repo: https://github.com/sandstorm12/hermes-plugins
+sha: dbdd1264166df0957b8313f67028ef0bd8c64771
+subdir: visual-memory
+description: >-
+  Visual memory for Hermes: images are kept in a local SQLite library with the people in them
+  (local ONNX face recognition on CPU, no GPU), their place, objects, activity and apparent-mood
+  cues, and recalled later — visual_remember, visual_search (word + optional semantic),
+  visual_show, visual_last_seen ("where did I last see my cup?"), visual_summary,
+  visual_timeline, visual_name_face, visual_tag, visual_person, visual_place. New images are
+  captured automatically from the profile's inbound image caches and scan_dirs; tagging
+  (caption, objects, activity, mood, tags) is one structured call on the profile's main model;
+  a short recall line is added before a turn when the message names a known person, place or
+  object. Disclosure: copies images into its plugin data directory and reads the profile's
+  image caches plus the configured scan dirs; sends a downscaled (<=768 px) JPEG and the
+  photo's time string to the main model provider for tagging; with embeddings on, image texts
+  and query texts go to the configured embeddings endpoint (local Ollama by default); `hermes
+  visual-memory fetch-models` downloads two ONNX face models (~180 MB) from the InsightFace
+  GitHub release; onnxruntime is the only Python dependency; no shell commands, no
+  self-updater, no telemetry.
+maintainer: sandstorm12
+tier: community
+category: memory
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/dbdd1264166df0957b8313f67028ef0bd8c64771/visual-memory/README.md
+version: "0.1.0"
+capabilities:
+  provides_tools: [visual_last_seen, visual_name_face, visual_person, visual_place, visual_remember, visual_search, visual_show, visual_summary, visual_tag, visual_timeline]
+  provides_hooks: [pre_llm_call, pre_tool_call]
+  requires_env: []

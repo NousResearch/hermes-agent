@@ -1025,8 +1025,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 
 | Token | Dark | Light | Note |
 |---|---|---|---|
-| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
-| `--portal-font-body` | `var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans)` | ″ | Every other line of UI. |
+| `--portal-font-fallback` | `var(--dt-font-sans)` | ″ | Regional CJK faces follow the chosen or bundled face and precede the theme stack. |
+| `--portal-font-display` | `var(--dt-font-chosen, 'Oswald'), var(--portal-font-fallback)` | ″ | H1, panel, dialog and drawer titles, the wordmark. |
+| `--portal-font-body` | `var(--dt-font-chosen, 'Portal Mona Sans'), var(--portal-font-fallback)` | ″ | Every other line of UI. |
 | `--portal-font-mono` | `var(--dt-font-mono)` | ″ | Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. |
 | `--portal-font-signal` | `var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono)` | ″ | Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses, eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed, so a chosen font leads it too; without one it is the mono face Figma draws. |
 | `--portal-type-loading-headline-size` | `clamp(30px, 3.2vw, 34px)` | ″ | The loading screen's headline (HADESK-464): Oswald Regular, 34px at a wide window, down to 30 at a narrow one, on the display tracking step. |
@@ -1055,13 +1056,13 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-settings-row-label-line` | `1.4` | ″ |  |
 | `--portal-settings-section-line` | `1.25rem` | ″ | Section heads: Nous/Compact SemiBold on a 20px line, at the UI step (Figma's 13 drawn at 14). |
 | `--portal-settings-meta-font` | `var(--portal-font-body)` | ″ |  |
-| `--portal-weight-display` | `400` | ″ | Weights (HADESK-332): Oswald display headers stay Regular 400; Mona Sans shifts up one step (400 -> 500, 500 -> 600, 600/700 unchanged) for legibility on dark surfaces. |
+| `--portal-weight-display` | `400` | ″ | Keep normal and medium at or below 500 for CJK families with only regular and bold faces. Portal Mona Sans maps those requests to 500 and 600 for contrast (HADESK-332). |
 | `--portal-weight-light` | `300` | ″ |  |
-| `--portal-weight-regular` | `500` | ″ |  |
-| `--portal-weight-medium` | `600` | ″ |  |
+| `--portal-weight-regular` | `400` | ″ |  |
+| `--portal-weight-medium` | `500` | ″ |  |
 | `--portal-weight-semibold` | `600` | ″ |  |
-| `--font-weight-normal` | `500` | ″ |  |
-| `--font-weight-medium` | `600` | ″ |  |
+| `--font-weight-normal` | `400` | ″ |  |
+| `--font-weight-medium` | `500` | ″ |  |
 | `--portal-tracking-title` | `-1px` | ″ | Tracking per role: display headers take -1px (HADESK-332), small UI opens up, captions and chips open most. |
 | `--portal-tracking-overview` | `-1px` | ″ |  |
 | `--portal-tracking-display` | `-1px` | ″ |  |
@@ -1330,7 +1331,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-label-size` | `var(--portal-type-ui-size)` | ″ |  |
 | `--portal-sidebar-label-line` | `1rem` | ″ |  |
 | `--portal-sidebar-label-glyph` | `1rem` | ″ |  |
-| `--portal-sidebar-row-weight` | `500` | ″ | Row titles: Nous/Compact at 20px line (16292:15538) — Medium 500 at rest, SemiBold 600 when open (HADESK-332). |
+| `--portal-sidebar-row-weight` | `400` | ″ | Row titles: Nous/Compact at 20px line (16292:15538) — regular at rest, semibold when open. |
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |
@@ -1350,7 +1351,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-action-rim` | `var(--portal-raw-ink-10)` | ″ |  |
 | `--portal-sidebar-action-pad` | `0.75rem` | ″ |  |
 | `--portal-sidebar-action-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-action-weight` | `500` | ″ |  |
+| `--portal-sidebar-action-weight` | `400` | ″ |  |
 | `--portal-sidebar-key-font` | `var(--portal-font-signal)` | ″ |  |
 | `--portal-sidebar-key-ink` | `var(--ui-text-tertiary)` | ″ |  |
 | `--portal-sidebar-search-button` | `var(--portal-row-chrome)` | ″ |  |

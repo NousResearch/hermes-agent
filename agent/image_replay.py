@@ -329,15 +329,78 @@ def _turn_replay_window(agent: Any) -> int:
     return keep
 
 
+def _hint_projector():
+    """Text rewriter for this profile's retained-image hint lines, or None when the host path is
+    already the one the terminal sees. Resolves only the profile's own root, never a path from user text."""
+    from gateway.session_ingress_media import native_inputs_root
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+
+    root = str(native_inputs_root())
+    visible = to_agent_visible_cache_path(root, host_spill=True)
+    if visible == root:
+        return None
+    # Whole hint lines, not just a trailing block: DB replay can join an image-first caption and
+    # the following hook context in one text part.
+    pattern = re.compile(r"^\[Image attached at: " + re.escape(root)
+                         + r"[/\\]([0-9a-f]{64})[/\\]([^/\\\n]+)\]$", re.MULTILINE)
+    return lambda text: pattern.sub(
+        lambda m: f"[Image attached at: {visible}/{m[1]}/{m[2]}]" if visible
+        else "[Image attached; file unavailable in this sandbox]", text)
+
+
+def _project_image_hints(api_messages: list[dict[str, Any]]) -> None:
+    """Render retained image paths for tools without changing the host references used by replay.
+
+    Covers list rows carrying an image and DB-rebuilt string rows (replay off, or the image outside
+    the replay window, leave the row as text). Wire messages can still share their content lists
+    and parts with canonical history, so rewritten content is always a fresh object.
+    """
+    project = None
+    resolved = False
+    for msg in api_messages:
+        content = msg.get("content")
+        if msg.get("role") != "user":
+            continue
+        if isinstance(content, str):
+            if "[Image attached at: " not in content:
+                continue
+            if not resolved:
+                project, resolved = _hint_projector(), True
+            if project is None:
+                return
+            mapped = project(content)
+            if mapped != content:
+                msg["content"] = mapped
+            continue
+        if not isinstance(content, list):
+            continue
+        if not any(isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES for p in content):
+            continue
+        for i, part in enumerate(content):
+            if not isinstance(part, dict) or part.get("type") != "text":
+                continue
+            text = part.get("text")
+            if not isinstance(text, str) or "[Image attached at: " not in text:
+                continue
+            if not resolved:
+                project, resolved = _hint_projector(), True
+            if project is None:
+                return
+            mapped = project(text)
+            if mapped != text:
+                if msg["content"] is content:
+                    msg["content"] = list(content)
+                msg["content"][i] = {**part, "text": mapped}
+
+
 def replay_for_agent(agent: Any, api_messages: list[dict[str, Any]]) -> None:
-    """``build_api_messages`` hook: replay only when this turn's model takes images natively."""
-    if not any(m.get("role") == "user" and isinstance(m.get("content"), str)
-               and "[screenshot" in m["content"] for m in api_messages):
-        return
-    if (keep := _turn_replay_window(agent)) <= 0:
-        return
-    if attached := replay_recent_images(api_messages, keep):
-        logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
+    """Replay from host paths first, then project live, replayed and text-only rebuilt image hints."""
+    if any(m.get("role") == "user" and isinstance(m.get("content"), str)
+           and "[screenshot" in m["content"] for m in api_messages):
+        keep = _turn_replay_window(agent)
+        if keep > 0 and (attached := replay_recent_images(api_messages, keep)):
+            logger.info("image_replay: re-attached %d earlier image(s) to the request", attached)
+    _project_image_hints(api_messages)
 
 
 # ── Audio files and videos ─────────────────────────────────────────────────

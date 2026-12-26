@@ -20,9 +20,11 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
+from agent.file_safety import (
+    get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_blocked_device_path, write_approval_key)
 from tools.results import GUARDRAIL_REFUSAL_KEY, current_archive_path
 from tools.user_device.routes import current_machine_shell
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
@@ -877,7 +879,12 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
 
 def _current_text(path: str, task_id: str) -> str | None:
     """The file's text before a write, read through the task's own file ops (the backend the write
-    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text."""
+    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text or is (a link
+    to) a file the agent may not read or write, whose content no prompt may show."""
+    real = os.path.realpath(path)
+    if get_read_block_error(real) or get_write_denied_error(real) or (
+            _is_secret_file_arg(real) and not write_approval_key(real)):  # a shell startup file shows its change
+        return None
     try:
         result = _get_file_ops(task_id).read_file_raw(path)
         if result.not_found:
@@ -886,6 +893,12 @@ def _current_text(path: str, task_id: str) -> str | None:
     except Exception:  # boundary: any backend failure only downgrades the diff to the full content
         logger.debug("protected-write preview: current file unreadable", exc_info=True)
         return None
+
+
+def _preview_context(path: str) -> int:
+    """Unchanged lines shown around a change: none in a shell startup or SSH config file, where a neighbour
+    (``alias db='mysql -p...'``) can hold a password the edit never touched."""
+    return 0 if write_approval_key(path) else 3
 
 
 def _write_file_preview(path: str, content: str, task_id: str):
@@ -898,14 +911,15 @@ def _write_file_preview(path: str, content: str, task_id: str):
             return _write_guards._protected_instruction_preview(
                 "write_file", target, content, body=f"(the current file could not be read)\n{content}")
         return _write_guards._protected_instruction_preview(
-            "write_file" if old else "write_file (new file)", target, content, old=old)
+            "write_file" if old else "write_file (new file)", target, content, old=old,
+            context=_preview_context(target))
     return build
 
 
 def _patch_preview(path: str | None, old_string: str | None, new_string: str | None, patch: str | None,
                    paths: list[str], task_id: str, replace_all: bool = False):
     """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
-    find/replace diffed in the file it edits (just the two strings when they do not match verbatim)."""
+    find/replace as the edit engine's own matcher will apply it to the file."""
     def build() -> tuple[str, dict | None]:
         if patch is not None:
             targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
@@ -913,15 +927,15 @@ def _patch_preview(path: str | None, old_string: str | None, new_string: str | N
                 "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
         target = _resolve_or_none(path or "", task_id) or path or ""
         old, new = old_string or "", new_string or ""
-        current = _current_text(target, task_id) or ""
-        found = current.count(old) if old else 0
-        if found == 1 or (found and replace_all):
-            edited = current.replace(old, new)
-            if _write_guards.can_diff(current, edited):
+        current = _current_text(target, task_id)
+        if current:
+            edited, found, _, error = fuzzy_find_and_replace(current, old, new, replace_all, keep_line_endings=True)
+            if found and not error:  # else the edit will be refused: the two strings are all there is to show
                 old, new = current, edited
         return _write_guards._protected_instruction_preview(
             "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
-            new_string or "", old=old, new=new, payload_label="replacement text")
+            new_string or "", old=old, new=new, payload_label="replacement text",
+            context=_preview_context(target))
     return build
 
 

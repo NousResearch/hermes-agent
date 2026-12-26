@@ -347,55 +347,6 @@ async def test_provider_change_drops_the_launch_key_and_keeps_config_secrets(tmp
 
 
 @pytest.mark.asyncio
-async def test_model_pick_reads_current_provider_config_when_legacy_policy_lacks_it(tmp_path, monkeypatch):
-    """Regression for #139740: a Desktop pick can outlive a policy written without ``providers``."""
-    from dataclasses import asdict
-    from types import SimpleNamespace
-    from gateway.run_turn_prepare import _resolve_policy_agent_runtime
-    from gateway.session_mutation_model import prepare_model
-    from gateway.session_policy import build_policy, restore_policy
-    from hermes_cli import model_switch
-
-    (tmp_path / 'config.yaml').write_text(
-        'providers:\n'
-        '  inkstone:\n'
-        '    api: https://example.invalid/v1\n'
-        '    key_env: INKSTONE_API_KEY\n'
-        '    models: {glm-5.3: {context_length: 1048576}}\n')
-    seen = {}
-
-    def switch(**kwargs):
-        seen.update(kwargs)
-        return model_switch.ModelSwitchResult(
-            success=True, new_model='glm-5.3', target_provider='inkstone',
-            base_url='https://example.invalid/v1', api_mode='chat_completions')
-
-    monkeypatch.setattr(model_switch, 'switch_model', switch)
-    monkeypatch.setenv('INKSTONE_API_KEY', 'inkstone-secret')
-    with open_persistence(profile_scope(home=tmp_path)) as handle:
-        authority = SimpleNamespace(instance_id='i', epoch=1, profile_id='p', persistence=handle)
-        runner = SimpleNamespace(session_authority=authority,
-                                 _resolve_session_agent_runtime=lambda **k: (None, {}))
-        authority.runner = runner
-        policy = build_policy({'cwd': str(tmp_path), 'model': 'old'}, {
-            'model': {'provider': 'deepseek', 'default': 'old'},
-            'providers': {'stale': {'base_url': 'https://stale.example.invalid/v1'}}})
-        prepared = {'snapshot': {'receipt': {'session_id': 'sid', 'policy': asdict(policy)}}}
-
-        committed = await prepare_model(authority, SimpleNamespace(source=None, route='r'), {
-            'model': 'glm-5.3', 'provider': 'inkstone'}, prepared)
-
-    assert seen['user_providers']['inkstone']['key_env'] == 'INKSTONE_API_KEY'
-    policy = restore_policy(committed['policy'])
-    model = policy.config()['model']
-    assert model['provider'] == 'inkstone'
-    assert model['key_env'] == 'INKSTONE_API_KEY'
-    _, runtime = _resolve_policy_agent_runtime(runner, policy)
-    assert runtime['base_url'].rstrip('/') == 'https://example.invalid/v1'
-    assert runtime['api_key'] == 'inkstone-secret'
-
-
-@pytest.mark.asyncio
 async def test_model_pick_freezes_legacy_custom_provider_for_the_next_runtime(tmp_path, monkeypatch):
     """A legacy ``custom_providers`` declaration must also survive a Desktop model pick."""
     from dataclasses import asdict

@@ -9,11 +9,12 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, UIElement
-from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
+from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
@@ -115,6 +116,17 @@ def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
         title = match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else ""
     return tree, title
 
+_BTF_UNSUPPORTED_MSG = "The connected cua-driver does not advertise the standalone bring_to_front tool."
+
+
+def _window_elements(out: dict[str, Any]) -> list[UIElement]:
+    """Capture and input verification must interpret legacy and structured rows identically."""
+    rows = (out.get("structuredContent") or {}).get("elements")
+    if isinstance(rows, list) and rows:
+        return _parse_elements_from_structured(rows)
+    return _parse_elements_from_tree(_tree_and_title(out)[0])
+
+
 def _gws_is_empty(out: dict[str, Any]) -> bool:
     """True when a get_window_state result carries neither a screenshot nor a parseable tree. Modern
     drivers put the payload in structuredContent with no markdown tree — that is NOT empty."""
@@ -133,6 +145,19 @@ def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
 
 def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WINDOW_NAMES) -> bool:
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
+
+
+def _wait_receipt(out: dict[str, Any]) -> Optional[bool]:
+    """Only an explicit unsupported/refused result can switch to the legacy check."""
+    result = out.get("structuredContent")
+    receipt = result.get("steps") if isinstance(result, dict) else None
+    if receipt is None and isinstance(result, dict) and result.get("code") in ("not_allowed", "unsupported"):
+        return None
+    if out.get("isError") is True and not receipt:
+        raise RuntimeError(out.get("data") or "cua-driver run_steps failed")
+    return (isinstance(result, dict) and out.get("isError") is not True and isinstance(receipt, list) and len(receipt) == 1
+            and isinstance(receipt[0], dict) and receipt[0].get("tool") == "wait_for"
+            and result.get("ok") is True and receipt[0].get("ok") is True)
 
 
 class _CaptureMixin:
@@ -301,6 +326,53 @@ class _CaptureMixin:
                 args["timeout_ms"] = 4000
         return args
 
+    def _wait_args(self, pid: int, window_id: int, label: str) -> dict[str, Any]:
+        return {
+            "session": self._session_id, "pid": pid, "window_id": window_id,
+            "expect": [{"element": {"selector": {"label_contains": label}, "exists": True}}],
+            "timeout_ms": 1500, "stable_samples": 1, "include_screenshot": False,
+        }
+
+    def _ax_args(self, pid: int, window_id: int, include_screenshot: bool) -> dict[str, Any]:
+        args = {**self._gws_args(), "pid": pid, "window_id": window_id, "include_screenshot": include_screenshot}
+        # Native query walks beyond the standard node prefix. A busy Chromium
+        # tree can exhaust the driver's one-second default before reaching the page.
+        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
+            args["timeout_ms"] = 4000
+        return args
+
+    def can_wait_for_label(self, *, pid: int, window_id: int, label: str) -> bool:
+        accepts = self._session.supports_input_value
+        read = self._ax_args(pid, window_id, include_screenshot=True)
+        return (read.get("tree_format") == "elements"
+                and all(accepts("verify_state", k, v) for k, v in self._wait_args(pid, window_id, label).items())
+                and all(accepts("get_window_state", k, v) for k, v in read.items()))
+
+    def _native_wait(self, pid: int, window_id: int, label: str) -> Optional[bool]:
+        """None means no event wait was available. Never retry an uncertain outcome."""
+        args = {"session": self._session_id, "pid": pid, "window_id": window_id,
+                "steps": [{"wait_for": {"name": label, "timeout_ms": 1500}}]}
+        if not self._session.supports_event_wait(args):
+            return None
+        with self._disarming():
+            out = self._session.call_tool("run_steps", args)
+            return _wait_receipt(out)
+
+    def wait_for_label(self, *, pid: int, window_id: int, label: str) -> None:
+        """A wake is not a target. Only an unsupported check may fall back, within one budget."""
+        args = self._wait_args(pid, window_id, label)
+        started = time.monotonic()
+        satisfied = self._native_wait(pid, window_id, label)
+        if satisfied is None:
+            args["timeout_ms"] -= int((time.monotonic() - started) * 1000)
+            if args["timeout_ms"] > 0:
+                out = self._call_capture_tool("verify_state", args)
+                result = out.get("structuredContent")
+                satisfied = isinstance(result, dict) and result.get("status") == "satisfied" and result.get("stable") is True
+        if not satisfied:
+            self._clear_active_target()
+            raise ValueError("Control not confirmed before refresh; inspect the current window")
+
     def capture_for_press(self, *, pid: int, window_id: int, app: str, label: str) -> CaptureResult:
         """Resolve a bound press on a new projection, never a cached or differential read."""
         # Filtering is optional; a complete, token-validated structured read is not.
@@ -313,7 +385,7 @@ class _CaptureMixin:
         return result.capture
 
     def read_ax(self, *, pid: int, window_id: int, query: str | None = None,
-                since: str | None = None) -> AXRead:
+                since: str | None = None, include_screenshot: bool = False) -> AXRead:
         """Exact-window AX read. Only fresh, complete, token-bearing projections can arm input.
 
         Native diffs invalidate even unchanged tokens and omit unchanged rows. Request a new
@@ -323,7 +395,7 @@ class _CaptureMixin:
         if any(type(i) is not int or i <= 0 for i in (pid, window_id)):
             raise ValueError("AX read requires an exact pid and window_id")
         target = {"pid": pid, "window_id": window_id}
-        args = {**self._gws_args(), **target, "include_screenshot": False}
+        args = self._ax_args(pid, window_id, include_screenshot)
         if args.get("tree_format") != "elements":
             raise ValueError("Structured AX reads are unavailable")
         for key, value in (("query", query), ("since", since)):
@@ -334,16 +406,14 @@ class _CaptureMixin:
         if not all(self._session.supports_input_property("get_window_state", k)
                    for k in ("include_screenshot", "query", "since") if k in args):
             raise ValueError("Unsupported native AX read")
-        # Native query walks beyond the standard node prefix. A busy Chromium
-        # tree can exhaust the driver's one-second default before reaching the page.
-        if self._session.supports_input_value("get_window_state", "timeout_ms", 4000):
-            args["timeout_ms"] = 4000
         out = self._call_capture_tool("get_window_state", args)
         result = parse_read(out.get("structuredContent") or {}, args)
         if result.capture and result.capture.elements:
             self._set_active_target(target)
             self._last_app = result.capture.app
             self._snapshot_tokens = {e.index: e.element_token for e in result.capture.elements if e.element_token}
+            self._snapshot_elements = {e.index: e for e in result.capture.elements}
+            self._snapshot_read = args, (out.get("structuredContent") or {}).get("window_bounds")
         return result
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
@@ -376,24 +446,25 @@ class _CaptureMixin:
         """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
         # A flaky bridge can return a degenerate result (no screenshot AND no parseable tree) WITHOUT raising
         # — a silent 0x0 to the model. Distinct from the EAGAIN path handled in call_tool: here MCP "succeeded".
+        gws_args = self._gws_args()
         gws_out = self._fetch_or_refetch(
-            "get_window_state", self._gws_args(), 30.0, "get_window_state", _gws_is_empty,
+            "get_window_state", gws_args, 30.0, "get_window_state", _gws_is_empty,
             "cua-driver get_window_state returned an empty result over MCP (pid=%s window_id=%s); re-fetching via CLI "
             "transport", self._active_pid, self._active_window_id)
-        tree, window_title = _tree_and_title(gws_out)
+        _, window_title = _tree_and_title(gws_out)
         # Prefer the canonical structuredContent.elements (real frames); the markdown regex fallback yields
         # (0,0,0,0) bounds.
         # Surface 2 of NousResearch/hermes-agent#47072: prefer the canonical structuredContent.elements
         # array (trycua/cua#1961). Falls back to markdown regex parsing for cua-driver builds that didn't
         # carry the structured shape — those bounds come back (0,0,0,0); the structured path preserves real
         # frames.
-        sc_elements = (gws_out.get("structuredContent") or {}).get("elements")
-        elements = (_parse_elements_from_structured(sc_elements) if isinstance(sc_elements, list) and sc_elements
-                    else _parse_elements_from_tree(tree) if tree else [])
+        elements = _window_elements(gws_out)
         # Elements-only responses omit the Markdown that previously supplied the title.
         window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
+        self._snapshot_elements = {e.index: e for e in elements}
+        self._snapshot_read = gws_args, (gws_out.get("structuredContent") or {}).get("window_bounds")
         return *_image_from_tool_result(gws_out), elements, window_title
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,

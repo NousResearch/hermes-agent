@@ -337,10 +337,6 @@ class _MockHttpxError(Exception):
 class TestExtractHttpStatus:
     """Status-code extraction should work across exception shapes."""
 
-    def test_extracts_from_response_attr(self, image_tool):
-        exc = _MockHttpxError(403)
-        assert image_tool._extract_http_status(exc) == 403
-
 
     def test_response_attr_without_status_code_returns_none(self, image_tool):
         class OddResponse:

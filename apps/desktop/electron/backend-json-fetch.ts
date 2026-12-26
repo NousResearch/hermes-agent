@@ -28,6 +28,7 @@ export interface BackendJsonTransportDeps {
       gatewayDescriptor?: BackendJsonDescriptor
       headers?: Record<string, string>
       method?: string
+      remoteBackend?: boolean
       timeoutMs?: number
       upload?: unknown
     }
@@ -117,7 +118,13 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       // JSON headers only, so an upload there fails loudly rather than corrupting the file.
       return requestWithOauthFallback(descriptor.baseUrl, {
         ensureNativeAccessToken: deps.ensureNativeAccessToken,
-        requestWithBearer: (bearer: string) => deps.fetchJson(url, null, { ...options, bearer, upload: opts.upload }),
+        requestWithBearer: (bearer: string) =>
+          deps.fetchJson(url, null, {
+            ...options,
+            bearer,
+            remoteBackend: descriptor.mode === 'remote',
+            upload: opts.upload
+          }),
         requestWithCookie: async () => {
           if (opts.upload) {
             throw new Error('File uploads are not supported against OAuth-gated remote backends yet.')
@@ -134,6 +141,8 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
       gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
       headers: descriptor.headers,
       method: opts.method,
+      // An SSH backend is dialled through a loopback port forward; its descriptor marks it remote.
+      remoteBackend: descriptor.mode === 'remote',
       timeoutMs: opts.timeoutMs,
       upload: opts.upload
     })

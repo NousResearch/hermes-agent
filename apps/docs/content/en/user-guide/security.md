@@ -219,16 +219,21 @@ Command globs cover the terminal, but the agent has many other tools: `send_mess
 ```yaml
 approvals:
   tools:
-    send_message: ask       # confirm before messages leave your account
-    "mcp__gmail__*": ask    # globs work: gate a whole MCP server at once
-    browser_navigate: deny  # never allow, even under yolo
+    send_message: ask                         # confirm before messages leave your account
+    "mcp__gmail__*send*": ask                 # globs work: every send tool of one MCP server
+    "mcp__gmail__*draft*": allow              # drafts stay on your account: no prompt
+    "send_message(target=discord:*)": deny    # one destination is never allowed
+    browser_navigate: deny                    # never allow, even under yolo
 ```
 
 Details:
 
-- Keys are tool names or [fnmatch](https://docs.python.org/3/library/fnmatch.html) globs, matched case-insensitively. An exact name beats a glob; globs are checked in the order they appear.
-- Values are exactly `allow`, `ask` or `deny`. An unknown value, a blank or non-string key, or a non-mapping `approvals.tools` **blocks** the call, so a policy you wrote is never silently skipped. A `config.yaml` that fails to parse keeps enforcing the last-known-good copy's rules; with no such copy, every tool call is blocked when the file might declare a `tools` key or cannot be read at all, while a broken file that never mentions `tools` (or `deny`) leaves tools running as if no policy were set. The model sees only a generic "could not be evaluated" message; the specific problem is logged as a warning (`hermes logs`).
-- **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
+- A rule is a tool name or [fnmatch](https://docs.python.org/3/library/fnmatch.html) glob, matched case-insensitively. Add `(argument=glob)` to narrow it to calls whose argument matches: `send_message(target=telegram:*)`, `"mcp__gmail__*(to=*@example.com)"`. The rule matches if any value the argument carries does: each entry of a list or nested object, each comma- or semicolon-separated item of a text value, and the bare address inside `Name <addr>`, so `to=*@blocked.example` still catches `"ok@a.example, Bob <bad@blocked.example>"`. Surrounding whitespace is ignored, and a missing argument reads as the tool's default (`send_message` without `action` is a `send`) or as empty.
+- **The strictest matching rule decides: `deny`, then `ask`, then `allow`.** Order and specificity never loosen a rule, so `send_message: allow` next to `"send_*": ask` still asks, and a denied target stays blocked whatever else matches.
+- Values are exactly `allow`, `ask` or `deny`. An unknown value, a malformed rule, a blank or non-string key, or a non-mapping `approvals.tools` **blocks** the call, so a policy you wrote is never silently skipped. A `config.yaml` that fails to parse keeps enforcing the last-known-good copy's rules; with no such copy, every tool call is blocked when the file might declare a `tools` key or cannot be read at all, while a broken file that never mentions `tools` (or `deny`) leaves tools running as if no policy were set. The model sees only a generic "could not be evaluated" message; the specific problem is logged as a warning (`hermes logs`).
+- **`ask`** uses the same approval prompt as dangerous commands (CLI prompt, native buttons on messaging platforms). The prompt names the rule that asked and shows the tool's arguments (secrets redacted), and a `session` / `always` answer covers only that exact call: approving `send_message` to Alice does not approve a message to Bob.
+- The decision is made by Hermes from your config, never by a model: the smart-approval reviewer is not consulted, and nothing the agent reads (a web page, an email) can change it.
+- Preview a rule set before you rely on it. `hermes approvals test --tool send_message --args '{"target": "discord:123"}'` prints the call as an approval prompt would show it (secrets redacted), the verdict, the rule that decided it and every rule that matched, without running, prompting or saving anything (exit 0 allow, 2 ask, 3 deny; `--json` for scripts).
 - An ask rule names the tool explicitly, so it fires **even under `--yolo` / `/yolo` / `approvals.mode: off`**, and it is never auto-approved: cron jobs, `-q` runs and other contexts with nobody to answer block the call (`cron_mode: approve` does not cover it), and so do subagents under `delegation.subagent_auto_approve: true`. `deny` beats every bypass too.
 - Both tool dispatch paths enforce the policy on the final arguments (after plugin hooks and `tool_execution` middleware): the agent loop, and direct calls from `execute_code` scripts, Tool Search `tool_call`, and connector batches. Built-in, MCP and plugin tools are all covered. The terminal tool keeps its own command-level pipeline; use `approvals.deny` for command granularity, and `terminal: ask` only if you want every shell command gated.
 
@@ -237,6 +242,8 @@ Details:
 When a dangerous command prompt appears, the user has a configurable amount of time to respond. If no response is given within the timeout, the command is **denied** by default (fail-closed).
 
 An expired prompt cannot be reopened: the pending entry is discarded and the agent is told not to retry on its own within that turn. To run the operation after all, send a new message asking for it (for example "go ahead and run that now") — the agent issues a fresh tool call, which raises a fresh approval card, and a "once" approval applies only to that call. A timeout is not counted as a denial, so asking again is never penalized.
+
+You can still keep the answer you would have given for next time. When the expired prompt offered **Always** (the command is a kind Hermes may remember, not a one-run class such as a command too complex to scan), its request carries a `rule_proposal` listing the exact pattern keys **Always** would have saved. A client calls `approval.save_rule` with that request's id to add them to this profile's `command_allowlist`. The expired command stays refused and is never run by this call. A late **Approve** on the old request is still rejected. The rule is checked against the current policy and saved to the profile that asked, and a request id is saved only once (`already_saved`), unless its rule has since left `command_allowlist`, in which case saving it again restores it. The save must satisfy the same approval policy as an **Always** answer to the original prompt: with `approvals.approvers_only` set, or `approvals.approvers` narrowed to a list without `"*"`, a client that cannot identify an approver is refused (`not_allowed`). If the config write fails, a managed install refuses it, or the file read back after the write does not hold the rule (for example, an administrator pinned `command_allowlist`), the call returns `not_saved`, nothing is approved, and the same request can be saved again later. A second save of the same request while the first is still writing waits for its outcome instead of reporting it saved early. The next matching command then runs without a prompt. Expired requests are kept only in the running Hermes process, for 30 minutes each and at most 8 per chat; restarting Hermes or ending the chat discards them. This applies to sessions the TUI gateway serves directly. Sessions owned by the unified gateway do not offer it yet.
 
 Configure the timeout in `~/.hermes/config.yaml`:
 
@@ -315,6 +322,71 @@ A push to any other branch still runs, so cron jobs and woken turns keep pushing
 To let an unattended job do one of these, add its rule key (shown in the refusal, e.g.
 `git push to main/master (default branch)`) to `command_allowlist`, or set the context's mode to `approve`.
 
+### What a connected-app action will do
+
+When a plugin rule asks you to approve a call to a connected app (for example sending mail through
+Gmail), the Desktop approval card shows what the call will do, read from the call's own arguments
+rather than from the agent's description:
+
+- **Sends to** / **Draft for** / **Deletes in**: every recipient or channel the call names. A draft
+  says that nothing is sent.
+- **Acts as**: the signed-in account the app last reported for a call on it. Until a call on that app
+  has run since Hermes started, the card says the account is not known yet.
+- **Not read by Hermes**: attachments the card did not open, by name, and any recipient it could not
+  read. A call naming no recipient the card can read says "recipients not read by Hermes".
+- Whether the action can be undone, or that Hermes can't tell.
+
+Gmail, Outlook and Slack send, draft and delete actions get this summary; other apps keep the plain
+card. **Allow this session** and **Always allow** cover the same action, recipients and account only:
+a call to someone new, or as a different account, asks again. A call the card cannot fully name (a
+reply or a stored draft, whose recipients come from the thread; an account not known yet) is approved
+one call at a time, and two such calls running at once each ask for their own answer. Connecting,
+reconnecting, renaming or removing an account clears the account the cards name until the next call
+reports it. Hermes compares the account it has recorded for the app with the one the card named when
+your answer arrives and again before every request that would send the call (after any attachments
+are staged, and before each retry, including one under the tool's literal name); if the record changed,
+the call is not sent. If that happens before the first request, the call never ran. If it stops a
+retry after an earlier request was already sent and its outcome is unknown (the connection dropped,
+the gateway answered 5xx, or a success reply was cut off), only the retry is stopped: the original
+action may have completed. The result then says so (`OUTCOME_UNKNOWN`), and the agent is told not to
+resubmit it until its outcome has been checked, since a new call would be a new request. In both
+cases the newer account record is kept. Hermes never sends an automatic fallback (the older request
+form an earlier gateway needs, or the tool's literal name after the usual one was not found) while
+an earlier request's outcome is unknown, even when the account did not change: the fallback is a new
+request the gateway cannot match to the first, so it could repeat the action. The result is
+`OUTCOME_UNKNOWN` then too. The answer that invited the fallback was a gateway answer that did not say
+which account the call runs as, so, as after any such answer, Hermes drops the account it recorded for
+the app (unless that answer reported the account) and the next call on the app asks again instead of
+reusing an approval given for that account. The same applies when the retry itself fails (an expired connection,
+another error, or a refused sign-in) or cannot be sent at all (the sign-in is no longer available):
+the result is `OUTCOME_UNKNOWN`, written by Hermes whatever the gateway's answer says, and it keeps
+only what repairs the connection (the reconnect link or card), never an instruction to send the call
+again. The result is also `OUTCOME_UNKNOWN` when the last request Hermes sent may have run the call
+and no answer to it showed how it ended, even when every earlier request was proven never to reach the
+gateway: its answer was lost or unreadable (the connection dropped after it may have connected, a
+success reply was cut off, or the reply could not be read or held no result for the call), or it
+arrived whole without the call's outcome (a timeout, whether the gateway's `PROVIDER_TIMEOUT` or a
+proxy's 504 page, a bad-gateway page or other 5xx, a gateway failure, or a redirect). A success reply
+read whole is always kept. If saving a file that reply returned then fails on your side, the result
+reports that download failure, although the gateway already reported the action as completed. A
+failure that settles the call (the request or its arguments rejected,
+the app not connected, the provider's own error or rate limit, the policy check unavailable), read
+whole after requests proven never to reach the gateway, keeps its own guidance. A redirect from the
+gateway is not followed, so it cannot resend the call past that check.
+Attachments staged before that check may already be in the gateway's file storage.
+This checks Hermes's own record, not the app: a change Hermes has not been told about, or one made
+after the call is sent, is not caught.
+A plugin that changes who a call reaches after you approved it (its recipients, or the
+thread, draft, message or account it acts on) is refused.
+
+The account is the one the app reported for the last call, so a change made outside Hermes (on the
+app's own site) shows on the card only after the next call on that app reports it. When calls on the
+same app run at once, the report of the call that started last is kept: an earlier call whose answer
+arrives later does not replace it or void a card naming it. A call that failed before the gateway
+answered anything about it (a missing or refused file, staging that never connected, the app turned
+off for this agent) says nothing about the account, so it leaves the recorded account, and any open
+card naming it, as they were.
+
 ### `execute_code` Scripts [#execute-code-scripts]
 
 A script run by [`execute_code`](./features/code-execution.md) can call `subprocess`, `os` or `shutil` directly, and those calls never pass through the patterns above. Messaging, API and other gateway sessions therefore ask once for the whole script before it starts; a denied or unanswered script never runs. `cron_mode`, `single_query_mode` and `unattended_mode` decide the script at once, as they decide a command; YOLO and `mode: off` skip the prompt.
@@ -346,6 +418,20 @@ The four options:
 - **session** — allow this pattern for the rest of the session
 - **always** — add to permanent allowlist (saved to `config.yaml`)
 - **deny** (default) — block the command
+
+#### Why you are being asked
+
+Every approval prompt in the CLI, the TUI, the desktop app and messaging platforms carries one
+line saying why it asked. It names the policy that asked (Manual mode, smart review escalating or flagging the
+command, or a kind of command that is approved one run at a time), the part of the command a
+saved approval already covers when only part of it is new, and, for recognized Git verbs and chmod modes, a summary of the closest saved
+`command_allowlist` rule that did not match. Saved targets and other arguments stay out of the prompt.
+Saved command rules never match commands joined by shell operators.
+A **session** answer covers only the chat it was given in, so the same command in another chat
+asks again; the line says so. It reads only the asking chat's and profile's own approvals:
+it never names another chat or another profile, and it never suggests a broader grant. In
+the desktop app the line links to **Settings → Safety**. On messaging platforms it follows the
+flagged reason, and a card that runs out of room shortens this line first.
 
 ### Approval Flow (Gateway/Messaging)
 
@@ -544,7 +630,7 @@ Useful flags: `--days N` (history window, default 90), `--min-count N`
 
 ## File Write Safety [#file-write-safety]
 
-Before `write_file` or `patch` touches disk, Hermes checks the target path against a denylist and an optional sandbox. Blocked writes return an error to the agent immediately — **there is no approval prompt** and no way to override from the chat UI. The model may still claim the edit succeeded; when `display.file_mutation_verifier` is on (default), trust the [file-mutation verifier footer](./configuration.mdx#file-mutation-verifier) over the assistant's closing summary.
+Before `write_file` or `patch` touches disk, Hermes checks the target path against a denylist and an optional sandbox. Blocked writes return an error to the agent immediately — **there is no approval prompt** and no way to override from the chat UI. The agent sees the refusal in the tool result and reports it.
 
 ### Protected paths (always blocked)
 
@@ -965,9 +1051,11 @@ All URL-capable tools (web search, web extract, vision, browser) validate URLs b
 - **Cloud metadata hostnames**: `metadata.google.internal`, `metadata.goog`
 - **Reserved, multicast, and unspecified addresses**
 
-SSRF protection is always active for internet-facing use and DNS failures are treated as blocked (fail-closed). Redirect chains are re-validated at each hop to prevent redirect-based bypasses.
+SSRF protection is always active for internet-facing use and DNS failures are treated as blocked (fail-closed), with one exception for proxies, below. Redirect chains are re-validated at each hop to prevent redirect-based bypasses.
 
-The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, and skills.sh sitemap entries. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
+When a proxy is configured in the environment (`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`), a hostname this machine cannot resolve is allowed through and the proxy resolves it, because networks that only reach the internet through a proxy often block direct DNS. Hermes cannot see which address the proxy picks, so the proxy's own rules must keep internal destinations out of reach. Cloud metadata hostnames, private IP addresses written directly in the URL, and names that do resolve locally to a blocked address are still refused.
+
+The same guard covers fetches whose URL comes from a remote party rather than from you: image/video URLs returned by a generation provider, reference-image URLs a model supplies for edits, pet spritesheets and the petdex manifest, and skills-hub index entries. A provider or index that points one of those at a private or metadata address is refused before any connection opens; the operator's own provider `base_url` is not affected — a download fetched directly from your configured `base_url` (the OpenRouter video content endpoint) skips only the private-address class check on that first hop, while the cloud-metadata floor still applies and any redirect it issues is re-validated in full — and an image-generation provider hosted on your LAN needs `security.allow_private_urls: true` (below) for the *result* URLs it returns to be cached locally.
 
 #### Intentionally allowing private URLs
 

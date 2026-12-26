@@ -64,14 +64,19 @@ def load_computer_use_provider(name: str) -> Optional[ComputerUseProvider]:
 
 
 def _load_provider_from_dir(provider_dir: Path) -> Optional[ComputerUseProvider]:
-    # Providers hand back live driver sessions, so they load in-process only: load_plugin_module refuses user
-    # code under ``plugins.isolation: host`` (warning + None), which surfaces as "could not be loaded".
+    # Drivers load in-process only: load_plugin_module refuses user code under ``plugins.isolation: host``
+    # (warning + None), which surfaces as "could not be loaded". The dispatcher lends each input call a live
+    # ``input_fence`` the driver re-checks right before input, and the plugin host does not forward it, so a
+    # hosted driver could still click or type after the user took control.
+    from hermes_cli.plugin_sdk import declared_computer_use
     from tools.computer_use.backend import ComputerUseProvider
     name = provider_dir.name
     namespace = None if provider_dir.parent == _CU_PLUGINS_DIR else _loader.user_namespace(_USER_NAMESPACE, provider_dir)
     mod = _loader.load_plugin_module(
         f"{__package__}.{name}" if namespace is None else f"{namespace}.{name}", provider_dir,
         parents=(__package__.rpartition(".")[0], __package__), logger=logger, synthetic_namespace=namespace)
+    if mod and (declared := declared_computer_use(mod)) is not None:
+        return declared
     return mod and _loader.instance_from_module(
         mod, collector=_ProviderCollector(), collected_attr="provider", base_cls=ComputerUseProvider,
         name=name, logger=logger)

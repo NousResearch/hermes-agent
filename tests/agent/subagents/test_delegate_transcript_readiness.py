@@ -73,6 +73,7 @@ async def test_published_children_open_before_any_child_starts(
     def on_progress(event, *args, **payload):
         if event == "subagent.spawn_requested":
             sid = payload["child_session_id"]
+            assert payload["status"] == "queued"  # announced, not running until subagent.start
             # Check at publication, not just after the constructor returns.
             published.append((sid, session_row(connection.authority.persistence, sid)))
 

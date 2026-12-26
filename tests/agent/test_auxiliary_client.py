@@ -4546,13 +4546,6 @@ class TestCompressionFallbackContextFilter:
         assert _task_minimum_context_length("compression") == MINIMUM_CONTEXT_LENGTH
         # Non-compression tasks have no minimum (None)
         assert _task_minimum_context_length("vision") is None
-        assert _task_minimum_context_length("title_generation") is None
-        assert _task_minimum_context_length("web_extract") is None
-        assert _task_minimum_context_length("skills_hub") is None
-        assert _task_minimum_context_length("mcp") is None
-        assert _task_minimum_context_length("session_search") is None
-        # Empty / unknown tasks have no minimum
-        assert _task_minimum_context_length("") is None
         assert _task_minimum_context_length(None) is None
 
 

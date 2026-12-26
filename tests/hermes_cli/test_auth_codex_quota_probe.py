@@ -18,10 +18,7 @@ import hermes_cli.auth as auth_mod
 from hermes_cli import auth_codex
 from hermes_cli.auth import (
     AuthError,
-    _codex_usage_probe_url,
-    _is_codex_rate_limit_shaped,
     _probe_codex_quota_restored,
-    clear_codex_pool_quota_cooldowns,
     resolve_codex_runtime_credentials,
 )
 
@@ -132,60 +129,6 @@ def test_probe_sends_chatgpt_account_id_from_jwt(monkeypatch):
 def _write_auth_store(hermes_home, payload):
     hermes_home.mkdir(parents=True, exist_ok=True)
     (hermes_home / "auth.json").write_text(json.dumps(payload, indent=2))
-
-
-def _exhausted_pool_store(now=None):
-    now = now or time.time()
-    return {
-        "version": 1,
-        "providers": {},
-        "credential_pool": {
-            "openai-codex": [
-                {
-                    "id": "cred-quota",
-                    "label": "quota-frozen",
-                    "auth_type": "oauth",
-                    "priority": 0,
-                    "source": "device_code",
-                    "access_token": "tok-quota",
-                    "last_status": "exhausted",
-                    "last_status_at": now,
-                    "last_error_code": 429,
-                    "last_error_reason": "usage_limit_reached",
-                    "last_error_message": "The usage limit has been reached",
-                    "last_error_reset_at": now + 6 * 24 * 3600,
-                },
-                {
-                    "id": "cred-dead",
-                    "label": "revoked",
-                    "auth_type": "oauth",
-                    "priority": 1,
-                    "source": "device_code",
-                    "access_token": "tok-dead",
-                    "last_status": "dead",
-                    "last_status_at": now,
-                    "last_error_code": 401,
-                    "last_error_reason": "token_invalidated",
-                },
-                {
-                    "id": "cred-auth",
-                    "label": "auth-failure",
-                    "auth_type": "oauth",
-                    "priority": 2,
-                    "source": "device_code",
-                    "access_token": "tok-auth",
-                    "last_status": "exhausted",
-                    "last_status_at": now,
-                    "last_error_code": 401,
-                    "last_error_reason": "token_expired",
-                },
-            ]
-        },
-    }
-
-
-
-
 
 
 # ---------------------------------------------------------------------------

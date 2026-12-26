@@ -300,16 +300,37 @@ def _skill_scaffold_projection(content_text: str) -> str:
     return describe_skill_invocation(content_text, separator=" ") or ""
 
 
+def _replayed_builtin_prompt(head: str, arg: str, session_key: str) -> str | None:
+    """The prompt a built-in ``/plan``, ``/learn``, ``/init`` or ``/blueprint`` sends, None for any other command."""
+    from agent.learn_prompt import build_learn_prompt
+    from agent.plan_prompt import build_plan_prompt
+    from hermes_cli.blueprint_cmd import handle_blueprint_command
+    from hermes_cli.init_command import build_init_prompt_for_cwd
+
+    build = {"/plan": build_plan_prompt, "/learn": build_learn_prompt,
+             "/init": lambda notes: build_init_prompt_for_cwd(extra=notes, session_key=session_key),
+             # The name alone: slot values would create the job instead of asking for them.
+             "/blueprint": lambda args: handle_blueprint_command(args.partition(" ")[0]).agent_seed}.get(head)
+    return build(arg) if build else None
+
+
 def _expand_skill_invocation_for_replay(text: str, task_id: str) -> str:
     """Inverse of :func:`_skill_scaffold_projection`: rewind/regenerate hands back the projected invocation,
     and re-running it verbatim would drop the skill. Unchanged when not resolvable."""
-    head, _, arg = (text or "").strip().partition(" ")
+    from session_rules.prompt_commands import split_leading_refs
+
+    refs, command = split_leading_refs((text or "").strip())
+    head, _, arg = command.partition(" ")
     if not head.startswith("/"):
         return text
     try:
         from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
+        if (prompt := _replayed_builtin_prompt(head, arg.strip(), task_id)) is not None:
+            return refs + prompt
         cmd_key = resolve_skill_command_key(head.lstrip("/"), interactive=True)
-        return text if cmd_key is None else (build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text)
+        if refs or cmd_key is None:
+            return text
+        return build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text
     except Exception:  # a skill that no longer resolves must not break the rewind
         logger.debug("skill re-expansion failed for replay", exc_info=True)
         return text

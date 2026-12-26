@@ -43,9 +43,11 @@ def _persist_branch(db, new_key: str, parent_key: str, title: str, history: list
             # path can retry cleanly on first submit.
             # Copy the whole parent history in bounded-chunk transactions — a branch seed can be hundreds of
             # rows, and per-row transactions were the write-amplification pattern removed in #23254.
+            from session_rules.recovery import without_projected_orphans
+            durable = without_projected_orphans(history)
             rows = [{"role": msg.get("role", "user"), "content": msg.get("content"),
                      **({"timestamp": msg["timestamp"]} if msg.get("timestamp") is not None else {}),
-                     **{field: msg.get(field) for field in copy_fields}, **message_identity(msg)} for msg in history]
+                     **{field: msg.get(field) for field in copy_fields}, **message_identity(msg)} for msg in durable]
             batch = persistence.messages.append_batch(new_key, [_new_message(row) for row in rows], chunk_rows=500)
             last_row_id = max((int(o.id) for o in batch.outcomes if o.id is not None), default=0)
             if patch_cfg := getattr(persistence.sessions, "patch_model_config", None):
@@ -56,7 +58,7 @@ def _persist_branch(db, new_key: str, parent_key: str, title: str, history: list
                 persistence.sessions.set_title(new_key, title)
             else:
                 persistence.sessions.set_auto_title(new_key, title, source=TitleSource(title_source))
-            sync_flushed_message_markers(history, rows)
+            sync_flushed_message_markers(durable, rows)
         except Exception as exc:
             from storage_errors import is_disk_full_error
             if compensate and not is_disk_full_error(exc):

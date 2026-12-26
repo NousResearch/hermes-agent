@@ -40,6 +40,19 @@ export const enApproval: ApprovalCopy = {
     alwaysTitle: 'Always allow this site?',
     alwaysDescription: 'The site is added to this profile’s allowed sites. Hermes won’t ask again for it in any chat.'
   },
+  effect: {
+    sendsTo: 'Sends to',
+    draftFor: 'Draft for',
+    draftNotSent: 'Saved as a draft. Nothing is sent.',
+    deletesIn: 'Deletes in',
+    actsAs: 'Acts as',
+    accountUnknown: 'the signed-in account (not known until a call on this app runs)',
+    undoable: 'Can be undone.',
+    notUndoable: 'Can’t be undone.',
+    recipientsUnread: 'recipients not read by Hermes',
+    undoUnknown: 'Hermes can’t tell whether this can be undone.',
+    unread: 'Not read by Hermes'
+  },
   device: {
     badge: 'Your computer',
     badgeHint: 'This ran on your computer, not where the agent runs.',
@@ -49,6 +62,26 @@ export const enApproval: ApprovalCopy = {
     allow: 'Allow',
     deny: 'Don’t allow',
     askFailed: 'Could not save your answer'
+  },
+  schedule: {
+    title: 'Schedule this job?',
+    allowSession: 'Allow for this chat',
+    alwaysAllowMenu: 'Always allow new jobs…',
+    alwaysTitle: 'Always allow new jobs?',
+    alwaysDescription:
+      'Jobs Hermes suggests that only message you will save without asking first. Jobs that post anywhere else, and every change to a job, still ask. To be asked again, remove cron_create from command_allowlist in config.yaml.',
+    timedOutSystemLine:
+      'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    editTitle: 'Change this job?',
+    editTimedOutSystemLine:
+      'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
+    batchTitle: 'Schedule these jobs?',
+    batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
+    batchNone: 'Select at least one job to allow',
+    savedJob: (name: string) => `Saved “${name}”`,
+    undo: 'Undo',
+    undone: 'Removed',
+    undoFailed: 'Could not remove'
   },
   runsOn: {
     device: 'Runs on your computer',

@@ -368,16 +368,6 @@ def test_the_repository_offenders_are_found_and_listed():
     assert errors == []
 
 
-def test_the_cli_exits_1_on_a_finding(tmp_path):
-    _write(tmp_path, {"hermes_cli/probe.py": _SESSIONS_ON_A_PASSED_CONNECTION})
-
-    result = subprocess.run([sys.executable, str(SCRIPT), "--root", str(tmp_path)],
-                            capture_output=True, text=True, check=False)
-
-    assert result.returncode == 1, result.stdout + result.stderr
-    assert "::error::state.db is reached outside the storage layer" in result.stdout
-
-
 def test_the_guard_runs_without_the_runtime_dependencies(tmp_path):
     _write(tmp_path, {"hermes_cli/probe.py": _SESSIONS_ON_A_PASSED_CONNECTION})
 

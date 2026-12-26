@@ -1,6 +1,7 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
 import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
+import { runningAnswer, speechPartsText, toolOpen } from './live-answer'
 import { textFromUnknown } from './text-coerce'
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -400,6 +401,8 @@ export interface UnspokenTurnSpeech {
   id: string
   /** Whether the newest assistant bubble is still streaming. */
   pending: boolean
+  /** Whether the newest assistant bubble was stopped by the user (Stop, not a steer's seal). */
+  stopped?: boolean
   /** All unspoken assistant text in message order, bubbles joined on a blank line. */
   text: string
   /** The same text per bubble, in order. */
@@ -417,7 +420,58 @@ export interface UnspokenBubble {
   correction: number
 }
 
-const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
+const emptySpeech = () => ({
+  answers: [] as UnspokenBubble[],
+  bubbles: [] as UnspokenBubble[],
+  pending: false,
+  stopped: false,
+  toolsOpen: false
+})
+
+/** The answer: the text after the turn's last tool call; all of it when a finished turn wrote none.
+ *  While the turn runs, only what is likely the answer by now (live-answer.ts). */
+function answerBubbles(speech: ReturnType<typeof emptySpeech>, turnRunning: boolean): UnspokenBubble[] {
+  if (turnRunning) {
+    return runningAnswer(speech.answers, speech.toolsOpen)
+  }
+
+  return speech.answers.length ? speech.answers : speech.bubbles
+}
+
+/** Add an assistant bubble to the turn's speech (its text, its answer part, the turn's state). */
+function addSpokenBubble(
+  speech: ReturnType<typeof emptySpeech>,
+  message: ChatMessage,
+  correction: number,
+  answerOnly: boolean
+): void {
+  speech.pending = Boolean(message.pending)
+  speech.stopped = Boolean(message.interrupted && !message.continued)
+  const { answer, afterTool, text, toolsOpen } = spokenBubbleText(message, answerOnly)
+  const bubble = { correction, id: message.id, ...(message.timestamp !== undefined && { startedAt: message.timestamp }) }
+
+  // A tool call: what the turn wrote before it was working notes, not its answer.
+  speech.answers = afterTool ? [] : speech.answers
+  speech.toolsOpen = afterTool ? toolsOpen : speech.toolsOpen
+  speech.bubbles.push(...(text ? [{ ...bubble, text }] : []))
+  speech.answers.push(...(answer ? [{ ...bubble, text: answer }] : []))
+}
+
+/** A bubble's speakable text, and the part of it after its last tool call (`afterTool`) when it has
+ *  one. An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken. A live
+ *  voice (`answerOnly`) reads stored rows apart (`speechPartsText`). */
+function spokenBubbleText(
+  message: ChatMessage,
+  answerOnly: boolean
+): { afterTool: boolean; answer: string; text: string; toolsOpen: boolean } {
+  const join = answerOnly ? speechPartsText : partsText
+  const speakable = (parts: ChatMessagePart[]) => stripRuntimeStatusLines(join(parts)).trim()
+  const toolAt = message.parts.findLastIndex(part => part.type === 'tool-call')
+  const text = speakable(message.parts)
+  const answer = toolAt < 0 ? text : speakable(message.parts.slice(toolAt + 1))
+
+  return { afterTool: toolAt >= 0, answer, text, toolsOpen: toolOpen(message.parts) }
+}
 
 /**
  * Collect every unspoken assistant bubble after `lastSpokenId`, in order.
@@ -441,13 +495,18 @@ const emptySpeech = () => ({ bubbles: [] as UnspokenBubble[], pending: false })
  * unheard answer before it: that turn is told the answer was never heard and answers again, in
  * full and changed by what the user said ("swap Paris for Rome" gets the Rome answer, "how far
  * along are you?" the finished one). So the follow-up's reply alone is spoken; until it has
- * text nothing is, and when it ends with none (`turnRunning` false) the earlier answer is.
+ * text and when it ends with none (`turnRunning` false) the earlier answer is.
+ *
+ * `answerOnly` (a live voice, which is handed the answer to say): only the text after the turn's
+ * last tool call — the working notes written before a tool ran are not the answer — and only once
+ * the turn has ended, since a note streams in before its tool call does. A turn that ended with no
+ * text after its last tool call is spoken whole, so it is never left unanswered.
  */
 export function collectUnspokenTurnSpeech(
   messages: ChatMessage[],
   lastSpokenId: string | null,
   continuesTurn: (message: ChatMessage) => boolean = () => false,
-  { turnRunning = false }: { turnRunning?: boolean } = {}
+  { answerOnly = false, turnRunning = false }: { answerOnly?: boolean; turnRunning?: boolean } = {}
 ): UnspokenTurnSpeech | null {
   let spokenIndex = lastSpokenId ? messages.findLastIndex(m => m.id === lastSpokenId) : -1
 
@@ -476,30 +535,20 @@ export function collectUnspokenTurnSpeech(
       continue
     }
 
-    speech.pending = Boolean(message.pending)
-    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
-    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
-
-    if (text) {
-      speech.bubbles.push({
-        correction: corrections,
-        id: message.id,
-        ...(message.timestamp !== undefined && { startedAt: message.timestamp }),
-        text
-      })
-    }
+    addSpokenBubble(speech, message, corrections, answerOnly)
   }
 
   const heard = !speech.bubbles.length && superseded && !turnRunning ? superseded : speech
-  const first = heard.bubbles[0]
+  const bubbles = answerOnly ? answerBubbles(heard, turnRunning) : heard.bubbles
+  const first = bubbles[0]
 
   if (!first) {
     return null
   }
 
-  const text = heard.bubbles.map(bubble => bubble.text).join('\n\n')
+  const text = bubbles.map(bubble => bubble.text).join('\n\n')
 
-  return { bubbles: heard.bubbles, corrections, id: first.id, pending: heard.pending, text }
+  return { bubbles, corrections, id: first.id, pending: heard.pending, ...(heard.stopped && { stopped: true }), text }
 }
 
 export const normalizeWs = (value: string) => value.replace(/\s+/g, ' ').trim()

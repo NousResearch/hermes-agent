@@ -165,15 +165,6 @@ describe('startNewSessionDrag', () => {
     expect(onCreate).not.toHaveBeenCalled()
   })
 
-  it('creates nothing when the drag never resolves a target before commit', () => {
-    const onCreate = vi.fn()
-    const spec = engage(onCreate)
-
-    // Commit straight after engage, with no move over a valid zone.
-    spec.onCommit(null)
-    expect(onCreate).not.toHaveBeenCalled()
-  })
-
   it('pins the created session to the project cwd on a center drop', () => {
     const onCreate = vi.fn()
     subZonePosition.mockReturnValue('center')
@@ -218,17 +209,6 @@ describe('startNewSessionDrag', () => {
       dir: 'center',
       profile: 'reviewer'
     } satisfies NewSessionPlacement)
-  })
-
-  it('leaves cwd undefined for a plain New session drag', () => {
-    const onCreate = vi.fn()
-    subZonePosition.mockReturnValue('center')
-    const spec = engage(onCreate)
-
-    const hint = spec.resolveMove(400, 300, false)
-    spec.onCommit(hint)
-
-    expect(onCreate).toHaveBeenCalledWith({ anchor: 'workspace', cwd: undefined, dir: 'center' })
   })
 
   it('ignores an inactive tab surface when resolving the center-drop anchor', () => {

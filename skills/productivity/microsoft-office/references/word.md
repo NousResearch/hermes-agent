@@ -93,9 +93,12 @@ All helpers live in the skill's `scripts/` directory. Run them with the
    find-replace matches reliably.
 4. **Review revisions.** `docx_revisions.py list` reports every `w:ins`
    and `w:del` (id, author, date, affected text) anywhere in body,
-   tables, headers, or footers. `accept-all` / `reject-all` resolve them
-   in bulk; `accept`/`reject --id N` handles a single revision. Accept
-   keeps insertions and drops deleted text; reject does the reverse.
+   tables, headers, or footers. `accept-all` / `reject-all` resolve
+   run-level text revisions. Accept keeps insertions and drops deleted
+   text; reject does the reverse. The bulk commands report skipped row
+   and paragraph-mark revisions in `skipped_property_revisions`.
+   Selecting one of those structural revisions by ID returns an error
+   before saving the document. Use Word to review the remaining marks.
 5. **Comments.** `docx_comments.py list` returns each comment's id,
    author, date, body text, and the document text it is anchored to.
    `add --target "some phrase"` anchors a new comment to the first

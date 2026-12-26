@@ -50,6 +50,11 @@ def _iter_revision_elements(doc):
         yield from root.iter(INS, DEL)
 
 
+def _property_marker(el):
+    """Row and paragraph-mark revisions describe structure and have no runs to unwrap."""
+    return el.getparent().tag in (q("trPr"), q("rPr"))
+
+
 def _rev_text(el) -> str:
     tag = q("delText") if el.tag == DEL else q("t")
     return "".join(t.text or "" for t in el.iter(tag))
@@ -94,7 +99,8 @@ def _apply(el, accept: bool) -> None:
 
 def resolve(doc, accept: bool, rev_id: str | None = None) -> int:
     targets = [el for el in _iter_revision_elements(doc)
-               if rev_id is None or el.get(q("id")) == rev_id]
+               if (rev_id is None or el.get(q("id")) == rev_id)
+               and not _property_marker(el)]
     for el in targets:
         _apply(el, accept)
     return len(targets)
@@ -112,8 +118,8 @@ def main() -> int:
                            help="output path (default: overwrite input)")
 
     common(sub.add_parser("list", help="list revisions as JSON"), out=False)
-    common(sub.add_parser("accept-all", help="accept every revision"))
-    common(sub.add_parser("reject-all", help="reject every revision"))
+    common(sub.add_parser("accept-all", help="accept all run-level text revisions"))
+    common(sub.add_parser("reject-all", help="reject all run-level text revisions"))
     for name in ("accept", "reject"):
         p = sub.add_parser(name, help=f"{name} one revision by id")
         common(p)
@@ -130,15 +136,24 @@ def main() -> int:
     accept = args.cmd in ("accept-all", "accept")
     rev_id = getattr(args, "id", None)
     n = resolve(doc, accept, rev_id)
+    skipped = sum(1 for el in _iter_revision_elements(doc)
+                  if (rev_id is None or el.get(q("id")) == rev_id)
+                  and _property_marker(el))
     if rev_id is not None and n == 0:
+        if skipped:
+            error = f"row or paragraph-mark revision {rev_id} is unsupported"
+            print(json.dumps({"ok": False, "error": error}))
+            return 1
         print(json.dumps({"ok": False,
                           "error": f"no revision with id {rev_id}"}))
         return 1
     out = args.output or args.path
     doc.save(out)
-    print(json.dumps({"ok": True, "output": out, "resolved": n,
-                      "action": "accept" if accept else "reject"},
-                     ensure_ascii=False))
+    report = {"ok": True, "output": out, "resolved": n,
+              "action": "accept" if accept else "reject"}
+    if skipped:
+        report["skipped_property_revisions"] = skipped
+    print(json.dumps(report, ensure_ascii=False))
     return 0
 
 

@@ -797,10 +797,57 @@ class TestWebhookSilenceSuppression:
         assert result.success is True
         target.send.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    async def test_prose_announcing_silence_is_not_delivered(self):
+        """No marker at all: the reply only SAYS it has nothing to report.
+
+        The matcher above needs a token to find. A wake turn that writes the
+        sentiment instead — the shape that reached the owner hundreds of times —
+        used to be delivered verbatim as a real message.
+        """
+        adapter, target, chat_id = self._adapter_with_mock_target()
+
+        result = await adapter.send(chat_id, "Staying quiet — nothing new to report this tick.")
+
+        assert result.success is True
+        target.send.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_marked_actionable_reply_is_delivered_without_the_marker(self):
+        """A marker never buys silence for something the reader must act on."""
+        adapter, target, chat_id = self._adapter_with_mock_target()
+
+        result = await adapter.send(
+            chat_id, "Verified the deploy. Approve ap_1a2b3c4d to proceed. [SILENT]"
+        )
+
+        assert result.success is True
+        target.send.assert_awaited_once()
+        sent = target.send.await_args.args[1]
+        assert "ap_1a2b3c4d" in sent
+        assert "SILENT" not in sent.upper()
+
+    @pytest.mark.asyncio
+    async def test_prose_silence_with_a_question_is_delivered(self):
+        adapter, target, chat_id = self._adapter_with_mock_target()
+
+        await adapter.send(chat_id, "Nothing new, but which option do you want for the retry?")
+
+        target.send.assert_awaited_once()
+        assert "retry" in target.send.await_args.args[1]
+
+    @pytest.mark.asyncio
+    async def test_prose_silence_with_a_blocked_status_is_delivered(self):
+        adapter, target, chat_id = self._adapter_with_mock_target()
+
+        await adapter.send(chat_id, "Nothing new to report; the sync is blocked on the credential.")
+
+        target.send.assert_awaited_once()
+        assert "blocked" in target.send.await_args.args[1]
+
 
 # ===================================================================
 # Delivery info cleanup
-# ===================================================================
 
 
 class TestDeliveryCleanup:

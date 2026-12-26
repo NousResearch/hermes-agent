@@ -1287,3 +1287,103 @@ async def test_input_refused_or_abandoned_before_its_write_leaves_nothing_to_hol
                               attachments=[{'path': '/nowhere/a.png', 'mime': 'image/png'}])
         assert 'error' in refused
         assert not live.hold_successors and not live.held_requests
+
+
+def _parked_preflight(monkeypatch, wait):
+    """One wait a chat message passes before its admission, parked in its worker: (entered, release)."""
+    import threading
+
+    from gateway import session_config, session_inbox
+    from tui_gateway import server
+    owner, name = {'inbox': (session_inbox, '_continuable'), 'voice': (server, '_consume_typed_stop_phrase')}[wait]
+    entered, release, original = threading.Event(), threading.Event(), getattr(owner, name)
+
+    def parked(*args, **kwargs):
+        entered.set()
+        assert release.wait(30)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(owner, name, parked)
+    if wait == 'voice':
+        monkeypatch.setattr(session_config, 'local_voice_enabled', lambda _session_id: True)
+    return entered, release
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('wait', ['inbox', 'voice'])
+async def test_a_stop_holds_a_message_still_in_its_checks_before_admission(tmp_path, monkeypatch, wait):
+    """The message was sent before the Stop, so it stays queued and does not lift that Stop. One sent
+    after the Stop still resumes the queue, in order."""
+    from gateway.config import Platform
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    live = authority.sessions['s']
+    with db:
+        queued = await _call(conn, 'prompt.submit', submission_id='queued', text='queued')
+        assert 'error' not in queued, queued
+        entered, release = _parked_preflight(monkeypatch, wait)
+        try:
+            if wait == 'voice':  # only a local chat of the sender has a voice mode
+                live.source.platform, live.source.user_id = Platform.LOCAL, conn.actor.subject
+            send = asyncio.create_task(_call(conn, 'prompt.submit', submission_id='checked', text='checked'))
+            assert await asyncio.to_thread(entered.wait, 30)
+            live.source.platform = None  # the turns run on the test's own agent
+            stopped = await _call(_connection(authority), 'session.interrupt', hold_queue=True,
+                                  execution_generation=authority._handle(REF).execution_generation)
+            assert 'error' not in stopped, stopped
+        finally:
+            release.set()
+        sent = await asyncio.wait_for(send, 30)
+        assert 'error' not in sent, sent
+        await _settled(authority)
+        assert turn.ran == ['running'], 'a message sent before the Stop lifted it'
+        assert db.admissions.queue_hold(session_id='s') == {'queued', 'checked'}
+        after = await _call(conn, 'prompt.submit', submission_id='after', text='after')
+        assert 'error' not in after, after
+        await _settled(authority)
+        assert db.admissions.queue_hold(session_id='s') == frozenset()
+        assert not live.held_requests and not live.hold_successors
+    assert turn.ran == ['running', 'queued', 'checked', 'after']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('ending', ['refused', 'cancelled'])
+async def test_a_message_that_ends_in_its_checks_leaves_no_hold_behind(tmp_path, monkeypatch, ending):
+    """A Stop landed during those checks, then they failed or their caller left: nothing stays reserved,
+    and the next message runs."""
+    from gateway import session_inbox
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    await _submit(authority, 'running')
+    await asyncio.wait_for(turn.claimed.wait(), 30)
+    live, entered, proceed = authority.sessions['s'], asyncio.Event(), asyncio.Event()
+
+    async def fails(_connection, _ref):
+        entered.set()
+        await proceed.wait()
+        raise AuthorityRefusal('revision_conflict')
+    with db:
+        with monkeypatch.context() as patched:
+            patched.setattr(session_inbox, 'continue_if_inbox', fails)
+            send = asyncio.create_task(_call(conn, 'prompt.submit', submission_id='gone', text='gone'))
+            await asyncio.wait_for(entered.wait(), 30)
+            stopped = await _call(_connection(authority), 'session.interrupt', hold_queue=True,
+                                  execution_generation=authority._handle(REF).execution_generation)
+            assert 'error' not in stopped, stopped
+            if ending == 'cancelled':
+                send.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await send
+            else:
+                proceed.set()
+                assert 'error' in await asyncio.wait_for(send, 30)
+        assert not live.hold_successors and not live.held_requests
+        await _settled(authority)
+        after = await _call(conn, 'prompt.submit', submission_id='after', text='after')
+        assert 'error' not in after, after
+        await _settled(authority)
+        assert db.admissions.queue_hold(session_id='s') == frozenset()
+    assert turn.ran == ['running', 'after']

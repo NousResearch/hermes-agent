@@ -1042,7 +1042,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False):
+                     resumes_hold=False, stops=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -1052,8 +1052,8 @@ class SessionAuthority:
         only): committed as ``kanban_card_v1``, it lets a card attempt lost across an owner restart
         settle interrupted (#134889 KB-8). Never a payload field: a client cannot supply it.
 
-        See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
-        person's new input: only a fresh commit resumes the queue or interrupts its target."""
+        See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a person's new input: only
+        a fresh commit resumes the queue or interrupts its target. ``stops``: ``hold_stops`` when a caller got it."""
         cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
@@ -1062,7 +1062,7 @@ class SessionAuthority:
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
         live = self.sessions[request.ref.session_id]
-        stops = live.hold_stops  # as it arrives, before any wait: a Stop from here on outranks this input
+        stops = live.hold_stops if stops is None else stops  # a Stop since it arrived outranks this input
         with session_queue_hold.in_flight(live, request.request_id, actor.subject):
             async with live.mutation_lock:
                 # Deletion can retire this session while the caller waits on its writer.

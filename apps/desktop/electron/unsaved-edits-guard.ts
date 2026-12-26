@@ -14,12 +14,12 @@
 //     the close or reload silently).
 //   - quitting: before-quit's quitPromptFor lists the files (quit-guard.ts),
 //     and once the quit is going ahead `allowUnload` lets every window go.
-//   - relaunching to update: `confirmUpdateDiscardsUnsaved` asks BEFORE the
-//     updater is spawned. A modal after that would strand the detached script.
+//   - updating, restarting, repairing or uninstalling:
+//     `confirmUpdateDiscardsUnsaved` asks BEFORE the script is spawned. A modal after that would strand the detached script.
 
 import type { BrowserWindow, MessageBoxOptions, MessageBoxSyncOptions } from 'electron'
 
-import { type ActiveWork, mergeActiveWork, type QuitPrompt, unsavedEditsPrompt } from './quit-guard'
+import { type ActiveWork, mergeActiveWork, type QuitPrompt, type UnsavedEditsAction, unsavedEditsPrompt } from './quit-guard'
 
 export const UNSAVED_EDITS_ERROR = 'unsaved-edits'
 
@@ -40,19 +40,52 @@ function promptDialogOptions(prompt: QuitPrompt, type: 'question' | 'warning' = 
   }
 }
 
-/** Ask the quit prompt. A dialog we can't show must not become a quit we can't perform. */
-export async function confirmQuit(prompt: QuitPrompt, parent: BrowserWindow, host: PromptHost): Promise<boolean> {
+/**
+ * Ask the quit prompt. A dialog we can't show must not become a quit we can't
+ * perform, unless that quit would throw away unsaved edits (`keepOnFailure`).
+ */
+export async function confirmQuit(
+  prompt: QuitPrompt,
+  parent: BrowserWindow,
+  host: PromptHost,
+  keepOnFailure = false
+): Promise<boolean> {
   try {
     return (await host.showMessageBox(parent, promptDialogOptions(prompt, 'question'))).response === 1
   } catch {
-    return true
+    return !keepOnFailure
   }
+}
+
+/**
+ * Bring forward a window that holds unsaved edits, to ask in when no window is
+ * on screen: a minimized macOS window counts as not visible.
+ */
+export function revealUnsavedWindow(
+  windows: Iterable<BrowserWindow>,
+  reports: ReadonlyMap<number, ActiveWork>
+): BrowserWindow | undefined {
+  for (const win of windows) {
+    if (!win.isDestroyed() && reports.get(win.webContents.id)?.unsavedFiles?.length) {
+      if (win.isMinimized()) {
+        win.restore()
+      }
+
+      win.show()
+
+      return win
+    }
+  }
+
+  return undefined
 }
 
 export interface UnloadGuardOptions {
   /** True while the app itself is going away (confirmed quit, update hand-off, tests). */
   allowUnload: () => boolean
   host: PromptHost
+  /** The user chose to keep the window. */
+  onStay?: () => void
   /** This window's last reported unsaved files. */
   unsavedFiles: () => readonly string[]
 }
@@ -70,33 +103,38 @@ export function installUnsavedEditsUnloadGuard(win: BrowserWindow, options: Unlo
 
     if (options.host.showMessageBoxSync(win, promptDialogOptions(prompt)) === 1) {
       event.preventDefault()
+    } else {
+      options.onStay?.()
     }
   })
 }
 
 /**
- * Ask before an update relaunch throws away unsaved edits. Resolves to a wire
- * result to return instead of updating, or null to go ahead.
+ * Ask before an update, restart, repair or uninstall throws away unsaved edits.
+ * Resolves to a wire result to return instead, or null to go ahead. With no
+ * window to ask in, the edits stay.
  */
 export async function confirmUpdateDiscardsUnsaved(
   reports: Iterable<ActiveWork>,
   parent: BrowserWindow | null | undefined,
-  host: PromptHost
+  host: PromptHost,
+  action: UnsavedEditsAction = 'update'
 ): Promise<null | { error: string; message: string; ok: false }> {
   const files = mergeActiveWork(reports).unsavedFiles ?? []
 
-  if (files.length < 1 || !parent || parent.isDestroyed()) {
+  if (files.length < 1) {
     return null
   }
 
-  const { response } = await host.showMessageBox(parent, promptDialogOptions(unsavedEditsPrompt(files, 'update')))
+  const confirmed =
+    parent && !parent.isDestroyed() && (await confirmQuit(unsavedEditsPrompt(files, action), parent, host, true))
 
-  // The renderer shows this on the update's usual error card, with Retry.
-  return response === 1
+  // The renderer shows this on the action's usual error card, with Retry.
+  return confirmed
     ? null
     : {
         error: UNSAVED_EDITS_ERROR,
-        message: 'Update cancelled so your unsaved changes are kept. Save them, then update again.',
+        message: 'Cancelled so your unsaved changes are kept. Save them, then try again.',
         ok: false
       }
 }

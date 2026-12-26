@@ -4,7 +4,14 @@ import { EventEmitter } from 'node:events'
 import type { BrowserWindow } from 'electron'
 import { test } from 'vitest'
 
-import { confirmUpdateDiscardsUnsaved, installUnsavedEditsUnloadGuard, UNSAVED_EDITS_ERROR } from './unsaved-edits-guard'
+import { type ActiveWork, unsavedEditsPrompt } from './quit-guard'
+import {
+  confirmQuit,
+  confirmUpdateDiscardsUnsaved,
+  installUnsavedEditsUnloadGuard,
+  revealUnsavedWindow,
+  UNSAVED_EDITS_ERROR
+} from './unsaved-edits-guard'
 
 function fakeWindow() {
   const webContents = new EventEmitter()
@@ -57,4 +64,39 @@ test('leaving or updating with unsaved edits asks first; a confirmed quit lets t
   assert.equal(await confirmUpdateDiscardsUnsaved([{ count: 0, titles: [], unsavedFiles: ['notes.md'] }], win, host), null)
   assert.equal(await confirmUpdateDiscardsUnsaved([{ count: 1, titles: ['Fix login'] }], win, host), null)
   assert.equal(asked.length, 4, 'no unsaved files: the update never asks')
+})
+
+test('no window on screen, or a dialog that fails, never counts as consent to lose edits', async () => {
+  const dirty = { count: 0, titles: [], unsavedFiles: ['notes.md'] }
+  const calls: string[] = []
+
+  const windowWith = (id: number, minimized: boolean) =>
+    ({
+      isDestroyed: () => false,
+      isMinimized: () => minimized,
+      restore: () => calls.push(`restore ${id}`),
+      show: () => calls.push(`show ${id}`),
+      webContents: { id }
+    }) as unknown as BrowserWindow
+
+  const clean = windowWith(1, true)
+  const editing = windowWith(2, true)
+  const reports = new Map<number, ActiveWork>([[1, { count: 1, titles: ['Fix login'] }], [2, dirty]])
+
+  assert.equal(revealUnsavedWindow([clean, editing], reports), editing)
+  assert.deepEqual(calls, ['restore 2', 'show 2'], 'only the window with the edit comes back')
+  assert.equal(revealUnsavedWindow([clean], reports), undefined)
+
+  const broken = {
+    showMessageBox: async () => Promise.reject(new Error('no display')),
+    showMessageBoxSync: () => 0
+  }
+
+  const prompt = unsavedEditsPrompt(['notes.md'], 'leave')
+
+  assert.equal(await confirmQuit(prompt, editing, broken, true), false)
+  assert.equal(await confirmQuit(prompt, editing, broken), true, 'without edits a broken dialog must not block quitting')
+  assert.equal((await confirmUpdateDiscardsUnsaved([dirty], editing, broken))?.error, UNSAVED_EDITS_ERROR)
+  assert.equal((await confirmUpdateDiscardsUnsaved([dirty], undefined, broken))?.error, UNSAVED_EDITS_ERROR)
+  assert.equal(await confirmUpdateDiscardsUnsaved([], undefined, broken), null)
 })

@@ -126,6 +126,12 @@ class GatewayReplyMixin:
             return "" if not streamed and text.strip() in {s.strip() for s in shown} else remainder
         if text.strip() == streamed.strip():
             return ""
+        # A stream's first text after a tool iteration opens with the paragraph break the owner
+        # prepends (``_fire_stream_delta``) while the settled reply carries none (or vice versa):
+        # compare without leading whitespace so the reply already on screen is not painted twice.
+        body, seen = text.lstrip(), streamed.lstrip()
+        if body.startswith(seen):
+            return body[len(seen):]
         return "\n\n" + text
 
     async def _close_card(self, editor_id, tool_call, options, response):

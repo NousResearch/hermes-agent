@@ -26,6 +26,11 @@ SHAPES = {
                           ("tool.start", {"tool_call_id": "t1", "tool_name": "memory", "args": {}}),
                           ("tool.complete", {"tool_call_id": "t1", "tool_name": "memory", "result": "ok"}),
                           ("message.complete", {"outcome": "completed", "text": FINAL, "response_reused": True})],
+    # The first streamed text after a tool iteration opens with a paragraph break; the settled reply
+    # is the bare text plus the runtime footer.
+    "leading_break_with_footer": [("message.delta", {"text": "\n\n" + FINAL}),
+                                  ("message.complete", {"outcome": "completed",
+                                                        "text": FINAL + "\n\nmodel · 1% · ~"})],
 }
 
 
@@ -69,10 +74,22 @@ async def test_each_delivery_shape_reaches_the_editor_once_and_the_pump_survives
             if admission_id == "a1":
                 assert text.count(FINAL) == 1, text
                 assert text.count(COMMENTARY) == (shape == "commentary_tool_final"), text
+                assert text.count("model · 1% · ~") == (shape == "leading_break_with_footer"), text
             else:
                 assert text == "SECOND"
     finally:
         agent._event_task.cancel()
+
+
+@pytest.mark.parametrize("streamed,text", [
+    ("\n\n" + FINAL, FINAL + "\n\nmodel · 1% · ~"),
+    (FINAL, "\n\n" + FINAL + "\n\nmodel · 1% · ~"),
+])
+def test_final_remainder_owes_only_what_leading_whitespace_hid(streamed, text):
+    """Leading whitespace differs on one side only: the settled reply is already on screen."""
+    agent = GatewayACPAgent()
+    agent._streamed["a1"] = streamed
+    assert agent._final_remainder("a1", {"outcome": "completed", "text": text}) == "\n\nmodel · 1% · ~"
 
 
 @pytest.mark.asyncio

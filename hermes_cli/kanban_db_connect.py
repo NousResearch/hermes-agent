@@ -1035,7 +1035,18 @@ def _backfill_legacy_inflight_runs(conn: sqlite3.Connection) -> None:
     matching task_runs row so end-run / heartbeat have something to write.
     write_txn serializes against concurrent dispatchers, and the per-row
     UPDATE uses ``current_run_id IS NULL`` as a CAS guard so a racing claim
-    can't produce an orphaned row."""
+    can't produce an orphaned row.
+
+    The write txn is opened only when legacy rows actually exist (t_3b7938c5):
+    an unconditional ``BEGIN IMMEDIATE`` here made EVERY connect queue behind
+    any long board writer for up to the full 120 s busy_timeout — a
+    ``dispatch --dry-run`` diagnostic stalled 50+ s with zero output on a busy
+    board before dispatch logic even started. The read-only probe costs one
+    indexed scan on modern boards and never touches the write lock."""
+    if conn.execute(
+        "SELECT 1 FROM tasks WHERE status = 'running' AND current_run_id IS NULL LIMIT 1"
+    ).fetchone() is None:
+        return
     with write_txn(conn):
         inflight = conn.execute(
             "SELECT id, assignee, claim_lock, claim_expires, worker_pid, "
@@ -1258,6 +1269,27 @@ _BUSY_MAX_RETRIES = 5
 _BUSY_RETRY_MIN_S = 0.020  # 20ms
 _BUSY_RETRY_MAX_S = 0.150  # 150ms
 
+# A BEGIN/COMMIT that waits at least this long is no longer ordinary
+# serialization — it is a stall an operator should see (t_3b7938c5: the
+# incident dry-run waited 50+ s inside the 120 s busy_timeout with ZERO output
+# and no log line anywhere; nothing named the boundary or the wait).
+DEFAULT_SLOW_TXN_WARN_MS = 2_000
+# Write-lock patience granted to ``dispatch --dry-run`` only: a diagnostic must
+# fail visibly within its bound instead of queueing like a real dispatcher.
+DEFAULT_DRY_RUN_BUSY_WAIT_MS = 15_000
+
+
+def _resolve_slow_txn_warn_ms() -> int:
+    return _kb._env_int("HERMES_KANBAN_SLOW_TXN_WARN_MS", DEFAULT_SLOW_TXN_WARN_MS, minimum=1)
+
+
+def resolve_dry_run_busy_wait_ms() -> int:
+    """Total write-lock wait budget for a dry-run dispatch tick, split across
+    the boundary retries so the whole boundary stays inside the bound."""
+    return _kb._env_int(
+        "HERMES_KANBAN_DRY_RUN_BUSY_WAIT_MS", DEFAULT_DRY_RUN_BUSY_WAIT_MS, minimum=1
+    )
+
 
 def _is_busy_error(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.OperationalError) and (
@@ -1267,14 +1299,33 @@ def _is_busy_error(exc: BaseException) -> bool:
 
 
 def _execute_boundary_with_retry(conn: sqlite3.Connection, sql: str) -> None:
+    t0 = time.perf_counter()
+    busy_exc: sqlite3.OperationalError | None = None
     for attempt in range(_BUSY_MAX_RETRIES + 1):
         try:
             conn.execute(sql)
-            return
+            busy_exc = None
+            break
         except sqlite3.OperationalError as exc:
-            if not _is_busy_error(exc) or attempt == _BUSY_MAX_RETRIES:
+            if not _is_busy_error(exc):
                 raise
-            time.sleep(random.uniform(_BUSY_RETRY_MIN_S, _BUSY_RETRY_MAX_S))
+            busy_exc = exc
+            if attempt < _BUSY_MAX_RETRIES:
+                time.sleep(random.uniform(_BUSY_RETRY_MIN_S, _BUSY_RETRY_MAX_S))
+    waited_s = time.perf_counter() - t0
+    if waited_s * 1000.0 >= _resolve_slow_txn_warn_ms():
+        # Names the boundary, the wait and the board so a stall is diagnosable
+        # from the log alone (t_3b7938c5). Fires at most once per boundary,
+        # including the retries-exhausted failure path.
+        _kb._log.warning(
+            "kanban: txn boundary %r waited %.1fs for the board write lock on %s — "
+            "another writer held it (busy_timeout %dms, %d boundary retries). "
+            "HERMES_KANBAN_SLOW_TXN_WARN_MS adjusts this notice.",
+            sql, waited_s, _main_db_file(conn) or "<unknown>",
+            _resolve_busy_timeout_ms(), _BUSY_MAX_RETRIES,
+        )
+    if busy_exc is not None:
+        raise busy_exc
 
 
 def _main_db_file(conn: sqlite3.Connection) -> Optional[str]:

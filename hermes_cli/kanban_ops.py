@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -60,13 +61,39 @@ def _cmd_tail(args: argparse.Namespace) -> int:
 def _cmd_dispatch(args: argparse.Namespace) -> int:
     # Same kanban.* caps as the gateway ticker; CLI --max beats kanban.max_spawn.
     caps = kbd.resolve_dispatch_caps(getattr(args, "max", None))
-    with kbc.connect_closing() as conn:
-        res = kbd.dispatch_once(
-            conn,
-            dry_run=args.dry_run,
-            failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
-            **caps,
-        )
+    dry_run = bool(getattr(args, "dry_run", False))
+    try:
+        with kbc.connect_closing() as conn:
+            if dry_run:
+                # t_3b7938c5: a dry-run is a diagnostic, not a dispatcher. Split
+                # its write-lock budget across the boundary retries so ONE long
+                # live writer cannot queue it for the full 120 s busy_timeout
+                # (the incident: 30 s caller timeout, zero output, no log line).
+                # Reclaim/promote writes still run — scheduled-park wake is an
+                # established dry-run semantic (tests/hermes_cli/
+                # test_kanban_db_schedule.py) — but they now FAIL BOUNDED.
+                wait_ms = kbc.resolve_dry_run_busy_wait_ms()
+                per_attempt_ms = max(1, wait_ms // (kbc._BUSY_MAX_RETRIES + 1))
+                conn.execute(f"PRAGMA busy_timeout={per_attempt_ms}")
+            res = kbd.dispatch_once(
+                conn,
+                dry_run=args.dry_run,
+                failure_limit=getattr(args, "failure_limit", kbd.DEFAULT_FAILURE_LIMIT),
+                **caps,
+            )
+    except sqlite3.OperationalError as exc:
+        msg = str(exc).lower()
+        if dry_run and ("database is locked" in msg or "database is busy" in msg):
+            print(
+                f"kanban dispatch --dry-run: the board write lock stayed busy for "
+                f"{kbc.resolve_dry_run_busy_wait_ms() / 1000.0:.0f}s "
+                f"(a live dispatcher tick or writer holds it; slow txn boundaries are "
+                f"logged by the producer). Retry shortly — a real dispatch tick still "
+                f"uses the full busy_timeout. Original error: {exc}",
+                file=sys.stderr,
+            )
+            return 3
+        raise
     if getattr(args, "json", False):
         _print_json({
             **{k: getattr(res, k)

@@ -908,3 +908,36 @@ def test_active_context_home_exported_to_wrapper_subprocess(monkeypatch, tmp_pat
         assert child.stdout == str(active)
     finally:
         reset_hermes_home_override(token)
+
+
+@pytest.mark.parametrize("key", ["true", "on", "1", "null"])
+def test_unprojectable_plugin_settings_keep_a_conservative_snapshot(key):
+    from pm.publication import selection_projection
+
+    config = f"plugins:\n  entries:\n    example:\n      settings: {{{key}: local, space: create}}\n".encode()
+    # Stringifying mixed keys can collapse distinct YAML keys. In this malformed
+    # projection, use the original bytes and refuse even unrelated concurrent edits.
+    assert selection_projection(config) == config
+    assert selection_projection(config) == config  # cached projection
+    assert selection_projection(config.replace(b"local", b"remote")) != config
+    assert selection_projection(config + b"model: other\n") != config
+
+
+@pytest.mark.skipif(not _uv_available(), reason="uv not on PATH")
+def test_update_sync_does_not_crash_on_mixed_plugin_setting_keys(admission_env):
+    from pm.environments import selected_venv
+    from pm.install import sync_venv, venv_is_current
+
+    tmp_path, home = admission_env
+    core = tmp_path / "core"
+    config = home / "config.yaml"
+    original = b"plugins:\n  enabled: []\n  entries:\n    example:\n      settings: {true: local, space: create}\n"
+    config.write_bytes(original)
+    sync_venv(explicit=True)
+    selected = selected_venv(core)
+
+    sync_venv(explicit=True, evict_incompatible_plugins=True)
+
+    assert config.read_bytes() == original
+    assert selected_venv(core) == selected
+    assert venv_is_current(project_root=core) is True

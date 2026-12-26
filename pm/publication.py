@@ -61,8 +61,9 @@ _PROJECTIONS_MAX = 4096
 def selection_projection(data: bytes | None) -> bytes | None:
     """The part of a config.yaml document the plugin selection and dependency build read: the whole
     ``plugins`` section and ``memory.provider``. Every other key (a dashboard prompt's answer, a
-    model switch) leaves it unchanged, so such an edit never refuses a publication. A document that
-    does not parse as a mapping projects to its bytes: any change to it counts."""
+    model switch) leaves it unchanged, so such an edit never refuses a publication for projectable
+    configs. A document that does not parse as a mapping, or whose keys cannot be represented by
+    the sorted JSON projection, projects to its bytes: any change to it counts."""
     if data is None:
         return None
     projection = _PROJECTIONS.get(data)
@@ -89,8 +90,14 @@ def _project(data: bytes) -> bytes:
         return data
     memory = config.get("memory")
     provider = memory.get("provider") if isinstance(memory, dict) else memory
-    return json.dumps({"plugins": config.get("plugins"), "memory.provider": provider},
-                      sort_keys=True, default=repr).encode()
+    try:
+        return json.dumps({"plugins": config.get("plugins"), "memory.provider": provider},
+                          sort_keys=True, default=repr).encode()
+    except TypeError:
+        # YAML 1.1 may parse bare keys such as `on` as booleans. Mixed key types
+        # cannot be sorted by JSON, and coercing keys to strings can hide changes.
+        # Use the same conservative whole-document comparison as unparseable YAML.
+        return data
 
 
 def selection_snapshot() -> dict[Path, bytes | None]:

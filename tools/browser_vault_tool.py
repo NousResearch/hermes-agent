@@ -548,6 +548,14 @@ def browser_vault_unlock(backend_name: str) -> str:
                            "error": (f"{backend.display_name} is locked and this session cannot prompt for the "
                                      "master password (headless/cron/API). Unlock it from an interactive Hermes "
                                      "session or the Desktop app first.")})
+    # A manager that authenticates on its own (1Password desktop-app integration) shows its own
+    # approval prompt; asking for a master password on top of that would be a redundant second prompt.
+    try_unlock = getattr(backend, "try_unlock_without_prompt", None)  # duck-typed plugin backends may lack it
+    try:
+        if callable(try_unlock) and try_unlock():
+            return json.dumps({"success": True, "backend": backend.name, "via": "manager_app"})
+    except Exception as exc:  # ManagerApprovalPending or a lock race: report it, never fall back to a prompt
+        return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
     prompt = get_unlock_prompt_callback()
     try:
         master = prompt(backend.name, backend.display_name) if prompt else ""

@@ -124,6 +124,16 @@ def _(rid, params: dict) -> dict:
     if backend is None:
         return _err(rid, 5095, f"{name} is not an enabled password manager")
     if not password:
+        # No password: the renderer asks whether the manager can authenticate on its own (1Password
+        # desktop-app integration shows its own approval prompt) before it opens the master-password dialog.
+        # ``unlocked: false`` + ``error`` = the manager's app owns auth and refused/timed out: the renderer
+        # shows the error instead of a master-password dialog that could not help.
+        try_unlock = getattr(backend, "try_unlock_without_prompt", None)
+        try:
+            if backend.is_unlocked() or (callable(try_unlock) and try_unlock()):
+                return _ok(rid, {"name": name, "unlocked": True})
+        except Exception as e:
+            return _ok(rid, {"name": name, "unlocked": False, "error": str(e)[:300]})
         return _err(rid, 5095, "master password is required")
     try:
         backend.unlock(password)  # type: ignore[attr-defined]
@@ -276,4 +286,6 @@ def register(server) -> None:
     # prepare the real-profile snapshot and launch Chrome (up to ~30 s) the first time the browser
     # login source is listed. Both must run on the RPC pool, never the socket's ordered request
     # reader, or they hold later requests — Stop included — behind that work.
-    server._LONG_HANDLERS = server._LONG_HANDLERS | {"vault.preview.fill", "vault.list"}
+    # ``vault.unlock`` waits on the manager CLI: up to 30 s for a master password, and up to 90 s while the
+    # 1Password app shows its own approval prompt for a password-less (app-integration) unlock.
+    server._LONG_HANDLERS = server._LONG_HANDLERS | {"vault.preview.fill", "vault.list", "vault.unlock"}

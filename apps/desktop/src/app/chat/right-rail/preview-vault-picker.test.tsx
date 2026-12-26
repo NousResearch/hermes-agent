@@ -23,7 +23,13 @@ const openMenu = (rendered: ReturnType<typeof render>) =>
 
 // Capture every owner-scoped RPC so a test can assert WHICH owner each vault
 // call was routed to (the fix routes by the tab's owner, never the ambient view).
-const calls: Array<{ method: string; owner: unknown; params: Record<string, unknown> }> = []
+const calls: Array<{
+  method: string
+  owner: unknown
+  params: Record<string, unknown>
+  reject: (reason: unknown) => void
+  resolve: (value: unknown) => void
+}> = []
 let resolvers: Array<(value: unknown) => void> = []
 
 vi.mock('@/store/session-request-router', async () => {
@@ -32,8 +38,8 @@ vi.mock('@/store/session-request-router', async () => {
   return {
     ...actual,
     requestForSessionProfile: (owner: unknown, _ambient: unknown, method: string, params: Record<string, unknown> = {}) =>
-      new Promise(resolve => {
-        calls.push({ method, owner, params })
+      new Promise((resolve, reject) => {
+        calls.push({ method, owner, params, reject, resolve })
         resolvers.push(resolve)
       })
   }
@@ -186,9 +192,66 @@ describe('PreviewVaultButton unlock owner fence (#150283 P1-2 SECURITY)', () => 
     await settle({ items: [] }) // vault.list
     await settle({ sources }) // vault.sources
     fireEvent.click(await rendered.findByRole('menuitem', { name: 'Unlock BW' }))
+    // The password-less probe (manager app integration) goes first; reject it so the dialog opens.
+    const probe = await waitFor(() => {
+      const found = calls.find(c => c.method === 'vault.unlock')
+      expect(found).toBeDefined()
+
+      return found!
+    })
+    expect(probe.params).toEqual({ name: 'bitwarden' })
+    await act(async () => {
+      probe.reject(new Error('master password is required'))
+      await Promise.resolve()
+    })
 
     return rendered.findByPlaceholderText('Master password')
   }
+
+  async function clickUnlockUnderA(rendered: ReturnType<typeof render>) {
+    openMenu(rendered)
+    await waitFor(() => expect(calls.filter(c => c.method === 'vault.list')).toHaveLength(1))
+    await settle({ items: [] })
+    await settle({ sources })
+    fireEvent.click(await rendered.findByRole('menuitem', { name: 'Unlock BW' }))
+
+    return waitFor(() => {
+      const found = calls.find(c => c.method === 'vault.unlock')
+      expect(found).toBeDefined()
+
+      return found!
+    })
+  }
+
+  it('unlocks through the manager app without opening the master-password dialog', async () => {
+    const rendered = render(<PreviewVaultButton tabId="tab-a" url="https://x.example" />)
+    const probe = await clickUnlockUnderA(rendered)
+
+    expect(vaultOwnerKey(probe.owner as never)).toBe('conn-a::alpha')
+    expect(probe.params).toEqual({ name: 'bitwarden' })
+    await act(async () => {
+      probe.resolve({ name: 'bitwarden', unlocked: true })
+      await Promise.resolve()
+    })
+
+    expect(rendered.queryByPlaceholderText('Master password')).toBeNull()
+    await waitFor(() => expect(calls.filter(c => c.method === 'vault.list')).toHaveLength(2))
+  })
+
+  it('reports a refusal from the manager app instead of asking for a master password', async () => {
+    const { notify } = await import('@/store/notifications')
+    const rendered = render(<PreviewVaultButton tabId="tab-a" url="https://x.example" />)
+    const probe = await clickUnlockUnderA(rendered)
+
+    await act(async () => {
+      probe.resolve({ error: 'Approve Hermes in the 1Password app', name: 'bitwarden', unlocked: false })
+      await Promise.resolve()
+    })
+
+    expect(rendered.queryByPlaceholderText('Master password')).toBeNull()
+    expect(notify).toHaveBeenCalledWith({ kind: 'error', message: 'Approve Hermes in the 1Password app' })
+    expect(calls.filter(c => c.method === 'vault.unlock')).toHaveLength(1)
+  })
 
   it('refuses to submit the master password after the owner switches A→B', async () => {
     const rendered = render(<PreviewVaultButton tabId="tab-a" url="https://x.example" />)

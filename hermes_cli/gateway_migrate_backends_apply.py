@@ -35,7 +35,7 @@ from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_browser import REGISTRATION, register_sign_in, verify_sign_in
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
-    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, launchd_manual_rollback_step,
+    _forceable, backend_mode, build_plan, format_address, format_plan, hermes_command, is_system_launchd, launchd_manual_rollback_step,
     manual_steps, idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
@@ -673,7 +673,6 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     print(f"\n✓ Migrated: the gateway's Webapp now serves {run.data['new_address']} ({gap}).")
     print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
           or _linger_note(linger))
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
     return EXIT_OK
@@ -986,7 +985,6 @@ def _respawn_dies_here(host) -> Optional[str]:
     """Why a hand-started backend may not be started again by this run, else None: a ``--detach`` run's
     transient unit stops every process it started when the run ends."""
     from hermes_cli.gateway_migrate_backends_host import DETACHED_UNIT_PREFIX
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     if not (unit := host.own_unit() or "").startswith(DETACHED_UNIT_PREFIX):
         return None
     return (f"this background run is in {unit}, which stops what it starts when the run ends; start it again "
@@ -1276,7 +1274,6 @@ def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
 def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]:
     """The numbered-by-the-caller steps that finish a rollback by hand, from the recorded state. Every
     ``hermes`` command names this run's profile (``hermes -p NAME``), so it acts on this home."""
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     rec = m["old_backend"]
     raw_home = m.get("home") or (str(home) if home is not None else None)
     home_text = raw_home or "the Hermes home"
@@ -1379,7 +1376,6 @@ def rollback(host, run: Run, *, reason: str, final_state: str = "rolled_back") -
 def _detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
     """Why ``--restore --detach`` refuses before starting the background run, else None: under systemd the
     run is a transient unit, and a hand-started backend it started again would be stopped with it."""
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     rec = (m or {}).get("old_backend") or {}
     if rec.get("supervisor") != "manual" or not rec.get("was_active") or host.gateway_kind() != "systemd":
         return None
@@ -1471,10 +1467,13 @@ def restore(host, *, yes: bool, detached: bool = False) -> int:
 def recover_interrupted(host, m: dict) -> int:
     """Rule 7: an earlier run died mid-way. Roll back (never continue) and report."""
     print(f"↻ An earlier backend migration was interrupted at step '{m.get('step')}' "
-          f"(pid {m.get('pid')} is gone; manifest {manifest_path(host.home)}). Rolling it back first...")
+          f"(pid {m.get('pid')} is gone; manifest {manifest_path(host.home)}). "
+          "Rolling it back and exiting (this run does not migrate)...")
     clear_refusal(host.home)
-    run = Run(host, m)
-    code = rollback(host, run, reason=f"interrupted at {m.get('step')}")
+    code = rollback(host, Run(host, m), reason=f"interrupted at {m.get('step')}")
+    if code != EXIT_ROLLBACK_INCOMPLETE:
+        cmd = f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --apply"
+        print(f"  State is now rolled_back. Run `{cmd}` again to perform the migration.")
     return EXIT_ROLLBACK_INCOMPLETE if code == EXIT_ROLLBACK_INCOMPLETE else EXIT_ROLLED_BACK
 
 
@@ -1499,7 +1498,8 @@ def status_payload_from(host, m: dict) -> dict:
     """Rule 13's shape for manifest *m*, plus ``manual_steps``. *host* None skips the liveness check."""
     message = m.get("message") or ""
     if m.get("state") == "running" and host is not None and not _in_progress(host, m):
-        message = (message + "; " if message else "") + "interrupted: the next run rolls it back"
+        note = "interrupted: the next run rolls it back and exits; run --apply again afterwards to migrate"
+        message = f"{message}; {note}" if message else note
     return {"state": m.get("state", "none"), "step": m.get("step", ""),
             "steps": [{"name": s["name"], "state": s["state"]} for s in m.get("steps", [])],
             "message": message, "old_address": m.get("old_address", ""), "new_address": m.get("new_address", ""),
@@ -1575,7 +1575,6 @@ def _plan_exit(plan: BackendPlan, *, dry_run: bool, as_json: bool) -> Optional[i
     else:
         print("\n".join(format_plan(plan, dry_run=dry_run)))
         if dry_run and plan.shows_steps:
-            from hermes_cli.gateway_migrate_backends_plan import hermes_command
             print(f"\nTo migrate: {hermes_command(plan.home, powershell=plan.powershell)} gateway migrate --backends --apply")
     if plan.nothing_to_do:
         return EXIT_OK
@@ -1585,9 +1584,9 @@ def _plan_exit(plan: BackendPlan, *, dry_run: bool, as_json: bool) -> Optional[i
 
 
 def _unfinished_dry_run(host, m: dict, as_json: bool) -> int:
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
-    message = (f"An earlier run is unfinished (state {m.get('state')}, step {m.get('step')}); "
-               f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --apply rolls it back first. Nothing changed.")
+    cmd = f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --apply"
+    message = (f"An earlier run is unfinished (state {m.get('state')}, step {m.get('step')}); {cmd} rolls it back "
+               f"and exits (state rolled_back). Run --apply a second time afterwards to migrate. Nothing changed.")
     if as_json:
         print(json.dumps({"applied": False, "dry_run": True, "unfinished_run": True, "message": message,
                           "run": status_payload_from(None, m), "plan": None, "steps": []}, indent=2))
@@ -1660,7 +1659,6 @@ def _non_file_config_backend() -> Optional[str]:
 def _gateway_service_blockers(host, plan: BackendPlan) -> None:
     """Refusals about the gateway service itself (another home's unit, a legacy ``hermes.service``): they
     hold for any plan, a manual-only one too."""
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     if (other := host.foreign_gateway_home()) is not None:
         unit = (plan.gateway or {}).get("unit") or "the gateway service"
         plan.blockers.append(f"{unit} belongs to another Hermes home (it runs HERMES_HOME={other}): the move "
@@ -1730,12 +1728,12 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
                                  f"file (or move this home off the shared file), then run this again.")
     if (store := _store_symlinked(host.home)) is not None:
         plan.blockers.append(f"{store}.")
-    unit = (plan.gateway or {}).get("unit")
-    if unit and host.own_unit() in (unit, f"{unit}.service"):
-        plan.blockers.append(f"This command runs inside {host.own_unit()}, which the migration restarts and a "
+    unit, own = (plan.gateway or {}).get("unit"), host.own_unit()
+    if unit and own in (unit, f"{unit}.service"):
+        plan.blockers.append(f"This command runs inside {own}, which the migration restarts and a "
                              f"rollback stops. Run it from a terminal, or with --detach.")
     for legacy in plan.legacy_units:  # replacing it stops it, and this run with it (an agent's terminal)
-        if host.own_unit() == legacy["unit"]:
+        if own == legacy["unit"]:
             plan.blockers.append(f"This command runs inside {legacy['unit']}, which the move stops and replaces, so "
                                  f"it would end the run. Run it from a terminal that is not part of that unit, or "
                                  f"re-run with --detach.")
@@ -1772,7 +1770,6 @@ def _in_gateway_unit(host, m: Optional[dict]) -> Optional[str]:
 def _refuse_recovery_here(host, m: dict, args, *, as_json: bool, detached: bool) -> Optional[int]:
     """The rollback of an unfinished run is a change too: refuse it where it must not run (exit with
     instructions, nothing changed); None when it may go ahead."""
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     restore = f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore"
     if (linked := _symlinked(host.home, m)) is not None:
         reason = f"an earlier run is unfinished and its rollback restores these files, but {linked}"
@@ -1803,7 +1800,6 @@ def _refuse_recovery_here(host, m: dict, args, *, as_json: bool, detached: bool)
 def _already_migrated(host, m: dict, *, as_json: bool, dry_run: bool) -> int:
     """A finished migration is the record of this home: a second ``--apply`` never plans over it (the
     retired unit may still be found, a ``static`` one stays listed) and never replaces its backups."""
-    from hermes_cli.gateway_migrate_backends_plan import hermes_command
     message = (f"Nothing to migrate: already migrated ({m.get('new_address')} is served by the gateway; the old "
                f"backend {(m.get('old_backend') or {}).get('unit') or ''} is retired). To move it back: "
                f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")

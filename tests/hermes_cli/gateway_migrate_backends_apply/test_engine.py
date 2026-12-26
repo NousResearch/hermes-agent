@@ -1857,3 +1857,59 @@ def test_a_gateway_that_reports_a_down_state_still_fails_and_rolls_back(home, mo
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLED_BACK
     assert host.old["active"] is True
+
+
+def test_a_tool_scope_under_the_gateway_blocks_only_its_own_unit(home, capsys, monkeypatch):
+    """A terminal tool call in ``hermes-worker-proc_*`` is killed by gateway shutdown on restart."""
+    me = os.getpid()
+    scope = "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_abcdef012345.scope"
+    cgroups = {"self": scope, me: scope, 4242: "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway-work.service"}
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause._pid_cgroup", lambda pid="self": cgroups.get(pid))
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause._ppid", lambda pid: 4242 if pid == me else 1)
+
+    class ScopedHost(FakeHost):
+        def __init__(self, target_unit):
+            super().__init__(home, gateway_installed=True, gateway_active=True)
+            self._unit = target_unit
+
+        def gateway_state(self):
+            return {**super().gateway_state(), "unit": self._unit}
+
+        def own_unit(self):
+            return SystemHost(self.home).own_unit()
+
+    same = ScopedHost("hermes-gateway-work")
+    assert engine.cmd_apply(same, _args(dry_run=True)) == engine.EXIT_BLOCKED
+    out = capsys.readouterr().out
+    assert "runs inside hermes-gateway-work.service" in out and "--detach" in out
+    assert engine.cmd_apply(same, _args()) == engine.EXIT_BLOCKED and same.calls == []
+    capsys.readouterr()
+    assert engine.cmd_apply(ScopedHost("hermes-gateway"), _args(dry_run=True)) == engine.EXIT_OK
+
+
+def test_interrupted_run_wording_states_rollback_and_exit_requiring_second_apply(home, capsys):
+    """Regression for #172782: interrupted recovery rolls back and exits; messages must not imply it continues."""
+    host = FakeHost(home)
+    _interrupt(host)
+    capsys.readouterr()
+
+    status_msg = engine.status_payload(host)["message"]
+    assert status_msg.startswith("interrupted: the next run rolls it back")
+    assert "and exits" in status_msg and "--apply" in status_msg and "again" in status_msg
+
+    assert engine.cmd_apply(host, _args(dry_run=True)) == engine.EXIT_BLOCKED
+    dry_text = capsys.readouterr().out
+    assert "rolls it back first" not in dry_text
+    assert "and exits" in dry_text and "rolled_back" in dry_text and "second time" in dry_text
+
+    assert engine.cmd_apply(host, _args(dry_run=True, json=True)) == engine.EXIT_BLOCKED
+    dry_json = json.loads(capsys.readouterr().out)
+    assert dry_json["unfinished_run"] is True and dry_json["run"]["state"] == "running"
+    assert "rolls it back first" not in dry_json["message"] and "and exits" in dry_json["message"]
+
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLED_BACK
+    rec_out = capsys.readouterr().out
+    assert "Rolling it back first" not in rec_out
+    assert "Rolling it back and exiting" in rec_out
+    assert "rolled_back" in rec_out and "--apply" in rec_out and "again" in rec_out
+

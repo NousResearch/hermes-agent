@@ -538,3 +538,57 @@ def test_the_staged_copy_is_made_in_the_guarded_backup_folder_and_renamed_into_p
     info = target.stat()
     assert (info.st_dev, info.st_ino) == seen["inode"]  # renamed, not copied
     assert not seen["staged"].exists() and list(tmp_path.rglob("*.migrate")) == []
+
+
+@pytest.mark.parametrize(("scope_cgroup", "parent_cgroups", "expected"), [
+    # Gateway-killed foreground and background terminal scopes resolve to their owning service.
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-fg-4242-deadbeef.scope",
+     [(500, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-fg-4242-deadbeef.scope"),
+      (4242, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service")],
+     "hermes-gateway.service"),
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_0123456789ab.scope",
+     [(500, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_0123456789ab.scope"),
+      (4242, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service")],
+     "hermes-gateway.service"),
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_0123456789ab.scope",
+     [(500, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_0123456789ab.scope"),
+      (501, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-proc_0123456789ab.scope"),
+      (4242, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway-work.service")],
+     "hermes-gateway-work.service"),
+    # Reparented child inside a foreground scope still resolves via the encoded gateway PID.
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-fg-4242-deadbeef.scope",
+     [(1347, "/user.slice/user-1000.slice/user@1000.service/init.scope")],
+     "hermes-gateway.service"),
+    # Direct service unit and detached migration worker keep their own service name.
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service",
+     [], "hermes-gateway.service"),
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-backend-migration-1700000000.service",
+     [(1347, "/user.slice/user-1000.slice/user@1000.service/init.scope")],
+     "hermes-backend-migration-1700000000.service"),
+    # Restart-safe scopes, interactive terminals, containers, and non-systemd hosts are not mapped.
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-cron-1-exec-2.scope",
+     [(4242, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service")], None),
+    ("/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-worker-mw-abcdef123456.scope",
+     [(4242, "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service")], None),
+    ("/user.slice/user-1000.slice/session-2.scope",
+     [(999, "/system.slice/sshd.service")], None),
+    ("/docker/0123456789abcdef", [], None),
+    (None, [], None),
+])
+def test_own_unit_resolves_gateway_owned_terminal_scopes(tmp_path, monkeypatch, scope_cgroup, parent_cgroups, expected):
+    me = os.getpid()
+    cgroups: dict[int | str, str | None] = {
+        "self": scope_cgroup,
+        me: scope_cgroup,
+        4242: "/user.slice/user-1000.slice/user@1000.service/app.slice/hermes-gateway.service",
+    }
+    parents: dict[int, int] = {}
+    prev = me
+    for pid, cg in parent_cgroups:
+        parents[prev] = pid
+        cgroups[pid] = cg
+        prev = pid
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause._pid_cgroup", lambda pid="self": cgroups.get(pid))
+    monkeypatch.setattr("hermes_cli.update_cmd_posix_pause._ppid", lambda pid: parents.get(pid, 1))
+    assert SystemHost(tmp_path).own_unit() == expected
+

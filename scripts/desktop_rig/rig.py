@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -80,8 +81,48 @@ def latest_run_id() -> str:
     return runs[-1].id
 
 
+def _owner() -> dict:
+    """Who started a run: the ``up`` process (alive while it builds, before any root is
+    recorded) and the checkout it ran from, so a shared host can tell lanes apart."""
+    pid = os.getpid()
+    return {"pid": pid, "start": procs.start_ticks(pid), "cwd": os.getcwd()}
+
+
+def is_live(run: Run) -> bool:
+    """A recorded root is alive, or the run's ``up`` is still building (no roots yet)."""
+    if any(procs.is_alive(r) for r in run.records()):
+        return True
+    owner = run.state.get("owner") or {}
+    return ("stopped" not in run.state and bool(owner.get("pid"))
+            and procs.start_ticks(owner["pid"]) == owner.get("start"))
+
+
 def live_runs() -> list[Run]:
-    return [run for run in all_runs() if any(procs.is_alive(r) for r in run.records())]
+    return [run for run in all_runs() if is_live(run)]
+
+
+def _describe(run: Run) -> str:
+    age = round((time.time() - run.state.get("created", 0)) / 60, 1)
+    owner = run.state.get("owner") or {}
+    legs = ",".join(f"{leg.get('name')}={leg.get('spec')}" for leg in run.state.get("legs", []))
+    return f"  {run.id}  age {age}m  owner {owner.get('cwd', '?')} (pid {owner.get('pid', '?')})  legs {legs or '-'}"
+
+
+def runs_to_down(run_id: str | None, every: bool) -> list[Run]:
+    """``down``'s target. The host is shared by parallel lanes, so a bare ``down`` stops a
+    run only when it is the single live one; anything else names the run or says ``--all``."""
+    if run_id and every:
+        raise SystemExit("pass --run <id> or --all, not both")
+    if run_id:
+        return [Run.load(run_id)]
+    live = live_runs()
+    if every or len(live) == 1:
+        return live
+    if not live:
+        raise SystemExit("no live desktop-rig runs; pass --run <id> to clean up a stopped one")
+    listing = "\n".join(_describe(run) for run in live)
+    raise SystemExit(f"{len(live)} desktop-rig runs are live on this host (other lanes may own them):\n"
+                     f"{listing}\npass --run <id> to stop yours, or --all to stop every run")
 
 
 def _wait_listening(port: int, record: procs.ProcRecord, timeout: float) -> None:
@@ -259,7 +300,7 @@ def up(legs: list[Named], machines: list[Named], machine_python: str | None) -> 
         raise SystemExit(f"leg labels must stay distinct once slugged (slot, shots): {names}")
     run_id = secrets.token_hex(3)
     run = Run(run_id, {"run": run_id, "created": time.time(), "procs": [], "legs": [], "machines": [], "ports": [],
-                       "timings": {}})
+                       "timings": {}, "owner": _owner()})
     run.dir.mkdir(parents=True)
     (run.dir / "logs").mkdir()
     paths.socket_dir(run_id).mkdir(mode=0o700)

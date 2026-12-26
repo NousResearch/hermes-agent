@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from scripts.desktop_rig import __main__ as cli
 from scripts.desktop_rig import paths, procs, rig, trees
 from tests.waiting import wait_until
 
@@ -57,6 +58,42 @@ def test_a_run_owns_its_tree_and_slots_until_down(tmp_path: Path):
         bystander.kill()
         bystander.wait()
         trees.git("worktree", "remove", "--force", str(slot))
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.live_system_guard_bypass  # real signals to the test's own spawned tree are the contract
+def test_bare_down_refuses_while_another_lanes_run_is_live(tmp_path: Path):
+    """Lanes share the host: a bare `down` never picks a run when two are live (one still
+    building in `up`, with no recorded root yet), and auto-picks only the single live one."""
+    mine = rig.Run("m1", {"run": "m1", "created": 1, "procs": [], "legs": [], "machines": [], "ports": []})
+    mine.dir.mkdir(parents=True)
+    root = mine.spawn("root", [sys.executable, "-c", "import time; time.sleep(120)"],
+                      env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
+    # Another lane's `up`, still building: its run is newer and has no recorded roots.
+    builder = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], start_new_session=True)
+    try:
+        theirs = rig.Run("t2", {"run": "t2", "created": 2, "procs": [], "legs": [], "machines": [], "ports": [],
+                               "owner": {"pid": builder.pid, "start": procs.start_ticks(builder.pid),
+                                         "cwd": "/lanes/other"}})
+        theirs.dir.mkdir(parents=True)
+        theirs.save()
+
+        with pytest.raises(SystemExit, match=r"(?s)2 desktop-rig runs are live.*m1.*t2.*/lanes/other.*--all"):
+            cli.main(["down"])
+        assert procs.is_alive(root)
+        assert "stopped" not in rig.Run.load("t2").state, "bare down tore down another lane's building run"
+
+        cli.main(["down", "--run", "m1"])
+        assert not procs.is_alive(root)
+        assert [run.id for run in rig.runs_to_down(None, False)] == ["t2"]
+        builder.kill()
+        builder.wait()
+        with pytest.raises(SystemExit, match="no live desktop-rig runs"):
+            cli.main(["down"])
+    finally:
+        builder.kill()
+        builder.wait()
+        rig.down(mine)
 
 
 def test_allocated_ports_are_bindable_and_never_busy_or_taken(monkeypatch):

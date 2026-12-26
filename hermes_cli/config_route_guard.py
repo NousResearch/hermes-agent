@@ -56,10 +56,12 @@ def drop_carried_route_state(old: Any, new: Any, config: dict) -> None:
     the provider being chosen now, not for an old endpoint."""
     if not isinstance(old, dict) or not isinstance(new, dict):
         return
-    old_route = _route_of(old.get("provider"), old.get("base_url"))
-    if old_route == _route_of(new.get("provider"), new.get("base_url")):
+    from hermes_cli.config import _expand_env_vars
+    # GET expands ``${VAR}``, so the form re-sends the expansion of a base_url the disk holds as a reference.
+    base_url = _url(_expand_env_vars(new.get("base_url")))
+    old_route = _route_of(old.get("provider"), _expand_env_vars(old.get("base_url")))
+    if old_route == _route_of(new.get("provider"), base_url):
         return
-    base_url = _url(new.get("base_url"))
     # Same URL identity as _route_of, or a re-spelt old URL escapes the carried check with its key.
     carried_url = bool(base_url) and normalize_route_base_url(base_url) == old_route[1]
     if carried_url and _route_of(new.get("provider"), "")[0] != old_route[0]:
@@ -72,7 +74,6 @@ def drop_carried_route_state(old: Any, new: Any, config: dict) -> None:
     if _route_of(new.get("provider"), "")[0] == "custom" and same_base_url_origin(old_route[1], base_url):
         return  # bare custom's key binds to its URL's origin (#130410), as clear_aux_credentials_on_route_change
     fields = _CARRIED_CREDENTIAL_FIELDS[2:] if old_route == ("", "") else _CARRIED_CREDENTIAL_FIELDS
-    from hermes_cli.config import _expand_env_vars
     for key in fields:
         # GET hands the form a ``${VAR}`` key expanded (aux keys are stored that way), so the old
         # key comes back as its expansion, not as the reference.

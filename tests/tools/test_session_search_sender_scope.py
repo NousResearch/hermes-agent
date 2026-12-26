@@ -12,6 +12,7 @@ from tools import session_search_tool
 from tools.session_search_tool import session_search
 
 GROUP = {"chat_id": "-100777", "chat_type": "group"}
+ALL = {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}
 
 
 @pytest.fixture(autouse=True)
@@ -46,7 +47,7 @@ def _found(raw: str) -> set[str]:
 
 
 @pytest.mark.parametrize("config, expected", [
-    ("", {"alice_group", "bob_group", "anon_group", "alice_dm", "bob_dm"}),  # default `shared`: today's behaviour
+    ("", ALL),  # default `shared`: today's behaviour
     ("group_sessions:\n  recall_scope: sender\n", {"bob_group"}),
 ])
 def test_group_member_recall_is_limited_to_their_own_sessions(db, config, expected):
@@ -115,6 +116,58 @@ def test_unparseable_config_does_not_reopen_shared_group_recall(db, current, exp
     _set_config(SENDER + "  recall_operators: [unterminated\n")
     assert _found(session_search(query="budget", limit=10, db=db, current_session_id=current,
                                  persistence=db)) == expected
+
+
+def _caller_row_unreadable(monkeypatch, db, caller: str) -> None:
+    """``sessions.get`` raises for *caller*'s own row only (a transient store error)."""
+    real_get = db.sessions.get
+
+    def get(session_id, *args, **kwargs):
+        if session_id == caller:
+            raise RuntimeError("database is locked")
+        return real_get(session_id, *args, **kwargs)
+    monkeypatch.setattr(db.sessions, "get", get)
+
+
+@pytest.mark.parametrize("config, live, expected", [
+    (SENDER, None, set()),  # no live chat: an unknown origin admits nothing
+    ("", None, ALL),  # default `shared` never reads the caller's row
+    (SENDER, {**LIVE_GROUP, "HERMES_SESSION_ACTOR_ID": "222"}, {"bob_group"}),  # the live chat still scopes
+    (SENDER, {"HERMES_SESSION_PLATFORM": "telegram", "HERMES_SESSION_CHAT_ID": "222",
+              "HERMES_SESSION_CHAT_TYPE": "dm", "HERMES_SESSION_ACTOR_ID": "222"}, ALL),  # a live DM is unlimited
+], ids=["sender-no-live", "shared-default", "sender-live-group", "sender-live-dm"])
+def test_unreadable_caller_row_does_not_broaden_scoped_recall(db, monkeypatch, config, live, expected):
+    _set_config(config)
+    for name, value in (live or {}).items():
+        monkeypatch.setenv(name, value)
+    _caller_row_unreadable(monkeypatch, db, "bob_now")
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
+                                        persistence=db))
+    # A real (empty) result, not an error payload that would also read as "nothing found".
+    assert payload.get("success") is True
+    assert {r["session_id"] for r in payload["results"]} == expected
+
+
+def test_missing_caller_row_keeps_unscoped_recall(db):
+    """A caller id with no stored row (CLI, cron) is absent, not unreadable: sender scope leaves it unlimited."""
+    _set_config(SENDER)
+    assert db.sessions.get("no_such_session") is None
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="no_such_session",
+                                        persistence=db))
+    assert payload.get("success") is True
+    assert {r["session_id"] for r in payload["results"]} == ALL
+
+
+@pytest.mark.parametrize("config, opens_profile", [("", True), (SENDER, False)])
+def test_unreadable_caller_row_cannot_select_another_profile(db, monkeypatch, config, opens_profile):
+    opened = []
+    monkeypatch.setattr(session_search_tool, "_resolve_profile_db", lambda profile, handles: opened.append(profile) or db)
+    _set_config(config)
+    _caller_row_unreadable(monkeypatch, db, "bob_now")
+    payload = json.loads(session_search(query="budget", limit=10, db=db, current_session_id="bob_now",
+                                        profile="other", persistence=db))
+    assert bool(opened) == opens_profile
+    assert (payload.get("success") is False) == (not opens_profile)
 
 
 def test_browse_hides_an_out_of_scope_compression_root_title(db):

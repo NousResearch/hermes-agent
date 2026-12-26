@@ -82,9 +82,10 @@ def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
 
 
 @dataclass(frozen=True)
-class ProfileCaps:
+class DispatchLimits:
     """One board's limits for a single tick, shared across ready and review."""
 
+    board_limit: int | None
     fallback: int | None
     overrides: Mapping[str, int]
 
@@ -98,3 +99,18 @@ class ProfileCaps:
             "SELECT assignee, COUNT(*) FROM tasks "
             "WHERE status = 'running' AND assignee IS NOT NULL GROUP BY assignee"
         ))
+
+    def allows_claim(self, conn: sqlite3.Connection, assignee: str | None) -> bool:
+        """Recheck the board under BEGIN IMMEDIATE. Other boards were sampled at tick start."""
+        if assignee is None:
+            return False
+        profile_limit = self.cap_for(assignee)
+        if self.board_limit is None and profile_limit is None:
+            return True
+        total, assigned = conn.execute(
+            "SELECT COUNT(*), COUNT(CASE WHEN assignee = ? THEN 1 END) "
+            "FROM tasks WHERE status = 'running'", (assignee,),
+        ).fetchone()
+        return (self.board_limit is None or total < self.board_limit) and (
+            profile_limit is None or assigned < profile_limit
+        )

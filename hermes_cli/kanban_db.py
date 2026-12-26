@@ -38,6 +38,7 @@ from hermes_cli.kanban_constants import (
     task_path_segment,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
+from hermes_cli.kanban_limits.concurrency import DispatchLimits
 from hermes_cli.kanban_triage.hold import HELD_REASON, is_loop_parked, restore_loop_triage
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
@@ -2079,10 +2080,13 @@ def unsatisfied_parents(conn: sqlite3.Connection, task_id: str) -> list[tuple[st
 def _claim_and_open_run(
     conn: sqlite3.Connection, task_id: str, source_status: str, lock: str, expires: int, now: int,
     *, event_extra: Optional[dict] = None, expect_assignee: Optional[str] = None,
+    limits: Optional[DispatchLimits] = None,
 ) -> Optional[int]:
-    """CAS ``source_status -> running`` (and still ``expect_assignee``'s, when given), open a run row, emit
-    ``claimed``; None when the CAS lost or a running card works in this directory. Caller holds the txn."""
+    """Check workspace and dispatch capacity before the claim CAS in the caller's write transaction."""
     if refuse_busy_workspace_claim(conn, task_id):
+        return None
+    # A manual claim can take the last slot after dispatch counted running cards.
+    if limits is not None and not limits.allows_claim(conn, expect_assignee):
         return None
     cur = conn.execute(
         f"""
@@ -2122,22 +2126,16 @@ def _claim_and_open_run(
 
 def claim_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, limits: Optional[DispatchLimits] = None,
 ) -> Optional[Task]:
-    """Atomically transition ``ready -> running``.
-
-    Returns the claimed ``Task`` on success, ``None`` if the task was
-    already claimed (or is not ``ready``, or no longer ``expect_assignee``'s).
-    """
+    """Claim a ready card, returning None on conflict or exhausted dispatch capacity."""
     now = int(time.time())
     lock = claimer or _claimer_id()
     expires = now + _resolve_claim_ttl_seconds(ttl_seconds)
     with write_txn(conn):
         if restore_loop_triage(conn, task_id, "ready"):
             return None
-        # Single enforcement point: never ready -> running with an undone
-        # parent, whichever writer set 'ready'. Demote to 'todo';
-        # recompute_ready re-promotes when the parents finish.
+        # Demote until recompute_ready sees that every parent has finished.
         if not _parents_satisfied(conn, task_id):
             conn.execute(
                 "UPDATE tasks SET status = 'todo' "
@@ -2149,7 +2147,8 @@ def claim_task(
         _reclaim_dangling_run(
             conn, task_id, statuses=("ready",), now=now, note="invariant recovery on re-claim",
         )
-        run_id = _claim_and_open_run(conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee)
+        run_id = _claim_and_open_run(
+            conn, task_id, "ready", lock, expires, now, expect_assignee=expect_assignee, limits=limits)
         if run_id is None:
             return None
         claimed = get_task(conn, task_id)
@@ -2159,7 +2158,7 @@ def claim_task(
 
 def claim_review_task(
     conn: sqlite3.Connection, task_id: str, *, ttl_seconds: Optional[int] = None,
-    claimer: Optional[str] = None, expect_assignee: Optional[str] = None,
+    claimer: Optional[str] = None, expect_assignee: Optional[str] = None, limits: Optional[DispatchLimits] = None,
 ) -> Optional[Task]:
     """Atomic ``review -> running`` (None when lost). Parents are re-checked
     (one may have reopened meanwhile) and a NEW run tracks the reviewer
@@ -2183,7 +2182,7 @@ def claim_review_task(
             return None
         run_id = _claim_and_open_run(
             conn, task_id, "review", lock, expires, now, event_extra={"source_status": "review"},
-            expect_assignee=expect_assignee)
+            expect_assignee=expect_assignee, limits=limits)
         if run_id is None:
             return None
         return get_task(conn, task_id)

@@ -1061,6 +1061,13 @@ def _cmd_exec_session(params, rid):
     return _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 
 
+def _slash_answered_first(rid, session, base):
+    """The reply to a command that must not reach the slash worker: a renamed one, or a refused ``/yolo``."""
+    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+        return _ok(rid, {"output": retired})  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    return _slash_yolo_refused(rid, session, base)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
     session, err = _cmd_exec_session(params, rid)
@@ -1075,8 +1082,8 @@ def _(rid, params: dict) -> dict:
     base = (parts[0] if parts else "").lower()
     arg = parts[1] if len(parts) > 1 else ""
     sid = params.get("session_id", "")
-    if retired := _tools_mod("hermes_cli.commands").retired_command_notice(base):
-        return _ok(rid, {"output": retired})  # renamed: runs nothing, no slash worker
+    if (answered := _slash_answered_first(rid, session, base)) is not None:
+        return answered
     live_output = _live_slash_command_output(sid, session, base, arg)
     if live_output is not None:
         return _ok(rid, {"output": live_output or "(no output)"})

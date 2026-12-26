@@ -4,10 +4,13 @@
 
    Figma lays the art on the window's Background frame (1270×870 inside the 5px "Blue Screen" bezel)
    and veils it with the panels above (portal-shell.css, tokens/color.css). The art is one layer stack,
-   --artwork-paint, that every painter repeats on its own box with `background-attachment: fixed`:
-   the canvas (rails, titlebar band, page bands) bare, the stage, page bodies, page navs and the
-   docked composer's floor under their veil. Each painter is opaque, so nested surfaces and covers
-   never compound the veil, and every copy lands on the same window pixels.
+   --artwork-paint, anchored to window coordinates via --artwork-origin-x/y with
+   `background-attachment: scroll` (never `fixed`: Chromium treats any `background-attachment: fixed`
+   layer in the document as a main-thread scroll-commit trigger, stalling wheel and thumb-drag frames
+   on `SendBeginMainFrameToCommit` even on unrelated scrollers). Non-scrolling child panels lay only
+   their translucent veil over the parent's aligned canvas, and the composer floor / sticky-prompt fade
+   use the flattened stage token (--portal-surface-stage) so every copy lands cleanly without
+   compounding the veil.
 
    Geometry is Figma's, in frame pixels, with the frame's centre on the window's and one frame pixel
    to one window pixel in Figma's 1280×880 window (the frame sits 5px inside it, as in Figma). Other
@@ -17,18 +20,20 @@
 :root[data-shell='portal'] {
   --artwork-unit: max(calc(100vw / 1280), calc(100vh / 880));
   --artwork-docked: 0;
-  --artwork-sidebar-docked: 0;
   --artwork-shift: 0;
   --artwork-over: linear-gradient(transparent);
   --artwork-over-blend: normal;
+  --artwork-over-pos: 0 0;
   --artwork-image-blend: normal;
   --artwork-repeat: no-repeat;
+  --artwork-pos-x: calc(
+    50vw + (var(--artwork-x) + var(--artwork-shift) * var(--artwork-docked) - 635) * var(--artwork-unit)
+  );
+  --artwork-pos-y: calc(50vh + (var(--artwork-y) - 435) * var(--artwork-unit));
   --artwork-paint:
     var(--artwork-over),
-    var(--artwork-image)
-      calc(50vw + (var(--artwork-x) + var(--artwork-shift) * var(--artwork-docked) - 635) * var(--artwork-unit))
-      calc(50vh + (var(--artwork-y) - 435) * var(--artwork-unit)) / calc(var(--artwork-w) * var(--artwork-unit))
-      calc(var(--artwork-h) * var(--artwork-unit)) var(--artwork-repeat) fixed,
+    var(--artwork-image) var(--artwork-pos-x) var(--artwork-pos-y) / calc(var(--artwork-w) * var(--artwork-unit))
+      calc(var(--artwork-h) * var(--artwork-unit)) var(--artwork-repeat) scroll,
     linear-gradient(var(--portal-surface-canvas), var(--portal-surface-canvas));
   /* The ground is the stack's own last layer, not the painter's background-color: Window Glass
      clears the shell's colour (styles.css), and an artwork blended against nothing paints its
@@ -55,8 +60,29 @@
     --artwork-docked: 1;
   }
 
-  :root[data-shell='portal'][data-sessions-docked]:not([data-route-covered]) {
-    --artwork-sidebar-docked: 1;
+  /* Only Light Ascend thickens the stage veil beside a docked chat sidebar (80% -> 90%).
+     Scope that override directly to the stage-veil surfaces instead of setting an inherited
+     custom property on :root, which forced a full-document style recalc in every theme and
+     artwork whenever the sidebar toggled (data-sessions-docked) or an overlay opened
+     (data-route-covered). */
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], :has([data-chat-landing='true'])),
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-chat-surface][data-chat-landing='true'],
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    [data-overlay-surface][data-page-surface],
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    )
+    :is(.discovery-splash-layer, .light-setup) {
+    /* token-exempt: one artwork's own veil, Figma's per-screen value */
+    --portal-surface-stage-veil: color-mix(in srgb, var(--portal-raw-pure-white) 90%, transparent);
   }
 }
 
@@ -70,11 +96,13 @@
   &:not([data-artwork-dark='none'], [data-artwork-dark='vanilla'], [data-artwork-dark='karborn']) {
     --artwork-over: var(--artwork-ink);
     --artwork-over-blend: var(--artwork-ink-blend);
+    --artwork-over-pos: 0 0, 0 0;
   }
 
   &[data-artwork-dark='angel'] {
     --artwork-over: var(--artwork-angel-veil), var(--artwork-ink);
     --artwork-over-blend: normal, var(--artwork-ink-blend);
+    --artwork-over-pos: 0 0, 0 0, 0 0;
   }
 
   & .discovery-artwork:not([data-artwork='none'], [data-artwork='vanilla'], [data-artwork='karborn']) {
@@ -264,14 +292,11 @@
     linear-gradient(var(--portal-raw-accent-ink-light)), linear-gradient(var(--portal-raw-gray)),
     linear-gradient(color-mix(in srgb, var(--portal-raw-gray) 8%, transparent));
   --artwork-over-blend: lighten, saturation, normal;
+  --artwork-over-pos: 0 0, 0 0, 0 0;
   /* Beside the chat sidebar Figma thickens the new chat's stage to white .90 (03 and 04,
      16292:27689 / 16292:28028) so the figure stays quiet behind the composer; pages keep .80. */
   /* token-exempt: one artwork's own veil, Figma's per-screen value */
-  --portal-surface-stage-veil: color-mix(
-    in srgb,
-    var(--portal-raw-pure-white) calc(80% + 10% * var(--artwork-sidebar-docked)),
-    transparent
-  );
+  --portal-surface-stage-veil: color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent);
   --artwork-x: 10.21;
   --artwork-y: -60.02;
   --artwork-w: 1296.33;
@@ -352,6 +377,22 @@
   background-blend-mode: var(--artwork-blend);
 }
 
+/* Offset the route overlay and its toolbar by the left rail width on wide viewports so the scrolled
+   artwork stack lines up with the same window pixels as [data-contrib-shell]. Declared directly on
+   background-position because CSS resolves custom properties like --artwork-paint on :root before
+   descendants inherit them. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]),
+  :root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) [data-slot='page-toolbar'] {
+    --artwork-origin-x: var(--global-nav-width, var(--portal-rail-width));
+    background-position:
+      var(--artwork-over-pos),
+      calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
+        calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
+      0 0;
+  }
+}
+
 /* A new chat's stage and a page body take the lighter veil (02 · Composer, 06 · Settings/Account). */
 :root[data-shell='portal']
   [data-tree-group]:not([data-pane-host], [data-composer-owner]):is([data-zone-page], :has([data-chat-landing='true'])),
@@ -379,20 +420,27 @@
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
-/* Page bodies, the docked composer's floor, and the sticky prompt fade carry the veiled artwork. */
-:root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised],
-:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
-:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
-  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
-  background-color: var(--portal-surface-canvas);
-  background-blend-mode: normal, normal, var(--artwork-blend);
+/* Page bodies lay their translucent veil directly over [data-overlay-surface]'s aligned artwork
+   instead of repainting a second copy, matching the Window Glass sidebar-scope rule below. */
+:root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised] {
+  background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
+  background-blend-mode: normal;
 }
 
-/* A page's non-scrolling nav panel (Settings 16292:19818) uses the sidebar's veil over full-strength art. */
+/* The docked composer's floor and sticky prompt fade are short masked strips over the conversation
+   stage; paint the flattened stage fill so scrolling text dissolves cleanly without needing
+   `background-attachment: fixed`. */
+:root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,
+:root[data-shell='portal'] [data-slot='aui_sticky-prompt-edge'] {
+  background: var(--artwork-stage-noise), var(--portal-surface-stage);
+  background-blend-mode: normal;
+}
+
+/* A page's non-scrolling nav panel (Settings 16292:19818) uses the sidebar's veil over the parent
+   overlay surface's aligned artwork. */
 :root[data-shell='portal'] [data-page-surface] .page-sidebar-panel {
-  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
-  background-color: var(--portal-surface-canvas);
-  background-blend-mode: normal, normal, var(--artwork-blend);
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
+  background-blend-mode: normal;
 }
 
 /* Overlay nav scrolls directly (overflow-y-auto): paint flattened opaque sidebar fill so it composite-scrolls. */
@@ -446,6 +494,21 @@
   isolation: isolate;
 }
 
+/* Keep the sidebar-scope glass column's artwork aligned with window coordinates under `scroll`. */
+@media (min-width: 640px) {
+  :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+    [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']) {
+    --artwork-origin-x: var(--workspace-left, var(--global-nav-width, var(--portal-rail-width)));
+    --artwork-origin-y: calc(var(--portal-workspace-inset-top, 0px) + 1px);
+  }
+
+  :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
+    [data-contrib-shell][data-auxiliary-window]
+    [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']) {
+    --artwork-origin-y: calc(max(var(--portal-workspace-inset-top, 0px), var(--window-native-top, 0px)) + 1px);
+  }
+}
+
 :root[data-shell='portal'][data-hermes-glass][data-hermes-glass-scope='sidebar']
   :is(
     [data-tree-group]:not([data-pane-host], [data-composer-owner], [data-zone-pane='sessions']),
@@ -456,6 +519,13 @@
   inset: 0;
   background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
+  background-position:
+    0 0,
+    0 0,
+    var(--artwork-over-pos),
+    calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
+      calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
+    0 0;
   background-blend-mode: normal, normal, var(--artwork-blend);
   content: '';
   pointer-events: none;
@@ -470,6 +540,13 @@
   )::after {
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
+  background-position:
+    0 0,
+    0 0,
+    var(--artwork-over-pos),
+    calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
+      calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
+    0 0;
   background-blend-mode: normal, normal, var(--artwork-blend);
 }
 
@@ -477,6 +554,11 @@
   [data-overlay-surface][data-page-surface]::after {
   background: var(--artwork-paint);
   background-color: var(--portal-surface-canvas);
+  background-position:
+    var(--artwork-over-pos),
+    calc(var(--artwork-pos-x) - var(--artwork-origin-x, 0px))
+      calc(var(--artwork-pos-y) - var(--artwork-origin-y, 0px)),
+    0 0;
   background-blend-mode: var(--artwork-blend);
 }
 

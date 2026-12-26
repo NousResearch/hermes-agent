@@ -46,6 +46,10 @@ overrides:
   # GHSA-rfgr-cjwv-66j6: remove when electron-builder drops ~7.7.3 (upstream #10757).
   'app-builder-lib>semver@~7.7.3': 7.8.6
   'electron-updater>semver@~7.7.3': 7.8.6
+  # No build target is Squirrel.Windows (win is msix, source installs pack --dir), so nothing loads
+  # electron-winstaller. Its tarball of prebuilt Windows executables is the one package a filtering
+  # network refuses, and that alone leaves the desktop build owed on every update (#173948).
+  'electron-builder-squirrel-windows>electron-winstaller': '-'
   glob@^10: 14.0.7
   glob@^13: 14.0.7
   lodash: 4.18.1
@@ -71,7 +75,6 @@ allowBuilds:
   unicode-animations: false
   esbuild@0.28.2: true
   node-pty@1.1.0: true
-  electron-winstaller@5.4.0: true
   fsevents@2.3.3: true
   # get-windows is a regular dependency because pnpm >= 11.6 infers os: [win32] from the name of an
   # optional one and skips it on macOS and Linux (pnpm/pnpm#17774). Its install script only fetches the

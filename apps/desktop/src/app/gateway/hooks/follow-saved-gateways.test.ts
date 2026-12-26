@@ -116,6 +116,19 @@ it('waits for an unsaved file edit, then restarts on what is saved by then', asy
   expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('c')
 })
 
+it('holds the restart for an edit begun while the list was being read', async () => {
+  save(saved(['b', 'c'], 'b'))
+  expect(list).toHaveBeenCalledOnce()
+  setPreviewDirty('file:///repo/notes.md', true)
+  await settle()
+  const restartsWhileDirty = vi.mocked(restartOnConnection).mock.calls.length
+
+  setPreviewDirty('file:///repo/notes.md', false)
+  await settle()
+  expect(restartsWhileDirty).toBe(0)
+  expect(restartOnConnection).toHaveBeenCalledExactlyOnceWith('b')
+})
+
 it('returns to setup when none is left', async () => {
   save(saved([]))
   await settle()

@@ -76,10 +76,11 @@ export function followSavedGateways(): () => void {
   }
 
   let checking = false
+  const hasUnsavedEdits = () => Object.keys($dirtyPreviewUrls.get()).length > 0
 
   const check = async () => {
     // The restart asks about unsaved edits, and staying would leave this window split between two gateways.
-    if (checking || !isGone($connectionsRegistry.get()) || Object.keys($dirtyPreviewUrls.get()).length > 0) {
+    if (checking || !isGone($connectionsRegistry.get()) || hasUnsavedEdits()) {
       return
     }
 
@@ -89,7 +90,8 @@ export function followSavedGateways(): () => void {
       // A gateway that was just added can be in front before this window has read the new list.
       const registry = await refreshConnectionsRegistry()
 
-      if (registry && isGone(registry)) {
+      // An edit may have begun during that read; saving or discarding it checks again.
+      if (registry && isGone(registry) && !hasUnsavedEdits()) {
         // The page is on its way out. A second navigation on top of this one can crash it.
         stop()
         restartOnSaved(registry)

@@ -29,12 +29,12 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.conversation_compression_codex import _compress_context_via_codex_app_server
+from agent.compaction.conversation_compression_codex import _compress_context_via_codex_app_server
 from agent.compaction.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection

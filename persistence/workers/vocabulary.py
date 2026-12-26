@@ -69,7 +69,7 @@ FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
 CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
 REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
 # The completed summary a closing chat's prepared compaction saved for the session's next agent
-# (agent/prepared_compaction.py): restored once, then deleted with a {key: None} patch.
+# (agent/compaction/prepared_compaction.py): restored once, then deleted with a {key: None} patch.
 PREPARED_SUMMARY_MODEL_CONFIG_KEY = "_prepared_compaction_summary"
 
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).

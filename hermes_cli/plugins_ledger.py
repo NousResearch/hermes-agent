@@ -4,7 +4,9 @@ reload / targeted unload unwind registries in reverse order. Mixed into :class:`
 
 from __future__ import annotations
 
+import contextvars
 import logging
+import threading
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,6 +20,9 @@ if TYPE_CHECKING:  # pragma: no cover
     from hermes_cli.plugins import LoadedPlugin
 
 logger = logging.getLogger("hermes_cli.plugins")
+# Active PluginContext during registrar/policy tracking so each handle is tied to the exact load
+# attempt that created it (not just plugin_key).
+_ACTIVE_LOAD_CTX: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_active_load_ctx", default=None)
 
 
 def _hook_source_of(name: str, module: Any) -> Optional[tuple]:
@@ -74,9 +79,14 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    scope_key: str
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
+    _registration_lock: threading.RLock
+    _inflight_loads: dict[str, set[Any]]
+    _plugin_unload_gen: dict[str, int]
+    _platform_auto_rearm: dict[str, tuple[int, float]]
 
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
@@ -91,9 +101,15 @@ class PluginLedgerMixin:
         registration = PluginRegistration(
             kind=kind, key=key, release=release, plugin_key=manifest_key(manifest), persistent=persistent)
         registration._on_dispose = lambda disposed: self._forget_registrations([disposed])
-        self._ownership_ledger.setdefault(registration.plugin_key, []).append(registration)
-        if not persistent:
-            self._registration_order.append(registration)
+        with self._registration_lock:
+            self._ownership_ledger.setdefault(registration.plugin_key, []).append(registration)
+            if not persistent:
+                self._registration_order.append(registration)
+            active_ctx = _ACTIVE_LOAD_CTX.get()
+            if active_ctx is not None:
+                owned = getattr(active_ctx, "_owned_handles", None)
+                if isinstance(owned, list):
+                    owned.append(registration)
         return registration
 
     def _track_scoped_registration(
@@ -212,14 +228,15 @@ class PluginLedgerMixin:
         if not registrations:
             return
         ids = {id(r) for r in registrations}
-        self._registration_order = [r for r in self._registration_order if id(r) not in ids]
-        for ledger in (self._ownership_ledger, self._memory_hook_registrations):
-            for plugin_key, owned in list(ledger.items()):
-                remaining = [r for r in owned if id(r) not in ids]
-                if remaining:
-                    ledger[plugin_key] = remaining
-                else:
-                    ledger.pop(plugin_key, None)
+        with self._registration_lock:
+            self._registration_order = [r for r in self._registration_order if id(r) not in ids]
+            for ledger in (self._ownership_ledger, self._memory_hook_registrations):
+                for plugin_key, owned in list(ledger.items()):
+                    remaining = [r for r in owned if id(r) not in ids]
+                    if remaining:
+                        ledger[plugin_key] = remaining
+                    else:
+                        ledger.pop(plugin_key, None)
 
     # -- dual-kind hook ownership -------------------------------------------------------------
     # A plugin dir loaded by general discovery AND as the configured memory provider calls
@@ -276,33 +293,68 @@ class PluginLedgerMixin:
         — including on_unload callbacks and supervised tasks — is disposed in reverse acquisition order with
         identity-conditional inverses. Returns ``True`` when anything was found."""
         unload_all = plugin is None
-        if unload_all:
-            self._unload_generation += 1
-            target_keys = set(self._ownership_ledger) | set(self._plugins)
-            registrations = list(self._registration_order)
-        else:
-            target_keys = self._unload_target_keys(self._resolve_plugin_key(plugin))
-            registrations = [r for r in self._registration_order if r.plugin_key in target_keys]
-            # Persistent registrations are absent from _registration_order (unload-all keeps them), but a
-            # *targeted* unload is the disable/uninstall path: a disabled auth plugin's provider must NOT stay
-            # live process-wide.
-            # See #91701.
-            registrations.extend(
-                r for key in target_keys for r in self._ownership_ledger.get(key, []) if r.persistent and r.active
-            )
+        with self._registration_lock:
+            if unload_all:
+                self._unload_generation += 1
+                target_keys = set(self._ownership_ledger) | set(self._plugins) | set(self._inflight_loads)
+            else:
+                target_keys = self._unload_target_keys(self._resolve_plugin_key(plugin))
+                # Bump per-plugin unload epoch atomically BEFORE releasing _registration_lock so a
+                # deferred loader that already passed its pre-load check cannot enter or commit after
+                # targeted unload started (even while unload is busy in _dispose_registrations).
+                for key in target_keys:
+                    self._plugin_unload_gen[key] = self._plugin_unload_gen.get(key, 0) + 1
+            inflight_ctxs = [
+                ctx for key in target_keys for ctx in list(self._inflight_loads.get(key, ()))
+            ]
+        # Fence any in-flight deferred load for target_keys without waiting on a potentially hung
+        # registrar body: flipping _load_abandoned/_cancelled_by_unload immediately causes late
+        # registrars to skip or unwind on return (#175013).
+        on_abandons: list[Callable[[], None]] = []
+        for inflight_ctx in inflight_ctxs:
+            inflight_ctx._cancelled_by_unload = True
+            inflight_ctx._load_abandoned = True
+            if inflight_ctx._on_abandon is not None:
+                on_abandons.append(inflight_ctx._on_abandon)
+        with self._registration_lock:
+            if unload_all:
+                registrations = list(self._registration_order)
+            else:
+                registrations = [r for r in self._registration_order if r.plugin_key in target_keys]
+                # Persistent registrations are absent from _registration_order (unload-all keeps them), but a
+                # *targeted* unload is the disable/uninstall path: a disabled auth plugin's provider must NOT stay
+                # live process-wide.
+                # See #91701.
+                registrations.extend(
+                    r for key in target_keys for r in self._ownership_ledger.get(key, []) if r.persistent and r.active
+                )
+        for callback in on_abandons:
+            callback()
         found = bool(target_keys or registrations)
         self._dispose_registrations(registrations)
         self._forget_registrations(registrations)
         if unload_all:
             self._reset_after_unload_all(registrations)
         else:
-            for key in target_keys:
-                self._plugins.pop(key, None)
+            unloaded_platforms: set[str] = set()
+            with self._registration_lock:
+                for key in target_keys:
+                    loaded = self._plugins.pop(key, None)
+                    self._platform_auto_rearm.pop(key, None)
+                    if loaded is not None and loaded.manifest.kind == "platform":
+                        name = loaded.manifest.name or ""
+                        unloaded_platforms.add(
+                            name[: -len("-platform")] if name.endswith("-platform")
+                            else (Path(loaded.manifest.path).name if loaded.manifest.path else name)
+                        )
+            if unloaded_platforms:
+                from gateway.platform_registry import platform_registry
+                platform_registry.forget_failed_loads(self.scope_key, names=unloaded_platforms)
         return found
 
     def _unload_target_keys(self, requested: str) -> set[str]:
         """Resolve a targeted-unload request to canonical plugin keys (exact key, else by name)."""
-        if requested in self._ownership_ledger or requested in self._plugins:
+        if requested in self._ownership_ledger or requested in self._plugins or requested in self._inflight_loads:
             return {requested}
         return {key for key, loaded in self._plugins.items() if loaded.manifest.name == requested}
 
@@ -334,16 +386,17 @@ class PluginLedgerMixin:
         # over so force re-discovery can evict the ones whose plugin does not come back.
         carryover_ids = {id(r) for r in self._persistent_carryover}
         self._persistent_carryover.extend(r for r in self._active_persistent() if id(r) not in carryover_ids)
-        for container in (
-            self._ownership_ledger, self._plugins, self._hooks, self._hook_owners, self._middleware,
-            self._plugin_tool_names, self._plugin_platform_names, self._cli_commands,
-            self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
-            self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,
-            self._slack_action_handlers, self._predeclared_modules, self._predeclared_tools,
-            self._platform_handler_factories,
-        ):
-            container.clear()
-        self._context_engine = None
+        with self._registration_lock:
+            for container in (
+                self._ownership_ledger, self._plugins, self._hooks, self._hook_owners, self._middleware,
+                self._plugin_tool_names, self._plugin_platform_names, self._cli_commands,
+                self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
+                self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,
+                self._slack_action_handlers, self._predeclared_modules, self._predeclared_tools,
+                self._platform_handler_factories, self._platform_auto_rearm,
+            ):
+                container.clear()
+            self._context_engine = None
         with self._hook_timeout_lock:
             self._hook_running_callbacks.clear()
             self._hook_abandoned.clear()

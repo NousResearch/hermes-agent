@@ -248,6 +248,7 @@ class LoadedPlugin:
     enabled: bool = False
     error: Optional[str] = None
     load_failed: bool = False  # its import or register() raised or overran its deadline
+    load_timed_out: bool = False  # specifically overran plugins.load_timeout_seconds (eligible for auto-rearm)
     # Bundled platform recorded as a not-yet-imported loader (see _register_deferred_platform).
     deferred: bool = False
     # Declared requirements this process cannot import, as the turn-start notice last read them
@@ -303,6 +304,12 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         self._saw_home = os.path.isdir(self.home_path)
         self.legacy_notices = _plugin_process.legacy_notices
         self._discovery_lock = threading.RLock()
+        # Pure leaf lock guarding fast in-memory plugin state & ledger containers (never held across
+        # load deadlines, replacement_coordinator transactions, platform_registry, or user callbacks).
+        self._registration_lock = threading.RLock()
+        self._inflight_loads: dict[str, set[PluginContext]] = {}
+        self._plugin_unload_gen: dict[str, int] = {}
+        self._platform_auto_rearm: dict[str, tuple[int, float]] = {}
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).
         self._sweep_finished: bool = False

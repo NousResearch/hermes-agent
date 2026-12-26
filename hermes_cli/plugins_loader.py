@@ -17,6 +17,7 @@ import logging
 import re
 import sys
 import threading
+import time
 import types
 from contextlib import contextmanager
 from functools import wraps
@@ -49,12 +50,53 @@ _MAX_ABANDONED_LOADERS = 8
 _LOADER_THREAD_PREFIX = "plugin-load:"  # names each deadline-bounded load worker; the re-arm guard matches it
 _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
+# Automatic recovery for timed-out deferred platform loads outside the gateway (#175013):
+# first retry runs immediately once the abandoned worker exits (0s), then backs off and caps at 3.
+_AUTO_REARM_BACKOFF_SECS = (0.0, 15.0, 60.0)
 # Guards creating a manager's plugin host, so concurrent first callers share one host process.
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
 # PluginContexts of the outermost deadline-bounded load; set only inside its worker.
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
+# Deferred platform cancellation context bound by _lease_deferred_platform._loader around
+# _load_plugin_scoped: (is_cancelled_fn, expected_global_unload_gen, expected_plugin_unload_gen).
+_DEFERRED_LOAD_STATE: contextvars.ContextVar[
+    Optional[tuple[Callable[[], bool], int, int]]
+] = contextvars.ContextVar("hermes_deferred_load_state", default=None)
+
+
+_RLOCK_OWNER_RE = re.compile(r"\bowner=(-?\d+)\b")
+
+
+def _rlock_owner(lock: Any) -> Optional[int]:
+    """Owning thread ident of a CPython ``threading.RLock`` (or None when unlocked/unknown)."""
+    match = _RLOCK_OWNER_RE.search(repr(lock))
+    if match is None:
+        return None
+    owner = int(match.group(1))
+    return owner if owner != 0 else None
+
+
+def _has_live_abandoned_loader(plugin_key: str, scope_key: Optional[str] = None) -> bool:
+    """True when an abandoned deadline worker for *plugin_key* (in *scope_key*, or an unscoped worker)
+    is still running; prunes exited workers. Scoping prevents one profile's hung worker from blocking
+    another profile's recovery under multiplex (#175013)."""
+    thread_name = f"{_LOADER_THREAD_PREFIX}{plugin_key}"
+    with _ABANDONED_LOADERS_LOCK:
+        _ABANDONED_LOADERS[:] = [t for t in _ABANDONED_LOADERS if t.is_alive()]
+        return any(
+            t.name == thread_name
+            and (scope_key is None or getattr(t, "_hermes_scope_key", None) in (None, scope_key))
+            for t in _ABANDONED_LOADERS
+        )
+
+
+def _abandoned_loader_slots_full() -> bool:
+    """True when the process-wide abandoned loader cap is full; prunes exited workers."""
+    with _ABANDONED_LOADERS_LOCK:
+        _ABANDONED_LOADERS[:] = [t for t in _ABANDONED_LOADERS if t.is_alive()]
+        return len(_ABANDONED_LOADERS) >= _MAX_ABANDONED_LOADERS
 
 
 class PluginLoadTimeout(Exception):
@@ -142,6 +184,9 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     worker = threading.Thread(
         target=contextvars.copy_context().run, args=(_worker,), name=f"{_LOADER_THREAD_PREFIX}{plugin_key}", daemon=True,
     )
+    scope_key = getattr(getattr(ctx, "_manager", None), "scope_key", None)
+    if scope_key is not None:
+        worker._hermes_scope_key = scope_key  # ty: ignore[unresolved-attribute] -- per-profile abandoned-worker tag
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
@@ -468,6 +513,28 @@ def adopt_published_for(plugin_dir: Path) -> None:
 class PluginLoaderMixin:
     legacy_notices: LegacyNotices
     _plugins_reloaded_listeners: list[Callable]
+    _registration_lock: threading.RLock
+    _inflight_loads: dict[str, set[Any]]
+    _plugin_unload_gen: dict[str, int]
+    _platform_auto_rearm: dict[str, tuple[int, float]]
+    if TYPE_CHECKING:  # attributes/methods owned by PluginManager / sibling mixins
+        scope_key: str
+        _discovery_lock: Any
+        _plugins: dict[str, LoadedPlugin]
+        _ownership_ledger: dict[str, list[Any]]
+        _registration_order: list[Any]
+        _unload_generation: int
+        _predeclared_modules: dict[str, types.ModuleType]
+        _predeclared_tools: dict[str, list[str]]
+
+        @property
+        def owner_home(self) -> Path: ...
+        def _forget_registrations(self, registrations: list[Any]) -> None: ...
+        def _dispose_registrations(self, registrations: list[Any]) -> None: ...
+        def _remove_plugin_subscriptions(self, owner: str) -> int: ...
+        @staticmethod
+        def _publish_staged_registrations(ctx: Any) -> None: ...
+        def _drop_fallback_hooks(self, hook_source: Optional[tuple]) -> None: ...
 
     def on_plugin_loaded(self, callback: Callable[[list[dict[str, Any]]], Any]) -> Callable[[], None]:
         """Subscribe to "a discovery sweep loaded plugins this process did not have": fires from INSIDE
@@ -548,15 +615,16 @@ class PluginLoaderMixin:
             return name[: -len("-platform")]
         return Path(manifest.path).name if manifest.path else name
 
-    def _register_deferred_platform(self, manifest: PluginManifest) -> None:
+    def _register_deferred_platform(self, manifest: PluginManifest, *, auto_rearm: bool = False) -> None:
         """Register a lazy loader for a bundled platform: the adapter imports only when the
         ``platform_registry`` is first asked for it; a placeholder ``LoadedPlugin`` keeps it visible in
         ``hermes plugins list`` until then."""
         from hermes_cli.plugins import LoadedPlugin
         lookup_key = manifest_key(manifest)
         loaded = LoadedPlugin(manifest=manifest, enabled=True, deferred=True)
-        self._plugins[lookup_key] = loaded
-        if not self._lease_deferred_platform(manifest, lookup_key):
+        with self._registration_lock:
+            self._plugins[lookup_key] = loaded
+        if not self._lease_deferred_platform(manifest, lookup_key, auto_rearm=auto_rearm):
             # Fall back to eager loading so the platform is never silently lost. Runs outside the
             # replacement transaction: the eager load's register() executes on a deadline worker, whose
             # registrations need the coordinator lock this thread would otherwise still hold.
@@ -564,28 +632,102 @@ class PluginLoaderMixin:
             return
         self._register_deferred_platform_tools(manifest, loaded)
 
+    def _eligible_failed_platform_manifest(
+        self, platform_name: str, *, timed_out_only: bool,
+    ) -> Optional[PluginManifest]:
+        """Return the failed platform manifest eligible to re-arm, or None. Caller holds discovery
+        lock and the manager's home scope (takes leaf _registration_lock only to snapshot _plugins)."""
+        from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
+        with self._registration_lock:
+            plugin_keys = frozenset(self._plugins)
+            failed = next(
+                (p.manifest for p in self._plugins.values()
+                 if p.error and not p.enabled and p.manifest.kind == "platform"
+                 and (not timed_out_only or (p.load_failed and p.load_timed_out))
+                 and self._platform_name_from_manifest(p.manifest) == platform_name),
+                None,
+            )
+        # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
+        # carries the same error-set shape as a failed load but must never be imported.
+        if failed is None or hermes_fit_error(failed) or gate_manifest(
+                failed, _get_disabled_plugins(), _get_enabled_plugins(),
+                plugin_keys).action not in ("defer", "load"):
+            return None
+        if _has_live_abandoned_loader(manifest_key(failed), scope_key=self.scope_key):
+            return None  # its hung import is still running: another retry only leaks a thread
+        return failed
+
     def rearm_failed_platform(self, platform_name: str) -> bool:
         """Re-lease the deferred loader of a platform plugin whose load failed, so the next registry lookup
         retries the import. A failed load disposes its lease (the registry forgets the platform), so without
         this a load that raised or overran its deadline at startup stays down until a forced re-discovery
         (#126356). True when a loader was re-armed."""
-        from hermes_cli.plugins_discovery import _get_disabled_plugins, _get_enabled_plugins, gate_manifest
         with self._discovery_lock, _plugin_home_scope(self.owner_home):
-            failed = next((p.manifest for p in self._plugins.values()
-                           if p.error and not p.enabled and p.manifest.kind == "platform"
-                           and self._platform_name_from_manifest(p.manifest) == platform_name), None)
-            # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
-            # carries the same error-set shape as a failed load but must never be imported.
-            if failed is None or hermes_fit_error(failed) or gate_manifest(
-                    failed, _get_disabled_plugins(), _get_enabled_plugins(),
-                    frozenset(self._plugins)).action not in ("defer", "load"):  # ty: ignore[missing-attribute] -- the PluginManager host owns _plugins
+            failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=False)
+            if failed is None:
                 return False
-            with _ABANDONED_LOADERS_LOCK:  # its hung import is still running: another retry only leaks a thread
-                if any(t.is_alive() and t.name == f"{_LOADER_THREAD_PREFIX}{manifest_key(failed)}" for t in _ABANDONED_LOADERS):
-                    return False
+            with self._registration_lock:
+                self._platform_auto_rearm.pop(manifest_key(failed), None)
             logger.info("Re-arming failed platform plugin load: %s", platform_name)
             self._register_deferred_platform(failed)
             return True
+
+    def _rearm_timed_out_platform(self, platform_name: str) -> bool:
+        """Rate-limited automatic re-arm for a deferred platform whose load overran its deadline, once
+        its abandoned loader thread has exited (#175013). Non-timeout failures are never auto-rearmed."""
+        if in_plugin_load_worker():
+            # On a deadline worker: the loading thread may already hold _discovery_lock while joining
+            # this worker, so never take _discovery_lock from here.
+            return False
+        if _rlock_owner(self._discovery_lock) == threading.get_ident():
+            # Current thread already holds _discovery_lock (e.g., settled_plugin_registrations()):
+            # re-arming here would run the subsequent deferred load under the caller's outer hold.
+            return False
+        if not self._discovery_lock.acquire(blocking=False):
+            # Another thread holds _discovery_lock (sweep, unload, settled_plugin_registrations()):
+            # keep failed-platform lookups non-blocking; a later lookup after release will re-arm.
+            return False
+        try:
+            try:
+                home = self.owner_home
+            except PluginHomeMoved:
+                return False
+            with _plugin_home_scope(home):
+                failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
+                if failed is None or _abandoned_loader_slots_full():
+                    return False
+                key = manifest_key(failed)
+                with self._registration_lock:
+                    attempts, last_rearm = self._platform_auto_rearm.get(key, (0, 0.0))
+                    if attempts >= len(_AUTO_REARM_BACKOFF_SECS):
+                        return False
+                    now = time.monotonic()
+                    if attempts > 0 and (now - last_rearm) < _AUTO_REARM_BACKOFF_SECS[attempts]:
+                        return False
+                    self._platform_auto_rearm[key] = (attempts + 1, now)
+                    attempt_num = attempts + 1
+                logger.info(
+                    "Re-arming timed-out platform plugin load: %s (attempt %d/%d)",
+                    platform_name, attempt_num, len(_AUTO_REARM_BACKOFF_SECS),
+                )
+                self._register_deferred_platform(failed, auto_rearm=True)
+                return True
+        finally:
+            self._discovery_lock.release()
+
+    def _acquire_discovery_for_deferred_load(self, platform_name: str, scope: str) -> bool:
+        """Acquire ``_discovery_lock`` before starting a deferred load, unless the thread currently
+        holding ``_discovery_lock`` is itself blocked awaiting this exact platform load in
+        ``platform_registry`` (breaks the ``settled_plugin_registrations()`` + ``get()`` ABBA cycle)."""
+        from gateway.platform_registry import platform_registry
+        if self._discovery_lock.acquire(blocking=False):
+            return True
+        while True:
+            owner = _rlock_owner(self._discovery_lock)
+            if owner is not None and platform_registry.is_inflight_waiter(platform_name, owner, scope=scope):
+                return False
+            if self._discovery_lock.acquire(timeout=0.01):
+                return True
 
     def failed_loads(self) -> list[LoadedPlugin]:
         """The plugins whose import or ``register()`` raised or overran its deadline in the last sweep."""
@@ -596,7 +738,9 @@ class PluginLoaderMixin:
         return [p for p in list(self._plugins.values()) if p.load_failed or (p.enabled and not p.deferred)]
 
     @_serialized_replacement
-    def _lease_deferred_platform(self, manifest: PluginManifest, lookup_key: str) -> bool:
+    def _lease_deferred_platform(
+        self, manifest: PluginManifest, lookup_key: str, *, auto_rearm: bool = False,
+    ) -> bool:
         """Publish the deferred loader as a ledger-owned lease; False when the registry refused it."""
         platform_name = self._platform_name_from_manifest(manifest)
         try:
@@ -604,15 +748,41 @@ class PluginLoaderMixin:
             scope = self.scope_key
 
             def _loader(_manifest: PluginManifest = manifest) -> None:
-                # Lock before checking cancellation: if an unload won the race it restored the predecessor
-                # and this loader must publish nothing; if loading won, unload waits and disposes the set.
-                with self._discovery_lock, _plugin_home_scope(self.owner_home):
-                    if platform_registry.is_deferred_load_cancelled(platform_name, scope=scope):
+                # Wait briefly for _discovery_lock when another thread holds it (e.g. unload/sweep),
+                # unless that exact lock holder is awaiting this load in platform_registry (holder-first
+                # ABBA cycle). Release _discovery_lock before running the load deadline (#175013).
+                with _plugin_home_scope(self.owner_home):
+                    acquired = self._acquire_discovery_for_deferred_load(platform_name, scope)
+                    try:
+                        cancelled = platform_registry.is_deferred_load_cancelled(platform_name, scope=scope)
+                        with self._registration_lock:
+                            expected_global_gen = self._unload_generation
+                            expected_plugin_gen = self._plugin_unload_gen.get(lookup_key, 0)
+                    finally:
+                        if acquired:
+                            self._discovery_lock.release()
+                    if cancelled:
                         return
-                    self._load_plugin_scoped(_manifest)
+                    token = _DEFERRED_LOAD_STATE.set((
+                        lambda: platform_registry.is_deferred_load_cancelled(platform_name, scope=scope),
+                        expected_global_gen,
+                        expected_plugin_gen,
+                    ))
+                    try:
+                        self._load_plugin_scoped(_manifest)
+                    finally:
+                        _DEFERRED_LOAD_STATE.reset(token)
 
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
-            platform_registry.register_deferred(platform_name, _loader, scope=scope)
+            skip_resolve = (
+                (lambda: _rlock_owner(self._discovery_lock) == threading.get_ident())
+                if auto_rearm else None
+            )
+            platform_registry.register_deferred(
+                platform_name, _loader, scope=scope,
+                rearm=lambda: self._rearm_timed_out_platform(platform_name),
+                skip_resolve=skip_resolve,
+            )
             # Lets the gateway config pass recognise an env-only setup (sms: TWILIO_*) without
             # importing the adapter; see gateway.platform_activation.
             platform_registry.note_activation_env(
@@ -780,7 +950,7 @@ class PluginLoaderMixin:
 
     def _load_plugin_scoped(self, manifest: PluginManifest) -> None:
         """Load one plugin with the manager's home bound as current."""
-        from hermes_cli.plugins import LoadedPlugin, PluginContext, _PLUGINS_DEBUG
+        from hermes_cli.plugins import LoadedPlugin, PluginContext
         loaded = LoadedPlugin(manifest=manifest)
         plugin_key = manifest_key(manifest)
         logger.debug(
@@ -790,6 +960,8 @@ class PluginLoaderMixin:
         if manifest.portable:
             self._load_portable_plugin(manifest, loaded)
             return
+        deferred_state = _DEFERRED_LOAD_STATE.get()
+        cancel_check = deferred_state[0] if deferred_state is not None else None
         # Version gate: skip cleanly (no import, no traceback) on a version mismatch.
         reason = hermes_fit_error(manifest)
         if reason:
@@ -798,12 +970,40 @@ class PluginLoaderMixin:
             from hermes_cli.plugins_overrides import warn_if_override
 
             warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
-            self._plugins[plugin_key] = loaded
+            if cancel_check is None or not cancel_check():
+                with self._registration_lock:
+                    if deferred_state is None or (
+                        self._unload_generation == deferred_state[1]
+                        and self._plugin_unload_gen.get(plugin_key, 0) == deferred_state[2]
+                    ):
+                        self._plugins[plugin_key] = loaded
             return
-        registration_start = len(self._registration_order)
+        if cancel_check is not None and cancel_check():
+            return
         module_name = self._policy_module_name(manifest)
-        self._track_tool_override_policy(manifest, module_name)
-        ctx = PluginContext(manifest, self)
+        with self._registration_lock:
+            if deferred_state is not None and (
+                self._unload_generation != deferred_state[1]
+                or self._plugin_unload_gen.get(plugin_key, 0) != deferred_state[2]
+            ):
+                return
+            # Handles belonging to this plugin before this attempt (deferred lease, predeclared tools);
+            # disposed on failure (not on unload cancellation, where unload already swept them).
+            prior_regs = tuple(self._ownership_ledger.get(plugin_key, ()))
+            unload_gen = deferred_state[1] if deferred_state is not None else self._unload_generation
+            plugin_unload_gen = (
+                deferred_state[2] if deferred_state is not None else self._plugin_unload_gen.get(plugin_key, 0)
+            )
+            predeclared_module = self._predeclared_modules.pop(plugin_key, None)
+            ctx = PluginContext(manifest, self)
+            self._inflight_loads.setdefault(plugin_key, set()).add(ctx)
+        # Outside _registration_lock: acquires replacement_coordinator._lock (strictly outer to leaf lock).
+        from hermes_cli.plugins_ledger import _ACTIVE_LOAD_CTX
+        policy_token = _ACTIVE_LOAD_CTX.set(ctx)
+        try:
+            self._track_tool_override_policy(manifest, module_name)
+        finally:
+            _ACTIVE_LOAD_CTX.reset(policy_token)
         in_host = self._runs_in_plugin_host(manifest)
 
         def _import_and_register() -> bool:
@@ -817,7 +1017,7 @@ class PluginLoaderMixin:
                 return True
             # Reuse a deferred platform's already-imported package so its body doesn't run twice.
             # See #78050.
-            module = self._predeclared_modules.pop(plugin_key, None)
+            module = predeclared_module
             if module is None and manifest.source in {"user", "project", "bundled"}:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
@@ -845,39 +1045,122 @@ class PluginLoaderMixin:
                 self.legacy_notices.report(plugin_key, manifest.source)
             return True
 
+        registered = False
+        caught: Optional[BaseException] = None
+        load_token = _ACTIVE_LOAD_CTX.set(ctx)
         try:
-            if run_with_load_deadline(plugin_key, ctx, _import_and_register):
-                self._attribute_registrations(loaded, plugin_key, registration_start)
-                self._publish_staged_registrations(ctx)
-                loaded.enabled = True
-                from hermes_cli.plugins_ledger import _loaded_hook_source
-
-                self._drop_fallback_hooks(_loaded_hook_source(loaded))
-        except (Exception, SystemExit) as exc:
+            registered = bool(run_with_load_deadline(plugin_key, ctx, _import_and_register))
+        except (Exception, SystemExit) as exc:  # health: allow BLE001 -- plugin load boundary; _finish_plugin_load logs and disposes
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.
             # PluginLoadTimeout lands here as well: the abandoned worker's later registrations are refused
             # by ``ctx``, and whatever it registered before hanging is disposed below.
-            owned = [r for r in self._registration_order if r.plugin_key == plugin_key]
-            self._dispose_registrations(owned)
-            self._forget_registrations(owned)
-            loaded.error = _load_error_text(exc)
-            loaded.load_failed = True
+            caught = exc
+        except BaseException:
+            self._finish_cancelled_load(plugin_key, ctx)
+            raise
+        finally:
+            _ACTIVE_LOAD_CTX.reset(load_token)
+        self._finish_plugin_load(
+            manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, plugin_unload_gen,
+            cancel_check, registered, caught,
+        )
+
+    def _discard_inflight_ctx(self, plugin_key: str, ctx: Any) -> None:
+        """Remove *ctx* from ``_inflight_loads``; caller holds ``_registration_lock``."""
+        active = self._inflight_loads.get(plugin_key)
+        if active is not None:
+            active.discard(ctx)
+            if not active:
+                self._inflight_loads.pop(plugin_key, None)
+
+    def _finish_cancelled_load(self, plugin_key: str, ctx: Any) -> None:
+        """Unregister an in-flight load context and dispose only handles created by *ctx*."""
+        with self._registration_lock:
+            self._discard_inflight_ctx(plugin_key, ctx)
+            ctx._staged.clear()
+            stray = [r for r in ctx._owned_handles if r.active]
+            self._forget_registrations(stray)
+        self._dispose_registrations(stray)
+
+    def _finish_plugin_load(
+        self, manifest: PluginManifest, loaded: LoadedPlugin, plugin_key: str, ctx: Any,
+        prior_regs: tuple[Any, ...], unload_gen: int, plugin_unload_gen: int,
+        cancel_check: Optional[Callable[[], bool]], registered: bool, caught: Optional[BaseException],
+    ) -> None:
+        """Phase 3 commit/failure under leaf _registration_lock (never _discovery_lock, never holding
+        _registration_lock across external locks, disposals, or callbacks)."""
+        from hermes_cli.plugins import _PLUGINS_DEBUG
+        deferred_cancelled = cancel_check is not None and cancel_check()
+        dispose_handles: list[Any] = []
+        publish_success = False
+        remove_subscriptions = False
+        with self._registration_lock:
+            cancelled = (
+                ctx._cancelled_by_unload
+                or self._unload_generation != unload_gen
+                or self._plugin_unload_gen.get(plugin_key, 0) != plugin_unload_gen
+                or deferred_cancelled
+            )
+            if cancelled:
+                self._discard_inflight_ctx(plugin_key, ctx)
+                ctx._staged.clear()
+                # Dispose only handles created by THIS ctx — never a newer generation's handles.
+                dispose_handles = [r for r in ctx._owned_handles if r.active]
+                self._forget_registrations(dispose_handles)
+            elif caught is not None:
+                seen_ids: set[int] = set()
+                for r in (*prior_regs, *ctx._owned_handles):
+                    if not r.persistent and r.active and id(r) not in seen_ids:
+                        seen_ids.add(id(r))
+                        dispose_handles.append(r)
+                self._forget_registrations(dispose_handles)
+                loaded.error = _load_error_text(caught)
+                loaded.load_failed = True
+                loaded.load_timed_out = isinstance(caught, PluginLoadTimeout)
+                remove_subscriptions = True
+                # The failure path swept this plugin's whole ledger (not just the registration slice), so
+                # discovery-time pre-registrations are gone too (#78050).
+                self._predeclared_tools.pop(plugin_key, None)
+            elif registered:
+                self._discard_inflight_ctx(plugin_key, ctx)
+                self._attribute_registrations(loaded, plugin_key, ctx._owned_handles)
+                loaded.enabled = True
+                self._platform_auto_rearm.pop(plugin_key, None)
+                self._plugins[plugin_key] = loaded
+                publish_success = True
+            else:
+                self._discard_inflight_ctx(plugin_key, ctx)
+                self._predeclared_tools.pop(plugin_key, None)
+                self._plugins[plugin_key] = loaded
+        if publish_success:
+            self._publish_staged_registrations(ctx)
+            from hermes_cli.plugins_ledger import _loaded_hook_source
+
+            self._drop_fallback_hooks(_loaded_hook_source(loaded))
+        if remove_subscriptions:
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
-            logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+        if dispose_handles:
+            self._dispose_registrations(dispose_handles)
+        if not cancelled and caught is not None:
+            logger.warning(
+                "Failed to load plugin '%s': %s", manifest.name, _load_error_text(caught), exc_info=_PLUGINS_DEBUG,
+            )
             from hermes_cli.plugins_overrides import warn_if_override
 
             warn_if_override(manifest)  # a user copy of a bundled plugin: the remedy, on every attempt path
-        # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
-        # discovery-time pre-registrations are gone too.
-        # There is no live tool left to credit — attribution and the registry agree at zero. Only the
-        # success path pops _predeclared_tools, so drop the entry here rather than let the bookkeeping
-        # outlive the load attempt (#78050).
-        if not loaded.enabled:
-            self._predeclared_tools.pop(plugin_key, None)
-        self._plugins[plugin_key] = loaded
+            # Publish the failed LoadedPlugin AFTER both warnings have been emitted, matching main's
+            # ordering so waiters polling loaded.load_failed observe the override remedy line too.
+            with self._registration_lock:
+                self._discard_inflight_ctx(plugin_key, ctx)
+                if (
+                    not ctx._cancelled_by_unload
+                    and self._unload_generation == unload_gen
+                    and self._plugin_unload_gen.get(plugin_key, 0) == plugin_unload_gen
+                ):
+                    self._plugins[plugin_key] = loaded
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:
@@ -942,13 +1225,10 @@ class PluginLoaderMixin:
             self._track_registration(manifest, "tool_override_policy", module_name, policy_lease.dispose)
 
     def _attribute_registrations(
-        self, loaded: LoadedPlugin, plugin_key: str, registration_start: int
+        self, loaded: LoadedPlugin, plugin_key: str, owned_handles: list[Any],
     ) -> None:
-        """Fill ``loaded.*_registered`` from the ledger slice this plugin's register() produced."""
-        registrations = [
-            r for r in self._registration_order[registration_start:]
-            if r.plugin_key == plugin_key and r.active
-        ]
+        """Fill ``loaded.*_registered`` from the ledger handles this load's ctx produced."""
+        registrations = [r for r in owned_handles if r.plugin_key == plugin_key and r.active]
 
         def _keys(kind: str) -> list[str]:
             return [r.key for r in registrations if r.kind == kind]

@@ -80,11 +80,16 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         # Set when this context's load overran ``plugins.load_timeout_seconds``: the abandoned worker may
         # still be running register(), and nothing it registers from then on may reach a registry.
         self._load_abandoned = False
+        self._cancelled_by_unload = False
         self._on_abandon: Callable[[], None] | None = None  # tells the plugin host, which runs a hosted load
         self._staged: list[PluginRegistration] = []  # this load's staged registrations, published if it succeeds
+        # Every PluginRegistration created by THIS load context (keyed per-load, not per-plugin, so
+        # unwinding an abandoned generation can never dispose a reloaded generation's handles).
+        self._owned_handles: list[PluginRegistration] = []
 
     def _abandon_load(self) -> None:
-        """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored."""
+        """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored.
+        Never blocks on a registrar currently executing plugin code (a hung property must not defeat the deadline)."""
         self._load_abandoned = True
         if self._on_abandon is not None:
             self._on_abandon()
@@ -324,8 +329,17 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, kind: str, key: str, release: Callable[[], None | bool], *, persistent: bool = False,
     ) -> PluginRegistration:
         """Record host-owned cleanup for a registration (``persistent``: see ``_track_registration``)."""
+        from hermes_cli.plugins_ledger import _ACTIVE_LOAD_CTX
+
         def dispose() -> None:
             release()
+
+        if _ACTIVE_LOAD_CTX.get() is None:
+            token = _ACTIVE_LOAD_CTX.set(self)
+            try:
+                return self._manager._track_registration(self.manifest, kind, key, dispose, persistent=persistent)
+            finally:
+                _ACTIVE_LOAD_CTX.reset(token)
         return self._manager._track_registration(self.manifest, kind, key, dispose, persistent=persistent)
 
     def _track_replacement(
@@ -521,6 +535,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         task = loop.create_task(coro, name=task_name)
         handle = self._track("background_task", task_name, lambda: task.done() or task.cancel())
         task.add_done_callback(lambda _t: handle.dispose())
+        if self._load_abandoned:
+            handle.dispose()
         _facade().logger.debug("Plugin %s spawned supervised task: %s", self.manifest.name, task_name)
         return task
 
@@ -1050,6 +1066,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             install_hint=install_hint, source="plugin", **entry_kwargs,
         )
         scope = self._manager.scope_key
+        if self._load_abandoned:
+            return None
         previous = platform_registry.snapshot_registration(name, scope=scope)
         platform_registry.register(entry, scope=scope)
         current = platform_registry.snapshot_registration(name, scope=scope)
@@ -1297,6 +1315,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         if not event or not isinstance(event, str):
             raise ValueError(f"Plugin '{self.manifest.name}' subscribe() requires a non-empty event name")
         self._manager._subscribe_event(self.plugin_id, event, callback)
+        if self._load_abandoned:
+            self._manager._remove_event_subscription(self.plugin_id, event, callback)
+            return
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill

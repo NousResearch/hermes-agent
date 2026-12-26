@@ -64,6 +64,9 @@ class _FakeCDP:
             elif method == "Target.attachToTarget":
                 self.attached.append(params["targetId"])
                 result = {"sessionId": f"S-{params['targetId']}"}
+            elif method == "Runtime.evaluate" and params.get("expression") == "window.location.href":
+                tab = next((t for t in self.tabs if f"S-{t['targetId']}" == msg.get("sessionId")), {})
+                result = {"result": {"type": "string", "value": tab.get("url", "")}}
             elif method == "Runtime.evaluate":
                 result = {"result": {"type": "boolean", "value": msg.get("sessionId") not in self.formless}}
             await ws.send(json.dumps({"id": msg["id"], "result": result}))

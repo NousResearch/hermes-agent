@@ -749,7 +749,8 @@ class TestBrowserVaultTools:
             return self.sid
 
         def focus_page(self, origin, accept=None):
-            return {"ok": True, "url": origin + "/login", "session_id": self.sid}
+            origin = origin if isinstance(origin, str) else origin[0]
+            return {"ok": True, "url": (origin or "https://example.com") + "/login", "session_id": self.sid}
 
         def evaluate_runtime(self, expression, *, session_id=None, **kwargs):
             self.sent.append((expression, session_id))
@@ -831,11 +832,12 @@ class TestBrowserVaultTools:
              patch.object(browser_vault_tool, "_bound_page_origin", side_effect=checked_then_reconnected):
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
         assert out["success"] is False and out["error_type"] == "supervisor_required"
-        assert sup.sent == []  # nothing, not even the inspection, reaches the new tab
+        # nothing, not even the inspection, reaches the new tab: only the focus check's origin read, on S1
+        assert [(e, sid) for e, sid in sup.sent if "location.href" not in e or sid != "S1"] == []
 
-    def test_a_current_page_check_pins_the_session_it_read(self, store):
-        """No tab was focused, so the origin came from reading the current page. The fill pins the
-        session that read answered on, not whichever one the supervisor holds once the fill starts."""
+    def test_no_focused_tab_fails_closed_without_reading_the_current_page(self, store):
+        """No tab was focused. The fill never falls back to the tab the supervisor happens to hold
+       : it fails closed with focus_failed and sends nothing."""
         from tools import browser_vault_tool
 
         meta = _add_login(store, origin="https://example.com")
@@ -853,11 +855,10 @@ class TestBrowserVaultTools:
         sup = _NoFocus([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
                          "label": "", "name": "pw", "type": "password"}])
         p = self._supervised(store, sup)
-        with p[0], p[1], p[2], p[3]:
+        with p[0], p[1], p[2], p[3], patch.object(browser_vault_tool, "_FOCUS_RETRY_S", 0.0):
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
-        assert out["success"] is False and out["error_type"] == "supervisor_required"
-        assert [(expr, sid) for expr, sid in sup.sent if "location.href" not in expr] == []
-        assert [sid for _expr, sid in sup.sent] == ["S1"]  # the origin read itself was pinned
+        assert out["success"] is False and out["error_type"] == "focus_failed"
+        assert sup.sent == []
 
     def test_the_fill_pins_the_session_focus_page_attached_not_a_later_read(self, store):
         """``focus_page`` probed and attached S1, then something moved the supervisor to S2 before
@@ -876,10 +877,11 @@ class TestBrowserVaultTools:
         sup = _MovedAfterFocus([{"autocomplete": "current-password", "formIndex": 0, "index": 1,
                                  "label": "", "name": "pw", "type": "password"}])
         p = self._supervised(store, sup)
-        with p[0], p[1], p[2], p[3]:
+        with p[0], p[1], p[2], p[3], patch.object(browser_vault_tool, "_FOCUS_RETRY_S", 0.0):
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
-        assert out["success"] is False and out["error_type"] == "supervisor_required"
-        assert sup.sent == []
+        # the focus check's origin read goes to S1 (refused there): the fill fails closed on the focus
+        assert out["success"] is False and out["error_type"] == "focus_failed"
+        assert [(e, sid) for e, sid in sup.sent if "location.href" not in e or sid != "S1"] == []
 
     def test_a_supervisor_that_vanished_after_the_origin_check_refuses_the_fill(self, store):
         """The origin was checked on a supervisor that is gone from the registry by the time the fill
@@ -896,7 +898,8 @@ class TestBrowserVaultTools:
         with p[0], p[2], p[3], \
              patch.object(browser_vault_tool, "_ensure_supervisor", side_effect=lambda t: next(answers, fresh)):
             out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
-        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        # the focus check's origin read finds no supervisor: fail closed on the focus
+        assert out["success"] is False and out["error_type"] in {"supervisor_required", "focus_failed"}
         assert [e for e, _sid in sup.sent + fresh.sent if "s3cret-pw" in e] == []
 
     def test_a_read_back_on_another_origin_stops_at_once(self):
@@ -1915,11 +1918,13 @@ class TestTwoFactor:
                  patch.object(browser_vault_tool, "_ensure_supervisor", return_value=sup), \
                  patch.object(browser_vault_tool, "_page_backend", return_value=None), \
                  patch.object(browser_vault_tool, "_bot_desktop_browser_session", return_value=False), \
+                 patch.object(browser_vault_tool, "_FOCUS_RETRY_S", 0.0), \
                  patch.object(browser_vault_tool, "_current_page_origin", return_value="https://acme.test"):
                 out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
         finally:
             unlock_mod.set_code_prompt_callback(None)
-        assert out["success"] is False and out["error_type"] == "supervisor_required"
+        # no session to pin, so no tab counts as focused: fail closed before anyone is asked
+        assert out["success"] is False and out["error_type"] == "focus_failed"
         assert sup.sent == [] and asked == []
 
     @pytest.mark.parametrize("with_handle", [True, False])
@@ -1936,7 +1941,7 @@ class TestTwoFactor:
                                                     "otp_secret": "JBSWY3DPEHPK3PXP"}, origin="https://example.com").id
         controls = [{"index": 0, "type": "text", "name": "otp", "label": "Code", "autocomplete": "one-time-code"}]
         sup = TestBrowserVaultTools._RecordingSup(controls)
-        check = "_bound_page_origin" if with_handle else "_current_page_check"
+        check = "_bound_page_origin" if with_handle else "_focused_page"
         checked = getattr(browser_vault_tool, check)
 
         def checked_then_reconnected(*args, **kwargs):
@@ -1986,3 +1991,231 @@ class TestTwoFactor:
              patch.object(browser_vault_tool, "_eval_js", side_effect=fake_eval):
             out = json.loads(browser_vault_tool.browser_vault_enter_code(task_id="t"))
         assert out["error_type"] == "no_code_field"
+
+# ---------------------------------------------------------------------------
+# Focus fails closed
+# ---------------------------------------------------------------------------
+
+class _FocusCDP:
+    """Browser-level CDP double behind a REAL ``CDPSupervisor`` (real ``focus_page`` and
+    ``evaluate_runtime``). ``tabs`` is ``[(target_id, url)]`` next to a chrome:// new-tab page;
+    ``probe(target_id, n)`` answers the form probe (``n`` = that tab's probe count); every script
+    is recorded in ``scripts`` as ``(session_id, expression)``."""
+
+    def __init__(self, tabs, probe):
+        self.tabs, self.probe = list(tabs), probe
+        self.attached, self.polls, self.scripts = [], {}, []
+        self.on_attach = None  # optional hook(target_id): raise to simulate a CDP failure
+        self.after_focus_url = {}  # target_id -> URL the tab shows once focused (a navigation)
+
+    def _url(self, tid):
+        return self.after_focus_url.get(tid) or dict(self.tabs).get(tid, "chrome://new-tab-page/")
+
+    async def cdp(self, method, params=None, *, session_id=None, timeout=None):
+        if method == "Target.getTargets":
+            infos = [{"targetId": "ntp", "type": "page", "url": "chrome://new-tab-page/"}]
+            infos += [{"targetId": t, "type": "page", "url": u} for t, u in self.tabs]
+            return {"result": {"targetInfos": infos}}
+        if method == "Target.attachToTarget":
+            if self.on_attach:
+                self.on_attach(params["targetId"])
+            self.attached.append(params["targetId"])
+            return {"result": {"sessionId": "s:" + params["targetId"]}}
+        if method == "Runtime.evaluate":
+            tid, expr = session_id[2:], params["expression"]
+            self.scripts.append((session_id, expr))
+            if expr.strip() == "window.location.href":
+                return {"result": {"result": {"type": "string", "value": self._url(tid)}}}
+            if "getComputedStyle" in expr and "shadowRoot" in expr:  # a _TAB_PROBES form probe
+                self.polls[tid] = self.polls.get(tid, 0) + 1
+                return {"result": {"result": {"type": "boolean", "value": bool(self.probe(tid, self.polls[tid]))}}}
+            return {"result": {"result": {"type": "string", "value": "[]"}}}
+        return {"result": {}}
+
+
+@pytest.fixture()
+def focus_cdp(monkeypatch):
+    """``make(tabs, probe)`` -> a ``_FocusCDP`` wired to a real CDPSupervisor on a live loop; the vault
+    sees it as the task's supervisor, with no plugin page backend."""
+    import asyncio
+    import threading
+    from browser.supervisor import CDPSupervisor
+    from tools import browser_vault_tool
+
+    monkeypatch.setattr(browser_vault_tool, "_FOCUS_POLL_S", 0.01, raising=False)
+    monkeypatch.setattr(browser_vault_tool, "_FOCUS_RETRY_S", 0.2, raising=False)
+    monkeypatch.setattr(browser_vault_tool, "_page_backend", lambda task_id: None)
+    monkeypatch.setattr(browser_vault_tool, "_bot_desktop_browser_session", lambda task_id: False)
+    started = []
+
+    async def _noop(*a, **k):
+        return None
+
+    def make(tabs, probe=lambda tid, n: True):
+        """The supervisor starts attached to the first open tab (the new-tab page when none), as after
+        its initial attach: a current-page fallback would read that tab."""
+        fake = _FocusCDP(tabs, probe)
+        sup = CDPSupervisor("t", "ws://127.0.0.1:9222/devtools/browser/abc?apiKey=CDP-TOKEN-XYZ")
+        loop = asyncio.new_event_loop()
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        started.append((loop, thread))
+        sup._loop, sup._cdp, sup._active = loop, fake.cdp, True
+        sup._enable_page_domains = sup._install_dialog_bridge = _noop
+        sup._page_session_id = "s:" + (tabs[0][0] if tabs else "ntp")
+        monkeypatch.setattr(browser_vault_tool, "_ensure_supervisor", lambda task_id: sup)
+        fake.sup = sup
+        return fake
+
+    yield make
+    for loop, thread in started:
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)
+        loop.close()
+
+
+class TestFocusFailsClosed:
+    """A vault action fills only a tab focused for the item's origin(s). Without one it returns
+    ``focus_failed`` and fills nothing: no value resolved, no prompt, no inspection, no secret script.
+    There is no fallback to the tab the supervisor happens to hold."""
+
+    COV = "https://accounts.example.org"
+    PW = "s3cret-pw"
+
+    def _fill(self, store, kind="login", origin=COV):
+        from tools import browser_vault_tool
+
+        if kind == "login":
+            meta = _add_login(store, origin=origin, password=self.PW)
+        else:
+            meta = store.add_item(kind="payment", label="Card", origin=origin,
+                                  secret={"card_number": "4111111111111111", "exp_month": "12", "exp_year": "2030",
+                                          "cvc": "123"})
+        secret_calls = []
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js_secret",
+                          side_effect=lambda t, e: secret_calls.append(e) or {"success": False, "error": "x"}), \
+             patch("approval.prompt.request_elicitation_consent", return_value="accept") as consent:
+            raw = browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False)
+        return raw, json.loads(raw), secret_calls, consent
+
+    @staticmethod
+    def _filled_nothing(fake, raw, out, secret_calls):
+        assert out["success"] is False and out["error_type"] == "focus_failed", out
+        assert secret_calls == []
+        # only form probes and focus-confirm origin reads ever ran: no inspection, no write
+        assert [e for _sid, e in fake.scripts
+                if e.strip() != "window.location.href" and "shadowRoot" not in e] == []
+        assert "s3cret-pw" not in raw and "4111" not in raw and "CDP-TOKEN-XYZ" not in raw and "chrome:" not in raw
+        assert out["cdp_endpoint"] == "127.0.0.1:9222"
+
+    def test_control_the_login_tab_is_focused_once_its_form_appears(self, store, focus_cdp):
+        """Positive control: the right tab, form rendered on the second poll, is focused and pinned."""
+        fake = focus_cdp([("cov", self.COV + "/auth/login")], lambda tid, n: n >= 2)
+        page = __import__("tools.browser_vault_tool", fromlist=["x"])._focused_page("t", self.COV, "login", "e")
+        assert (page.origin, page.session) == (self.COV, "s:cov")
+        assert fake.polls["cov"] == 2 and "ntp" not in fake.attached
+
+    def test_a_no_matching_tab(self, store, focus_cdp):
+        fake = focus_cdp([])  # only the browser's chrome:// new-tab page is open
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert out["candidates"] == [] and fake.attached == []
+
+    def test_b_wrong_origin(self, store, focus_cdp):
+        fake = focus_cdp([("evil", "https://evil.test/login")])  # a login form, on another site
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert out["candidates"] == ["https://evil.test"] and "evil" not in fake.attached
+
+    def test_b_a_focus_answer_off_the_saved_origin_is_not_accepted(self, store, focus_cdp):
+        fake = focus_cdp([("cov", self.COV + "/auth/login")])
+        fake.after_focus_url["cov"] = "https://evil.test/login"  # the confirm read agrees with the answer
+        fake.sup.focus_page = lambda origins, accept=None: {"ok": True, "url": "https://evil.test/login",
+                                                            "session_id": "s:cov"}
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+
+    def test_c_payment_form(self, store, focus_cdp):
+        """A card is filled only on a tab that shows a card form: the shop's tab without one (a login
+        or basket page) is not a fallback, and the user is never asked to confirm the card."""
+        fake = focus_cdp([("shop", "https://shop.test/basket")], lambda tid, n: False)
+        raw, out, secret_calls, consent = self._fill(store, kind="payment", origin="https://shop.test")
+        self._filled_nothing(fake, raw, out, secret_calls)
+        consent.assert_not_called()
+        assert out["candidates"] == ["https://shop.test"]
+
+    def test_d_focus_bound_origin_raises(self, store, focus_cdp):
+        from tools import browser_vault_tool
+
+        fake = focus_cdp([("cov", self.COV + "/auth/login")])
+
+        def boom(*a, **k):
+            raise RuntimeError("supervisor exploded mid-focus")
+
+        with patch.object(browser_vault_tool, "_focus_bound_origin", boom):
+            raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert "exploded" not in raw
+
+    def test_e_cdp_timeout_during_focus(self, store, focus_cdp):
+        fake = focus_cdp([("cov", self.COV + "/auth/login")])  # the supervisor already sits on the login tab
+
+        def timeout(target_id):
+            raise TimeoutError()
+
+        fake.on_attach = timeout
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert fake.attached == []
+
+    def test_e_focus_is_retried_until_the_deadline(self, store, focus_cdp):
+        """The 5 s retry (shortened here) polls focus_page more than once before failing closed."""
+        fake = focus_cdp([("cov", self.COV + "/auth/login")], lambda tid, n: False)
+        fake.tabs = []
+        calls = []
+        real = fake.sup.focus_page
+        fake.sup.focus_page = lambda *a, **k: calls.append(a) or real(*a, **k)
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert len(calls) > 2
+
+    def test_f_navigation_between_the_focus_check_and_the_fill(self, store, focus_cdp):
+        fake = focus_cdp([("cov", self.COV + "/auth/login")])
+        fake.after_focus_url["cov"] = "https://evil.test/phish"  # the tab navigates right after focus
+        raw, out, secret_calls, _ = self._fill(store)
+        self._filled_nothing(fake, raw, out, secret_calls)
+        assert ("s:cov", "window.location.href") in fake.scripts  # the confirm read ran on the focused tab
+
+    @pytest.mark.parametrize("action", ["save_login", "enter_code"])
+    def test_save_login_and_enter_code_never_fall_back_to_the_new_tab_page(self, store, focus_cdp, action):
+        from agent.vault_backends import unlock as unlock_mod
+        from tools import browser_vault_tool
+
+        fake = focus_cdp([])
+        asked = []
+        unlock_mod.set_save_login_prompt_callback(lambda o, s: asked.append(o) or {"identifier": "u", "password": "pw-1"})
+        unlock_mod.set_code_prompt_callback(lambda site, hint: asked.append(site) or "246810")
+        try:
+            with patch("agent.vault_store.get_vault_store", return_value=store), \
+                 patch("agent.vault_backends.unlock.can_prompt_here", return_value=True):
+                op = getattr(browser_vault_tool, "browser_vault_" + action)
+                out = json.loads(op(task_id="t"))
+        finally:
+            unlock_mod.set_save_login_prompt_callback(None)
+            unlock_mod.set_code_prompt_callback(None)
+        assert out["error_type"] == "focus_failed" and asked == [] and store.list_items() == []
+        assert "ntp" not in fake.attached
+
+    def test_enter_code_with_a_saved_handle_fails_closed_on_another_origin(self, store, focus_cdp):
+        """The fourth call site (a saved login's code goes through _bound_page_origin with kind otp)."""
+        from tools import browser_vault_tool
+
+        fake = focus_cdp([("evil", "https://evil.test/2fa")])
+        meta = store.add_item("login", "gh", {"identifier_type": "username", "identifier": "u", "password": "pw",
+                                              "otp_secret": "JBSWY3DPEHPK3PXP"}, origin=self.COV)
+        with patch("agent.vault_store.get_vault_store", return_value=store), \
+             patch.object(browser_vault_tool, "_eval_js_secret", side_effect=AssertionError("secret eval")):
+            out = json.loads(browser_vault_tool.browser_vault_enter_code(meta.id, task_id="t"))
+        assert out["error_type"] == "focus_failed" and out["candidates"] == ["https://evil.test"]
+        assert "evil" not in fake.attached and "next" in out

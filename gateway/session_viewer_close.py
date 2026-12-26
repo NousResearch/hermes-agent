@@ -267,8 +267,29 @@ def arm_orphan_close(authority, session_id, reason, grace):
 async def arm_detached_orphan_close(authority, session_id):
     """``session.detach`` with no ``end_reason`` (a killed terminal, a dropped socket) left no viewer."""
     def grace():
-        return orphan_close_grace(authority) if orphan_candidate(authority, session_id) else 0
+        if not orphan_candidate(authority, session_id):
+            return 0
+        return 0 if session_id in delivery_target_ids(authority) else orphan_close_grace(authority)
     arm_orphan_close(authority, session_id, 'ws_orphan_reap', await asyncio.to_thread(grace))
+
+
+def delivery_target_ids(authority):
+    """Blocking: every id of the chat the delivery door resolves by exact title, the canonical ``Bot
+    Chat``. Bot, cron and peer lanes bind that row by name and deliver into it, so it is a delivery
+    target, not one of the chats a client opens from its list, and it never gains a viewer of its
+    own. An unrequested close (a boot's orphan arming, a dropped viewer's) must leave it open
+    (#158321): closed, every delivery to the title fails ``not_found`` until someone renames the dead
+    holder. Every other local row is a chat a viewer owns, and still reaps.
+
+    The whole lineage, because a compression moves the title to the new tip
+    (``_carry_session_state_to_child``) while the receipt boot arms stays the root: the titled row
+    alone would leave the id ``startup_orphan_delays`` passes uncovered."""
+    from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE
+    store = authority_persistence(authority)
+    row = store.sessions.get_by_title(CANONICAL_BOT_CHAT_TITLE)
+    if row is None:
+        return frozenset()
+    return frozenset(store.lineage.lineage(row.session_id))
 
 
 def _idle_s(authority, session_id):
@@ -288,10 +309,14 @@ def arm_startup_orphan_closes(authority, session_ids):
 
 
 def startup_orphan_delays(authority, session_ids):
-    """Blocking config/candidate/idle reads, without touching any live timer or session."""
+    """Blocking config/candidate/idle reads, without touching any live timer or session. The delivery
+    door's target is no orphan: nothing was viewing it, and nothing ever will (#158321)."""
     grace = orphan_close_grace(authority, startup=True)
+    if not grace:
+        return {}
+    targets = delivery_target_ids(authority)
     return {sid: max(grace, STARTUP_IDLE_S - _idle_s(authority, sid))
-            for sid in session_ids if grace and orphan_candidate(authority, sid)}
+            for sid in session_ids if sid not in targets and orphan_candidate(authority, sid)}
 
 
 def cancel_orphan_close(authority, session_id):

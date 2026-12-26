@@ -139,3 +139,29 @@ def test_cli_specify_tenant_filter(kanban_home, capsys):
         assert kb.get_task(conn, inside).status in {"todo", "ready"}
 
 
+def test_specifier_reads_the_end_of_a_long_task(kanban_home):
+    """#126698: acceptance criteria sit last. Past the limit both ends survive, with a marker between."""
+    with kbc.connect() as conn:
+        long = kb.create_task(conn, title="long", triage=True, body="GOAL" + "x" * 30_000 + "ACCEPTANCE")
+        huge = kb.create_task(conn, title="huge", triage=True, body="GOAL" + "x" * 300_000 + "ACCEPTANCE")
+    p, call = _patch_aux_client(jsonlib.dumps({"title": "t", "body": "b"}))
+    with p:
+        assert spec.specify_task(long, author="ace").ok and spec.specify_task(huge, author="ace").ok
+    whole, cut = (c.kwargs["messages"][-1]["content"] for c in call.call_args_list)
+    assert "GOAL" + "x" * 30_000 + "ACCEPTANCE" in whole
+    assert "GOAL" in cut and "ACCEPTANCE" in cut and len(cut) < 110_000
+
+
+def test_worker_context_is_whole_until_the_total_is_too_large(kanban_home):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="t", body="GOAL" + "x" * 30_000 + "ACCEPTANCE")
+        kb.add_comment(conn, tid, "ace", "c" * 20_000 + "LAST")
+        whole = kb.build_worker_context(conn, tid)
+        for _ in range(5):
+            kb.add_comment(conn, tid, "ace", "c" * 20_000 + "LAST")
+        capped = kb.build_worker_context(conn, tid)
+    assert "ACCEPTANCE" in whole and "cLAST" in whole and "truncated" not in whole
+    from tools.kanban_tools import _handle_show
+    shown = jsonlib.loads(_handle_show({"task_id": tid}))
+    assert shown["task"]["body"].endswith("ACCEPTANCE") and "truncated" in shown["worker_context"]
+    assert len(capped) < 100_000 and f'kanban_show(task_id="{tid}") has the full text' in capped

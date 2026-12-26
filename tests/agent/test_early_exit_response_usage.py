@@ -9,7 +9,9 @@ from unittest.mock import patch
 import pytest
 from openai.types.chat import ChatCompletion
 
-from agent.usage_anchor import anchored_reading
+from agent.model_metadata import estimate_messages_tokens_rough
+from agent.turn_final_response import _MERGED_PRIOR_CONTEXT_HEADER
+from agent.usage_anchor import anchored_reading, persisted_anchor_tokens, restore_usage_anchor
 from tests.agent.test_steer_stop_finalizer import SessionDB, _agent
 from tests.fakes.fake_llm_provider import write_hermes_home
 
@@ -22,24 +24,34 @@ def _usage(completion=5):
             "prompt_tokens_details": {"cached_tokens": 4096}}
 
 
+def _call(call_id, arguments):
+    return {"role": "assistant", "content": None, "tool_calls": [{"id": call_id, "type": "function", "function": {
+        "name": "read_file", "arguments": arguments}}]}
+
+
+def _text(content):
+    return {"role": "assistant", "content": content}
+
+
+_ECHO = _text(_MERGED_PRIOR_CONTEXT_HEADER + "test")  # a compaction handoff echo: discarded for a retry
+# step (``bare`` prefix: a provider that omits usage) -> (message, finish_reason, completion tokens)
+_STEPS = {
+    "stop": (_text("Done."), "stop", 5),
+    "cut": (_call("call_a", _CUT_ARGS), "length", 5),
+    "cutbig": (_call("call_a", _CUT_ARGS), "length", 1000),
+    "cuttext": (_text("Part 1. "), "length", 1000),
+    "missing": (_call("call_a", _CUT_ARGS), "length", None),
+    "baretool": (_call("call_b", '{"path":"/work/example"}'), "tool_calls", None),  # complete call
+    "refuse": (_text(""), "content_filter", 5),
+    "think": (_text("<think>internal</think>"), "stop", 1000),  # reasoning-only: discarded for a retry
+    "echo": (_ECHO, "stop", 1000),
+    "barelong": (_text(" ".join(str(n) for n in range(2000))), "stop", None),  # accepted answer
+}
+
+
 def _reply(i, step):
-    def tool_call(cid, args):
-        return {
-            "role": "assistant", "content": None,
-            "tool_calls": [{"id": cid, "type": "function", "function": {"name": "read_file", "arguments": args}}],
-        }
-    shapes = {
-        "cut": (tool_call("call_a", _CUT_ARGS), "length", _usage()),
-        "cutbig": (tool_call("call_a", _CUT_ARGS), "length", _usage(1000)),
-        "missing": (tool_call("call_a", _CUT_ARGS), "length", None),
-        "cuttext": ({"role": "assistant", "content": "Part 1. "}, "length", _usage(1000)),
-        "baretool": (tool_call("call_b", '{"path":"/work/example"}'), "tool_calls", None),
-        "refuse": ({"role": "assistant", "content": ""}, "content_filter", _usage()),
-        "barerefuse": ({"role": "assistant", "content": ""}, "content_filter", None),
-        "barestop": ({"role": "assistant", "content": "Done."}, "stop", None),
-        "stop": ({"role": "assistant", "content": "Done."}, "stop", _usage()),
-    }
-    msg, finish, usage = shapes[step]
+    msg, finish, completion = _STEPS.get(step) or _STEPS[step.removeprefix("bare")]
+    usage = None if step.startswith("bare") or completion is None else _usage(completion)
     return ChatCompletion(id=f"c{i}", model="test/model", created=100, object="chat.completion",
                           choices=[{"index": 0, "message": msg, "finish_reason": finish}], usage=usage)
 
@@ -122,6 +134,47 @@ def test_dropped_cut_never_triggers_compression_on_the_next_tool_round(run):
         go(["cutbig", "baretool", "stop"])
     assert compress == []
     assert ledger() == (3, 208, 1005, 8192)
+
+
+@pytest.mark.parametrize("stages", [["think", "barelong"], ["echo", "barelong"], ["echo", "bareecho", "barelong"]],
+                         ids=["reasoning-only", "handoff-echo", "echo-repeat"])
+def test_discarded_reply_leaves_only_its_prompt_and_the_accepted_reply_is_estimated(run, stages):
+    agent, go, _, _ = run
+    history = go(stages)
+    # Retried output is not context; the usage-less answer that replaced it is, at its own size.
+    expected = (4200 + estimate_messages_tokens_rough(history[1:]), "provider_usage_plus_estimate")
+    assert anchored_reading(history, agent._usage_anchor) == expected
+    db = agent._session_db
+    assert persisted_anchor_tokens(db, agent.session_id, history, persistence=db._store) == expected[0]
+    agent._usage_anchor = agent._turn_base_usage_anchor = None
+    restore_usage_anchor(agent, history)  # a resumed process prices it the same way
+    assert anchored_reading(history, agent._usage_anchor) == expected
+
+
+@pytest.mark.parametrize(("answer", "route"), [("barestop", "test/model"), ("stop", "alt/model")],
+                         ids=["usage-less-fallback", "metered-fallback"])
+def test_discarded_primary_reply_keeps_its_measured_route_until_the_fallback_reports(run, answer, route):
+    from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+
+    agent = run[0]
+    agent._fallback_chain = [{"provider": "custom", "model": "alt/model", "base_url": "https://alt.invalid/v1",
+                              "api_key": "sk-fake-alt"}]
+    steps = []
+
+    def call(kw):  # the primary keeps answering reasoning-only until the loop moves to the fallback
+        steps.append("think" if agent.model == "test/model" else answer)
+        return _reply(len(steps), steps[-1])
+
+    agent._interruptible_api_call = call
+    agent._interruptible_streaming_api_call = lambda kw, on_first_delta=None: call(kw)
+    with patch("agent.title_generator.maybe_auto_title", return_value=None):
+        agent.run_conversation("Task", conversation_history=[])
+    assert agent.model == "alt/model" and steps[-2:] == ["think", answer]
+    db = agent._session_db
+    db._store.usage.flush_usage()
+    # The context route names the model whose reading the anchor holds: the primary's prompt price is
+    # not the fallback's until the fallback itself reports usage.
+    assert db._store.sessions.get_model_config_value(agent.session_id, CONTEXT_ROUTE_MODEL_CONFIG_KEY)["model"] == route
 
 
 @pytest.mark.parametrize("step", ["barestop", "barerefuse"])
@@ -262,12 +315,12 @@ def test_non_chat_derive_finish_reason_maps_codex_tool_length_and_anthropic_refu
         incomplete_details={"reason": "max_output_tokens"},
         output=[SimpleNamespace(type="message", content=[SimpleNamespace(type="output_text", text="partial")])],
     )
-    assert _derive_finish_reason(codex_agent, codex_tool_incomplete, []) == "length"
-    assert _derive_finish_reason(codex_agent, codex_text_incomplete, []) == "incomplete"
+    assert _derive_finish_reason(codex_agent, codex_tool_incomplete, []) == ("length", False)
+    assert _derive_finish_reason(codex_agent, codex_text_incomplete, []) == ("incomplete", False)
 
     anthropic_agent = SimpleNamespace(
         api_mode="anthropic_messages",
         _get_transport=lambda: AnthropicTransport(),
     )
     anthropic_refusal = SimpleNamespace(stop_reason="refusal", content=[])
-    assert _derive_finish_reason(anthropic_agent, anthropic_refusal, []) == "content_filter"
+    assert _derive_finish_reason(anthropic_agent, anthropic_refusal, []) == ("content_filter", False)

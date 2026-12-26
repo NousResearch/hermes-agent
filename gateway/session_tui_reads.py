@@ -129,6 +129,11 @@ def _context(authority, ref, live, policy, agent, arg) -> str:
         lines.append(f'Context usage: {used:,} tokens')
     if count := int(getattr(compressor, 'compression_count', 0) or 0):
         lines.append(f'Compressions: {count:,}')
+    if agent is None:  # a resident agent's breakdown carries its own miss line
+        from agent.prompt_cache_lifecycle.miss import render_miss_line
+        from gateway.session_usage import held_cache_miss
+        if miss_line := render_miss_line(held_cache_miss(authority, ref, stored)):
+            lines.append(miss_line)
     return '\n'.join(lines)
 
 
@@ -154,6 +159,8 @@ async def context_breakdown(connection, ref, params) -> dict:
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, 'session:read')
     authority = connection.authority
     live = authority.sessions.get(ref.session_id)
@@ -195,8 +202,15 @@ async def context_breakdown(connection, ref, params) -> dict:
                     payload = live_context_breakdown(agent, conversation, replay=replay)
                     payload['context_files'] = context_file_sources_for_agent(agent)
                 live.context_breakdown = (key, payload)
-            # A window edit alone doesn't change the categories. Apply it even on a cache hit.
-            return {**payload, **_idle_gauge(payload, window)} if agent is None else dict(payload)
+            if agent is not None:
+                return dict(payload)
+            # A window edit alone doesn't change the categories, and a worker publishes its miss ledger without
+            # moving the transcript: apply both on every read, never inside the cached categories.
+            result = {**payload, **_idle_gauge(payload, window)}
+            from gateway.session_usage import held_cache_miss
+            if (miss := held_cache_miss(authority, ref, tip)) is not None:
+                result['prompt_cache_miss'] = miss
+            return result
 
     return await asyncio.to_thread(build)
 
@@ -299,7 +313,7 @@ def _idle_replay(authority, policy, config, model, row, launch_url) -> NativeRep
 def _policy_replay(authority, policy, route, config=None) -> NativeReplayRoute | None:
     """As on a local turn, refresh compression even when the session froze the model."""
     from agent.context_breakdown import breakdown_replay_route
-    from agent.native_compaction import apply_live_compaction_settings
+    from agent.compaction.native_compaction import apply_live_compaction_settings
     from gateway.session_policy import profile_config
     if policy is not None and policy.source in ('cli', 'tui', 'gui') and not policy.ignore_user_config:
         config = policy.read_profile(authority) if policy.follows_profile else profile_config(authority)

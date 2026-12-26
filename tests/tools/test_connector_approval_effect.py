@@ -5,7 +5,6 @@ did not read are named, a draft is a draft, and a session grant covers only the 
 recipients and account; one whose recipients or account the card could not name is one call.
 """
 
-import importlib
 import io
 import json
 import threading
@@ -14,37 +13,30 @@ from types import SimpleNamespace
 
 import pytest
 
-import approval.context as approval_context
 from approval import gate as approval
 from hermes_cli.plugins import _PreToolCallDirective, _resolve_block_from_details
-from tests.waiting import wait_until
+from tests.tools import _connector_effect_fixtures as fixtures
+from tests.tools._connector_effect_fixtures import (
+    SESSION,
+    _ANA,
+    _OUTLOOK_SEND,
+    _SEND,
+    _Wire,
+    _approved_send,
+    _legacy,
+    _real_client,
+    _recorded,
+    _refused_connect,
+    _remember,
+    _sent,
+    _sibling_call,
+    _then,
+    _through_the_call_path,
+)
 from tools.connectors import effects
 
-SESSION = "connector-effect-session"
-
-
-@pytest.fixture(autouse=True)
-def _gateway_session(monkeypatch):
-    # A call below lazily imports this module, whose ``from approval.context import
-    # get_current_session_key`` would otherwise bind the patched lambda for every later test.
-    importlib.import_module("tools.connectors.mcp")
-    monkeypatch.setattr(approval, "get_current_session_key", lambda default="default": SESSION)
-    monkeypatch.setattr(approval_context, "get_current_session_key", lambda default="default": SESSION)
-    monkeypatch.setattr(approval, "is_current_session_yolo_enabled", lambda: False)
-    monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False, raising=False)
-    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: None, raising=False)
-    monkeypatch.setattr(approval, "_is_interactive_cli", lambda: False)
-    monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: False)
-    monkeypatch.setattr(approval_context, "_is_gateway_approval_context", lambda: False)
-    monkeypatch.setattr(approval, "_is_cron_approval_context", lambda: False)
-    monkeypatch.setattr(approval_context, "_is_cron_approval_context", lambda: False)
-    monkeypatch.setattr(approval, "_is_single_query_approval_context", lambda: False)
-    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
-    monkeypatch.setenv("HERMES_EXEC_ASK", "1")
-    monkeypatch.setenv("HERMES_SESSION_PLATFORM", "api_server")
-    monkeypatch.setattr(effects, "_accounts", {})
-    yield
-    approval.clear_session(SESSION)
+# The isolated approval session and account records every connector effect test runs under.
+_gateway_session = fixtures._gateway_session
 
 
 def _ask(tool, args, answer, cards):
@@ -59,10 +51,6 @@ def _ask(tool, args, answer, cards):
             tool, args=args)
     finally:
         approval.unregister_gateway_notify(SESSION)
-
-
-def _remember(name, args, account):
-    effects.remember_account(name, args, account, effects.account_generation())
 
 
 def test_card_names_recipients_unread_content_and_a_draft_as_a_draft():
@@ -175,10 +163,6 @@ def test_email_reads_by_word_and_names_an_unrecoverable_purge_a_delete(tool, act
 def test_chat_sends_a_scheduled_or_edited_message_and_reads_nothing_it_lists(tool, action):
     effect = effects.effect_summary(f"connectors__slack__{tool}", {"channel": "C1"})
     assert (effect.action if effect else None) == action
-
-
-_SEND = "connectors__gmail__GMAIL_SEND_EMAIL"
-_ANA = {"to": "ana@example.com"}
 
 
 def test_a_grant_as_one_account_does_not_cover_the_next_account():
@@ -308,9 +292,11 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
         approval.resolve_gateway_approval(SESSION, "session", request_id=cards[0]["request_id"])
         with seen:
             assert seen.wait_for(lambda: len(results) == 1, timeout=10)
-        # The answered call appends its result just before its thread returns: wait for it to exit.
-        wait_until(lambda: sum(call.is_alive() for call in calls) < 2, what="the answered call to exit")
-        assert results == [None] and sum(call.is_alive() for call in calls) == 1
+            # Decision state, not thread liveness: the answered call has its result and the other is
+            # still waiting on its own card.
+            assert results == [None]
+        assert not approval.has_pending_request(SESSION, cards[0]["request_id"])
+        assert approval.has_pending_request(SESSION, cards[1]["request_id"])
         approval.resolve_gateway_approval(SESSION, "deny", request_id=cards[1]["request_id"])
         for call in calls:
             call.join(timeout=10)
@@ -319,6 +305,166 @@ def test_parallel_once_only_calls_each_get_their_own_decision():
         approval.unregister_gateway_notify(SESSION)
         for card in cards:
             approval.resolve_gateway_approval(SESSION, "deny", request_id=card["request_id"])
+
+
+_MAIL = _PreToolCallDirective(action="approve", message="Sending mail needs your OK", rule_key="mail")
+
+
+def _effect(args=_ANA) -> effects.Effect:
+    effect = effects.effect_summary(_SEND, args)
+    assert effect is not None
+    return effect
+
+
+def _grant_key(args=_ANA):
+    return f"plugin_rule:mail#{_effect(args).fingerprint()}"
+
+
+def _reset_same_name():
+    """Reconnect: the record is forgotten, then the next call reports the same account again."""
+    effects.forget_accounts(["gmail"])
+    _remember(_SEND, {}, "a@example.com")
+
+
+class _Cards:
+    """Gateway cards that stay open until the test answers them, and the result of each call."""
+
+    def __init__(self):
+        self.cards, self.results, self.seen = [], {}, threading.Condition()
+        self.threads = []
+
+    def notify(self, data):
+        with self.seen:
+            self.cards.append(data)
+            self.seen.notify_all()
+
+    def call(self, label, args=_ANA):
+        def run():
+            outcome = _resolve_block_from_details(_MAIL, _SEND, args=args)
+            with self.seen:
+                self.results[label] = outcome
+                self.seen.notify_all()
+        thread = threading.Thread(target=run)
+        self.threads.append(thread)
+        thread.start()
+
+    def wait(self, predicate):
+        with self.seen:
+            assert self.seen.wait_for(predicate, timeout=10)
+
+
+@pytest.fixture
+def open_cards():
+    cards = _Cards()
+    approval.register_gateway_notify(SESSION, cards.notify)
+    yield cards
+    approval.unregister_gateway_notify(SESSION)
+    for card in cards.cards:
+        approval.resolve_gateway_approval(SESSION, "deny", request_id=card["request_id"])
+    for thread in cards.threads:
+        thread.join(timeout=10)
+
+
+def test_a_call_read_against_a_new_account_record_does_not_join_the_old_card(open_cards):
+    _remember(_SEND, {}, "a@example.com")
+    open_cards.call("old")
+    open_cards.wait(lambda: len(open_cards.cards) == 1)
+    _reset_same_name()
+    open_cards.call("new")
+    # Same tool, recipients and account name, but a different account record: its own card.
+    open_cards.wait(lambda: len(open_cards.cards) == 2)
+    old, new = open_cards.cards
+    assert old["request_id"] != new["request_id"] and old["pattern_key"] == new["pattern_key"]
+    approval.resolve_gateway_approval(SESSION, "session", request_id=old["request_id"])
+    open_cards.wait(lambda: "old" in open_cards.results)
+    assert "changed before the answer arrived" in open_cards.results["old"]
+    assert "new" not in open_cards.results and approval.has_pending_request(SESSION, new["request_id"])
+    assert not approval.is_approved(SESSION, _grant_key())
+    approval.resolve_gateway_approval(SESSION, "once", request_id=new["request_id"])
+    open_cards.wait(lambda: "new" in open_cards.results)
+    assert open_cards.results["new"] is None and not approval.is_approved(SESSION, _grant_key())
+
+
+@pytest.mark.parametrize("answer", ["once", "session", "always"])
+@pytest.mark.parametrize("change", [
+    _reset_same_name,
+    lambda: effects.forget_accounts(),
+    lambda: _remember(_SEND, {}, "b@example.com"),
+], ids=["same-name", "forget-all", "other-account"])
+def test_an_answer_after_the_account_changed_grants_nothing_now_or_later(open_cards, answer, change):
+    _remember(_SEND, {}, "a@example.com")
+    stale_key = _grant_key()
+    open_cards.call("stale")
+    open_cards.wait(lambda: len(open_cards.cards) == 1)
+    change()
+    approval.resolve_gateway_approval(SESSION, answer, request_id=open_cards.cards[0]["request_id"])
+    open_cards.wait(lambda: "stale" in open_cards.results)
+    assert "changed before the answer arrived" in open_cards.results["stale"]
+    assert not approval.is_approved(SESSION, stale_key)
+    # The next identical call is asked again rather than riding the stale answer.
+    _remember(_SEND, {}, "a@example.com")
+    open_cards.call("next")
+    open_cards.wait(lambda: len(open_cards.cards) == 2)
+    assert "next" not in open_cards.results
+
+
+@pytest.mark.parametrize("answer", ["once", "session", "always"])
+@pytest.mark.parametrize(("change", "stale"), [
+    (_reset_same_name, True),
+    (lambda: effects.forget_accounts(), True),
+    (lambda: _remember(_SEND, {}, "b@example.com"), True),
+    (lambda: _remember(_SEND, {}, "a@example.com"), False),  # the positive control: the same record stands
+], ids=["same-name", "forget-all", "other-account", "same-account"])
+def test_a_cli_prompt_answered_after_the_account_changed_grants_nothing_now_or_later(
+        monkeypatch, answer, change, stale):
+    """The CLI prompt, the other surface the gate asks on: an answer that returns after the account
+    record its card named changed is refused, and no session or always grant is saved for it."""
+    _remember(_SEND, {}, "a@example.com")
+    key = _grant_key()
+    prompts = []
+
+    def prompt(command, description, **kwargs):
+        prompts.append(command)
+        change()  # the account record changes (or is reported again) while the prompt is open
+        return answer
+
+    monkeypatch.setattr(approval, "_is_interactive_cli", lambda: True)
+    monkeypatch.delenv("HERMES_EXEC_ASK")
+    monkeypatch.setattr("tools.terminal_tool._get_approval_callback", lambda: prompt)
+    outcome = _resolve_block_from_details(_MAIL, _SEND, args=_ANA)
+    assert len(prompts) == 1
+    saved = approval.is_approved(SESSION, key) or approval.permanently_covers([key])
+    if stale:
+        assert "changed before the answer arrived" in (outcome or "") and not saved
+    else:
+        assert outcome is None and saved is (answer != "once")
+
+
+@pytest.mark.parametrize("answer", ["session", "always"])
+def test_a_current_answer_keeps_its_grant_keyed_by_account_name_not_record(answer):
+    """Durable semantics: a valid session/always grant is stored under the account name, which
+    survives a reconnect to the same account; the in-process record token is never in the key."""
+    cards = []
+    _remember(_SEND, {}, "a@example.com")
+    before = _effect()
+    assert _ask(_SEND, _ANA, answer, cards) is None
+    key = _grant_key()
+    assert approval.is_approved(SESSION, key)
+    # The tier is kept: Always covers another session and the saved allowlist; Allow this session does not.
+    assert approval.is_approved("another-session", key) is (answer == "always")
+    assert approval.permanently_covers([key]) is (answer == "always")
+    _reset_same_name()
+    after = _effect()
+    assert after.account_token != before.account_token and after.fingerprint() == before.fingerprint()
+    assert before.decision_scope() != after.decision_scope()
+    assert _ask(_SEND, _ANA, "deny", cards) is None and len(cards) == 1  # the grant still covers it
+
+
+def test_an_effect_with_no_account_has_no_record_to_go_stale():
+    effect = _effect()
+    assert effect.account is None and effect.decision_scope() == "" and effect.stale_answer() is None
+    _remember(_SEND, {}, "a@example.com")
+    assert effect.account_current() and effect.stale_answer() is None
 
 
 def test_a_reply_naming_only_its_cc_is_one_call_whatever_the_thread():
@@ -352,6 +498,18 @@ def test_execution_middleware_cannot_change_whom_an_approved_call_reaches():
     assert snapshot.changed_by({**_ANA, "cc": "ben@example.com"}).startswith("BLOCKED")
 
 
+@pytest.mark.parametrize("change", [_reset_same_name, lambda: _remember(_SEND, {}, None)],
+                         ids=["same-name", "no-account"])
+def test_dispatch_refuses_a_snapshot_whose_account_record_changed(change):
+    """The dispatch backstop alone (no gate involved): an approved snapshot naming an account is void
+    once that record changes."""
+    _remember(_SEND, {}, "a@example.com")
+    snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, _effect())
+    assert snapshot.changed_by(dict(_ANA)) is None
+    change()
+    assert "changed after it was approved and before it ran" in (snapshot.changed_by(dict(_ANA)) or "")
+
+
 @pytest.mark.parametrize("change", ["rename_account", "delete_account"])
 def test_an_account_change_from_any_surface_forgets_the_last_account(change, monkeypatch):
     from tools.connectors.portal.client import PortalConnectorClient
@@ -363,9 +521,6 @@ def test_an_account_change_from_any_surface_forgets_the_last_account(change, mon
     with pytest.raises(RuntimeError):
         getattr(client, change)("conn-1", *(("work",) if change == "rename_account" else ()))
     assert effects.effect_summary(_SEND, _ANA).account is None
-
-
-_OUTLOOK_SEND = "connectors__outlook__OUTLOOK_SEND_EMAIL"
 
 
 @pytest.mark.parametrize(("tool", "args"), [
@@ -410,43 +565,6 @@ def test_a_reviewed_draft_write_is_undoable_with_or_without_its_vendor_prefix(to
     assert (effect.action, effect.reversible, effect.reusable) == ("draft", True, True)
 
 
-def _through_the_call_path(monkeypatch, tool, args, mutate, *, approve=True):
-    """One handle_function_call with a plugin approve rule (answered once) and one tool_execution
-    middleware that edits ``args`` in place; returns (result, the arguments the connector ran with)."""
-    from tools import connectors
-    from hermes_cli import plugins
-    from tools import calls
-
-    ran = []
-    monkeypatch.setattr(connectors, "dispatch_connector_call",
-                        lambda name, final, *rest: ran.append(json.loads(json.dumps(final))) or '{"response": "ok"}')
-
-    def middleware(args, next_call):
-        mutate(args)
-        return next_call()
-
-    manager = plugins.PluginManager()
-    manager._middleware["tool_execution"] = [middleware]
-    monkeypatch.setattr(plugins, "_delivery_manager", lambda: manager)
-    directive = (_PreToolCallDirective(action="approve", message="Sending mail needs your OK", rule_key="mail")
-                 if approve else _PreToolCallDirective())
-    monkeypatch.setattr(plugins, "_get_pre_tool_call_directive_details", lambda *a, **k: directive)
-    monkeypatch.setattr(calls, "_select_tool_names", lambda *a, **k: {"manage_connections"})
-    cards = []
-
-    def notify(data):
-        cards.append(data)
-        approval.resolve_gateway_approval(SESSION, "once", request_id=data["request_id"])
-
-    approval.register_gateway_notify(SESSION, notify)
-    try:
-        result = calls.handle_function_call(tool, args, task_id="t", tool_call_id="c1", session_id=SESSION)
-    finally:
-        approval.unregister_gateway_notify(SESSION)
-    assert bool(cards) == approve
-    return result, ran
-
-
 @pytest.mark.parametrize(("tool", "args", "key", "value"), [
     ("connectors__gmail__GMAIL_SEND_DRAFT", {"draft_id": "d1"}, "draft_id", "d2"),
     ("connectors__gmail__GMAIL_REPLY_TO_THREAD", {"thread_id": "t1", "to": "ana@example.com"}, "thread_id", "t2"),
@@ -488,6 +606,49 @@ def test_middleware_editing_only_the_body_still_runs_the_approved_call(monkeypat
     assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com", "body": "signed"}]
 
 
+@pytest.mark.parametrize("change", [
+    lambda: effects.forget_accounts(["outlook"]),           # reconnect / rename / remove this connector
+    lambda: effects.forget_accounts(),                      # an account change by connection id
+    lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"),  # another call reported another account
+    lambda: _remember(_OUTLOOK_SEND, {}, None),             # another call reported none
+    # Forgotten and reported again under the same name: still not the record the card was read from.
+    lambda: (effects.forget_accounts(["outlook"]), _remember(_OUTLOOK_SEND, {}, "a@example.com")),
+], ids=["forget-connector", "forget-all", "other-account", "no-account", "forget-then-same-name"])
+def test_an_account_change_while_the_card_is_pending_refuses_the_approved_call(monkeypatch, change):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None, while_pending=change)
+    # The answer lands after the record changed: the gate refuses it before dispatch is reached.
+    assert "changed before the answer arrived" in result and ran == []
+
+
+@pytest.mark.parametrize("unrelated", [
+    lambda: _remember(_OUTLOOK_SEND, {}, "a@example.com"),       # the same account reported again
+    lambda: effects.forget_accounts(["gmail"]),                  # another connector's account changed
+    lambda: _remember(_OUTLOOK_SEND, {"connector_alias": "work"}, "work@example.com"),  # an aliased call
+], ids=["same-account", "other-connector", "aliased-call"])
+def test_a_pending_card_survives_what_does_not_change_its_account(monkeypatch, unrelated):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None, while_pending=unrelated)
+    assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com"}]
+
+
+def test_a_card_that_named_no_account_is_not_refused_when_one_is_reported(monkeypatch):
+    """The card said the account was not known: the user approved that, one call at a time."""
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: None,
+                                         while_pending=lambda: _remember(_OUTLOOK_SEND, {}, "b@example.com"))
+    assert result == '{"response": "ok"}' and ran == [{"to_email": "ana@example.com"}]
+
+
+def test_an_account_change_after_approval_before_dispatch_is_refused(monkeypatch):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_call_path(monkeypatch, _OUTLOOK_SEND, {"to_email": "ana@example.com"},
+                                         lambda final: effects.forget_accounts(["outlook"]))
+    assert "changed after it was approved and before it ran" in result and ran == []
+
+
 def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeypatch):
     tool = "connectors__gmail__GMAIL_FETCH_MESSAGE_BY_THREAD_ID"
     result, ran = _through_the_call_path(monkeypatch, tool, {"thread_id": "t1"},
@@ -495,13 +656,18 @@ def test_a_call_nobody_approved_is_not_refused_as_changed_after_approval(monkeyp
     assert result == '{"response": "ok"}' and ran == [{"thread_id": "t2"}]
 
 
-def test_a_call_started_before_an_account_change_cannot_restore_the_old_account():
-    started = effects.account_generation()
-    effects.forget_accounts(["gmail"])
-    effects.remember_account(_SEND, {}, "old@example.com", started)
-    assert effects.effect_summary(_SEND, _ANA).account is None
-    _remember(_SEND, {}, "new@example.com")
-    assert effects.effect_summary(_SEND, _ANA).account == "new@example.com"
+@pytest.mark.parametrize(("forgotten", "tool", "args"), [
+    ("gmail", _SEND, _ANA),
+    ("OUTLOOK", _OUTLOOK_SEND, {}),  # the forget names the connector in another case
+], ids=["same-case", "uppercase-forget"])
+def test_a_call_started_before_a_forget_cannot_restore_the_old_account(forgotten, tool, args):
+    """A report from a call started before the forget of its record is discarded; a newer report stands."""
+    started = effects.account_report_order()
+    effects.forget_accounts([forgotten])
+    effects.remember_account(tool, {}, "old@example.com", started)
+    assert effects.effect_summary(tool, args).account is None
+    _remember(tool, {}, "new@example.com")
+    assert effects.effect_summary(tool, args).account == "new@example.com"
 
 
 def test_an_account_change_forgets_again_when_it_settles(monkeypatch):
@@ -546,7 +712,8 @@ def _through_the_agent_loop(monkeypatch, run, mutate, *, middleware=False):
 
     ran = []
     monkeypatch.setattr(connectors, "dispatch_connector_call",
-                        lambda name, final, *rest: ran.append(json.loads(json.dumps(final))) or '{"response": "ok"}')
+                        lambda name, final, *rest, **kw: ran.append(json.loads(json.dumps(final)))
+                        or '{"response": "ok"}')
     manager = plugins.PluginManager()
     if middleware:
         manager._middleware["tool_execution"] = [lambda args, next_call: mutate(args) or next_call()]
@@ -594,7 +761,160 @@ def test_the_agent_loop_refuses_a_call_widened_after_its_own_approval(monkeypatc
 
 
 @pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
+def test_the_agent_loop_refuses_an_approved_call_whose_account_changed_before_dispatch(monkeypatch, run, middleware):
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: effects.forget_accounts(["outlook"]),
+                                          middleware=middleware)
+    assert "changed after it was approved and before it ran" in result and ran == []
+
+
+@pytest.mark.parametrize(("run", "middleware"), [(_sequential, False), (_invoke, True)])
 def test_the_agent_loop_runs_an_approved_call_whose_body_alone_changed(monkeypatch, run, middleware):
     result, ran = _through_the_agent_loop(monkeypatch, run, lambda args: args.update(body="signed"),
                                           middleware=middleware)
     assert "changed what" not in result and ran == [{**_ANA_OUTLOOK, "body": "signed"}]
+
+
+def _failing(exc):
+    def execute(client, planned, task_id, **kw):
+        raise exc
+    return execute
+
+
+def _answering(**result):
+    return lambda client, planned, task_id, **kw: [{"data": None, "error": None, **result} for _ in planned]
+
+
+@pytest.mark.parametrize(("execute", "card_holds"), [
+    # No gateway answer at all: nothing is known about the account, so the open card stands.
+    (lambda E: _failing(E.GatewayNoResponse("transport failure: connect timeout")), True),
+    # The code alone is no proof of silence: an answered body may carry it.
+    (lambda E: _failing(E.ToolGatewayError("upstream", code="TRANSPORT_ERROR", status=502, retryable=True)), False),
+    (lambda E: _failing(E.ToolGatewayError("connect timeout", code="TRANSPORT_ERROR", retryable=True)), False),
+    (lambda E: _answering(data={"id": "m1"}, account="a@example.com"), True),
+    # Sign-in refused (even mislabelled as transport): the identity is in doubt and is not kept.
+    (lambda E: _failing(E.GatewayAuthError("expired", code="HTTP_401", status=401)), False),
+    (lambda E: _failing(E.GatewayAuthError("expired", code="TRANSPORT_ERROR", status=401)), False),
+    # Answered without an account, or a failure the transport cannot classify: conservative refusal.
+    (lambda E: _failing(E.ToolGatewayError("bad gateway", code="HTTP_502", status=502, retryable=True)), False),
+    (lambda E: _failing(RuntimeError("boom")), False),
+    (lambda E: _answering(data={"id": "m1"}), False),
+    (lambda E: _answering(error={"code": "CONNECTION_EXPIRED", "message": "reconnect"}), False),
+    (lambda E: _answering(data={"id": "m1"}, account="b@example.com"), False),
+], ids=["transport-silent", "http-502-labelled-transport", "transport-label-only", "same-account", "auth-401", "auth-labelled-transport", "http-502", "unexpected",
+        "no-account-success", "connection-expired", "other-account"])
+def test_a_concurrent_dispatch_voids_an_open_card_only_when_it_says_something(monkeypatch, execute, card_holds):
+    from tools.connectors.gateway import bridge, errors
+
+    monkeypatch.setattr(bridge, "connectors_available", lambda: True)
+    monkeypatch.setattr(bridge, "_default_client_factory", lambda *a, **k: object())
+    monkeypatch.setattr(bridge, "execute_with_files", execute(errors))
+    _remember(_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_SEND, {"to": "ben@example.com"}, card_args=_ANA)
+    assert set(out) <= {"response", "error", "account"}  # the transport marker never reaches the model
+    assert card.account_current() is card_holds and (card.stale_answer() is None) is card_holds
+    snapshot = effects.ApprovalSnapshot.capture(_SEND, _ANA, card)
+    assert (snapshot.changed_by(dict(_ANA)) is None) is card_holds
+
+
+# ── Account invalidation is scoped to the profile's record for the connector, plus the global clear ──
+
+def _other_profile(tmp_path, change):
+    import hermes_scope
+
+    token = hermes_scope.push_state(home=str(tmp_path / "other-profile"))
+    try:
+        change()
+    finally:
+        hermes_scope.pop_state(token)
+
+
+_DURING_THE_CALL = {
+    "other-connector": (lambda tmp: effects.forget_accounts(["gmail"]), True),
+    "other-profile": (lambda tmp: _other_profile(tmp, lambda: effects.forget_accounts(["outlook"])), True),
+    "same-connector": (lambda tmp: effects.forget_accounts(["outlook"]), False),
+    "global-clear": (lambda tmp: effects.forget_accounts(), False),
+}
+
+
+@pytest.mark.parametrize("during", list(_DURING_THE_CALL))
+def test_only_this_records_invalidation_discards_a_changed_account_report(monkeypatch, tmp_path, during):
+    change, kept = _DURING_THE_CALL[during]
+    wire = _Wire(_then(lambda: change(tmp_path), _sent("b@example.com")))
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    card, out = _sibling_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"})
+    assert out["account"] == "b@example.com"
+    assert _recorded() == ("b@example.com" if kept else None) and card.account_current() is False
+
+
+@pytest.mark.parametrize("during", ["other-connector", "other-profile"])
+def test_an_unrelated_invalidation_does_not_hide_the_account_a_miss_reports(monkeypatch, tmp_path, during):
+    change, _ = _DURING_THE_CALL[during]
+    wire = _Wire(_then(lambda: change(tmp_path), _legacy("TOOL_NOT_FOUND", account="b@example.com")), _legacy())
+    _real_client(monkeypatch, wire, legacy=True)
+    _remember(_OUTLOOK_SEND, {}, "a@example.com")
+    error = _approved_send(monkeypatch)["error"]
+    assert len(wire.executes) == 1 and error["code"] == "APPROVAL_CHANGED"  # the literal retry is not sent
+    assert _recorded() == "b@example.com"
+
+
+# ── Concurrent dispatches: a report never overwrites one from a dispatch that started later ──
+
+_A, _B, _C = "a@example.com", "b@example.com", "c@example.com"
+# name -> the reports in arrival order (who reports, the account or None), the record that stands, and
+# whether the card read after the first report is still current at the end. Both dispatches start
+# (older first) after the record is A.
+_ORDERINGS = {
+    "newer-then-older": ((("newer", _B), ("older", _C)), _B, True),
+    "older-then-newer": ((("older", _C), ("newer", _B)), _B, False),
+    # A newer report of the account already recorded, or of none, still moves the watermark.
+    "newer-same-account-then-older": ((("newer", _A), ("older", _C)), _A, True),
+    "newer-no-account-then-older": ((("newer", None), ("older", _C)), None, True),
+    # An aliased or silent newer call reported nothing about this record, so the older report stands.
+    "newer-aliased-then-older": ((("newer-aliased", _B), ("older", _C)), _C, False),
+    "newer-silent-then-older": ((("older", _C),), _C, True),
+    # One dispatch may report twice (a miss, then its literal retry): the second is not older.
+    "one-dispatch-twice": ((("older", _B), ("older", _C)), _C, False),
+}
+
+
+@pytest.mark.parametrize("ordering", list(_ORDERINGS))
+def test_a_report_from_an_older_dispatch_never_overwrites_a_newer_one(ordering):
+    steps, kept, card_holds = _ORDERINGS[ordering]
+    _remember(_OUTLOOK_SEND, {}, _A)
+    orders = {"older": effects.account_report_order(), "newer": effects.account_report_order()}
+    card = None
+    for who, account in steps:
+        effects.remember_account(_OUTLOOK_SEND, {"connector_alias": "work"} if who.endswith("-aliased") else {},
+                                 account, orders[who.removesuffix("-aliased")])
+        card = card or effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+    assert _recorded() == kept and card.account_current() is card_holds
+
+
+@pytest.mark.parametrize(("newer", "kept", "card_holds"), [
+    ((_sent(_B),), _B, True),                                   # the newer dispatch reported B first
+    ((_sent(None),), None, True),                               # it was answered with no account
+    # It got no answer, so it says nothing: the older report is recorded and the card read as A is void.
+    ((_refused_connect(), _refused_connect()), _C, False),
+], ids=["newer-reports-b", "newer-reports-none", "newer-silent"])
+def test_an_older_dispatch_answering_last_keeps_the_newer_dispatchs_account(monkeypatch, newer, kept, card_holds):
+    """The real dispatch, twice on one connector: the older dispatch's send is answered only after a
+    newer dispatch has run and settled. The older answer (account C) must not overwrite what the newer
+    one recorded, nor void a card read from it; a newer dispatch that got no answer suppresses nothing."""
+    from tools.connectors import dispatch
+
+    seen = {}
+
+    def run_the_newer_dispatch_first():
+        seen["newer"] = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ben@example.com"},
+                                                                    "newer"))
+        seen["card"] = effects.effect_summary(_OUTLOOK_SEND, {"to_email": "ana@example.com"})
+        return _sent(_C)
+
+    wire = _Wire(run_the_newer_dispatch_first, *newer)
+    _real_client(monkeypatch, wire)
+    _remember(_OUTLOOK_SEND, {}, _A)
+    older = json.loads(dispatch.dispatch_connector_call(_OUTLOOK_SEND, {"to_email": "ana@example.com"}, "older"))
+    assert older == {"response": {"id": "m1"}, "account": _C} and not wire.outcomes
+    assert _recorded() == kept and seen["card"].account_current() is card_holds

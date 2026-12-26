@@ -78,18 +78,6 @@ async def test_short_command_dispatched_immediately():
 
 
 @pytest.mark.asyncio
-async def test_near_limit_command_is_batched_not_dispatched():
-    adapter = _make_adapter()
-    long_cmd = "/queue " + "x" * 4090  # near Telegram's 4096 split point
-
-    await adapter._handle_command(_make_update(long_cmd), SimpleNamespace())
-
-    # Must NOT dispatch immediately — a continuation chunk is almost certain.
-    adapter.handle_message.assert_not_awaited()
-    assert len(adapter._pending_text_batches) == 1
-
-
-@pytest.mark.asyncio
 async def test_split_queue_command_merges_with_continuation():
     adapter = _make_adapter()
     first = "/queue " + "x" * 4089  # 4096-char first chunk

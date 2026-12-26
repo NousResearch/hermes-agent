@@ -49,7 +49,6 @@ export interface DiscoveryCopy {
     cloudDescription: string
     cloudAction: string
     qrLabel: string
-    qrCaption: string
   }
   newVersion: {
     eyebrow: string
@@ -109,13 +108,12 @@ const en: DiscoveryCopy = {
   updateItem: { title: 'Update available', description: 'Install when you’re ready', action: 'Update' },
   routineResult: { description: (agent, when) => `${agent} · finished ${when}`, action: 'Open' },
   mobileApp: {
-    title: 'Hermes Mobile app is here!',
-    description: 'Chat with your agents from your phone, on iOS and Android.',
+    title: 'Hermes on your phone',
+    description: 'Scan with your phone camera to get the app for iOS or Android.',
     action: 'Get the app',
     cloudDescription: 'Chat with your agents from your phone. Your plan includes Hermes Cloud: copy your agents there and they’re always on, ready in the app.',
     cloudAction: 'Transfer your agents to Hermes Cloud',
-    qrLabel: 'QR code to download the Hermes mobile app',
-    qrCaption: 'Scan on your phone to download'
+    qrLabel: 'QR code to download the Hermes mobile app'
   },
   newVersion: {
     eyebrow: 'Update ready',
@@ -176,13 +174,12 @@ const fr: DiscoveryCopy = {
   updateItem: { title: 'Mise à jour disponible', description: 'Installez quand vous voulez', action: 'Mettre à jour' },
   routineResult: { description: (agent, when) => `${agent} · terminé ${when}`, action: 'Ouvrir' },
   mobileApp: {
-    title: 'L’app Hermes Mobile est là !',
-    description: 'Discutez avec vos agents depuis votre téléphone, sur iOS et Android.',
+    title: 'Hermes sur votre téléphone',
+    description: 'Scannez avec l’appareil photo de votre téléphone pour obtenir l’app pour iOS ou Android.',
     action: 'Obtenir l’app',
     cloudDescription: 'Discutez avec vos agents depuis votre téléphone. Votre abonnement inclut Hermes Cloud : copiez-y vos agents, ils restent toujours actifs, prêts dans l’app.',
     cloudAction: 'Transférer vos agents vers Hermes Cloud',
-    qrLabel: 'Code QR pour télécharger l’app mobile Hermes',
-    qrCaption: 'Scannez avec votre téléphone pour télécharger'
+    qrLabel: 'Code QR pour télécharger l’app mobile Hermes'
   },
   newVersion: {
     eyebrow: 'Mise à jour prête',
@@ -243,13 +240,12 @@ const de: DiscoveryCopy = {
   updateItem: { title: 'Update verfügbar', description: 'Installier es, wann du willst', action: 'Aktualisieren' },
   routineResult: { description: (agent, when) => `${agent} · fertig ${when}`, action: 'Öffnen' },
   mobileApp: {
-    title: 'Die Hermes Mobile App ist da!',
-    description: 'Chatte mit deinen Agenten auf deinem Handy, unter iOS und Android.',
+    title: 'Hermes auf deinem Handy',
+    description: 'Scanne mit der Kamera deines Handys, um die App für iOS oder Android zu holen.',
     action: 'App holen',
     cloudDescription: 'Chatte mit deinen Agenten auf deinem Handy. Dein Tarif enthält Hermes Cloud: Kopiere deine Agenten dorthin, dann sind sie immer an und in der App bereit.',
     cloudAction: 'Agenten in die Hermes Cloud übertragen',
-    qrLabel: 'QR-Code zum Herunterladen der Hermes Mobile App',
-    qrCaption: 'Mit dem Handy zum Herunterladen scannen'
+    qrLabel: 'QR-Code zum Herunterladen der Hermes Mobile App'
   },
   newVersion: {
     eyebrow: 'Update bereit',
@@ -310,13 +306,12 @@ const es: DiscoveryCopy = {
   updateItem: { title: 'Actualización disponible', description: 'Instálala cuando quieras', action: 'Actualizar' },
   routineResult: { description: (agent, when) => `${agent} · terminado ${when}`, action: 'Abrir' },
   mobileApp: {
-    title: '¡Ya está aquí la app Hermes Mobile!',
-    description: 'Chatea con tus agentes desde tu teléfono, en iOS y Android.',
+    title: 'Hermes en tu teléfono',
+    description: 'Escanea con la cámara de tu teléfono para obtener la app para iOS o Android.',
     action: 'Obtener la app',
     cloudDescription: 'Chatea con tus agentes desde tu teléfono. Tu plan incluye Hermes Cloud: copia allí tus agentes y estarán siempre activos, listos en la app.',
     cloudAction: 'Transferir tus agentes a Hermes Cloud',
-    qrLabel: 'Código QR para descargar la app móvil de Hermes',
-    qrCaption: 'Escanea desde tu teléfono para descargar'
+    qrLabel: 'Código QR para descargar la app móvil de Hermes'
   },
   newVersion: {
     eyebrow: 'Actualización lista',
@@ -377,13 +372,12 @@ const ja: DiscoveryCopy = {
   updateItem: { title: 'アップデートあり', description: '準備ができたらインストール', action: 'アップデート' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完了`, action: '開く' },
   mobileApp: {
-    title: 'Hermes Mobile アプリが登場！',
-    description: 'iOS と Android のスマートフォンからエージェントとチャットできます。',
+    title: 'Hermes をスマートフォンで',
+    description: 'スマートフォンのカメラでスキャンして、iOS または Android 用のアプリを入手できます。',
     action: 'アプリを入手',
     cloudDescription: 'スマートフォンからエージェントとチャットできます。プランには Hermes Cloud が含まれています。エージェントをコピーすれば常時稼働し、アプリですぐに使えます。',
     cloudAction: 'エージェントを Hermes Cloud に転送',
-    qrLabel: 'Hermes モバイルアプリをダウンロードする QR コード',
-    qrCaption: 'スマートフォンでスキャンしてダウンロード'
+    qrLabel: 'Hermes モバイルアプリをダウンロードする QR コード'
   },
   newVersion: {
     eyebrow: 'アップデート準備完了',
@@ -444,13 +438,12 @@ const zh: DiscoveryCopy = {
   updateItem: { title: '有可用更新', description: '准备好时再安装', action: '更新' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '打开' },
   mobileApp: {
-    title: 'Hermes Mobile 应用来了！',
-    description: '在 iOS 和 Android 手机上与你的智能体聊天。',
+    title: 'Hermes 就在你手机上',
+    description: '用手机相机扫描，获取 iOS 或 Android 应用。',
     action: '获取应用',
     cloudDescription: '在手机上与你的智能体聊天。你的套餐包含 Hermes Cloud：把智能体复制过去，即可始终在线，在应用中随时可用。',
     cloudAction: '将智能体转移到 Hermes Cloud',
-    qrLabel: '下载 Hermes 移动应用的二维码',
-    qrCaption: '使用手机扫码下载'
+    qrLabel: '下载 Hermes 移动应用的二维码'
   },
   newVersion: {
     eyebrow: '更新已就绪',
@@ -511,13 +504,12 @@ const zhHant: DiscoveryCopy = {
   updateItem: { title: '有可用更新', description: '準備好時再安裝', action: '更新' },
   routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '開啟' },
   mobileApp: {
-    title: 'Hermes Mobile 應用程式來了！',
-    description: '在 iOS 和 Android 手機上與你的代理程式聊天。',
+    title: 'Hermes 就在你手機上',
+    description: '用手機相機掃描，取得 iOS 或 Android 應用程式。',
     action: '取得應用程式',
     cloudDescription: '在手機上與你的代理程式聊天。你的方案包含 Hermes Cloud：把代理程式複製過去，就能隨時在線，在應用程式中隨時可用。',
     cloudAction: '將代理程式轉移到 Hermes Cloud',
-    qrLabel: '下載 Hermes 行動應用程式的 QR 碼',
-    qrCaption: '使用手機掃描下載'
+    qrLabel: '下載 Hermes 行動應用程式的 QR 碼'
   },
   newVersion: {
     eyebrow: '更新已就緒',
@@ -579,13 +571,12 @@ const ru: DiscoveryCopy = {
   updateItem: { title: 'Доступно обновление', description: 'Установите, когда будете готовы', action: 'Обновить' },
   routineResult: { description: (agent, when) => `${agent} · завершено ${when}`, action: 'Открыть' },
   mobileApp: {
-    title: 'Приложение Hermes Mobile уже здесь!',
-    description: 'Общайтесь со своими агентами с телефона на iOS и Android.',
+    title: 'Hermes на вашем телефоне',
+    description: 'Отсканируйте камерой телефона, чтобы получить приложение для iOS или Android.',
     action: 'Скачать приложение',
     cloudDescription: 'Общайтесь со своими агентами с телефона. Ваш тариф включает Hermes Cloud: скопируйте туда агентов — они всегда будут на связи и готовы в приложении.',
     cloudAction: 'Перенести агентов в Hermes Cloud',
-    qrLabel: 'QR-код для загрузки мобильного приложения Hermes',
-    qrCaption: 'Отсканируйте телефоном, чтобы скачать'
+    qrLabel: 'QR-код для загрузки мобильного приложения Hermes'
   },
   newVersion: {
     eyebrow: 'Обновление готово',
@@ -646,13 +637,12 @@ const ar: DiscoveryCopy = {
   updateItem: { title: 'تحديث متاح', description: 'ثبّته عندما تكون جاهزًا', action: 'تحديث' },
   routineResult: { description: (agent, when) => `${agent} · اكتمل ${when}`, action: 'فتح' },
   mobileApp: {
-    title: 'تطبيق Hermes Mobile متاح الآن!',
-    description: 'تحدث مع وكلائك من هاتفك، على iOS وAndroid.',
+    title: 'Hermes على هاتفك',
+    description: 'امسح بالكاميرا في هاتفك للحصول على تطبيق iOS أو Android.',
     action: 'احصل على التطبيق',
     cloudDescription: 'تحدث مع وكلائك من هاتفك. خطتك تتضمن Hermes Cloud: انسخ وكلاءك إليه ليبقوا يعملون دائمًا وجاهزين في التطبيق.',
     cloudAction: 'انقل وكلاءك إلى Hermes Cloud',
-    qrLabel: 'رمز QR لتنزيل تطبيق Hermes للجوال',
-    qrCaption: 'امسح الرمز بهاتفك للتنزيل'
+    qrLabel: 'رمز QR لتنزيل تطبيق Hermes للجوال'
   },
   newVersion: {
     eyebrow: 'التحديث جاهز',

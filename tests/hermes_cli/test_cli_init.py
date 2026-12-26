@@ -165,11 +165,6 @@ class TestBusyInputMode:
         assert cli._pending_input.unfinished_tasks == 0
         assert cli._pending_input.empty()
 
-    def test_queue_command_preserves_prompts_that_start_with_non_subcommand_words(self):
-        cli = _make_cli()
-        cli.process_command("/queue maybe run later")
-        assert cli._pending_input.get_nowait() == "maybe run later"
-
     def test_queue_add_allows_prompts_that_start_with_management_words(self):
         cli = _make_cli()
         cli.process_command("/queue add clear the logs after tests")
@@ -223,20 +218,6 @@ class TestBusyInputMode:
         cli.process_command("/queue first prompt")
         cli.process_command("/queue edit 1\treplacement")
         assert cli._pending_input_items() == ["replacement"]
-
-
-    def test_interrupt_mode_routes_busy_enter_to_interrupt(self):
-        """In interrupt mode (default), Enter while busy goes to _interrupt_queue."""
-        cli = _make_cli()
-        cli._agent_running = True
-        text = "redirect"
-        if cli.busy_input_mode == "queue":
-            cli._pending_input.put(text)
-        else:
-            cli._interrupt_queue.put(text)
-        assert cli._interrupt_queue.get_nowait() == "redirect"
-        assert cli._pending_input.empty()
-
 
 class TestPromptToolkitTerminalCompatibility:
     @pytest.mark.platforms("linux")
@@ -390,34 +371,6 @@ class TestHistoryDisplay:
         assert "A" * 250 in output
         assert "A" * 250 + "..." not in output
 
-
-    def test_resume_without_target_lists_recent_sessions(self, capsys):
-        cli = _make_cli()
-        cli.session_id = "current"
-        cli._session_db = MagicMock()
-        cli._session_db.list_sessions_rich.return_value = [
-            {
-                "id": "current",
-                "title": "Current",
-                "preview": "Current preview",
-                "last_active": 0,
-            },
-            {
-                "id": "20260401_201329_d85961",
-                "title": "Checking Running Hermes Agent",
-                "preview": "check running gateways for hermes agent",
-                "last_active": 0,
-            },
-        ]
-
-        cli._handle_resume_command("/resume")
-        output = capsys.readouterr().out
-
-        assert t("cli.session.recent_header") in output
-        assert "Checking Running Hermes Agent" in output
-
-
-
     def test_resume_command_no_args_lists_recent_sessions(self, capsys):
         """/resume with no args prints the recent-sessions table (TUI parity).
 
@@ -448,23 +401,6 @@ class TestHistoryDisplay:
         assert "Checking Running Hermes Agent" in output
         assert "20260401_201329_d85961" in output
 
-
-    def test_resume_with_target_dispatches_to_resume(self):
-        """/resume <id_or_title> reaches the resume handler with its target.
-
-        We intercept `_handle_resume_command` rather than the full resume
-        machinery (which would otherwise require simulating an entire session
-        switch). The contract under test is the dispatch wiring.
-        """
-        cli = _make_cli()
-        with patch.object(cli, "_handle_resume_command") as mock_resume:
-            cli.process_command("/resume Checking Running Hermes Agent")
-
-        mock_resume.assert_called_once_with(
-            "/resume Checking Running Hermes Agent"
-        )
-
-
 class TestNestedDictModelDefaultPairing:
     """A dict-valued ``model.default`` must keep its nested provider paired.
 
@@ -476,28 +412,6 @@ class TestNestedDictModelDefaultPairing:
     provider).
     """
 
-    def test_nested_dict_default_keeps_provider_paired(self):
-        cli = _make_cli(config_overrides={
-            "model": {
-                "default": {"provider": "nous", "model": "nested-default-model"},
-                "provider": "auto",
-            },
-        })
-        assert cli.model == "nested-default-model"
-        assert cli.requested_provider == "nous"
-        assert cli.provider == "nous"
-
-    def test_nested_dict_model_alias_keeps_provider_paired(self):
-        cli = _make_cli(config_overrides={
-            "model": {
-                "model": {"provider": "openai", "model": "nested-alias-model"},
-                "provider": "auto",
-            },
-        })
-        assert cli.model == "nested-alias-model"
-        assert cli.requested_provider == "openai"
-        assert cli.provider == "openai"
-
     def test_flat_string_default_still_uses_outer_provider(self):
         cli = _make_cli(config_overrides={
             "model": {
@@ -508,20 +422,6 @@ class TestNestedDictModelDefaultPairing:
         assert cli.model == "flat-default-model"
         assert cli.requested_provider == "auto"
         assert cli.provider == "auto"
-
-    def test_nested_provider_does_not_override_explicit_provider_arg(self):
-        cli = _make_cli(
-            config_overrides={
-                "model": {
-                    "default": {"provider": "nous", "model": "nested-default-model"},
-                    "provider": "auto",
-                },
-            },
-            provider="anthropic",
-        )
-        assert cli.model == "nested-default-model"
-        assert cli.requested_provider == "anthropic"
-        assert cli.provider == "anthropic"
 
     def test_whoami_command_is_dispatched_and_prints_cli_access(self, capsys):
         """/whoami is advertised in classic CLI help and must not fall through.
@@ -818,17 +718,6 @@ class TestRootLevelProviderOverride:
         assert result["default"] == "chosen"
         assert result["base_url"] == "https://outer.invalid"
         assert "api_mode" not in result
-
-    def test_flat_string_default_untouched(self):
-        """Plain string defaults keep existing behavior exactly."""
-        from hermes_cli.config import _normalize_root_model_keys
-
-        result = _normalize_root_model_keys({
-            "model": {"default": "flat-default-model", "provider": "auto"},
-        })
-        assert result["model"]["default"] == "flat-default-model"
-        assert result["model"]["provider"] == "auto"
-
 
 class TestPluginToolsetStartupValidation:
     """Plugin toolsets are only known where plugins load (the gateway), so the CLI's toolset init

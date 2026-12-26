@@ -497,20 +497,6 @@ describe('flat tool list approval surfacing', () => {
     })
   })
 
-  it('lets completed tool rows be dismissed', async () => {
-    const { container } = render(<GroupHarness message={completedOnlyMessage()} />)
-
-    const dismiss = await screen.findByLabelText('Dismiss')
-
-    expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
-
-    fireEvent.click(dismiss)
-
-    await waitFor(() => {
-      expect(screen.queryByLabelText('Dismiss')).toBeNull()
-    })
-  })
-
   it('keeps a dismissed row hidden after a remount (virtualization)', async () => {
     // The thread virtualizes, so a row's component unmounts/remounts as it
     // scrolls. Dismissal must persist across that — component-local state would

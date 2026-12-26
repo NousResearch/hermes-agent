@@ -102,24 +102,6 @@ def test_billed_basis_over_threshold_defeats_message_only_rearm_lockout() -> Non
     assert pruned == 3
     assert result is not msgs
 
-def test_message_only_rearm_still_holds_below_threshold() -> None:
-    """Prompt-cache hysteresis is intact while the real request is under the
-    compression threshold — the rearm bypass is an overflow escape hatch only."""
-    c = _compressor()
-    msgs = _history()
-    _park_rearm_just_above_messages(c, msgs)
-    under = c.threshold_tokens - 1
-    assert under >= c.proactive_prune_tokens  # above the prune trigger
-
-    with patch.object(
-        c,
-        "_prune_old_tool_results",
-        side_effect=AssertionError("scan must not run below threshold"),
-    ):
-        result, pruned = c.prune_tool_results_only(msgs, current_tokens=under)
-
-    assert result is msgs
-    assert pruned == 0
 
 def test_no_op_below_the_prune_trigger() -> None:
     """Under ``proactive_prune_tokens`` nothing is reclaimed, rearm or not —

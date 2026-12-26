@@ -9,10 +9,14 @@ is closed there and reopened at the start of the next chunk, so both halves rend
 """
 
 import re
+from itertools import pairwise
 from typing import Callable, Optional
 
 _INDICATOR_RE = re.compile(r" \((\d+)/(\d+)\)$")
 _CHUNK_INDICATOR_ON_FENCE_RE = re.compile(r'(?m)^``` (?P<indicator>(?:\\)?\(\d+/\d+(?:\\)?\))$')
+# The marker of a raw chunk that ends on a closing fence (only a chunk's last line carries one).
+CHUNK_END_ON_FENCE_RE = re.compile(r"(?m)^``` (?=\(\d+/\d+\)\Z)")
+_SPACE_RE = re.compile(r"\s*")
 _MDV2_LINK_RE = re.compile(r"\[(?:\\.|`(?:\\.|[^`\\])*`|[^\]\\`])*\]\((?:\\.|[^)\\])*\)")
 _QUOTE_MARKER_RE = re.compile(r"(?:\*\*)?>+")
 _MDV2_MARKS = ("||", "__", "*", "_", "~")
@@ -149,17 +153,22 @@ def _raw_emphasis_tokens(text: str):
 def _cut_whitespace(content: str, pieces: list[str]) -> list[str]:
     """The whitespace ``truncate_message`` dropped at each cut between *pieces* (its chunks without
     the ``(N/M)`` marker), read back from *content*; ``"\\n"`` where a piece cannot be located."""
-    gaps, pos = [], 0
-    for piece in pieces[:-1]:
+    def cuts(piece: str, pos: int) -> list[tuple[int, int]]:
+        """``(end of the piece, start of the next one)`` for each way *piece* reads at *pos*."""
         head = piece.split("\n", 1)[1] if piece.startswith("```") and "\n" in piece else piece
         tail = [p[:-4] for p in (piece, head) if p.endswith("\n```")]
-        core = next((c for c in (piece, head, *tail) if content.startswith(c, pos)), None)
-        if core is None:
+        ends = [pos + len(core) for core in (piece, head, *tail) if content.startswith(core, pos)]
+        return [(end, match.end()) for end in ends if (match := _SPACE_RE.match(content, end))]
+
+    gaps, pos = [], 0
+    for piece, following in pairwise(pieces):
+        found = cuts(piece, pos)
+        if not found:
             gaps.append("\n")
             continue
-        end = pos = pos + len(core)
-        while pos < len(content) and content[pos].isspace():
-            pos += 1
+        # A cut just before the reply's own closing fence reads the same with or without the fence the
+        # split added: only the reading the next piece continues from is right.
+        end, pos = next((c for c in found if cuts(following, c[1])), found[0])
         gaps.append(content[end:pos])
     return gaps
 

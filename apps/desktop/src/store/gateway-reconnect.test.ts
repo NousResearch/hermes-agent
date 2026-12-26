@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $notifications, clearNotifications } from '@/store/notifications'
 import type { HermesGateway } from '@/hermes'
+import { $notifications, clearNotifications } from '@/store/notifications'
 
 import {
   reconnectAction,

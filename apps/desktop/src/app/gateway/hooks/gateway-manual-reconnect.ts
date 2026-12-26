@@ -12,7 +12,8 @@ export interface GatewayReconnectDeps {
   clearBootRetryTimer: () => void
   clearReconnectTimer: () => void
   closeActiveSecondary: () => void
-  closePrimaryManual: () => void
+  /** Closes the primary socket on purpose; `reason` goes to the gateway-close log line. */
+  closePrimaryManual: (reason: string) => void
   ensureActiveSecondaryOpen: () => Promise<unknown>
   gatewayActivationEpoch?: () => number
   gatewayOpen: () => boolean
@@ -53,7 +54,7 @@ async function runRestartFollowthrough(deps: GatewayReconnectDeps): Promise<void
     }
 
     if (deps.wakeRecovery.consumeForceClose(outcome.token)) {
-      deps.closePrimaryManual()
+      deps.closePrimaryManual('manual reconnect: liveness force-close')
     } else if (!deps.wakeRecovery.isRouteCurrent(outcome.token) || deps.gatewayOpen()) {
       return
     }
@@ -100,7 +101,7 @@ async function runManualPrimaryReconnect(
       return
     }
 
-    deps.closePrimaryManual()
+    deps.closePrimaryManual('manual reconnect')
     deps.clearReconnectTimer()
     deps.resetReconnectBackoff()
     await deps.attemptPrimaryManualReconnect(deps.activeProfile(), { forceRevalidate: true })
@@ -115,7 +116,7 @@ async function runManualPrimaryReconnect(
     return
   }
 
-  deps.closePrimaryManual()
+  deps.closePrimaryManual('manual reconnect')
   deps.clearReconnectTimer()
   deps.resetReconnectBackoff()
   await deps.attemptPrimaryManualReconnect(deps.activeProfile())

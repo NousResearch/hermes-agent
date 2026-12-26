@@ -307,7 +307,7 @@ class _CuaDriverSession:
     async def _populate_capabilities(self, session: Any) -> None:
         """Cache per-tool capability sets and input schemas from tools/list. Soft
         prerequisite: on failure the map stays empty (capability False)."""
-        self._capabilities, self._tool_schemas = {}, {}
+        self._capabilities, self._tool_schemas, self._property_validators = {}, {}, {}
         try:
             tools_list = await session.list_tools()
             self._record_tool_list(getattr(tools_list, "tools", []) or [])
@@ -317,6 +317,7 @@ class _CuaDriverSession:
     def _record_tool_list(self, tools: Any) -> None:
         """Cache each listed tool's capability tokens and input schema (``tools/list`` entries: MCP models,
         or namespaces built from the same JSON by ``cua_backend_device``)."""
+        self._property_validators = {}
         for tool in tools:
             tool_name = getattr(tool, "name", None)
             if not isinstance(tool_name, str):
@@ -437,16 +438,40 @@ class _CuaDriverSession:
         if not self.supports_input_property(tool, property_name):
             return False
         schema = self._tool_schemas[tool]
+        cache = getattr(self, "_property_validators", None)
+        if cache is None:
+            cache = self._property_validators = {}
         try:
-            from jsonschema.validators import validator_for
-            from referencing import Registry
+            schema_fingerprint: Optional[str] = json.dumps(schema, sort_keys=True)
+        except TypeError:
+            schema_fingerprint = None
+        key = (tool, property_name, schema_fingerprint) if schema_fingerprint is not None else None
+        if key is not None and key in cache:
+            prop_validator = cache[key]
+        else:
+            try:
+                from jsonschema.validators import validator_for
+                from referencing import Registry
 
-            validator = validator_for(schema)
-            validator.check_schema(schema)
-            return validator(schema, registry=Registry()).evolve(
-                schema=schema["properties"][property_name]).is_valid(value)
+                validator_cls = validator_for(schema)
+                validator_cls.check_schema(schema)
+                prop_validator = validator_cls(schema, registry=Registry()).evolve(
+                    schema=schema["properties"][property_name]
+                )
+            except Exception:
+                logger.debug("cua-driver input value schema validation failed for %s.%s", tool, property_name,
+                             exc_info=True)
+                prop_validator = None
+            if key is not None:
+                if len(cache) >= 256:
+                    cache.clear()
+                cache[key] = prop_validator
+        if prop_validator is None:
+            return False
+        try:
+            return prop_validator.is_valid(value)
         except Exception:
-            logger.debug("cua-driver input value schema validation failed for %s.%s", tool, property_name,
+            logger.debug("cua-driver input value validation failed for %s.%s", tool, property_name,
                          exc_info=True)
             return False
 

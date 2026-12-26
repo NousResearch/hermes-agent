@@ -504,8 +504,7 @@ export function createAppImageStrategy(
 
   // Light's image has no payload to unpack.
   const unpackDownload =
-    deps.unpackDownload ??
-    (deps.light ? undefined : (file: string) => stageDownloadedPayload(file, { log: deps.log }))
+    deps.unpackDownload ?? (deps.light ? undefined : (file: string) => stageDownloadedPayload(file, { log: deps.log }))
 
   return new AppImageStrategy({
     ...deps,

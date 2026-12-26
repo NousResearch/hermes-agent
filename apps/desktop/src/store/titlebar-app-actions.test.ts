@@ -34,3 +34,9 @@ it('keeps app-action slots for the classic titlebar', () => {
   // Sidebar | Settings, Layout, HUD with the tab strip on the right.
   expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced')).toEqual({ left: 4, right: 2 })
 })
+
+it('reserves Back and Forward slots when the classic band draws history', () => {
+  // Back, Forward, Sidebar | Settings, Layout, HUD with the tab strip on the right.
+  expect(titlebarAppActionsClusterCounts('left', 0, 0, 'advanced', undefined, true)).toEqual({ left: 6, right: 2 })
+  expect(titlebarAppActionsClusterCounts('right', 0, 0, 'advanced', undefined, true)).toEqual({ left: 3, right: 5 })
+})

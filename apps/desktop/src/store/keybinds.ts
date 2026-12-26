@@ -129,9 +129,10 @@ followBrowserWindowKind($bindings, defaultBindings, keepOffUserChords)
 // Window-dependent actions, declared beside the bindings every keybind surface (panel, dispatcher,
 // hints) already reads, so none of them depends on which store happened to load first.
 declareKeybindAvailability('view.toggleProfileRail', $profileRailAvailable)
-// Back/Forward live in the redesign's band; the classic shell has no history controls.
-declareKeybindAvailability('nav.back', $portalPreferred)
-declareKeybindAvailability('nav.forward', $portalPreferred)
+// Back/Forward live in both shells' bands now, so the chords stay bound either way.
+const $historyAvailable = atom(true)
+declareKeybindAvailability('nav.back', $historyAvailable)
+declareKeybindAvailability('nav.forward', $historyAvailable)
 // "New agent" is the redesign's Agents-page button; classic has no such action, so ⌘N stays New chat.
 declareKeybindAvailability('agents.new', $portalPreferred)
 // The redesigned shell has no Command Center overlay; its chord would open nothing.

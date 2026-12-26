@@ -1,0 +1,19 @@
+name: posteahora
+title: PosteAhora
+repo: https://github.com/posteahora/plugin
+sha: 50e2c43f486448e7cd9dd8325440ffaf0414cfb8
+subdir: plugin
+version: "1.0.0"
+description: "Plan, schedule and publish social media posts through PosteAhora's hosted MCP server (Streamable HTTP at https://mcp.posteahora.com/mcp, OAuth 2.1 with PKCE and dynamic client registration, no keys in config) on Instagram, TikTok, YouTube, X, LinkedIn, Threads, Facebook, Bluesky, Pinterest, Mastodon, Telegram, Discord, WordPress, Dev.to, Tumblr and Google Business Profile, with media, post ideas, CSV and RSS import, inbox replies, auto-replies, link-in-bio pages, analytics and team access. Portable Agent Plugins v1 package (plugin.json + mcp.json + eleven skills), configuration only, no code. Disclosure — a paid PosteAhora plan is required (7-day trial, card needed). Every tool call goes to mcp.posteahora.com and acts on the user's PosteAhora account with their workspace role; the tool set is served by that server at runtime and is not covered by the pinned sha. Published posts go out to the user's connected social accounts; other tools send direct messages and public replies, turn on auto-reply rules and RSS feeds that keep running on PosteAhora's servers after the session, delete posts, media, ideas, feeds and link pages in PosteAhora, and invite, change or remove team members. The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs."
+maintainer: PosteAhora
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://posteahora.com/docs/mcp
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

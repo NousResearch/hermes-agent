@@ -352,6 +352,28 @@ it('an unknown --reasoning level is refused like any unsupported model option, m
   expect(request.mock.calls.filter(([method]) => method === 'session.mutate')).toHaveLength(0)
 })
 
+it('keeps a model id containing spaces whole, like the classic CLI, instead of refusing its second word', async () => {
+  const { request, slash } = harness()
+  slash('/model Swift-Qwen4-35B-A3B NVFP4 --provider local-pc --tui-session')
+  await flush()
+  await flush()
+  const sends = request.mock.calls
+    .filter(([method]) => method === 'session.mutate')
+    .map(([, params]) => params?.payload)
+  expect(sends).toEqual([{ model: 'Swift-Qwen4-35B-A3B NVFP4', provider: 'local-pc' }])
+})
+
+it('still refuses an unknown --flag after a spaced model id, mutating nothing', async () => {
+  const { ctx, request, slash } = harness()
+  slash('/model Swift-Qwen4-35B-A3B NVFP4 --bogus --tui-session')
+  await flush()
+  await flush()
+  expect(request.mock.calls.filter(([method]) => method === 'session.mutate')).toHaveLength(0)
+  expect(ctx.transcript.sys).toHaveBeenCalledWith(
+    expect.stringContaining('unsupported canonical model option: --bogus')
+  )
+})
+
 it('a guarded switch re-asks with the effort riding the confirmed re-send', async () => {
   resetOverlayState()
   const { request, slash } = harness()

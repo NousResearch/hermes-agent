@@ -48,7 +48,8 @@ def skin_payload(config: dict) -> dict:
             "name": skin.name, "colors": skin.colors,
             "light_colors": skin.light_colors, "dark_colors": skin.dark_colors,
             "branding": skin.branding, "banner_logo": skin.banner_logo,
-            "banner_hero": skin.banner_hero, "tool_prefix": skin.tool_prefix,
+            "banner_hero": skin.banner_hero, "banner_hero_small": skin.banner_hero_small,
+            "tool_prefix": skin.tool_prefix,
             "help_header": (skin.branding or {}).get("help_header", ""),
             # Raw user CSS for the desktop GUI's <style> tag (32 KiB cap in the skin engine).
             "customCSS": skin.custom_css}

@@ -30,6 +30,9 @@ export interface ThemeColors {
   syntaxKeyword: string
   syntaxComment: string
 
+  /** Assistant role body text. Defaults to `text`. */
+  assistantText: string
+
   prompt: string
   sessionLabel: string
   sessionBorder: string
@@ -65,6 +68,7 @@ export interface Theme {
   brand: ThemeBrand
   bannerLogo: string
   bannerHero: string
+  bannerHeroSmall: string
 }
 
 // ── Color math ───────────────────────────────────────────────────────
@@ -365,7 +369,8 @@ export function buildPalette(seeds: ThemeSeeds, isLight: boolean): ThemeColors {
     selectionBg: seeds.selection ?? tones.selection,
 
     ...(isLight ? DIFF_LIGHT : DIFF_DARK),
-    shellDollar: seeds.shellDollar
+    shellDollar: seeds.shellDollar,
+    assistantText: seeds.text
   }
 }
 
@@ -421,14 +426,16 @@ export const DARK_THEME: Theme = {
   color: buildPalette(DARK_SEEDS, false),
   brand: BRAND,
   bannerLogo: '',
-  bannerHero: ''
+  bannerHero: '',
+  bannerHeroSmall: ''
 }
 
 export const LIGHT_THEME: Theme = {
   color: buildPalette(LIGHT_SEEDS, true),
   brand: BRAND,
   bannerLogo: '',
-  bannerHero: ''
+  bannerHero: '',
+  bannerHeroSmall: ''
 }
 
 // ── Background-aware readability adaptation ─────────────────────────
@@ -822,6 +829,8 @@ const authoredBackground = (raw: string | undefined): null | string => {
   return backgroundLuminance(v) === null ? null : v.startsWith('#') ? v : `#${v}`
 }
 
+const pickAssistantText = (colors: SkinColors, fallback: string) => colors['assistant_text'] ?? fallback
+
 /**
  * A skin that authors a background OWNS its polarity: the TUI paints the
  * terminal with it (applySkin → OSC-11), so contrast adaptation, the derived
@@ -842,6 +851,7 @@ export function fromSkin(
   branding: SkinBranding,
   bannerLogo = '',
   bannerHero = '',
+  bannerHeroSmall = '',
   toolPrefix = '',
   helpHeader = ''
 ): Theme {
@@ -929,7 +939,8 @@ export function fromSkin(
     syntaxString: c('syntax_string') ?? derived.syntaxString,
     syntaxNumber: c('syntax_number') ?? derived.syntaxNumber,
     syntaxKeyword: c('syntax_keyword') ?? derived.syntaxKeyword,
-    syntaxComment: c('syntax_comment') ?? c('banner_dim') ?? derived.syntaxComment
+    syntaxComment: c('syntax_comment') ?? c('banner_dim') ?? derived.syntaxComment,
+    assistantText: pickAssistantText(colors, derived.assistantText)
   }
 
   // 4. Guard: contrast floors against the real background + fill polarity.
@@ -963,7 +974,8 @@ export function fromSkin(
       },
 
       bannerLogo,
-      bannerHero
+      bannerHero,
+      bannerHeroSmall
     },
     process.env,
     isLight

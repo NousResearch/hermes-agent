@@ -11,6 +11,13 @@ describe('virtual height estimates', () => {
     expect(messageHeightKey(msg)).toBe(messageHeightKey({ ...msg }))
   })
 
+  it('uses the taller intro estimate only when the skin has a banner image', () => {
+    const intro = { info: { version: '1' }, kind: 'intro', role: 'system', text: '' } as unknown as Msg
+
+    expect(estimatedMsgHeight(intro, 100, { compact: false, details: false })).toBe(9)
+    expect(estimatedMsgHeight(intro, 100, { bannerImage: true, compact: false, details: false })).toBe(30)
+  })
+
   it('accounts for wrapping and preserved blank-block rhythm', () => {
     const msg: Msg = { role: 'assistant', text: `one\n\n${'x'.repeat(90)}` }
 

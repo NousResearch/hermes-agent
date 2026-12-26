@@ -303,11 +303,13 @@ class MemoryStore:
     _MAX_CONSOLIDATION_FAILURES_PER_TURN = 3
 
     def __init__(self, memory_char_limit: int = 2200, user_char_limit: int = 1375, *,
-                 memory_enabled: bool = True, user_profile_enabled: bool = True):
+                 memory_enabled: bool = True, user_profile_enabled: bool = True,
+                 compact: bool = True):
         self.memory_entries: list[str] = []
         self.user_entries: list[str] = []
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
+        self._compact = compact
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
 
@@ -353,7 +355,7 @@ class MemoryStore:
             # Deduplicate (order-preserving, first occurrence wins).
             entries = list(dict.fromkeys(self._read_file(path)))
             self._set_entries(target, entries)
-            # External writers (MCP bridges, hand edits) can exceed the cap; the limit only fires on
+# External writers (MCP bridges, hand edits) can exceed the cap; the limit only fires on
             # add/replace, so the oversized block would silently ride in the prompt while every later
             # add is refused with no visible cause (#10877). Warn; never truncate a user's memories.
             if (count := self._char_count(target)) > (limit := self._char_limit(target)):
@@ -361,7 +363,7 @@ class MemoryStore:
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
             self._system_prompt_snapshot[target] = self._render_block(
-                target, [prompt_safe_entry(e, target, warn=True) for e in entries])
+                target, [prompt_safe_entry(e, target, warn=True) for e in entries], compact=self._compact)
 
     def saved_entries(self, target: str, known: list[str]) -> Optional[list[str]]:
         """The entries a prompt built now would show; None when *target* is off, hosted or unreadable. *known* entries
@@ -853,11 +855,26 @@ class MemoryStore:
                 **extra,
                 "note": "Write saved. This update is complete — do not repeat it."}
 
-    def _render_block(self, target: str, entries: list[str]) -> str:
-        """System prompt block: header + usage indicator + entries ("" when empty)."""
+    def _render_block(self, target: str, entries: list[str], compact: bool = False) -> str:
+        """System prompt block: header + usage indicator + entries ("" when empty).
+
+        In compact mode, each entry is truncated to its first line (summary)
+        with '…' appended if there is more content. The full entries remain
+        retrievable via the memory tool.
+        """
         if not entries:
             return ""
-        content, sep = ENTRY_DELIMITER.join(entries), "═" * 46
+        if compact:
+            summaries = []
+            for entry in entries:
+                first_line = entry.split("\n", 1)[0]
+                if len(entry) > len(first_line):
+                    first_line += "…"
+                summaries.append(first_line)
+            content = ENTRY_DELIMITER.join(summaries)
+        else:
+            content = ENTRY_DELIMITER.join(entries)
+        sep = "═" * 46
         title = MEMORY_BLOCK_HEADERS["user" if target == "user" else "memory"]
         return f"{sep}\n{title} [{self._usage_pct(target, len(content))}]\n{sep}\n{content}"
 

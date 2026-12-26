@@ -268,11 +268,11 @@ export async function startPromptLiveSession({
 
 // One bucket per layout that changes row heights (width, prompt, compact, inline images, details).
 function heightCacheBucket(
-  ui: { compact?: boolean; inlineImages?: boolean; sid?: null | string; theme: { brand: { prompt: string } } },
+  ui: { compact?: boolean; inlineImages?: boolean; sid?: null | string; theme: { bannerHeroSmall?: string; brand: { prompt: string } } },
   cols: number,
   detailsLayoutKey: string
 ): string {
-  const flags = `${ui.compact ? '1' : '0'}:${ui.inlineImages ? '1' : '0'}`
+  const flags = `${ui.compact ? '1' : '0'}:${ui.inlineImages ? '1' : '0'}:${ui.theme.bannerHeroSmall ? 'hero' : 'plain'}`
 
   return `${ui.sid ?? 'draft'}:${cols}:${composerPromptWidth(ui.theme.brand.prompt)}:${flags}:${detailsLayoutKey}`
 }
@@ -537,7 +537,7 @@ export function useMainApp(gw: GatewayClient) {
   const estimateRowHeight = useCallback(
     (index: number) =>
       estimatedMsgHeight(virtualRows[index]!.msg, cols, {
-        compact: ui.compact,
+        bannerImage: Boolean(ui.theme.bannerHeroSmall), compact: ui.compact,
         details: detailsVisible,
         inlineImages: ui.inlineImages,
         leadGap: hasLeadGap(
@@ -566,7 +566,7 @@ export function useMainApp(gw: GatewayClient) {
       ui.detailsMode,
       ui.detailsModeCommandOverride,
       ui.sections,
-      ui.theme.brand.prompt,
+      ui.theme.bannerHeroSmall, ui.theme.brand.prompt,
       virtualRows
     ]
   )

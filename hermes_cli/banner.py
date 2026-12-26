@@ -684,6 +684,12 @@ def _banner_skill_lines(skills_by_category: dict[str, list[str]], skills_enabled
     return lines
 
 
+def _cli_banner_hero(skin: Any) -> str:
+    """Rich-markup hero art for the classic CLI; chafa ANSI stays in the TUI."""
+    hero = getattr(skin, "banner_hero", None) or ""
+    return hero if hero and "\x1b" not in hero else HERMES_CADUCEUS
+
+
 def build_welcome_banner(
     console: "Console", model: str, cwd: str, tools: list[dict] | None = None, enabled_toolsets: list[str] | None = None,
     session_id: str | None = None, get_toolset_for_tool=None, context_length: int | None = None, provider: str | None = None,
@@ -710,9 +716,10 @@ def build_welcome_banner(
     accent = _skin_color("banner_accent", "#FFBF00")
     dim = _skin_color("banner_dim", "#B8860B")
     text = _skin_color("banner_text", "#FFF8DC")
-    # Use skin's custom caduceus art if provided
+    # Use skin's custom caduceus art if provided (chafa ANSI art is TUI-only: Rich counts
+    # its escape bytes as printable width and corrupts the classic CLI layout).
     _bskin = _quiet(_active_skin)
-    left_lines = ["", getattr(_bskin, "banner_hero", None) or HERMES_CADUCEUS, ""]
+    left_lines = ["", _cli_banner_hero(_bskin), ""]
     left_lines += _banner_left_lines(model, cwd, session_id, context_length, provider, accent=accent, dim=dim,
                                      context_pinned=context_pinned, context_marker=context_marker)
     right_lines = _banner_tool_lines(

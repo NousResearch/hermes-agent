@@ -49,7 +49,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
-from tools.skill_usage import _held_locks, skill_file_lock
+from tools.skill_usage import _held_locks, bump_use, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -833,8 +833,36 @@ def _act_patch(a):
     return _patch_skill(a["name"], a["old_string"], a["new_string"], a["file_path"], a["replace_all"])
 
 
+def _skill_stow(name: str, task_id: str | None = None, session_id: str | None = None) -> str:
+    """Mark a loaded skill as no longer needed so the context compressor can reclaim its tokens.
+
+    Read-only: no write gate, no mutation lock, no ledger entry — the use-telemetry bump is the
+    whole effect. It still returns a result the model reads, so an unknown name is an error
+    rather than a silent no-op.
+    """
+    if not name or not name.strip():
+        return tool_error("name is required for 'stow'.", success=False)
+    if (name_err := _validate_name(Path(name).name)) is not None:
+        return json.dumps(_err(name_err), ensure_ascii=False)
+    if not _find_skill(name):
+        return tool_error(f"Skill '{name}' not found.", success=False)
+    with suppress(Exception):
+        bump_use(name, task_id=task_id, session_id=session_id)
+    return json.dumps({
+        "success": True,
+        "action": "stow",
+        "name": name,
+        "message": (
+            f"Skill '{name}' stowed. Its usage has been recorded. "
+            f"The compact skill index remains available. "
+            f"Load again with skill_view(name='{name}') if needed."
+        ),
+    }, ensure_ascii=False)
+
+
 # action -> handler(args dict) returning a result dict, or a tool_error JSON string for
 # argument-shape errors. "edit" is a legacy alias for a full rewrite (not in the schema).
+# "stow" is absent on purpose: it is read-only and returns before the gate and the lock.
 _ACTION_HANDLERS = {
     "create": lambda a: _create_skill(a["name"], a["content"], a["category"]),
     "edit": lambda a: _edit_skill(a["name"], a["content"]),
@@ -911,6 +939,9 @@ def skill_manage(
     if operations is not None:
         return _skill_manage_batch(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)
+    if action == "stow":
+        # Read-only: it must not stage a write, take the mutation lock, or write a ledger entry.
+        return _skill_stow(name, task_id=task_id, session_id=session_id)
     if (preflight := _background_review_preflight(action, name)) is not None:
         return json.dumps(preflight, ensure_ascii=False)
     # Approval gate: skills are too large to review inline, so they always stage regardless
@@ -969,9 +1000,11 @@ def _skill_manage_description(desc_limit: int = SKILL_PROMPT_DESC_LIMIT) -> str:
         "tasks. The operations apply atomically — any failure rolls "
         "every touched skill back. Ops: create (lands in "
         "the profile's skills directory or configured skills.create_dir; must precede that skill's other "
-        "ops), patch (targeted old_string/new_string fix — preferred), "
-        "write_file/remove_file (supporting files), delete (sole "
-        "op only). Existing skills are modified wherever they live. "
+        "ops), patch (targeted old_string/new_string fix — preferred; "
+        "content alone REPLACES the whole file, read it via skill_view() "
+        "first), write_file/remove_file (supporting files), delete (sole "
+        "op only), stow (sole op; marks a loaded skill as no longer needed so the context "
+        "compressor can reclaim its tokens). Existing skills are modified wherever they live. "
         f"Description: max {desc_limit} chars, 'Use when <trigger>. <behavior>.', never "
         "the category name (the index shows it). Write lessons, not logs: "
         "imperative rule + why, no PR numbers/dates/incident narration, one "
@@ -1059,6 +1092,9 @@ SKILL_MANAGE_SCHEMA = {
                                           "description": "Curator consolidation only: umbrella skill "
                                                          "that absorbed this one (must exist)."},
                     }, ()),
+                    # Sole-op only (see _skill_manage_batch): read-only, so it has nothing to
+                    # roll back and never shares a batch with a mutation.
+                    _op_schema("stow", {}, ()),
                 ]},
             },
             # Also accepted, never advertised: the legacy flat single-op fields.

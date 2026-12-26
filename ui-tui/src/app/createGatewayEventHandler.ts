@@ -28,7 +28,7 @@ import { topLevelSubagents } from '../lib/subagentTree.js'
 import { isPaintableHex, setTerminalBackground, setTerminalForeground } from '../lib/terminalModes.js'
 import { formatAbandonedClarify, formatToolCall } from '../lib/text.js'
 import { bootSeededPin, invalidateBootBackground, writeBootTheme } from '../lib/themeBoot.js'
-import { defaultThemeForCurrentBackground, fromSkin, skinIsLight, type Theme, themeToneHex } from '../theme.js'
+import { fromSkin, skinIsLight, type Theme, themeToneHex } from '../theme.js'
 import type { Msg, SubagentProgress } from '../types.js'
 
 import { applyConnectionRequest, applyConnectionUpdate } from './connectionOperationStore.js'
@@ -162,6 +162,7 @@ const themeForSkin = (s: GatewaySkin) => {
     s.branding ?? {},
     s.banner_logo ?? '',
     s.banner_hero ?? '',
+    s.banner_hero_small ?? '',
     s.tool_prefix ?? '',
     s.help_header ?? ''
   )
@@ -247,10 +248,9 @@ const applySkin = (s: GatewaySkin) => {
   paintTerminalDefaults(theme)
 }
 
-/** Re-derive the theme from current detection signals (env overrides, cached
- *  OSC-11 answer) — used by /theme, config sync, and the OSC listener. */
+/** Re-derive the theme from current detection signals; before the first skin arrives, keep the boot-cached palette. */
 export function reapplyTheme(): void {
-  const theme = lastSkin ? themeForSkin(lastSkin) : defaultThemeForCurrentBackground()
+  const theme = lastSkin ? themeForSkin(lastSkin) : getUiState().theme
 
   commitTheme(theme)
   // Polarity flips swap paired palettes, so the default fg must track the

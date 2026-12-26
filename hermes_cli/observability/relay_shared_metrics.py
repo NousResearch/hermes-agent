@@ -1208,13 +1208,20 @@ class _Runtime:
         if new is not None:
             self._share_spent(new)
         if old is not None:
-            with old.lock:
-                old.retiring = not old.closing
-                idle = old.retiring and not old.tasks
-            if idle:
-                self.close_session({"session_id": old_id})
+            self.retire_session(old_id)
         for stale in overflow:
             self._flush_lineage(stale)
+
+    def retire_session(self, session_id: str) -> None:
+        """Close a session now if no task is open, else once its last open task finishes."""
+        session = self._session({"session_id": session_id})
+        if session is None:
+            return
+        with session.lock:
+            session.retiring = not session.closing
+            idle = session.retiring and not session.tasks
+        if idle:
+            self.close_session({"session_id": session_id})
 
     def _lineage_spent(self, session_id: str) -> deque | None:
         with self._lineage_lock:
@@ -1541,6 +1548,9 @@ def _reconcile_send_consent_once() -> None:
 
 # Hooks whose only effect is a process mark (no task, no scope): gated like record_process_mark.
 _PROCESS_MARK_HOOKS = frozenset({"post_auxiliary_call"})
+# Session-teardown hooks only retire or close an already-open session (no new scope under
+# current_turn()): never gated by the caller's turn state, and never create a runtime.
+_SESSION_TEARDOWN_HOOKS = frozenset({"subagent_stop", "on_session_finalize", "on_session_reset"})
 
 
 def _process_marks_admitted() -> bool:
@@ -1559,14 +1569,19 @@ def observe_lifecycle(hook_name: str, **kwargs: Any) -> None:
     _reconcile_send_consent_once()
     if not handles_hook(hook_name):
         return
-    if not (
-        _process_marks_admitted() if hook_name in _PROCESS_MARK_HOOKS
-        else relay_runtime.relay_instrumentation_enabled()
-    ):
-        return
-    runtime = _get_runtime()
-    if runtime is None:
-        return
+    if hook_name in _SESSION_TEARDOWN_HOOKS:
+        runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+        if not isinstance(runtime, _Runtime):
+            return
+    else:
+        if not (
+            _process_marks_admitted() if hook_name in _PROCESS_MARK_HOOKS
+            else relay_runtime.relay_instrumentation_enabled()
+        ):
+            return
+        runtime = _get_runtime()
+        if runtime is None:
+            return
     try:
         _HOOK_HANDLERS[hook_name](runtime, kwargs)
     except Exception:
@@ -1588,9 +1603,11 @@ def _with_runtime_toolset(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _close_child_session(runtime: _Runtime, kwargs: dict[str, Any]) -> None:
+    # Retire, not close: a timed-out child's worker may still be unwinding its turn, and aborting its
+    # open task here would let the worker's next hook re-create the session.
     child_session_id = _text(kwargs, "child_session_id")
     if child_session_id:
-        runtime.close_session({"session_id": child_session_id})
+        runtime.retire_session(child_session_id)
 
 
 _HOOK_HANDLERS: dict[str, Callable[[_Runtime, dict[str, Any]], Any]] = {

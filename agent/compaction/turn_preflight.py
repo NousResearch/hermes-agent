@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional
 
 from agent.compaction.context_compressor_summary import accepts_keyword_argument
+from agent.context_compressor import ContextCompressor
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
@@ -103,6 +104,14 @@ def _relief_before_summary(
     return "continue"
 
 
+def _compressor_window_budget(compressor: Any) -> tuple[int, int]:
+    """Read ``(threshold, context_length)`` from ``CompactionPolicy`` on ``ContextCompressor``, else fallback attrs."""
+    if isinstance(compressor, ContextCompressor):
+        pol = compressor.policy
+        return pol.threshold, pol.context_length
+    return int(getattr(compressor, "threshold_tokens", 0) or 0), int(getattr(compressor, "context_length", 0) or 0)
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -175,8 +184,7 @@ def run_preflight_compression(
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
         _clear_overflow_warn(agent)
-        _threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
-        _context_length = int(getattr(compressor, "context_length", 0) or 0)
+        _threshold, _context_length = _compressor_window_budget(compressor)
         logger.info(
             "Pre-API compression: ~%s request tokens >= %s threshold "
             "(context=%s, attempt=%s/%s)",

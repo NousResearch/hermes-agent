@@ -80,7 +80,7 @@ export {
   transcriptBackfillFrameCount,
   transcriptPaneBudget
 } from './list-scroll-math'
-import { applyPrependAnchorIfGrown, resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
+import { resolvePrependAnchorLanding, shouldAnchorBeforePrepend, useRestoreCommitTracker } from './prepend-anchor'
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'

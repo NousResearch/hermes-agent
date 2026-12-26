@@ -147,6 +147,48 @@ def test_clients_refuse_a_control_listener_run_by_another_uid(tmp_path, monkeypa
     asyncio.run(run())
 
 
+def _answer_as(tmp_path, monkeypatch, listener_uid, client_uid=None):
+    """``(result, reached, answered)`` of a control query to a real listener the kernel reports as
+    running under *listener_uid* (None: its real one), asked by *client_uid* (None: the real one)."""
+    import asyncio
+    import tempfile
+    from gateway import control_socket
+    from hermes_cli import gateway_runtime_discovery as discovery
+    home = Path(tempfile.mkdtemp(dir=tmp_path))  # 0700, one per call
+    answered = []
+
+    async def run():
+        server = control_socket.GatewayControlServer(
+            home, verb_handlers={"identify": lambda: answered.append("identify") or {"pid": 1}})
+        assert await server.start()
+        try:
+            if listener_uid is not None:
+                monkeypatch.setattr(discovery, "socket_peer_uid", lambda _sock: listener_uid)
+            if client_uid is not None:
+                monkeypatch.setattr(control_socket.os, "getuid", lambda: client_uid)
+            return await asyncio.to_thread(control_socket.query_gateway_control_checked, home, "identify")
+        finally:
+            monkeypatch.undo()
+            await server.stop()
+    result, reached = asyncio.run(run())
+    return result, reached, answered
+
+
+def test_control_queries_ignore_a_listener_run_by_another_account(tmp_path, monkeypatch):
+    # The pointer in the home can outlive the temp directory it names; whoever binds that path
+    # afterwards must not answer update, status or lifecycle queries for this home.
+    result, reached, answered = _answer_as(tmp_path, monkeypatch, os.getuid() + 1)
+    assert (result, reached, answered) == (None, False, [])  # as if nothing listened; no request sent
+
+
+def test_control_queries_reach_a_listener_run_by_the_home_owner_or_root(tmp_path, monkeypatch):
+    # A root CLI inspecting a service account's gateway: the listener is the home's owner.
+    result, reached, _ = _answer_as(tmp_path, monkeypatch, None, client_uid=os.getuid() + 1)
+    assert reached and result == {"pid": 1}
+    result, reached, _ = _answer_as(tmp_path, monkeypatch, 0)  # a gateway root started in this home
+    assert reached and result == {"pid": 1}
+
+
 def test_long_home_survives_a_squatted_shared_fallback_directory(tmp_path, monkeypatch):
     # Any local user can pre-create the predictable shared-temp name; that must not stop the
     # gateway from publishing its control socket (the bootstrap treats that as fatal).

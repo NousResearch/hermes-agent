@@ -101,15 +101,15 @@ def _check_size(size: int, limit: int) -> None:
 
 
 @contextlib.contextmanager
-def _temp_copy(data: bytes, suffix: str) -> Generator[str, None, None]:
-    """Materialize backend bytes in a private host temp file; removed even when parsing fails."""
-    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
-        fh.write(data)
-    try:
-        yield fh.name
-    finally:
-        with contextlib.suppress(OSError):
-            os.unlink(fh.name)
+def _temp_copy(data: bytes, suffix: str, wal: bytes = b"") -> Generator[str, None, None]:
+    """Materialize backend bytes in a private host temp directory; removed even when parsing fails.
+    *wal* goes beside the file as its SQLite write-ahead log."""
+    with tempfile.TemporaryDirectory(prefix="hermes-extract-", ignore_cleanup_errors=True) as directory:
+        path = Path(directory, f"document{suffix}")
+        path.write_bytes(data)
+        if wal:
+            Path(f"{path}-wal").write_bytes(wal)
+        yield str(path)
 
 
 def extract_document_text(path: str) -> str:
@@ -121,15 +121,16 @@ def extract_document_text(path: str) -> str:
     raise ExtractionError(f"Unsupported document type: {path!r}")
 
 
-def extract_document_bytes(data: bytes, path: str) -> str:
-    """Extract a document already fetched across a file backend boundary."""
+def extract_document_bytes(data: bytes, path: str, *, wal: bytes = b"") -> str:
+    """Extract a document already fetched across a file backend boundary. *wal* is a SQLite database's
+    write-ahead log from the same moment (``sqlite_snapshot``)."""
     _check_size(len(data), MAX_DOCUMENT_BYTES)
     ext = _extension(path)
     if ext in ANYDOC_EXTENSIONS:
         return _extract_anydoc_bytes(data, path)
     if ext not in EXTRACTABLE_EXTENSIONS:
         raise ExtractionError(f"Unsupported document type: {path!r}")
-    with _temp_copy(data, ext) as temp_path:  # the stdlib extractors are path-oriented
+    with _temp_copy(data, ext, wal) as temp_path:  # the stdlib extractors are path-oriented
         if ext == ".ipynb":
             return _extract_notebook(temp_path, display_path=path)
         return _STDLIB_EXTRACTORS[ext](temp_path)
@@ -591,9 +592,11 @@ def _extract_sqlite(path: str) -> str:
     with open(path, "rb") as fh:
         if fh.read(len(_SQLITE_MAGIC)) != _SQLITE_MAGIC:
             raise ExtractionError("not a SQLite database (magic bytes do not match)")
-    # Read-only URI: never create or mutate; immutable=1 also skips WAL/journal sidecars so a live
-    # database that another process has open is still readable without taking locks.
-    uri = Path(path).resolve().as_uri() + "?mode=ro&immutable=1"
+    # Read-only: never create or mutate. immutable=1 also makes SQLite ignore the WAL, and with it every
+    # commit not yet checkpointed, so it is only for a database without one (which needs no -shm then).
+    uri = Path(path).resolve().as_uri() + "?mode=ro"
+    if not os.path.exists(f"{path}-wal"):
+        uri += "&immutable=1"
     con = sqlite3.connect(uri, uri=True)
     try:
         objs = con.execute(

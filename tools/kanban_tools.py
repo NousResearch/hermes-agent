@@ -17,7 +17,9 @@ from typing import Any, Callable, Optional
 
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
+from agent.runtime_cwd import process_cwd
 from hermes_cli.goals import judge_goal
+from terminal_backends.workspace_paths import _authoritative_workspace_root
 from tools.registry import no_cache_check_fn, registry, tool_error
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 from hermes_cli.config import cfg_get, load_config
@@ -410,6 +412,12 @@ def _merge_artifacts(metadata: Any, artifacts: list[str]) -> dict:
     return metadata
 
 
+def _caller_cwd(kw: dict) -> str:
+    """Folder the calling session stands in: where its terminal's last ``cd`` left it, else its
+    configured or process directory (the same order the file tools resolve a relative path in)."""
+    return _authoritative_workspace_root(kw.get("task_id") or "default") or process_cwd()
+
+
 def _require_text(args: dict, name: str, message: Optional[str] = None) -> Any:
     """``args[name]``; rejects when missing or blank."""
     value = args.get(name)
@@ -783,7 +791,8 @@ def _handle_complete(args: dict, **kw) -> str:
         try:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
-                created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+                created_cards=created_cards, expected_run_id=_worker_run_id(tid),
+                caller_cwd=_caller_cwd(kw))
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the
@@ -792,7 +801,7 @@ def _handle_complete(args: dict, **kw) -> str:
             # blocks or crashes the run instead of retrying. See #22923.
             return tool_error(
                 f"kanban_complete could not preserve the declared artifacts: {artifact_err}. "
-                f"Your task is still in-flight and its scratch workspace was kept. Fix the "
+                f"Your task is still in-flight and its workspace was kept. Fix the "
                 f"artifact path or storage error, then retry kanban_complete with the same "
                 f"handoff.")
         except kb.LiveClaimError as claim_err:
@@ -939,14 +948,14 @@ def _handle_request_review(args: dict, **kw) -> str:
         try:
             ok, fail_reason = kb.request_review(
                 conn, tid, summary=summary, metadata=metadata, reviewer=reviewer,
-                expected_run_id=_worker_run_id(tid), with_reason=True)
+                expected_run_id=_worker_run_id(tid), with_reason=True, caller_cwd=_caller_cwd(kw))
         except kb.ArtifactPreservationError as artifact_err:
             # Same contract as kanban_complete (#22923): the transition rolled
             # back, the task is untouched and retryable — say so explicitly or
             # the model treats the tool_error as terminal.
             return tool_error(
                 f"kanban_request_review could not preserve the declared artifacts: {artifact_err}. "
-                f"Your task is still in-flight (no state change) and its scratch workspace was "
+                f"Your task is still in-flight (no state change) and its workspace was "
                 f"kept. Fix the artifact path or storage error, then retry "
                 f"kanban_request_review with the same handoff.")
         _check(ok, f"could not request review for {tid}: "

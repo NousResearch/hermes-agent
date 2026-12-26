@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} déanta — {title}{handoff}"
       review_requested: "👀 {head} réidh le hathbhreithniú — {title}{handoff}"
+      missing_files: "⚠️ Níor ceanglaíodh, níl a leithéid de chomhad i spás oibre an taisc: {files}"
       changes_default_reason: "éilíonn aiseolas an athbhreithneora athruithe"
       reviewer_suffix: " — athbhreithneoir @{reviewer}"
       implementer_suffix: " → feidhmitheoir @{implementer}"

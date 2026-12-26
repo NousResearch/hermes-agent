@@ -268,6 +268,7 @@ gateway:
     ping:
       completed: "✔ {head} 완료 — {title}{handoff}"
       review_requested: "👀 {head} 리뷰 준비됨 — {title}{handoff}"
+      missing_files: "⚠️ 첨부하지 못했습니다. 작업의 작업 공간에 해당 파일이 없습니다: {files}"
       changes_default_reason: "리뷰어 피드백에 따라 변경이 필요해요"
       reviewer_suffix: " — 리뷰어 @{reviewer}"
       implementer_suffix: " → 구현자 @{implementer}"

@@ -73,8 +73,8 @@ Rules for tool code:
 ## Toolsets (`tools/toolsets.py`)
 
 Single `TOOLSETS` dict; read it for the current names and don't assert the list in tests.
-Per-platform selection is `platform_toolsets.<platform>` in config.yaml, written by `hermes tools`;
-`agent.disabled_toolsets` is subtracted last. `browser_exec` is the
+`hermes tools` writes `platform_toolsets.<platform>`; `agent.disabled_toolsets` filters it before
+the active context engine's tools are added. `browser_exec` is the
 one core browser tool (beside `browser_cdp` / `browser_dialog` / `browser_vault`, all CDP).
 
 ## Browser runtime

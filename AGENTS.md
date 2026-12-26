@@ -53,7 +53,7 @@ isolation is often the design (profiles are islands on purpose), an absence can 
 and a fix that cannot point to the line where the bug manifests has an unverified premise.
 
 **Prove it live:** run the real surface (CLI, TUI, Desktop, gateway) on `main` and on the fix, with
-a temp `HERMES_HOME`; mocks are not proof. Desktop changes show before/after screenshots.
+a temp `HERMES_HOME`; mocks are not proof. Desktop UI changes show before/after shots.
 
 **Reviewing:** block on what an ordinary user will plausibly hit AND be hurt by (broken feature, lost
 work, leaked secret, unapproved spend, regression). Contrived races and style are not blockers.
@@ -132,8 +132,8 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 - **Dependencies carry upper bounds** (`>=floor,<next_major`; git URLs and Actions pinned to a SHA);
   after editing `pyproject.toml` run `hermes pm lock` and commit `uv.lock`; never mutate a Hermes
   environment with raw pip/uv.
-- **TypeScript (desktop, TUI):** feature-owned nanostores over threaded state, narrow hooks,
-  `interface` for props and shared shapes, tables over condition ladders.
+- **Desktop/TUI TS:** feature nanostores, thin roots, narrow hooks, colocated actions, `interface`
+  for props/shared shapes, dispatch tables over ladders.
 - **Don't add core/plugin crossings:** core never imports a specific bundled plugin, and plugins
   use only the published plugin API (`hermes_cli/data/plugin_api.json`, `ctx`).
   `scripts/boundary_lint.py` fails the test suite (not `scripts/check`) on new ones.

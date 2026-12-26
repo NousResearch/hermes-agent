@@ -83,6 +83,27 @@ afterEach(() => {
 })
 
 describe('submission intent destinations', () => {
+  it('refuses an older queued draft with too many images before staging or submitting it', async () => {
+    const { deps, requestGateway } = setup()
+    $connection.set({ connectionId: 'local', wsUrl: 'ws://localhost/ws?native_dial=1' } as never)
+
+    const attachments = Array.from({ length: 11 }, (_, index) => ({
+      id: String(index),
+      kind: 'image' as const,
+      label: 'photo.png',
+      path: '/cache/photo.png'
+    }))
+
+    const { result } = renderHook(() => useSubmitPrompt(deps))
+
+    await act(async () => {
+      expect(await result.current('queued images', { attachments, fromQueue: true })).toBe(false)
+    })
+    expect(deps.syncAttachmentsForSubmit).not.toHaveBeenCalled()
+    expect(requestGateway.mock.calls.some(call => call[0] === 'prompt.submit')).toBe(false)
+    expect(storedJournal()).toEqual({})
+  })
+
   it('wakes a sleeping tile owner for attachment staging before prompt.submit', async () => {
     const { $connectionsRegistry } = await import('@/store/connection-registry-state')
     const gateway = await vi.importActual<typeof Gateway>('@/store/gateway')

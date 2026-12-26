@@ -425,3 +425,39 @@ def test_engine_that_returns_an_empty_transcript_logs_one_aborted_record(caplog,
     assert (record["commit_status"], record["failure_class"]) == ("aborted", "empty_transcript")
     assert (record["trigger_source"], record["method"]) == ("pre_api", "none")
     assert [(row["outcome"], row["failure_class"]) for row in shared_metric_rows] == [("failed", "empty_transcript")]
+
+
+def _adopt_child(agent, _db, _parent_sid, _store=None):
+    agent.session_id = "adopted-child"
+    return [{"role": "user", "content": "child transcript"}]
+
+
+def _unreadable_ownership(_db, _sid, _store=None):
+    raise OSError("database is locked")
+
+
+@pytest.mark.parametrize(
+    ("ownership_patch", "expected"),
+    [
+        # The lease found the parent already rotated and adopted the live child.
+        ({"_session_was_rotated_by_compression": lambda _db, _sid, _store=None: True, "_adopt_live_compression_child": _adopt_child},
+         ("skipped", "session_ownership_lost")),
+        # The ownership lookup itself failed: ownership is unknown, not lost.
+        ({"_session_was_rotated_by_compression": _unreadable_ownership}, ("aborted", "session_ownership_unreadable")),
+    ],
+)
+def test_ownership_exit_records_the_session_the_attempt_ran_in(caplog, tmp_path, ownership_patch, expected):
+    agent = _Agent(_compressor())
+    agent._session_db = storage_handle(tmp_path)
+    agent.persistence = agent._session_db
+    seed_session(agent._session_db, agent.session_id, "cli", model="test/main-model")
+
+    with patch.multiple("agent.conversation_compression", **ownership_patch), \
+            patch.object(agent.context_compressor, "_generate_summary") as summary:
+        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
+            compress_context(agent, _messages(), "system prompt", approx_tokens=80_000, trigger="post_tool")
+
+    summary.assert_not_called()
+    [record] = _attempt_records(caplog)
+    assert (record["commit_status"], record["failure_class"]) == expected
+    assert (record["session_id"], record["trigger_source"]) == ("session-effect-test", "post_tool")

@@ -225,6 +225,10 @@ from agent.compaction.conversation_compression_context_engine import (
     _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
     finalize_context_engine_compression_notification,
 )
+from agent.compaction.conversation_compression_recovery import (
+    _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _rebind_session_context,
+    _reopen_orphaned_parent, _session_was_rotated_by_compression, recover_rotated_compression_session,
+)
 
 
 # The executor queue is unbounded and a queued job would run stale, so admission is capped at the worker
@@ -1491,6 +1495,11 @@ def compress_context(
     except BaseException:
         lease.release()
         raise
+    # A parent an older worker already closed by compression is never compacted: adopt its live continuation.
+    _adopted = current and _adopt_if_parent_rotated(
+        agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
+    if _adopted:
+        return _adopted
     # A contender queued behind a committed compaction holds pre-commit history (#134239).
     if not (current and _rows_known) or held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store):

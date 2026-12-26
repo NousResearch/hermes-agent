@@ -351,6 +351,10 @@ Consumers observe the commit rather than diffing session ids:
 committed a new session id linked to the previous one via `parent_session_id`, is gone; an existing
 `in_place: false` logs a one-time deprecation warning and compacts in place. Lineage that older
 releases wrote stays readable: resume, session lists and search still walk `parent_session_id` chains.
+An agent still bound to a parent an older build closed by compression moves onto its live
+continuation at turn start, and a compaction under the lease adopts that continuation instead of
+summarizing the closed parent. A compression-closed orphan (no continuation, no live compression
+lease) is reopened. None of these paths creates a session.
 
 Canonical `/compress` uses the session's frozen `min_tail_user_messages` setting too. It
 soft-archives the current physical transcript, keeps the logical admission owner and

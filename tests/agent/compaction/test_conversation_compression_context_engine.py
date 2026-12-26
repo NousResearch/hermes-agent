@@ -39,13 +39,22 @@ def test_facade_reexports_the_moved_names():
         assert getattr(facade, name) is getattr(engine_module, name)
 
 
-def test_rotation_helpers_are_gone_from_the_facade():
+def test_rotation_writers_are_gone_from_the_facade():
     for name in (
-        "recover_rotated_compression_session", "_adopt_live_compression_child", "_adopt_if_parent_rotated",
-        "_adopt_grown_durable_parent", "_carry_session_state_to_child", "_compression_child_source",
-        "_hand_off_session_segment", "_publish_rotated_compaction",
+        "_publish_rotated_compaction", "_adopt_grown_durable_parent", "_carry_session_state_to_child",
+        "_compression_child_source",
     ):
         assert not hasattr(facade, name)
+
+
+def test_read_side_recovery_stays_on_the_facade():
+    from agent.compaction import conversation_compression_recovery as recovery
+
+    for name in (
+        "recover_rotated_compression_session", "_adopt_live_compression_child", "_adopt_if_parent_rotated",
+        "_session_was_rotated_by_compression", "_reopen_orphaned_parent", "_hand_off_session_segment",
+    ):
+        assert getattr(facade, name) is getattr(recovery, name)
 
 
 @given(persistence=st.one_of(st.none(), st.integers(), st.text(max_size=8)), accepts=st.booleans(), var_kw=st.booleans())

@@ -40,7 +40,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from persistence.conversation.messages import CooldownSnapshot, NewMessage
+from persistence.conversation.messages import CooldownSnapshot, NewMessage, ReplaceMode
 from persistence.core.errors import PermanentStoreError
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
@@ -1904,3 +1904,44 @@ def test_exact_cooldown_restore_api_propagates_sqlite_write_failure(
             CooldownSnapshot(True, time.time() + 10.0, "must propagate"),
         )
     assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
+
+
+def test_delayed_contender_adopts_unique_rotated_child(tmp_path: Path) -> None:
+    """A stale agent must continue on the winner's compacted child transcript."""
+    db = storage_handle(tmp_path)
+    parent_sid = "STALE_PARENT"
+    child_sid = "CANONICAL_CHILD"
+    seed_session(db, parent_sid, "webui")
+    db.sessions.end(parent_sid, "compression")
+    seed_session(db, child_sid, "webui", parent_session_id=parent_sid)
+    compacted = [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+        {"role": "assistant", "content": "compacted tail"},
+    ]
+    db.messages.replace_transcript(child_sid, [NewMessage.from_live(message) for message in compacted], ReplaceMode.DESTRUCTIVE)
+
+    agent = _build_agent_with_db(db, parent_sid)
+    stale_messages = [
+        {"role": "user", "content": "stale"},
+        {"role": "assistant", "content": "x" * 1000},
+    ]
+    recovered, _system_prompt = agent._compress_context(
+        stale_messages, "sys", approx_tokens=120_000
+    )
+
+    assert agent.session_id == child_sid
+    assert [(m["role"], m["content"]) for m in recovered] == [
+        ("user", "[CONTEXT COMPACTION] summary"),
+        ("assistant", "compacted tail"),
+    ]
+    assert agent._session_db_created is True
+    assert agent._flushed_db_message_session_id == child_sid
+    assert agent._last_flushed_db_idx == len(recovered)
+    agent.context_compressor.compress.assert_not_called()
+    lifecycle_args, lifecycle_kwargs = agent.context_compressor.on_session_start.call_args
+    assert lifecycle_args == (child_sid,)
+    assert lifecycle_kwargs["boundary_reason"] == "compression"
+    assert lifecycle_kwargs["old_session_id"] == parent_sid
+    # A context engine other than the built-in compressor gets the agent's SessionDB over db's profile.
+    assert lifecycle_kwargs["session_db"] is agent._context_engine_session_db
+    assert lifecycle_kwargs["session_db"].get_session(child_sid) == db.sessions.get(child_sid).as_session_row()

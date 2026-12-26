@@ -693,7 +693,8 @@ def test_route_mutations_do_no_storage_io_under_the_session_store_lock(tmp_path,
     switched = store.switch_session(keys[0], "sid-target")
     assert reset is not None and switched is not None
     assert store.restore_route(reset, expected_session_id="sid-target")
-    assert store.release_route(keys[0], reset.session_id)
+    assert store.adopt_compression_child(keys[0], reset.session_id, "sid-child")
+    assert store.release_route(keys[0], "sid-child")
     assert store.remove_by_session_id(removed_sid) == 1
     assert store.rekey_profile_routing("default", "renamed") == 1
     assert store.purge_profile_routing("renamed") == 1
@@ -753,6 +754,8 @@ _ROUTE_MUTATIONS = {
     "restore_route": (lambda s: s.restore_route(
         SessionEntry.from_dict({**s._entries[_KEY].to_dict(), "session_id": "sid-restored"}),
         expected_session_id="sid-old"), _expect_sid(_KEY, "sid-restored")),
+    "adopt_compression_child": (lambda s: s.adopt_compression_child(_KEY, "sid-old", "sid-child"),
+                                _expect_sid(_KEY, "sid-child")),
     "set_model_override": (lambda s: s.set_model_override(_KEY, {"model": "m2", "provider": "openai"}),
                            _expect_override),
     "prune_old_entries": (lambda s: (_idle_since(s, days=30), s.prune_old_entries(7)), _expect_gone(_KEY)),

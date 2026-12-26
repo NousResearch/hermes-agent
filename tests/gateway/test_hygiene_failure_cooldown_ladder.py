@@ -200,7 +200,7 @@ class TestHygieneCompactionRecovered:
     """
 
     BASE = dict(
-        aborted=False, in_place=True,
+        aborted=False, rotated=True, in_place=False,
         msg_count=220, new_count=100,
         approx_tokens=50_000, new_tokens=30_000,
     )
@@ -208,7 +208,7 @@ class TestHygieneCompactionRecovered:
     def _call(self, **over):
         return hygiene_compaction_recovered(**{**self.BASE, **over})
 
-    def test_in_place_compaction_with_reduction_is_recovery(self):
+    def test_real_rotation_with_reduction_is_recovery(self):
         assert self._call() is True
 
     def test_abort_is_never_recovery(self):
@@ -218,7 +218,7 @@ class TestHygieneCompactionRecovered:
         """The degenerate #21301 path: not aborted, but nothing was rewritten.
 
         Deliberately passes counts that WOULD read as progress, so this binds
-        the in_place guard specifically. Using equal counts here would
+        the rotated/in_place guard specifically. Using equal counts here would
         pass vacuously — the progress predicate already rejects those, so the
         guard could be deleted and the test would still pass.
         """
@@ -227,7 +227,10 @@ class TestHygieneCompactionRecovered:
 
         assert compression_made_progress(220, 100, 50_000, 30_000) is True
         # ...but with nothing rewritten it must still not count as recovery.
-        assert self._call(in_place=False) is False
+        assert self._call(rotated=False, in_place=False) is False
+
+    def test_in_place_compaction_counts(self):
+        assert self._call(rotated=False, in_place=True) is True
 
     def test_row_drop_with_flat_tokens_is_recovery(self):
         """Rows dropping is progress even when the summary keeps tokens flat.

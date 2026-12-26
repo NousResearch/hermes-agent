@@ -175,20 +175,21 @@ def _reset_hygiene_failure_streak(gateway, session_key: str) -> None:
 
 
 def hygiene_compaction_recovered(
-    *, aborted: bool, in_place: bool, msg_count: int, new_count: int,
+    *, aborted: bool, rotated: bool, in_place: bool, msg_count: int, new_count: int,
     approx_tokens: int, new_tokens: int) -> bool:
     """True when a hygiene run actually recovered the session (extracted to be unit testable).
 
     Requires no abort, a real rewrite (the no-op path reuses pre-compression counts) and material shrink per
     :func:`compression_made_progress` (a bare ``<`` misses row-count wins and counts estimate noise).
 
-    * the compressor did not abort (no summary produced at all); * the transcript was actually compacted in
-    place. The degenerate "did not compact in place" path (#21301) reuses the pre-compression counts, so
-    relying on the numbers alone would read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
+    * the compressor did not abort (no summary produced at all); * the transcript was actually rewritten —
+    compacted in place, or moved to a live continuation an older build had published (``rotated``). The
+    degenerate path that did neither (#21301) reuses the pre-compression counts, so relying on the numbers
+    alone would read a no-op as success; * the request materially shrank, per the canonical :func:`compression_made_progress`
     (#39548) — a row-count drop counts even when the summary keeps the token estimate flat, and a sub-5%
     token wobble does not count at all.
     """
-    if aborted or not in_place:
+    if aborted or not (rotated or in_place):
         return False
     return compression_made_progress(msg_count, new_count, approx_tokens, new_tokens)
 

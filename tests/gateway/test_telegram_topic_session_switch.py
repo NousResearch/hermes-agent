@@ -268,27 +268,40 @@ async def test_handoff_suspended_after_its_switch_does_not_undo_a_newer_resume(t
 
 
 @pytest.mark.asyncio
-async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp_path):
-    """A /compress (or cache-edge compaction) of the old session commits in place after a /resume moved
-    the topic: it must neither take back the route nor the topic binding, or the next message's
+@pytest.mark.parametrize("resume_lands", ["during the summary", "right after the route adopted the child"])
+async def test_compaction_finishing_after_a_resume_keeps_the_resumed_session(tmp_path, resume_lands):
+    """A rotating /compress (or cache-edge compaction) of the old session commits after a /resume moved
+    the topic: its child must neither take the route nor the topic binding, or the next message's
     binding heal switches the topic back to the old conversation."""
-    db, runner = _bound_topic(tmp_path, "newer")
+    db, runner = _bound_topic(tmp_path, "newer", "parent-child")
     db.sessions.set_title("newer", "Newer Work")
     key = build_session_key(_make_source(thread_id=THREAD))
     compacting = _entry(key, "parent")  # the entry the compaction resolved before its summary ran
     store = runner._async_session_store
+    routes = {key: "parent"}
 
-    await runner._handle_resume_command(_make_event("/resume Newer Work", thread_id=THREAD))
+    async def resume():
+        await runner._handle_resume_command(_make_event("/resume Newer Work", thread_id=THREAD))
+        routes[key] = "newer"
+
+    async def adopt(k, parent, child):  # the store's lock-held compare-and-swap
+        if routes.get(k) != parent:
+            return False
+        routes[k] = child
+        if resume_lands != "during the summary":
+            await resume()
+        return True
+
+    if resume_lands == "during the summary":
+        await resume()
+    store.adopt_compression_child = adopt
+    store.persist_rotated_compression_child = AsyncMock(return_value=True)
     store.update_session = AsyncMock()
 
-    await runner._persist_manual_compression(
-        SimpleNamespace(session_id="parent", _last_compaction_in_place=True), compacting,
-        _make_source(thread_id=THREAD), [])
+    await runner._persist_manual_compression(SimpleNamespace(session_id="parent-child"), compacting,
+                                             _make_source(thread_id=THREAD), [])
 
     assert runner.session_store.peek_session_id(key) == _bound_session(db) == "newer"
-    # The route write is fenced on the compacted session id, so it cannot clobber the resumed route.
-    for call in store.update_session.await_args_list:
-        assert call.kwargs.get("expected_session_id") == "parent"
 
 
 @pytest.mark.asyncio

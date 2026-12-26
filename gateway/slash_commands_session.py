@@ -951,10 +951,12 @@ class GatewaySessionCommandsMixin:
             if not result.committed:
                 status = "failed" if (result.summary or {}).get("aborted") else "noop"
                 return ManualCompressionOutcome(reply_text, status)
-            compacted_id = session_entry.session_id
-            await self._persist_manual_compression(
+            compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
+            adopted = await self._persist_manual_compression(
                 tmp_agent, session_entry, source, result.after_messages,
                 touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
+            if not adopted:
+                return ManualCompressionOutcome(reply_text, "noop")
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
             # pre-compaction context until told, since no turn of its own publishes usage.
@@ -1011,24 +1013,54 @@ class GatewaySessionCommandsMixin:
         tmp_agent.platform = _GATEWAY_HYGIENE_PLATFORM
         refresh_auto_cache_ttl(tmp_agent)
         tmp_agent._print_fn = lambda *a, **kw: None
-        # close() must not end the live session the gateway entry points at.
+        # close() must not end the rotated session the gateway entry now points at.
         tmp_agent._end_session_on_close = False
         return tmp_agent
 
-    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> None:
-        """Commit a manual /compress result to the session store. In-place compaction already archived +
-        inserted rows on the same session id, and a rewrite would DELETE the archive; a result without
-        the in-place flag means the commit FAILED, so the original transcript is kept (#44794)."""
+    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> bool:
+        """Commit a manual /compress result to the session store.  Rotation (new continuation id)
+        makes the NEW session durable (already published, else rewritten) so the original stays searchable;
+        persist BEFORE repointing so a failed write is fatal and old history stays reachable.
+        In-place compaction already archived + inserted rows, and a rewrite would DELETE the
+        archive; an unchanged id without in-place means rotation FAILED.
+        Returns True when adopted/committed, False when an attached route moved on mid-summary."""
         from gateway.session_detached import detached_route_of
 
-        if not getattr(tmp_agent, "_last_compaction_in_place", False):
+        new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        detached = detached_route_of(source) is not None
+        if new_session_id != session_entry.session_id:
+            if detached:
+                # Register the owner hint BEFORE persisting so secondary-profile by-id writes/reads
+                # resolve to the secondary profile's store rather than the launch home.
+                self.session_store._lazy("_session_owner_hints", dict)[new_session_id] = session_entry.session_key  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            # Published child is already durable; a rewrite would drop rows cloned at publish.
+            if not await sessions.persist_rotated_compression_child(
+                    session_entry.session_id, new_session_id, compressed):
+                raise RuntimeError(f"failed to persist compressed transcript for session {new_session_id}")
+            if detached:
+                # Detached sessions have no entry in SessionStore._entries (detached_entry() reads
+                # persistence.lineage.tip() directly) and must never retarget the chat's topic binding.
+                session_entry.session_id = new_session_id
+            else:
+                if not await sessions.adopt_compression_child(
+                        session_entry.session_key, session_entry.session_id, new_session_id):
+                    # A /resume or /new moved the route while the summary ran: the child stays a durable
+                    # continuation of the old session, but repointing the route or the topic binding to
+                    # it would undo that switch (the next message's binding heal follows the binding).
+                    logger.info("Manual /compress: route %s moved off %s during compaction; child %s not adopted",
+                                session_entry.session_key, session_entry.session_id, new_session_id)
+                    return False
+                session_entry.session_id = new_session_id
+                await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
+                                        reason="compress-command")
+        elif not getattr(tmp_agent, "_last_compaction_in_place", False):
             logger.warning(
-                "Manual /compress: compaction did not commit in place — preserving original transcript "
-                "instead of overwriting it (#44794).")
-        if detached_route_of(source) is None:
-            await self.async_session_store.update_session(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                session_entry.session_key, last_prompt_tokens=0, touch_activity=touch_activity,
-                expected_session_id=session_entry.session_id)
+                "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
+                "mode is off — preserving original transcript instead of overwriting it (#44794).")
+        if not detached:
+            await sessions.update_session(session_entry.session_key, last_prompt_tokens=0, touch_activity=touch_activity,
+                                          expected_session_id=session_entry.session_id)
+        return True
 
     # ------------------------------------------------------------------------ /topic
 

@@ -57,24 +57,40 @@ def _head_sha(root):
 # ── read_git_head ────────────────────────────────────────────────────
 
 
-def test_git_selection_uses_pm_public_package_reader(repo, monkeypatch):
+@pytest.fixture
+def pm_git(monkeypatch):
+    """pm reports a pinned git (this machine's own); yields ``(its path, the names pm was asked for)``."""
     from types import SimpleNamespace
     import pm
 
     command = shutil.which("git")
     assert command is not None
-    binary = Path(command)
     requests = []
 
     def installed(name):
         requests.append(name)
-        return SimpleNamespace(binary=binary)
+        return SimpleNamespace(binary=Path(command))
 
     monkeypatch.setattr(pm, "installed_package", installed)
-    monkeypatch.setattr("hermes_cli.boot_bootstrap.sys.platform", "win32")  # the one platform pm ships git for
+    return str(Path(command)), requests
 
-    assert read_git_head(repo) == _head_sha(repo)
+
+def test_git_selection_uses_pm_public_package_reader(pm_git):
+    pinned, requests = pm_git
+    assert boot_bootstrap._git_binary() == pinned
     assert requests == ["git"]
+
+
+@pytest.mark.platforms("windows")
+def test_the_boot_sha_read_runs_pm_git_on_windows(repo, pm_git):
+    assert read_git_head(repo) == _head_sha(repo)
+    assert pm_git[1] == ["git"]
+
+
+@pytest.mark.platforms("posix")
+def test_the_boot_sha_read_does_not_ask_pm_where_it_ships_no_git(repo, pm_git):
+    assert read_git_head(repo) == _head_sha(repo)
+    assert pm_git[1] == []
 
 
 def test_read_git_head_worktree_gitfile(repo, tmp_path):

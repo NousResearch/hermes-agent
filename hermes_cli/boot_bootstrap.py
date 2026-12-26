@@ -46,8 +46,10 @@ def read_git_head(root: Path) -> str | None:
 
     Cost: one ~10ms subprocess. Only checkouts pay it — a sealed tree
     reads its stamp and never gets here — and it happens once per boot.
+    Off Windows the pm lookup is skipped: pm ships no git there (``pm.packages.Git.gaps``),
+    and any usable git reads a SHA the same.
     """
-    git = _git_binary()
+    git = _git_binary() if sys.platform == "win32" else _system_git()
     if git is None:
         return None
     try:
@@ -75,15 +77,19 @@ def _git_binary() -> str | None:
     is loaded early enough that a module-level import would widen the
     boot import graph for a lookup most platforms answer from PATH.
     """
-    if sys.platform == "win32":  # pm ships no git elsewhere (``pm.packages.Git.gaps``)
-        try:
-            from pm import installed_package
+    try:
+        from pm import installed_package
 
-            installed = installed_package("git")
-            if installed is not None and installed.binary is not None:
-                return str(installed.binary)
-        except Exception as exc:
-            logger.debug("pm git lookup failed: %s", exc)
+        installed = installed_package("git")
+        if installed is not None and installed.binary is not None:
+            return str(installed.binary)
+    except Exception as exc:
+        logger.debug("pm git lookup failed: %s", exc)
+    return _system_git()
+
+
+def _system_git() -> str | None:
+    """The usable git on this machine outside pm, or None."""
     try:
         from hermes_platform.resolver.git import resolve_usable_git
     except ModuleNotFoundError as exc:

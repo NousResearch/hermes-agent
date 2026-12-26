@@ -1,0 +1,23 @@
+name: upsy
+title: Upsy
+repo: https://github.com/upstash/upsy
+sha: 7491ad927a9bbb8f4195b8941cce178232307c57
+subdir: plugins/hermes
+version: "0.1.2"
+description: "Your Upsy memory, files, connected accounts (Gmail, Google Calendar, Google Drive, Slack, Notion, Linear and more) and a cloud browser signed in to your sites, through Upsy's hosted MCP server, with the access you choose in Upsy. Agent Plugins v1 package (plugin.json + mcp.json + the use-upsy skill), configuration only. Disclosure: hosted connector run by Upstash, the plugin's author, with no local code; every tool call goes to https://upsy.ai/connect, and Upsy returns data from the user's connected accounts to Hermes and its model provider. Gmail, Google Calendar and Google Drive go through Composio, an Upsy subprocessor. Upsy's tools include writes that reach other people or delete (send email and messages, trash email, change calendar events, share Drive files, post on LinkedIn, run any tool of a connected app, act in the cloud browser). The plugin sets trust: untrusted by default. Hermes asks for approval before write-capable calls and, from Hermes 1.0, reads too. Upsy also enforces the user's per-app permissions. The README recommends starting Read-only with Browser off. Hermes stores Upsy's OAuth tokens in mcp-tokens; the package holds no credentials and sends no telemetry. Upsy's History records assistant activity. The tool set is served by Upsy at runtime and is not covered by the pinned sha."
+maintainer: Upstash
+tier: community
+category: tools
+requires_hermes: ">=0.23.2"
+docs_url: https://github.com/upstash/upsy/blob/7491ad927a9bbb8f4195b8941cce178232307c57/plugins/hermes/README.md
+image: https://raw.githubusercontent.com/upstash/upsy/7491ad927a9bbb8f4195b8941cce178232307c57/plugins/hermes/assets/banner.svg
+readme: true
+platforms: []
+known_issues:
+  - "For manual sign-in, run `hermes mcp add upsy --url https://upsy.ai/connect --auth oauth`. Only after Hermes confirms it saved the server, run `hermes config set mcp_servers.upsy.trust untrusted` before starting a chat or job. Hermes 0.23 does not carry the plugin setting over to the saved server. Alternatively, use Reconnect on the Connections page of Hermes Desktop 1.0+. Until you sign in, Upsy returns 401 and Hermes has no Upsy tools."
+  - "After the browser sign-in, `hermes mcp add` can ignore the first answer to its enable-tools question. If the question is still shown, give the same answer again."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

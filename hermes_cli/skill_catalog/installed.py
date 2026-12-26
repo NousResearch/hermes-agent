@@ -1,9 +1,10 @@
 """Optional provider metadata joined to stock installed rows by on-disk skill path."""
+import functools
 import logging
 from pathlib import Path
 
 from hermes_constants import get_hermes_home
-from hermes_cli.skill_catalog.provenance import managed
+from hermes_cli.skill_catalog import provenance
 from hermes_cli.skill_catalog.registry import snapshot
 from hermes_cli.skill_catalog.service import pages
 from hermes_cli.skill_catalog.validation import CatalogError
@@ -22,13 +23,27 @@ def _records():
     return records
 
 
+def _marker_lookup():
+    """``provenance.managed``, with one manifest scan however many skills are marked."""
+    # A gateway updated in place still holds the provenance module it loaded at boot (the skill tools
+    # import it), from before managed_among existed.
+    among = getattr(provenance, 'managed_among', None)
+    if among is None:
+        return provenance.managed
+    plugins = functools.cache(provenance.installed_plugins)
+    return lambda directory: among(directory, plugins)
+
+
 def extend_installed_rows(rows, discover=None):
     """``discover`` (the hub routes' scoped plugin lookup) runs once, only when some row is
     provider-managed, before provider data is read: a fresh process lists a consented provider's
     skills as installed instead of unavailable until a hub route happens to load it."""
-    from tools.skills_tool import _skill_catalog
     home = get_hermes_home()
-    paths = {s['load_name']: s['path'].parent for s in _skill_catalog(skip_disabled=True)}
+    paths = {}
+    if not all(row.get('path') for row in rows):
+        from tools.skills_tool import _skill_catalog
+        paths = {s['load_name']: s['path'].parent for s in _skill_catalog(skip_disabled=True)}
+    managed = _marker_lookup()
     marked = []
     for row in rows:
         directory = Path(row['path']) if row.get('path') else paths.get(row['name'])

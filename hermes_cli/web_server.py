@@ -396,10 +396,10 @@ def should_require_dashboard_auth(
 
 
 # Compress finite JSON/text payloads >= 1 KiB when the client negotiates gzip (RFC 9110 q-values).
-# Registered BEFORE all ``@app.middleware("http")`` (BaseHTTPMiddleware) layers so it runs
-# closest to the route handlers where single-shot responses still carry exact Content-Length
-# and ``more_body=False`` (otherwise BaseHTTPMiddleware turns every response into a stream,
-# bypassing minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
+# Registered BEFORE the auth/Host/health HTTP middlewares so it runs closest to the route
+# handlers, where single-shot responses still carry exact Content-Length and ``more_body=False``
+# (a BaseHTTPMiddleware inside it would turn every response into a stream, bypassing
+# minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
 # media, text/event-stream, WebSockets, and already-compressed types; offloads >= 128 KiB to a worker.
 from fastapi.middleware.gzip import GZipMiddleware
 from starlette.datastructures import Headers as _StarletteHeaders
@@ -462,7 +462,16 @@ class _NegotiatedGZipMiddleware(GZipMiddleware):
         await responder(scope, receive, send)
 app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
 
-@app.middleware("http")
+from hermes_cli.inline_http_middleware import InlineHTTPMiddleware
+
+
+def _http_middleware(dispatch):
+    """``@app.middleware("http")`` for a gate: no per-layer task and channel (``inline_http_middleware``)."""
+    app.add_middleware(InlineHTTPMiddleware, dispatch=dispatch)
+    return dispatch
+
+
+@_http_middleware
 async def _requested_profile_secrets(request: Request, call_next):
     """Registered before the auth middlewares (runs after every auth gate): an authenticated
     ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
@@ -484,7 +493,7 @@ async def _requested_profile_secrets(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
+@_http_middleware
 async def host_header_middleware(request: Request, call_next):
     """Reject requests whose Host header doesn't match the bound interface (DNS rebinding, GHSA-ppp5-vxwm-4cf7)."""
     # app.state.bound_host is set by start_server() at listen time.
@@ -515,7 +524,7 @@ from hermes_cli.web_server_dashboard import (
 from hermes_cli.web_server_plugin_profiles import forward_secondary_plugin_request, plugin_request_scope
 
 
-@app.middleware("http")
+@_http_middleware
 async def _plugin_api_runtime_gate(request: Request, call_next):
     """Block requests to disabled plugin API routes at request time
     (:func:`_plugin_api_request_refused`).
@@ -545,11 +554,11 @@ async def _plugin_api_runtime_gate(request: Request, call_next):
     return await call_next(request)
 
 
-# The same gate for WebSocket upgrades: ``@app.middleware("http")`` passes those through untouched.
+# The same gate for WebSocket upgrades: ``_http_middleware`` passes those through untouched.
 app.add_middleware(PluginApiWebSocketGate)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _dashboard_auth_gate(request: Request, call_next):
     """OAuth gate — active only when start_server flags ``auth_required``; pass-through on loopback.
 
@@ -559,7 +568,7 @@ async def _dashboard_auth_gate(request: Request, call_next):
     return await gated_auth_middleware(request, call_next)
 
 
-@app.middleware("http")
+@_http_middleware
 async def auth_middleware(request: Request, call_next):
     """Require the session token on all /api/ routes except the public list.
 
@@ -582,7 +591,7 @@ async def auth_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-@app.middleware("http")
+@_http_middleware
 async def _token_auth_seam(request: Request, call_next):
     """Outermost auth seam: bearer-token auth for opted-in routes (registered LAST = runs FIRST).
 
@@ -655,6 +664,9 @@ class DashboardHealth:
 DASHBOARD_HEALTH = DashboardHealth()
 
 
+# The one layer that stays a ``BaseHTTPMiddleware``: its task is the boundary that keeps context the
+# gates and routes bind (a ticket's or ``?profile=`` home) out of the server's ``send``, from which uvicorn
+# starts the connection's next pipelined request, and it closes a body whose stream failed part-way.
 @app.middleware("http")
 async def _dashboard_health_middleware(request: Request, call_next):
     """Outermost non-CORS middleware: count unhandled exceptions and 5xx; re-raises, never alters."""
@@ -688,7 +700,7 @@ class _LocalOriginCORSMiddleware(CORSMiddleware):
 # read/modify config and secrets; any local port would let a page on another port read
 # index.html's session token.
 #
-# Registered AFTER all ``@app.middleware("http")`` decorators so it is the
+# Registered AFTER every HTTP middleware above so it is the
 # *outermost* middleware (Starlette's onion: last-added runs first).
 # Without this, an OPTIONS preflight from a cross-origin SPA hits the auth
 # middlewares before CORS can answer, producing 401 instead of 204 + headers.

@@ -59,17 +59,17 @@ from hermes_cli.web_models import (
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
 from utils import atomic_write_bytes
 
-# v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
-# credential_locations existed.
+# A gateway updated in place still holds the agent.file_safety it loaded at boot, from before these names
+# existed (v0.23.3 and earlier for the first two). Without stores_near a listing checks every store.
 _file_safety = importlib.import_module("agent.file_safety")
 hermes_credential_homes = getattr(_file_safety, "hermes_credential_homes", _file_safety._credential_store_dirs)
 credential_locations = getattr(_file_safety, "credential_locations", resolved_home_credential_stores)
+stores_near = getattr(_file_safety, "stores_near", lambda stores, base: stores)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
-_profile_scope = late("_profile_scope", "hermes_cli.web_server_profiles")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 get_hermes_home = late("get_hermes_home", "hermes_cli.config")
 load_config = late("load_config", "hermes_cli.config")
@@ -156,11 +156,12 @@ def _is_sensitive_path(path: PurePath) -> bool:
 
 def _local_stores() -> tuple[set[str], list[str], list[str]]:
     """The resolved home and Hermes credential stores (``mcp-tokens -> ~/elsewhere`` names no store
-    once resolved) and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
+    once resolved) as ``deny_key`` text and, case-folded, the Hermes-home-only store paths (``<home>/backend_migration``
     and ``.json``, for the active home, the root and every profile home)."""
     files, dirs = credential_locations()
-    return set(files), list(dirs), [os.path.join(str(home), name).casefold()
-                                    for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
+    return {deny_key(f) for f in files}, list(dirs), [
+        os.path.join(str(home), name).casefold()
+        for home in hermes_credential_homes() for name in _HOME_ONLY_STORES]
 
 
 def _is_home_only_store(real: str, anchored: list[str]) -> bool:
@@ -183,7 +184,7 @@ def _is_local_sensitive_path(
         real = real if real is not None else os.path.realpath(path)
     except (OSError, ValueError):
         return True  # fail closed: a path that cannot be resolved cannot be cleared
-    return (deny_key(real) in {deny_key(f) for f in files} or any(deny_path_under(real, d) for d in dirs)
+    return (deny_key(real) in files or any(deny_path_under(real, d) for d in dirs)
             or _is_home_only_store(real, anchored))
 
 
@@ -394,7 +395,7 @@ def _fs_default_cwd(profile: Optional[str] = None) -> str:
     ``terminal.cwd`` when that names a folder, else the home folder."""
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, build_profile_terminal_scope
 
-    with _profile_scope(profile) as scoped:
+    with _config_profile_scope(profile) as scoped:
         if scoped is None:
             # The serving process's own profile: its startup bridged terminal.cwd into
             # TERMINAL_CWD. A placeholder terminal.cwd counts as unset, so TERMINAL_CWD answers.
@@ -444,7 +445,7 @@ def resolve_ssh_terminal_config(profile: Optional[str] = None) -> tuple[str, dic
     """
     from terminal_backends.config import coerce_ssh_remote_cwd
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
         profile_env = load_env()
         # The adapter dials outside this scope; map the profile's own Hermes dirs while its home is bound.
@@ -510,7 +511,7 @@ def _is_host_file(path: str, profile: Optional[str]) -> bool:
         return False  # not on this host: the workspace's to answer
     from hermes_cli.home_layout import HomeLayout
 
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         home = get_hermes_home()
         caches = HomeLayout.for_home(home).media_cache_dirs()
     for cache in caches:
@@ -822,11 +823,13 @@ def list_managed_files(request: Request, path: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
     stores, base = _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with _io_errors("Directory is not readable", "Could not read directory"), os.scandir(target) as scan:
         entries = []
         for entry in scan:
             entry_path = Path(entry.path)
-            if _is_local_sensitive_path(entry_path, stores, _scan_entry_realpath(base, entry)):
+            real = _scan_entry_realpath(base, entry)
+            if _is_local_sensitive_path(entry_path, stores if real is None else near, real):
                 continue
             metadata = _managed_file_entry(policy, entry_path, skip_missing=True)
             if metadata is not None:
@@ -1204,10 +1207,12 @@ _FS_LIST_ERRNO = (
 
 def _fs_list_entries(target: Path) -> list[dict[str, Any]]:
     entries, stores, base = [], _local_stores(), os.path.realpath(target)
+    near = stores_near(stores, base)
     with os.scandir(target) as scan:
         for entry in scan:
             real = _scan_entry_realpath(base, entry)
-            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(Path(entry.path), stores, real):
+            if entry.name in _FS_READDIR_HIDDEN or _is_local_sensitive_path(
+                    Path(entry.path), stores if real is None else near, real):
                 continue
             entries.append({
                 "name": entry.name,
@@ -1422,7 +1427,7 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:
-    with _profile_scope(profile):
+    with _config_profile_scope(profile):
         terminal = dict(load_config().get("terminal") or {})
     return str(terminal.get("backend") or "local").strip().lower()
 

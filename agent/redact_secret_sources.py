@@ -17,6 +17,7 @@ only: never persisted or logged.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import threading
@@ -179,6 +180,37 @@ def secret_source_values(home: str) -> list[str]:
     return values
 
 
+_MAX_ENCODED_VARIANT_LEN = 512
+
+
+@functools.lru_cache(maxsize=256)
+def _encoded_secret_regex(secret: str) -> re.Pattern[str]:
+    """Match *secret* when any character is percent-encoded (``%2D``) or JSON
+    unicode-escaped (``\\u002d`` / ``\\\\u002d``); linear-time, no nested repeats."""
+    parts: list[str] = []
+    for ch in secret:
+        alts = [re.escape(ch)]
+        hex_alts = ["".join(f"%{byte:02x}" for byte in ch.encode("utf-8"))]
+        if ch == " ":
+            alts.append(r"\+")
+        if ord(ch) <= 0xFFFF:
+            hex_alts.append(rf"\\{{1,2}}u{ord(ch):04x}")
+        alts.append(f"(?i:{'|'.join(hex_alts)})")
+        parts.append(f"(?:{'|'.join(alts)})")
+    return re.compile("".join(parts))
+
+
+def scrub_secret_variants(text: str, secret: str, replacement: str = "***") -> str:
+    """Replace *secret* in *text*, including percent-encoded and JSON ``\\uXXXX`` forms."""
+    if not text or not secret:
+        return text
+    if secret in text:
+        text = text.replace(secret, replacement)
+    if len(secret) <= _MAX_ENCODED_VARIANT_LEN and ("%" in text or "\\u" in text or "\\U" in text):
+        text = _encoded_secret_regex(secret).sub(replacement, text)
+    return text
+
+
 def redact_secret_source_values(text: str) -> str:
     """Exact-substring scrub of the current profile's applied secret-source values."""
     if not _VALUES_BY_HOME or not isinstance(text, str) or not text:
@@ -186,6 +218,5 @@ def redact_secret_source_values(text: str) -> str:
     from hermes_constants import hermes_home_key
 
     for value in secret_source_values(hermes_home_key()):
-        if value in text:
-            text = text.replace(value, REDACTED_SECRET_SOURCE_VALUE)
+        text = scrub_secret_variants(text, value, REDACTED_SECRET_SOURCE_VALUE)
     return text

@@ -45,8 +45,8 @@ from hermes_cli.plugins_manifest import (
 )
 from hermes_cli.plugins_discovery import (
     ENTRY_POINTS_GROUP, _get_disabled_plugins, _get_enabled_plugins, collect_directory_manifests,
-    discover_entrypoint_manifests, gate_manifest, plugin_discovery_suppressed, plugin_tree_signature,
-    resolve_manifest_winners, scan_directory,
+    discover_entrypoint_manifests, entrypoints_after_directory, gate_manifest, plugin_discovery_suppressed,
+    plugin_tree_signature, registry_keys, resolve_manifest_winners, scan_directory,
 )
 from hermes_cli.plugins_loader import (
     PluginHomeMoved, PluginLoaderMixin, _BARE_MODULE_SCOPE, _MODULE_NAMESPACE_LOCK, _NS_PARENT, _evict_modules,
@@ -636,16 +636,19 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         found = self._installed_manifests
         return self._winning_manifests() if found is None else found
 
-    def _winning_manifests(self) -> dict[str, PluginManifest]:
+    def _winning_manifests(
+        self, entry_points: list[PluginManifest] | None = None,
+    ) -> dict[str, PluginManifest]:
         """Read every manifest, without loading any plugin, and settle key collisions."""
         manifests: list[PluginManifest] = self._collect_directory_manifests()
         # Entry points are separate from the directory scan: the startup MCP probe must not import
         # or register them.
-        # An installed directory plugin keeps its identity when its own pip dependency also ships an
-        # entry point under the same name (the pyproject wrapper shape): the directory is what the
-        # user installed, carries catalog provenance and is what update/remove act on.
-        directory_keys = {manifest_key(m) for m in manifests}
-        ep_manifests = [m for m in self._scan_entry_points() if manifest_key(m) not in directory_keys]
+        # A directory key wins over the same entry-point key. A nested user or
+        # project manifest is keyed ``cat/name``, so its name drops that alias
+        # unless the directory plugin is disabled.
+        if entry_points is None:
+            entry_points = self._scan_entry_points()
+        ep_manifests = entrypoints_after_directory(manifests, entry_points)
         logger.debug("  entrypoints: %d manifest(s)", len(ep_manifests))
         manifests.extend(ep_manifests)
         # Later sources win on key collision (project > user > bundled) except a flat impostor claiming a
@@ -654,7 +657,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def _discover_and_load_inner(self) -> None:
         """The actual discovery sweep — see :meth:`discover_and_load`."""
-        winners = self._installed_manifests = self._winning_manifests()
+        entry_points = self._scan_entry_points()
+        winners = self._installed_manifests = self._winning_manifests(entry_points)
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         stale_relay_keys = legacy_relay_plugin_keys(enabled)
@@ -664,7 +668,8 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
                            "for an explicit user-file override",
                            ", ".join(stale_relay_keys), RELAY_PLUGINS_CONFIG_ENV)
         # Gate the winners, then load survivors in requires_plugins order (see resolve_plugin_load_order).
-        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, frozenset(winners))}
+        keys = registry_keys(winners, entry_points, disabled)
+        to_load = {k: m for k, m in winners.items() if self._gate_manifest(m, disabled, enabled, keys)}
         for lookup_key in resolve_plugin_load_order(to_load):
             manifest = to_load[lookup_key]
             self._warn_python_dependencies(manifest)

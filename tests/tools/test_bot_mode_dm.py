@@ -1,8 +1,8 @@
-"""Tests for tools/message_agent_tool.py — the Bot-Chat-only ``message_agent`` tool — and its delivery in bots/dm_delivery.py.
+"""Tests for tools/message_agent_tool.py — the ``message_agent`` tool — and its delivery in bots/dm_delivery.py.
 
-The containment contract is the headline here: the tool must exist ONLY in a
-canonical Bot Chat session on a Bot-Mode-managed install, and must refuse to
-deliver from anywhere else even if a schema leaks.
+The containment contract is the headline here: the tool must exist ONLY on a
+Bot-Mode-managed install, in a bot's canonical Bot Chat session or a Desktop chat
+with it, and must refuse to deliver from anywhere else even if a schema leaks.
 """
 
 import json
@@ -57,9 +57,13 @@ def _managed_home(tmp_path, *, teammates=("researcher",), peers=()) -> Path:
 class _FakeSessions:
     def __init__(self, title: str):
         self._title = title
+        self.hidden = False
 
     def get_title(self, _sid):
         return self._title
+
+    def get(self, sid):
+        return SimpleNamespace(session_id=sid, title=self._title, hidden=self.hidden, parent_session_id=None)
 
 
 class _FakePersistence:
@@ -71,9 +75,10 @@ class _FakePersistence:
 
 
 class _FakeAgent:
-    def __init__(self, home: Path, title: str = "Bot Chat"):
+    def __init__(self, home: Path, title: str = "Bot Chat", platform: str | None = None):
         self.persistence = _FakePersistence(home, title)
         self.session_id = "sess-1"
+        self.platform = platform
         self._session_title_hint = None
         self._bot_mode_protocol = True
         self.tools: list = []
@@ -148,6 +153,91 @@ def test_config_toggle_disables_injection(tmp_path):
     agent._bot_mode_protocol = False
     assert ensure_message_agent_tool(agent) is False
     assert agent.tools == []
+
+
+def test_desktop_side_chat_gets_the_tool(tmp_path):
+    """A Desktop chat with a bot that is not its Bot Chat ("Weekly Planning") can message teammates."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Weekly Planning", platform="desktop")
+    assert ensure_message_agent_tool(agent) is True
+    assert [t["function"]["name"] for t in agent.tools] == [MESSAGE_AGENT_TOOL_NAME]
+    assert MESSAGE_AGENT_TOOL_NAME in agent.valid_tool_names
+
+
+def test_desktop_side_chat_tool_list_is_stable_across_title_changes(tmp_path):
+    """The gate reads the platform fixed at agent build, so a rename mid-conversation (an untitled
+    chat getting its generated title, or a user rename) never adds or drops the schema: the cached
+    prompt prefix survives."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="", platform="desktop")
+    assert ensure_message_agent_tool(agent) is True
+    before = json.dumps(agent.tools, sort_keys=True)
+    for title in ("Weekly Planning", "Bot Chat", ""):
+        agent.persistence.sessions._title = title
+        assert ensure_message_agent_tool(agent) is True
+        assert json.dumps(agent.tools, sort_keys=True) == before
+
+
+def test_desktop_side_chat_on_unmanaged_install_stays_tool_free(tmp_path):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    agent = _FakeAgent(home, title="Weekly Planning", platform="desktop")
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+
+
+@pytest.mark.parametrize("platform", ["cli", "tui", "cron", "subagent", "curator", "bot_room", "telegram", None])
+def test_non_desktop_side_sessions_never_get_the_tool(tmp_path, platform):
+    """Cron runs, kanban workers (CLI), subagents, the curator, group-room members and messaging
+    platforms keep the Bot-Chat-only rule."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Weekly Planning", platform=platform)
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+    assert "error" in json.loads(message_agent_tool(target="researcher", message="hi", agent=agent))
+
+
+@pytest.mark.parametrize("attrs", [{"_delegate_depth": 1}, {"side_agent": True}])
+def test_desktop_subagents_and_side_agents_never_get_the_tool(tmp_path, attrs):
+    """A subagent or a detached /bg or /btw agent keeps the Desktop platform but has no chat to wake."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="", platform="desktop")
+    for name, value in attrs.items():
+        setattr(agent, name, value)
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+    assert "error" in json.loads(message_agent_tool(target="researcher", message="hi", agent=agent))
+
+
+def test_hidden_group_room_member_session_never_gets_the_tool(tmp_path):
+    """A classic room member session is a hidden Desktop session titled "Group: <room> · <thread>":
+    room plumbing, not a chat the user opened. No schema, and a forged call is refused."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Group: r-1 · t1", platform="desktop")
+    agent.persistence.sessions.hidden = True
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+    assert "error" in json.loads(message_agent_tool(target="researcher", message="hi", agent=agent))
+
+
+def test_unreadable_desktop_session_row_fails_closed(tmp_path):
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Weekly Planning", platform="desktop")
+
+    def _boom(_sid):
+        raise RuntimeError("store unavailable")
+
+    agent.persistence.sessions.get = _boom
+    assert ensure_message_agent_tool(agent) is False
+    assert agent.tools == []
+
+
+@pytest.mark.parametrize("platform", ["cli", "desktop", "telegram", None])
+def test_bot_chat_keeps_the_tool_on_every_surface(tmp_path, platform):
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home, title="Bot Chat", platform=platform)
+    assert ensure_message_agent_tool(agent) is True
+    assert [t["function"]["name"] for t in agent.tools] == [MESSAGE_AGENT_TOOL_NAME]
 
 
 def test_schema_never_in_global_registry():
@@ -378,6 +468,24 @@ def test_local_delivery_admits_canonically_and_acks(tmp_path, monkeypatch):
     assert params["message"] == content
 
 
+def test_desktop_side_chat_delivers_to_the_teammate_and_waits_for_the_reply_itself(tmp_path, monkeypatch):
+    """The side chat's DM lands in the teammate's canonical Bot Chat (one admission), and the one
+    reply runner is the SENDING turn's own tracked process (its task id, notify on completion), so
+    the reply wakes the side chat that asked, not the sender's Bot Chat."""
+    calls = _capture_spawn(monkeypatch)
+    home = _managed_home(tmp_path, teammates=("researcher",))
+    target = home / "profiles" / "researcher"
+    authority = _canonical_target(monkeypatch, target)
+    monkeypatch.setattr(bot_mode_dm, "_dm_dir", lambda: tmp_path)
+    agent = _FakeAgent(home, title="Weekly Planning", platform="desktop")
+
+    result = json.loads(message_agent_tool(target="researcher", message="brief", agent=agent, task_id="side-chat-1"))
+
+    assert result["status"] == "queued" and result["reply_delivery"] == "notification"
+    assert [h for h, _p in authority.calls] == [target.resolve()]
+    assert len(calls) == 1
+    assert calls[0]["task_id"] == "side-chat-1"
+    assert calls[0]["notify_on_complete"] is True and calls[0]["background"] is True
 
 
 def test_cli_runner_ack_is_queued_with_the_runner_delivery_id(tmp_path, monkeypatch):

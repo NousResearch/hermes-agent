@@ -122,6 +122,11 @@ interface ComposerDraftPayload {
 /** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
 const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 
+/** What the note tells an agent without message_agent (an older backend, a non-Desktop surface,
+ *  or Bot Mode messaging turned off): hand the work over on the kanban board before giving up. */
+const MENTION_NOTE_FALLBACK =
+  'If this session has no message_agent tool but has kanban_create, hand the work over as a kanban task instead: call kanban_create with assignee set to that agent\u2019s profile name (the quoted agent profile above), a short title, and your composed brief as the body, then tell the user the task id. That works only for an agent on this machine: an agent on another machine cannot take a kanban task from here. Only if neither route reaches the agent, say agent messaging is unavailable here.'
+
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -835,7 +840,7 @@ export default {
     // IDENTIFICATION note — who the user is referring to, resolved against
     // the LIVE roster ("user@example.com" or an unknown @ passes through
     // untouched). The middleware never delivers anything itself: the agent
-    // owns messaging via its message_agent tool (Bot Chats), so there is
+    // owns messaging via its message_agent tool (Bot Chats and Desktop chats), so there is
     // exactly one send path and user text is never forwarded verbatim by
     // the renderer. The composer's @-autocomplete remains the picking aid.
     ctx.register({
@@ -970,7 +975,9 @@ export default {
           const note =
             `\n\n${MENTION_NOTE_LEAD} — the user is referring to: ` +
             lines.join('; ') +
-            '. If they want one of these agents contacted, compose your own message and send it with your message_agent tool (agents on other connected machines are reachable too — the Desktop relays it); never forward the user\u2019s text verbatim. If this session has no message_agent tool, agent messaging is unavailable here — say so.]'
+            '. If they want one of these agents contacted, compose your own message and send it with your message_agent tool (agents on other connected machines are reachable too — the Desktop relays it); never forward the user\u2019s text verbatim. ' +
+            MENTION_NOTE_FALLBACK +
+            ']'
 
           // The note is for the agent only: the user's bubble and stored message keep what they typed.
           return {

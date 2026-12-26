@@ -382,12 +382,12 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
         "tools.todo_tool", "todo_tool", ("todos", "todos"), ("merge", "merge", False),
         store=lambda agent, ctx: agent._todo_store,
     ),
-    # Bot Mode teammate DM is injected, not registered: only a canonical Bot
-    # Chat session carries the schema, and the tool re-gates on the title.
+    # Bot Mode teammate DM is injected, not registered: only a canonical Bot Chat or a
+    # Desktop chat carries the schema, and the tool re-gates on that (and refuses forks).
     "message_agent": _tool(
         "tools.message_agent_tool", "message_agent_tool", ("target", "target", ""), ("message", "message", ""),
         ("expects_reply", "expects_reply", True), ("cancel", "cancel", ""),
-        ("constraints", "constraints", ""), ("expecting", "expecting", ""),
+        ("constraints", "constraints", ""), ("expecting", "expecting", ""), ("new_session", "new_session", ""),
         task_id=lambda agent, ctx: ctx.effective_task_id, agent=lambda agent, ctx: agent,
     ),
     "session_search": _session_search,

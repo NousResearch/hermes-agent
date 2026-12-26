@@ -119,6 +119,8 @@ class Sender:
     agent: Any
     # The chain gate's author-envelope fields for this call (``bots/dm_chain.py``).
     chain: dict = field(default_factory=dict)
+    # ``message_agent(new_session=...)``: the proposed title of a fresh chat on the teammate's side.
+    new_session: str = ""
 
     def roster_err(self, msg: str) -> str:
         return _err(msg, roster=self.teammates, peers=self.peers)
@@ -143,6 +145,8 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
         peer_name, peer_profile = peer_match.groups() if peer_match else (raw_target.lower(), None)
         if peer_name not in peers:
             return sender.roster_err(f"No registered peer named '{peer_name}'.")
+        if sender.new_session:
+            return _err(_NEW_SESSION_LOCAL_ONLY)
         # A bare name that also resolves to a local teammate is ambiguous (#145241): the peer
         # route crosses an identity/privacy boundary, so neither side may take it silently.
         # Refuse and name both routes — 'peer/<agent>' still reaches the peer, a friendly
@@ -176,6 +180,10 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
     # hands out for a colliding row, and stamps on replies. Resolved locally first, a local bot whose friendly
     # name slugs to 'hermes-mini' captured it. An '@' name no connection answers to still resolves locally.
     if "@" in raw_target.strip().lstrip("@"):
+        if sender.new_session:
+            # Never resolved locally: that is the capture the comment above describes (a local
+            # 'Bob Mini' answering 'bob@mini'), and a connection names another machine's bot.
+            return _err(_NEW_SESSION_LOCAL_ONLY)
         # The sender's own relay folder, as below: the default's would relay a named bot's DM as the default.
         relayed = _try_relay_delivery(Path(sender.home), raw_target, content, me, **delivery)
         if relayed is not None:
@@ -185,6 +193,10 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
     is_local_shape = bool(_LOCAL_TARGET_RE.match(raw_target))
     if resolved is None and not is_local_shape and "@" not in raw_target:
         return sender.roster_err(f"Invalid target: {raw_target!r}.")
+    if sender.new_session and (resolved is None or resolved == me):
+        # Unknown locally, or the sender's own name (only a same-named bot on another machine could
+        # take it): either way not a teammate on this install, and new_session is never dropped.
+        return _err(_NEW_SESSION_LOCAL_ONLY)
     if resolved is None or resolved == me:
         # Unknown locally, or same-name target on ANOTHER connection (this gateway's 'default'
         # messaging the cloud 'default'): every Desktop-connected gateway is reachable via the
@@ -205,7 +217,13 @@ def _dispatch(raw_target: str, content: str, sender: Sender, *, wake: Any) -> st
     # Local teammates are admitted through the profile authority; the argv only names the
     # profile for the runner's home lookup and is never executed.
     return _start_delivery([_hermes_cli(), "-p", resolved], content, f"@{_handle(resolved, roster)}",
-                           stdin_file=False, profile_home=roster_homes[resolved], author=author, **delivery)
+                           stdin_file=False, profile_home=roster_homes[resolved], author=author,
+                           new_session=sender.new_session, **delivery)
+
+
+_NEW_SESSION_LOCAL_ONLY = ("new_session works only for a teammate on this install: an agent on another machine or a "
+                           "registered peer can only be messaged in its Bot Chat. Send again without new_session, "
+                           "or pick a local teammate.")
 
 
 def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
@@ -433,8 +451,10 @@ def _held_disposition(record: dict | None) -> bool:
     return bool(record) and record.get("refused") is True and record.get("reason") == HELD_NOT_SENT
 
 
-def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dict] = None) -> dict | None:
-    """Pin intent before admission; retries may inspect, never change transport."""
+def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dict] = None,
+                   new_session: Optional[str] = None) -> dict | None:
+    """Pin intent before admission; retries may inspect, never change transport. ``new_session``
+    is pinned with it, so the runner's replays ask for the same destination."""
     from bots.live_delivery import (PreDialError, deliver_to_live_owner, find_canonical_live_owner,
                                          read_delivery_result)
     from utils import fsync_directory
@@ -455,7 +475,8 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
             raise LiveTargetUnavailableError("canonical Bot Chat target is unavailable")
         intent = dict(owner=owner, message=Path(dm_file).read_text(encoding="utf-8-sig"),
                       delivery_id=_dm_delivery_id(dm_file),
-                      **({"author": author} if author else {}))
+                      **({"author": author} if author else {}),
+                      **({"new_session": new_session} if new_session else {}))
         try:
             fd = os.open(intent_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -475,7 +496,8 @@ def _admit_live_dm(profile_home: Path | None, dm_file: str, author: Optional[dic
         from bots.failure_reasons import HELD_NOT_SENT
         from bots.live_delivery import settle_held_delivery
 
-        identity = dict(delivery_id=intent["delivery_id"], author=intent.get("author"))
+        identity = dict(delivery_id=intent["delivery_id"], author=intent.get("author"),
+                        new_session=intent.get("new_session"))
         try:
             record = deliver_to_live_owner(home, intent["owner"], intent["message"], **identity)
         except GatewayRPCError as exc:
@@ -665,12 +687,12 @@ def _delivery_command(argv: list[str], dm_file: str, *, stdin_file: bool,
 
 def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bool,
                     task_id: Optional[str], agent: Any, profile_home: Path | None = None,
-                    author: Optional[dict] = None, wake: Any = "notify") -> str:
+                    author: Optional[dict] = None, wake: Any = "notify", new_session: Optional[str] = None) -> str:
     """Create a DM file and transfer its cleanup ownership to the runner."""
     dm_file = _write_dm_file(content)
     if profile_home is not None:
         try:
-            record = _admit_live_dm(profile_home, dm_file, author)
+            record = _admit_live_dm(profile_home, dm_file, author, new_session or None)
         except LiveTargetUnavailableError as exc:
             return _settled_no_send(dm_file, exc)
         except Exception as exc:
@@ -683,9 +705,9 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                 # payload exist only for a waiting runner's same-id replays.
                 _unlink_dm_file(_live_intent_file(dm_file))
                 _unlink_dm_file(dm_file)
-                return json.dumps(_with_target_state(dict(
+                return json.dumps(_with_new_session(_with_target_state(dict(
                     status=record["status"], delivery_id=record["delivery_id"], to=label, expects_reply=False,
-                    detail=_NOTIFY_ONLY_DETAIL), record, label))
+                    detail=_NOTIFY_ONLY_DETAIL), record, label), record, label, new_session))
             command = _delivery_command(argv, dm_file, stdin_file=False, profile_home=profile_home, author=author)
             notification = json.loads(_spawn_delivery(command, label, delivery_id=record["delivery_id"],
                                                       task_id=task_id, agent=agent, wake=wake))
@@ -700,7 +722,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                     # Same runner, same stdout-borne reply (#101142): a non-push sender must get
                     # the poll instruction here too, not 'finish your turn'.
                     result["detail"] = f"Durably queued for the live Bot Chat owner. Do NOT resend. {notification['detail']}"
-            return json.dumps(_with_target_state(result, record, label))
+            return json.dumps(_with_new_session(_with_target_state(result, record, label), record, label, new_session))
     try:
         command = _delivery_command(argv, dm_file, stdin_file=stdin_file, profile_home=profile_home, author=author)
     except BaseException:
@@ -726,6 +748,21 @@ def _with_target_state(result: dict, record: dict, label: str) -> dict:
     if state in _BLOCKED_DETAIL:
         result["detail"] += (f" {label} {_BLOCKED_DETAIL[state]}, so its reply comes only after that: "
                              "tell your user now.")
+    return result
+
+
+def _with_new_session(result: dict, record: dict, label: str, new_session: Optional[str] = None) -> dict:
+    """Name the new session a ``new_session`` hand-off opened, so the sender can tell its user.
+    Untitled (a lost title race), it is still a new session, never the Bot Chat."""
+    if not new_session:
+        return result
+    detail = (result["detail"].replace("for the live Bot Chat owner", f"in a new session of {label}")
+              .replace("in its own Bot Chat", "in that new session"))
+    title = record.get("session_title")
+    result.update(session_id=record.get("session_id", ""), **({"session_title": title} if title else {}))
+    result["detail"] = detail + (f" The new session is titled {title!r}: tell your user its name." if title else
+                                 " The new session has no title yet: tell your user it is a new session of "
+                                 f"{label}.")
     return result
 
 

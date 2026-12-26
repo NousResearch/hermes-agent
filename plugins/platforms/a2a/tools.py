@@ -142,6 +142,7 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     # v1.0: contextId lives inside the Message, not at the params top level.
     rpc_params: dict[str, Any] = {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}
     rpc_body: dict[str, Any] = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "SendMessage", "params": rpc_params}
+    task_id = rpc_body["id"]
     rpc_url, card_tenant = _rpc_endpoint(base_url, card)
     tenant = card_tenant or str(peer.get("tenant") or "")
     if tenant:
@@ -151,7 +152,7 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     protocol.metrics.outbound_total += 1
     # Try v1.0 SendMessage first; fall back to legacy tasks/send on method-not-found.
     try:
-        resp = _http_post_json(_rpc_url(base_url, card), rpc_body, headers, timeout)
+        resp = _http_post_json(rpc_url, rpc_body, headers, timeout)
     except urllib.error.HTTPError as e:
         if e.code in (400, 500):
             try:

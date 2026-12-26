@@ -36,6 +36,13 @@ describe('local boot failure classification', () => {
     expect(classifyLocalBootFailure(error)).toBe('savedState')
   })
 
+  it('does not blame saved work for a failure that only names a profile like the reason', () => {
+    const error =
+      'Gateway inaccessible (unsafe_control_permissions). /home/x/.hermes/profiles/incompatible_saved_state has mode 0777, writable by another user.'
+
+    expect(classifyLocalBootFailure(error)).not.toBe('savedState')
+  })
+
   it('keeps the raw output out of the headline and behind details', () => {
     const raw =
       'Hermes backend exited before it became ready (1).\nRecent backend output:\nTraceback (most recent call last):'

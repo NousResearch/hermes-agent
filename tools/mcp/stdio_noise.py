@@ -95,6 +95,7 @@ class _ReplyRecoveringStream:
         real one right after: the later one is the answer and the copy is dropped."""
         import anyio  # health: allow PLC0415 -- comes with the lazily loaded mcp SDK
         reply_id, unread, self._ahead = recovered.message.id, self._ahead, deque()
+        superseded = False
         with anyio.move_on_after(_CLEAN_SERVER_GRACE_S if self._replies_cleanly else _REAL_REPLY_GRACE_S):
             while True:
                 try:
@@ -104,12 +105,15 @@ class _ReplyRecoveringStream:
                 if _is_reply_to(item, reply_id):
                     self._replies_cleanly = True
                     self._ahead.extend((item, *unread))  # progress messages sent before it stay before it
-                    return await self.receive()
+                    superseded = True
+                    break
                 later = self._recovered(item)
                 if later is not None and _is_reply_to(later, reply_id):
                     recovered = later
                 else:
                     self._ahead.append(item)
+        if superseded:  # outside the deadline: the next item may itself have to wait for its real reply
+            return await self.receive()
         self._replies_cleanly = False
         if not self._warned:
             self._warned = True

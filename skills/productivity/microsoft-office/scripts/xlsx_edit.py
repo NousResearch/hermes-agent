@@ -13,7 +13,7 @@ Operations (repeatable where noted, applied in the order listed below):
   --append ROWJSON              repeatable; JSON array appended as a row
   --add-table NAME:RANGE[:STYLE]  create a native Excel table (ListObject)
   --table-append NAME=ROWJSON   append a row inside a table, auto-extending
-                                the table's range (repeatable)
+                                the table's range into empty cells (repeatable)
   --list-tables                 print tables on the target sheet and exit
   --define-name NAME=REF        workbook-scope defined name, e.g.
                                 "Rates='Data'!$B$2:$B$9" (repeatable)
@@ -96,6 +96,16 @@ def table_append(ws, name, row_values):
     table = ws.tables[name]
     min_col, min_row, max_col, max_row = range_boundaries(table.ref)
     new_row = max_row + 1
+    if len(row_values) > max_col - min_col + 1:
+        raise ValueError(f"Cannot append to {name}: row has more values than table columns")
+    for merged in ws.merged_cells.ranges:
+        if (merged.min_row <= new_row <= merged.max_row
+                and merged.min_col <= max_col and min_col <= merged.max_col):
+            raise ValueError(f"Cannot extend {name}: new row overlaps merged range {merged}")
+    for col in range(min_col, max_col + 1):
+        cell = ws.cell(row=new_row, column=col)
+        if cell.value is not None:
+            raise ValueError(f"Cannot extend {name}: {cell.coordinate} already contains data")
     for offset, value in enumerate(row_values):
         ws.cell(row=new_row, column=min_col + offset, value=value)
     table.ref = (f"{get_column_letter(min_col)}{min_row}:"

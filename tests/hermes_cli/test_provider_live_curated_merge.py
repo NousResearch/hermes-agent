@@ -140,3 +140,46 @@ class TestGenericProviderLiveCuratedMerge:
 
         assert "x-preview-f-free" not in result
         assert "kimi-k3" in result
+
+    def test_opencode_zen_merge_does_not_resurrect_cat_jam_free(self):
+        """cat-jam-free is listed by models.dev but the Zen relay does not serve it (chat returns
+        400 'Model is unavailable'). The live-first merge must drop it via
+        _DELILISTED_LIVE_FIRST_MODELS, or the picker keeps offering a slug that routes nowhere."""
+        assert "opencode-zen" in _LIVE_FIRST_PICKER_PROVIDERS
+        live = ["kimi-k3", "gpt-5.6-sol", "cat-jam-free"]
+
+        with (
+            patch("providers.get_provider_profile", return_value=self._make_profile(live)),
+            patch(
+                "hermes_cli.auth.resolve_api_key_provider_credentials",
+                return_value={"api_key": "k", "base_url": ""},
+            ),
+        ):
+            result = provider_model_ids("opencode-zen")
+
+        assert "cat-jam-free" not in result
+        assert {"kimi-k3", "gpt-5.6-sol"} <= set(result)
+
+    def test_picker_fallback_drops_models_dev_cat_jam_free(self):
+        """The /model picker fallback (empty live cache -> curated + models.dev merge) must apply
+        the same delisted filter; models.dev alone resurrects cat-jam-free into the picker."""
+        from hermes_cli.model_switch_providers import _live_or_curated_ids
+
+        with (
+            patch("hermes_cli.models.cached_provider_model_ids", return_value=[]),
+            patch("agent.models_dev.list_agentic_models", return_value=["cat-jam-free", "kimi-k3"]),
+        ):
+            result = _live_or_curated_ids("opencode-zen", {"opencode-zen": ["kimi-k4"]})
+
+        assert "cat-jam-free" not in result
+        assert {"kimi-k3", "kimi-k4"} <= set(result)
+
+    def test_delisted_filter_applies_to_all_live_first_pickers(self):
+        """The filter is keyed to the live-first picker class, not OpenCode: every live-first
+        provider (Zen/Go/meta-ai) drops delisted slugs; a non-live-first provider is untouched."""
+        from hermes_cli.models import _drop_delisted_live_first_models
+
+        rows = ["cat-jam-free", "kimi-k3"]
+        for slug in ("opencode-zen", "opencode-go", "meta-ai"):
+            assert _drop_delisted_live_first_models(slug, list(rows)) == ["kimi-k3"], slug
+        assert _drop_delisted_live_first_models("openrouter", list(rows)) == rows

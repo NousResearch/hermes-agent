@@ -1295,8 +1295,9 @@ def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     except Exception:
         mdev = []
     if not mdev:
-        return list(curated)
-    return _merge_unique(_merge_unique([], mdev), curated)
+        return _drop_delisted_live_first_models(normalize_provider(provider), list(curated)) or []
+    merged = _merge_unique(_merge_unique([], mdev), curated)
+    return _drop_delisted_live_first_models(normalize_provider(provider), merged) or []
 
 
 def _openai_discovery_base_url(provider: str) -> str:
@@ -1512,12 +1513,13 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
     "azure-foundry": _azure_foundry_catalog}
 
 
-# ``-free`` slugs the relay still LISTS but no longer serves: the Go-only twin (``ox-alpha-free``)
-# and the promo it delisted without removing from ``/models`` (``deepseek-v4-flash-free``). The
-# live-first keyed Zen/Go pickers filter through this so a stale live listing can never route
-# into a 400/403 (#111749).
-_OPENCODE_FREE_EXCLUDED_MODELS = frozenset(
-    {"ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free"}
+# ``-free`` slugs a live-first relay (or models.dev) still LISTS but no longer serves: the Go-only
+# twin (``ox-alpha-free``), promos delisted without removal from ``/models``
+# (``deepseek-v4-flash-free``, ``x-preview-f-free``), and ``cat-jam-free`` (models.dev-only; the Zen
+# relay answers 400 'Model is unavailable'). Live-first pickers filter through this at every merge
+# point so a stale listing can never route into a 400/403 (#111749).
+_DELILISTED_LIVE_FIRST_MODELS = frozenset(
+    {"ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free", "cat-jam-free"}
 )
 
 
@@ -1592,16 +1594,16 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
         else:
             primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
             rows = _merge_unique(primary, secondary, key=_model_dedup_key)
-    return _drop_delisted_opencode_models(normalized, rows)
+    return _drop_delisted_live_first_models(normalized, rows)
 
 
-def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
-    """The relay still LISTS delisted ids it no longer serves, and the curated floor (merged back in
-    as the secondary half, or served alone when there is no key) carries retired ids too. Filter the
-    FINAL rows for the live-first Zen/Go pickers so no path can offer a slug that 401s (#111749,
-    #115496)."""
+def _drop_delisted_live_first_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:
+    """A live-first relay (or models.dev) still LISTS delisted ids it no longer serves, and the
+    curated floor (merged back in as the secondary half, or served alone when there is no key)
+    carries retired ids too. Filter the FINAL rows for every live-first picker (Zen/Go/meta-ai)
+    at each merge point so no path can offer a slug that 401s (#111749, #115496)."""
     if rows and normalized in _LIVE_FIRST_PICKER_PROVIDERS:
-        return type(rows)(m for m in rows if str(m).lower() not in _OPENCODE_FREE_EXCLUDED_MODELS)
+        return type(rows)(m for m in rows if str(m).lower() not in _DELILISTED_LIVE_FIRST_MODELS)
     return rows
 
 
@@ -1699,9 +1701,11 @@ def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
     # source is serving its authoritative catalog.
     curated_static = (CuratedFallbackModels if fetcher is not None else list)(static_catalog(normalized))
     if normalized not in _MODELS_DEV_PREFERRED:
-        return _chat_catalog_rows(_drop_delisted_opencode_models(normalized, curated_static))
+        return _chat_catalog_rows(_drop_delisted_live_first_models(normalized, curated_static))
     # models.dev keeps listing retired Zen ids too: filter after the merge, not before.
-    merged = _drop_delisted_opencode_models(normalized, _merge_with_models_dev(normalized, curated_static))
+    merged = _drop_delisted_live_first_models(
+        normalized, _merge_with_models_dev(normalized, curated_static)
+    )
     return _chat_catalog_rows(_xai_finalize_catalog(merged) if normalized in {"xai", "xai-oauth"} else merged)
 
 

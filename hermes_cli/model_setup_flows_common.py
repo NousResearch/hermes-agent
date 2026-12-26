@@ -242,7 +242,8 @@ def _models_dev_merged(provider_id: str, curated) -> list:
     merged: dict = {}
     for m in [*primary, *secondary]:
         merged.setdefault(m.lower(), canonical.get(m.lower(), m))
-    return list(merged.values())
+    from hermes_cli.models import _drop_delisted_live_first_models
+    return _drop_delisted_live_first_models(provider_id, list(merged.values())) or []
 
 
 def _show_curated(model_list) -> None:

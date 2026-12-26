@@ -4,6 +4,7 @@ import time
 import pytest
 from agent.rate_limit_tracker import (
     RateLimitBucket,
+    format_rate_limit_display,
     parse_rate_limit_headers,
 )
 
@@ -44,6 +45,24 @@ class TestParseHeaders:
         assert state.tokens_hour.limit == 336000000
         assert state.tokens_hour.remaining == 335999000
         assert state.tokens_hour.reset_seconds == 3490.0
+
+    @pytest.mark.parametrize(
+        ("value", "seconds"),
+        [("1s", 1.0), ("6m0s", 360.0), ("20ms", 0.02), ("1h2m3s", 3723.0), ("60", 60.0), ("soon", 0.0), ("", 0.0)],
+    )
+    def test_reset_durations(self, value, seconds):
+        state = parse_rate_limit_headers({"x-ratelimit-reset-requests": value})
+        assert state is not None
+        assert state.requests_min.reset_seconds == pytest.approx(seconds)
+
+    def test_usage_shows_openai_reset_duration(self, monkeypatch):
+        monkeypatch.setattr(time, "time", lambda: 1_000_000.0)
+        state = parse_rate_limit_headers({
+            "x-ratelimit-limit-tokens": "1000",
+            "x-ratelimit-remaining-tokens": "50",
+            "x-ratelimit-reset-tokens": "6m0s",
+        })
+        assert "resets in 6m" in format_rate_limit_display(state)
 
     def test_no_headers(self):
         state = parse_rate_limit_headers({})

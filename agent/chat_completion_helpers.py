@@ -33,6 +33,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
+from agent.chat_sse_keepalive import finish_chat_sse
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
@@ -2895,6 +2896,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _chat_stream_created(self, raw_stream: Any) -> None:
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
+        finish_chat_sse(response)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
         self.agent._capture_nous_model_switch(response)
@@ -2904,11 +2906,9 @@ class _StreamingCall(StreamingWaitMonitor):
         self._reabort_if_cancelled(response)
 
     def _reabort_if_cancelled(self, response: Any) -> None:
-        """Interrupt/stale abort that raced ``create()``: the one-shot pool sweep ran while
-        the connect/TLS window held no socket yet (``tcp_force_closed=0``), so nothing stopped
-        the request once it came up and the serve kept generating into a dropped consumer
-        (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
-        never a cross-thread close) so the worker unwinds as after a stale kill."""
+        """Recheck cancellation after headers arrive. During connect/TLS the first pool
+        sweep may have found no socket (#98974). Shut down the late socket so the worker
+        unwinds as after a stale kill. Never close it from another thread."""
         with self.stream_attempt_lock:
             current = int(self.stream_attempt_state["current"])
             cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]

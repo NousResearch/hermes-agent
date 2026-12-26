@@ -25,10 +25,10 @@ let unbind: () => void = () => {}
 
 function renderMainStrip() {
   const node = $layoutTree.get()!
-  const zone = node.type === 'split' ? node.children[0] : node
+  const zone = (node.type === 'split' ? node.children[0] : node) as never
 
-  container = document.createElement('div')
-  document.body.append(container)
+  container = globalThis.document.createElement('div')
+  globalThis.document.body.append(container)
   root = createRoot(container)
   act(() => {
     root!.render(
@@ -39,7 +39,7 @@ function renderMainStrip() {
   })
 }
 
-const mainTab = () => document.querySelector<HTMLElement>('[data-tree-tab="workspace"]')
+const mainTab = () => globalThis.document.querySelector<HTMLElement>('[data-tree-tab="workspace"]')
 
 /** Does the MAIN tab advertise a close button? */
 const hasCloseButton = () => Boolean(mainTab()?.querySelector('[data-slot="pane-tab-close"]'))

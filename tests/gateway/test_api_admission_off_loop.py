@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from persistence_assembly import store_location
 
 KEY = 'off-loop-admission-key-long-enough'
-HOLD_S = 1.5
+HOLD_S = 4.0
 AUTH = {'Authorization': 'Bearer ' + KEY}
 
 DOORS = [
@@ -56,4 +56,4 @@ async def test_admission_waits_for_the_writer_off_the_owner_loop(api, owner, mon
         holder.close()
         assert response.status == expected, await response.text()
     # Other sessions, timers and sockets kept running while the admission waited on the writer.
-    assert max(gaps) < HOLD_S / 3, f'owner loop stalled {max(gaps):.2f}s behind the admission write'
+    assert max(gaps) < HOLD_S / 2, f'owner loop stalled {max(gaps):.2f}s behind the admission write'

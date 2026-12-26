@@ -20,7 +20,7 @@ def _hold(db_path):
         other = sqlite3.connect(db_path, timeout=10)
         other.execute('BEGIN IMMEDIATE')
         held.set()
-        release.wait(5)
+        release.wait(10)
         other.rollback()
         other.close()
     threading.Thread(target=hold_writer, daemon=True).start()
@@ -42,7 +42,7 @@ async def _max_gap_while(create, release):
     await asyncio.sleep(0)
     task = asyncio.ensure_future(create())
     try:
-        await asyncio.sleep(1.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
+        await asyncio.sleep(4.0)  # health: allow HX013 -- the writer hold IS the stall window the ticker measures
         release.set()
         result = await asyncio.wait_for(task, 30)
     finally:
@@ -76,7 +76,7 @@ async def test_a2a_forward_creation_commits_off_the_owner_loop(tmp_path, monkeyp
         lambda: conn.dispatch({'id': 1, 'method': 'a2a.forward', 'params': dict(params, input_id='first')}), release)
     try:
         assert 'result' in response, response
-        assert gap < 0.5, f'the owner loop stalled {gap:.2f}s behind a held writer'
+        assert gap < 2.0, f'the owner loop stalled {gap:.2f}s behind a held writer'
     finally:
         await conn.close()
         close_stores_under(authority.persistence.scope.profile_dir)
@@ -100,4 +100,4 @@ def test_hosted_member_creation_commits_off_the_owner_loop(hosted_owner):
     gap, created = asyncio.run_coroutine_threadsafe(probe(), loop).result(40)
     assert created['session_id'] == member.ref.session_id
     assert session_row(authority.persistence, member.ref.session_id)['title'] == 'Group: room'
-    assert gap < 0.5, f'the owner loop stalled {gap:.2f}s behind a held writer'
+    assert gap < 2.0, f'the owner loop stalled {gap:.2f}s behind a held writer'

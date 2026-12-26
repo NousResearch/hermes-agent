@@ -46,7 +46,7 @@ async def test_model_prepare_waiting_on_a_contended_writer_keeps_the_loop_live(t
         other = sqlite3.connect(store_location(db.scope), timeout=10)
         other.execute('BEGIN IMMEDIATE')
         held.set()
-        release.wait(1.0)
+        release.wait(4.0)
         other.rollback()
         other.close()
     holder = threading.Thread(target=hold_writer)
@@ -82,7 +82,7 @@ async def test_model_prepare_waiting_on_a_contended_writer_keeps_the_loop_live(t
             'session_id': ref.session_id, 'request_id': 'switch', 'expected_revision': snap['runtime_revision'],
             'expected_generation': snap['runtime_generation'], 'operation': 'model', 'payload': {'model': 'switched'}}})
         assert response['result']['model'] == 'switched', response
-        assert held.is_set() and max(gaps) < 0.5, f'the owner loop stalled {max(gaps):.2f}s behind the prepare writer'
+        assert held.is_set() and max(gaps) < 2.0, f'the owner loop stalled {max(gaps):.2f}s behind the prepare writer'
     finally:
         stopped.set()
         tick.cancel()

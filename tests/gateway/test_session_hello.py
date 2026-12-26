@@ -420,16 +420,19 @@ def test_the_ready_frame_advertises_the_fold_and_the_skin_etag_per_connection(mo
 
 
 def test_the_skin_is_resolved_once_per_skin_state_and_its_etag_follows_the_content(tmp_path, monkeypatch):
+    import threading
     from tui_gateway import server
 
     (tmp_path / "config.yaml").write_text("display: {skin: slate}\n")
     monkeypatch.setattr(server, "_hermes_home", str(tmp_path))
     monkeypatch.setattr(server, "_cfg_cache", None)
-    calls = []
+    calls, caller = [], threading.current_thread()
     palette = {"a": "#fff"}
 
     def resolve():
-        calls.append(1)
+        # The process-wide change watcher, once any earlier test started it, also resolves this skin.
+        if threading.current_thread() is caller:
+            calls.append(1)
         return {"name": "slate", "colors": dict(palette)}
 
     monkeypatch.setattr(server, "resolve_skin", resolve)
@@ -516,10 +519,14 @@ def test_concurrent_skin_resolution_runs_the_resolver_once(tmp_path, monkeypatch
     errors: list[BaseException] = []
     orig_sig = server._skin_sig
 
+    def connecting():
+        # The process-wide change watcher, once any earlier test started it, also reads this skin.
+        return threading.current_thread().name.startswith("skin-connect")
+
     def tracked_sig():
         nonlocal sig_after_first
         sig = orig_sig()
-        if first_in_resolve.is_set():
+        if connecting() and first_in_resolve.is_set():
             with state_lock:
                 sig_after_first += 1
                 if sig_after_first == peers:
@@ -529,8 +536,8 @@ def test_concurrent_skin_resolution_runs_the_resolver_once(tmp_path, monkeypatch
     def slow_resolve():
         nonlocal calls
         with state_lock:
-            calls += 1
-            is_first = calls == 1
+            calls += connecting()
+            is_first = connecting() and calls == 1
         if is_first:
             first_in_resolve.set()
             release_first.wait(timeout=5)
@@ -552,8 +559,8 @@ def test_concurrent_skin_resolution_runs_the_resolver_once(tmp_path, monkeypatch
         except BaseException as exc:  # health: allow BLE001 -- re-assert worker failures on the main thread
             errors.append(exc)
 
-    first_thread = threading.Thread(target=first_worker)
-    peer_threads = [threading.Thread(target=peer_worker) for _ in range(peers)]
+    first_thread = threading.Thread(target=first_worker, name="skin-connect-first")
+    peer_threads = [threading.Thread(target=peer_worker, name="skin-connect-peer") for _ in range(peers)]
     first_thread.start()
     for t in peer_threads:
         t.start()

@@ -148,6 +148,20 @@ def test_bracket_pattern_keeps_the_shell(folders, monkeypatch):
     assert native.find_directories(str(root), "/x", "needle_[ab]", lambda: False) is None
 
 
+def test_a_folder_that_vanishes_during_the_walk_keeps_its_neighbours(tmp_path, monkeypatch):
+    for name in ("one", "gone", "two"):
+        (tmp_path / "work" / name).mkdir(parents=True)
+    lstat = os.lstat
+
+    def vanished(path, *args, **kwargs):
+        if os.fspath(path).endswith("gone"):
+            raise FileNotFoundError(path)
+        return lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", vanished)
+    assert sorted(native.find_directories(str(tmp_path / "work"), "/x", "*", lambda: False)) == ["/x/one", "/x/two"]
+
+
 def test_git_is_only_skipped_where_no_repository_can_be(workspace, monkeypatch):
     root, env = workspace
     searcher = ShellFileOperations(env).searcher

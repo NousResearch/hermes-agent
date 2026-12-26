@@ -17,6 +17,8 @@ import stat
 from pathlib import Path
 from typing import Callable, Optional
 
+from pm.filesystem import is_junction
+
 _UTF8_BOM = b"\xef\xbb\xbf"
 
 
@@ -36,13 +38,13 @@ def find_directories(root: str, shown: str, pattern: str, stop: Callable[[], boo
             for entry in entries:
                 if entry.name.startswith(".") or not entry.is_dir(follow_symlinks=False):
                     continue
-                # A junction is a link to Git Bash. ``DirEntry.is_junction`` needs Python 3.12.
-                if entry.stat(follow_symlinks=False).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT:
+                if is_junction(Path(entry.path)):  # a link to Git Bash
                     continue
                 if fnmatch.fnmatchcase(entry.name, pattern):
                     if re.search("[\uf000-\uf0ff\ud800-\udfff]", prefix + entry.name):
                         return None
-                    found.append((os.lstat(entry.path).st_mtime_ns, prefix + entry.name))
+                    with contextlib.suppress(OSError):  # gone since the listing; its neighbours are not
+                        found.append((os.lstat(entry.path).st_mtime_ns, prefix + entry.name))
                 pending.append((entry.path, prefix + entry.name + "/"))
     return [path for _, path in sorted(found, reverse=True)]
 

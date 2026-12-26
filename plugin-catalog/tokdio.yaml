@@ -9,8 +9,10 @@ description: >-
   Disclosure: starts git, gitleaks, Trivy and, when installed, jscpd and bubblewrap; Trivy downloads its
   vulnerability database before a scan; with a model, the findings and selected source files go to your
   model provider, with lines where a secret was found blanked. Optional and off by default: asking public
-  package registries about your packages, and a Kata server of your own, which gets findings but no code
-  and no found secret. No telemetry.
+  package registries about your packages; a Kata server of your own, which gets findings but no code and
+  no found secret, and for whose advice before a merge the source of up to three npm packages is
+  downloaded and read, never run; and a policy repository on your own Forgejo. A private repository on
+  github.com is cloned with the sign-in your git already has. No telemetry.
 maintainer: tokdio
 tier: community
 category: tools

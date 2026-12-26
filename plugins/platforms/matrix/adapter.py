@@ -63,7 +63,7 @@ except ImportError:
     ContentURI = EventID = RoomID = UserID = str  # type: ignore[misc,assignment]
 
     EventType = type("_EventTypeStub", (), {  # type: ignore[misc,assignment]
-        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction",
+        "ROOM_MESSAGE": "m.room.message", "REACTION": "m.reaction", "ROOM_ENCRYPTION": "m.room.encryption",
         "ROOM_ENCRYPTED": "m.room.encrypted", "ROOM_NAME": "m.room.name"})
     PresenceState = type("_PresenceStateStub", (), {  # type: ignore[misc,assignment]
         "ONLINE": "online", "OFFLINE": "offline", "UNAVAILABLE": "unavailable"})
@@ -1616,16 +1616,14 @@ class MatrixAdapter(BasePlatformAdapter):
             return self._media_too_large(len(data))
         upload_data = data
         encrypted_file = None
-        if await self._room_needs_encrypted_upload(room_id):
-            try:
+        try:
+            encrypted = await self._room_needs_encrypted_upload(room_id)
+            if encrypted:
                 from mautrix.crypto.attachments import encrypt_attachment
                 upload_data, encrypted_file = encrypt_attachment(data)
-            except Exception as exc:
-                logger.error("Matrix: attachment encryption failed: %s", exc)
-                return SendResult(success=False, error=str(exc))
-        try:
             mxc_url = await self._client.upload_media(
-                upload_data, mime_type=content_type, filename=filename, size=len(upload_data))
+                upload_data, mime_type="application/octet-stream" if encrypted else content_type,
+                filename=None if encrypted else filename, size=len(upload_data))
         except Exception as exc:
             logger.error("Matrix: upload failed: %s", exc)
             return SendResult(success=False, error=str(exc))
@@ -1647,16 +1645,18 @@ class MatrixAdapter(BasePlatformAdapter):
         return await self._send_content_event(room_id, msg_content)
 
     async def _room_needs_encrypted_upload(self, room_id: str) -> bool:
-        """E2EE on, Olm machine loaded, and the state store says the room is encrypted."""
+        """Resolve unknown room state before uploading, just as for message events."""
         if not (self._encryption and getattr(self._client, "crypto", None)):
             return False
-        state_store = getattr(self._client, "state_store", None)
-        if not state_store:
-            return False
+        cached = await self._client.state_store.is_encrypted(RoomID(room_id))
+        if cached is not None:
+            return cached
+        from mautrix.errors import MNotFound
         try:
-            return bool(await state_store.is_encrypted(RoomID(room_id)))
-        except Exception:
+            await self._client.get_state_event(RoomID(room_id), EventType.ROOM_ENCRYPTION)
+        except MNotFound:
             return False
+        return True
 
     def _media_too_large(self, size: int) -> SendResult:
         return SendResult(

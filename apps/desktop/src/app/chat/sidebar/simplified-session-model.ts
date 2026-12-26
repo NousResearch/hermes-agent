@@ -55,9 +55,7 @@ export function simplifiedPins(
 
       const pinId = sessionPinId(row)
       const local = rankById.has(pinId) && !ambiguous.has(row.id)
-      const isPending = pendingApplies
-        ? pendingApplies(row)
-        : pending.has(row.id) || pending.has(pinId)
+      const isPending = pendingApplies ? pendingApplies(row) : pending.has(row.id) || pending.has(pinId)
 
       if (isPending) {
         // When the caller scoped `pendingApplies` to this row's own gateway/profile,
@@ -67,10 +65,7 @@ export function simplifiedPins(
 
       return row.pinned === true || (row.pinned === undefined && local)
     })
-    .sort(
-      (a, b) =>
-        (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
-    )
+    .sort((a, b) => (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length))
 }
 
 /**

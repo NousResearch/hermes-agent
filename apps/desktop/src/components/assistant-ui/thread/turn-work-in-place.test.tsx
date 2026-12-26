@@ -87,7 +87,15 @@ const seen = (container: HTMLElement) =>
     )
   ]
     .filter(el => !el.closest('[data-message-id]')?.querySelector('[data-slot="aui_work-folded-message"]'))
-    .map(el => (el.matches(LINE) ? 'work' : el.matches(CARD) ? 'card' : el.matches('[data-reply-content]') ? el.textContent!.match(/Note \d+\./)![0] : 'thought'))
+    .map(el =>
+      el.matches(LINE)
+        ? 'work'
+        : el.matches(CARD)
+          ? 'card'
+          : el.matches('[data-reply-content]')
+            ? el.textContent!.match(/Note \d+\./)![0]
+            : 'thought'
+    )
 
 /**
  * The steps in the order they happened, each run of steps that made a call as one line. A note folds with
@@ -166,7 +174,9 @@ describe('a finished turn keeps the order it happened in', () => {
     const steps: Step[] = ['note', 'call', 'call', 'note', 'call', 'call', 'call', 'note']
     const parts = (timed: boolean) => steps.map((step, n) => part(step, n, timed))
     const live = bubblePerNote(parts(true)).map((message, index, all) =>
-      index === all.length - 1 ? bubble(message.id, message.content as unknown as Part[], { durationS: 90, rowId: 7 }) : message
+      index === all.length - 1
+        ? bubble(message.id, message.content as unknown as Part[], { durationS: 90, rowId: 7 })
+        : message
     )
     const { container, rerender } = render(tree(live))
 

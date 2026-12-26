@@ -139,11 +139,19 @@ class TestMemoryManagerStripsScaffolding:
         assert provider.queued == expected
         assert provider.synced == expected
 
-    def test_sync_all_skips_bare_skill(self):
+    def test_sync_all_keeps_bare_skill_turn_as_typed(self):
+        """The reply is still a real turn: store the typed command, never the skill body."""
         mgr, provider = _manager_with_recorder()
         mgr.sync_all(_BARE_SKILL_TURN, "Done.")
         mgr.flush_pending(timeout=5.0)
-        assert provider.synced == []
+        assert provider.synced == ["/skill-creator"]
+
+    def test_sync_all_keeps_bare_bundle_turn_as_typed(self):
+        bare = _BUNDLE_TURN.replace("User instruction: fix the failing retrieval test\n\n", "")
+        mgr, provider = _manager_with_recorder()
+        mgr.sync_all(bare, "Done.")
+        mgr.flush_pending(timeout=5.0)
+        assert provider.synced == ["/backend-dev"]
 
     def test_bare_auto_load_skipped_and_lookalike_text_kept(self):
         bare = (

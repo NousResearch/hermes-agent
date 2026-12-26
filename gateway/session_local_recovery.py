@@ -269,10 +269,17 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
         source = adapter.kept_source(source)
         with _proven_route(authority, store, route, receipt, route_proof) as (current, stray):
             if current is not None and current.session_id != target:
-                if not stray:
+                if current.session_id in receipt.get('lineage', [sid]):
+                    # The loaded store missed a compression another process published.
+                    # Rebind to the receipt's target as the live branch below does.
+                    logging.getLogger(__name__).warning(
+                        'Local route for %s named older segment %s of its lineage; rebinding to %s',
+                        sid, current.session_id, target)
+                elif stray:
+                    current = None
+                else:
                     raise AuthorityRefusal('admission_conflict')
-                current = None
-            # The receipt is the creation copy; a persisted entry for the same target keeps the
+            # The receipt is the creation copy; a persisted entry for the same conversation keeps the
             # route's explicit ``/yolo`` toggle (an OFF over a ``--yolo`` launch must survive a
             # cold restore). An untoggled entry stays None and keeps following the launch policy.
             if current is not None:

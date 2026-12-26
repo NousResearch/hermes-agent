@@ -8,14 +8,121 @@ from typing import Any, Dict, List, Optional
 
 from agent.redact import redact_sensitive_text
 from gateway.systemd_scope import _stop_systemd_unit
+from hermes_constants import get_hermes_home
+from terminal_backends.process_registry_results import (
+    pending_interrupt_notices, save_completed_result, session_from_result_record)
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
 
 class ProcessCheckpointMixin:
+    # Registry-owned state this mixin drives (created on ProcessRegistry).
+    _lock: Any
+    pending_watchers: list[dict[str, Any]]
+    # Interruption notices already armed this process (lazy per instance; see arm_interrupt_notices).
+    _interrupt_notices_armed = None
+    # Profile homes already scanned for pending interruption notices (one gateway serves many homes).
+    _interrupt_notices_scanned = None
+
     def _detached_host_fate(self, pid: Optional[int], expected_start: Optional[int]) -> str:
         """Subclass supplies the live PID decision. See ProcessRegistry."""
         raise NotImplementedError
+
+    def arm_interrupt_notices(self, *, rescan: bool = False) -> int:
+        """Arm one death-notice watcher per undelivered interruption record.
+
+        A process killed by lifecycle cleanup (``agent_close`` / ``kill_all`` /
+        ``gateway_shutdown`` / ``gateway_restart``) or found dead at boot carried a completion
+        contract (``notify_on_complete`` / ``persist_on_release``): its death must reach the agent
+        instead of silently disappearing with the killed watcher. Each pending receipt becomes a
+        one-shot synthetic watcher (``interrupted_death`` + ``dead_session``) that delivers through
+        the SAME wake chain as a completion notification, then stamps the receipt delivered so no
+        later boot replays it. Idempotent per profile and session id; each profile home
+        is scanned once unless ``rescan`` records new downtime deaths."""
+        # The registry is process-global, but every multiplexed profile has its own
+        # receipt ledger. A scan of the launch home must not suppress the next
+        # profile's scan (including profiles with no processes.json checkpoint).
+        profile_home = str(get_hermes_home().resolve())
+        with self._lock:
+            if self._interrupt_notices_scanned is None:
+                self._interrupt_notices_scanned = set()
+            if profile_home in self._interrupt_notices_scanned and not rescan:
+                return 0
+            self._interrupt_notices_scanned.add(profile_home)
+        try:
+            records = pending_interrupt_notices()
+        except Exception:
+            logger.warning("Could not load pending process interruption notices", exc_info=True)
+            return 0
+        armed = 0
+        for record in records:
+            session_id = str(record.get("id") or "")
+            if not session_id:
+                continue
+            with self._lock:
+                if self._interrupt_notices_armed is None:
+                    self._interrupt_notices_armed = set()
+                # A session identifier is local to its profile's ledger.
+                notice_key = (profile_home, session_id)
+                if notice_key in self._interrupt_notices_armed:
+                    continue
+                self._interrupt_notices_armed.add(notice_key)
+            session = session_from_result_record(record)
+            if session is None:
+                continue
+            self.pending_watchers.append({
+                "session_id": session_id,
+                "check_interval": 1,
+                "session_key": session.session_key,
+                "platform": session.watcher_platform,
+                "chat_id": session.watcher_chat_id,
+                "user_id": session.watcher_user_id,
+                "user_name": session.watcher_user_name,
+                "thread_id": session.watcher_thread_id,
+                "message_id": session.watcher_message_id,
+                "notify_on_complete": True,
+                "parent_session_id": session.parent_session_id,
+                "interrupted_death": True,
+                "dead_session": session,
+            })
+            armed += 1
+            logger.info("Armed interruption notice replay for %s (killed by %s)", session_id,
+                        session.termination_source or "lifecycle cleanup")
+        return armed
+
+    @staticmethod
+    def _record_downtime_death(entry: dict[str, Any], ProcessSession, save_completed_result) -> None:
+        """A checkpoint entry whose PID is gone at boot: the process died while the gateway was
+        down. For a completion-contract holder that death owed its owner a notice — write a
+        ``lost`` / ``gateway_downtime`` receipt carrying ``interrupt_notice_state="pending"`` so
+        ``arm_interrupt_notices`` replays it through the completion wake chain. Unknown outcome
+        (no collected exit), so the notice says exactly that."""
+        if not (entry.get("notify_on_complete") or entry.get("persist_on_release")):
+            return  # silent process: no completion contract, no death notice
+        now = time.time()
+        fields = {
+            key: entry.get(key) for key in (
+                "command", "task_id", "owner_task_id", "session_key", "parent_session_id",
+                "started_at", *(f"watcher_{k}" for k in (
+                    "platform", "chat_id", "user_id", "user_name", "thread_id", "message_id")),
+            )
+        }
+        fields["id"] = entry.get("session_id", "")
+        fields["command"] = entry.get("command", "unknown")
+        session = ProcessSession(
+            **{k: v for k, v in fields.items() if v is not None},
+            exited=True, exit_code=None, completion_reason="lost",
+            termination_source="gateway_downtime", exited_at=now,
+            notify_on_complete=bool(entry.get("notify_on_complete")),
+            persist_on_release=bool(entry.get("persist_on_release")),
+        )
+        try:
+            save_completed_result(session)
+            logger.warning(
+                "Process %s died while the gateway was down (pid %s gone at recovery); "
+                "queued an interruption notice for its owner", session.id, entry.get("pid"))
+        except Exception:
+            logger.warning("Could not record downtime death for %s", entry.get("session_id"), exc_info=True)
 
     # ----- Checkpoint (crash recovery) -----
 
@@ -85,7 +192,15 @@ class ProcessCheckpointMixin:
 
     def recover_from_checkpoint(self) -> int:
         """On gateway startup, probe PIDs from the checkpoint file; returns how many
-        were recovered as detached sessions."""
+        were recovered as detached sessions.
+
+        Dead entries of completion-contract holders (``notify_on_complete`` /
+        ``persist_on_release``) are not just dropped: the process died while the
+        gateway was down (or was swept by a shutdown that never delivered), and its
+        owner must learn it — a ``lost`` / ``gateway_downtime`` receipt with
+        ``interrupt_notice_state="pending"`` is written and replayed to the owner by
+        ``arm_interrupt_notices`` (death perceivable even when it cannot be kept
+        alive)."""
         from terminal_backends.process_registry import (
             ProcessSession, _CHECKPOINT_FIELDS, _checkpoint_path,
             _CHECKPOINT_DEFAULTS, _WATCHER_ROUTE_KEYS,
@@ -95,6 +210,7 @@ class ProcessCheckpointMixin:
         # This host adopts what a crashed predecessor left running, so the jobs it starts must
         # survive its own crash for the next one: they stay out of the owner-death supervisor.
         self._jobs_outlive_host = True
+        self.arm_interrupt_notices()
         checkpoint_path = _checkpoint_path()
         if not checkpoint_path.exists():
             return 0
@@ -145,6 +261,8 @@ class ProcessCheckpointMixin:
                         "retaining checkpoint entry for the next startup",
                         systemd_unit, pid)
                     unresolved_scope_entries.append(entry)
+                    continue
+                self._record_downtime_death(entry, ProcessSession, save_completed_result)
                 continue
             fields = {f: entry.get(f, _CHECKPOINT_DEFAULTS[f]) for f in _CHECKPOINT_FIELDS}
             fields.update(
@@ -173,4 +291,6 @@ class ProcessCheckpointMixin:
                     "parent_session_id": session.parent_session_id,
                 })
         self._write_checkpoint(extra_entries=unresolved_scope_entries)
+        # Downtime deaths recorded above become pending notices; arm them too (idempotent).
+        self.arm_interrupt_notices(rescan=True)
         return recovered

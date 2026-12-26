@@ -115,11 +115,39 @@ _TERMINAL_DEFAULTS_BRIDGED = (
 _UNSET = object()
 
 
+def _settle_cli_launch_cwd(terminal: dict[str, Any], resolved) -> None:
+    """Apply the classic CLI launch-dir rule to ``terminal['cwd']`` and ``TERMINAL_CWD``.
+
+    Local backends always run in ``os.getcwd()`` (beating stale .env/config). Non-local
+    backends keep an explicit ``terminal.cwd`` from config, but drop an inherited
+    ``TERMINAL_CWD`` from the parent environment when docker mounts the host cwd or when
+    the inherited value names an existing host directory — otherwise a nested ``hermes chat``
+    launched from another Hermes session's terminal inherits the parent's project folder
+    and ``_launch_cwd()`` passes it to ``session.create`` (#175103). Non-host sandbox paths
+    (e.g. ``/project`` or ``~/work`` for ssh/unmounted containers) stay untouched.
+    """
+    from hermes_cli.terminal_env import TERMINAL_CWD_PLACEHOLDERS
+    from utils import is_truthy_value
+
+    backend = (resolved.backend or "local").strip().lower()
+    if backend == "local":
+        terminal["cwd"] = os.environ["TERMINAL_CWD"] = os.getcwd()
+        return
+    if resolved.sources.get("TERMINAL_CWD") == "env":
+        inherited = resolved.values.get("TERMINAL_CWD", "")
+        mounts_host_cwd = backend == "docker" and is_truthy_value(
+            resolved.values.get("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE"), default=False,
+        )
+        if mounts_host_cwd or (inherited and os.path.isdir(inherited)):
+            os.environ.pop("TERMINAL_CWD", None)
+    if str(terminal.get("cwd", "")).strip() in TERMINAL_CWD_PLACEHOLDERS:
+        terminal.pop("cwd", None)
+
+
 def _mirror_config_to_env(config, user, file_has_terminal_config):
     """Project config values into the env vars the tool modules read. *config* is the merged view,
     *user* the user + managed layer (presence-sensitive reads)."""
     from hermes_cli.terminal_env import (
-        TERMINAL_CWD_PLACEHOLDERS,
         apply_legacy_sudo_password,
         apply_terminal_env,
     )
@@ -148,14 +176,12 @@ def _mirror_config_to_env(config, user, file_has_terminal_config):
     resolved_backend = resolved.backend or "local"
     terminal["env_type"] = terminal["backend"] = resolved_backend
 
-    # Classic CLI local launch-dir rule: local backend runs in os.getcwd() (beating stale .env)
-    # unless THIS process imported gateway.run (whose _HERMES_GATEWAY marker is inherited by child
-    # shells, so `hermes chat` launched from a gateway terminal must still use its own cwd).
+    # Classic CLI launch-dir rule: local runs in os.getcwd() (beating stale .env) and non-local
+    # drops an inherited host TERMINAL_CWD unless THIS process imported gateway.run (whose
+    # _HERMES_GATEWAY marker is inherited by child shells, so `hermes chat` launched from a
+    # gateway terminal must still use its own launch directory).
     if not _is_gateway:
-        if resolved_backend == "local":
-            terminal["cwd"] = os.environ["TERMINAL_CWD"] = os.getcwd()
-        elif str(terminal.get("cwd", "")).strip() in TERMINAL_CWD_PLACEHOLDERS:
-            terminal.pop("cwd", None)
+        _settle_cli_launch_cwd(terminal, resolved)
 
     browser_config = config.get("browser", {})
     if "inactivity_timeout" in browser_config:
@@ -197,8 +223,10 @@ def load_cli_config() -> dict[str, Any]:
     """``load_config()`` (defaults, ~/.hermes/config.yaml, managed scope; ``--ignore-user-config``
     skips the file) with the CLI's own defaults, mirrored into env vars.
 
-    For launch only: a local backend's ``TERMINAL_CWD`` becomes the launch directory again. Code that runs
-    during a chat reads ``hermes_cli.config.load_config()``, which has no side effects.
+    For launch only: settles ``TERMINAL_CWD`` for the launch directory (resets local backends to
+    ``os.getcwd()`` and drops an inherited host ``TERMINAL_CWD`` on non-local backends when config
+    did not set ``terminal.cwd``). Code that runs during a chat reads ``hermes_cli.config.load_config()``,
+    which has no side effects.
     """
     from collections.abc import Mapping
     from hermes_cli.config_store import ConfigLayer, ConfigStore

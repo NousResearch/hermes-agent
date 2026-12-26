@@ -82,7 +82,7 @@ A "how do we compare?" question gets: their number, the median, the top-10% line
 2. **Own numbers.** Take them from the message, then the project, then an analytics tool the person has connected. Read only. Never change a live paywall, price or config unless asked.
 3. **Check the data** before trusting it, and mention only checks that matter here: have all trials finished and had 30 days to pay; do the buyers come from the same people counted as viewers or trials; did both groups have equal time since install; are refunds and renewals in or out.
 4. **Work it out** with the table below. Every percentile, probability, sample size and break-even comes from the script.
-5. **Money.** When users and net value are known, turn the gap into money per month. If the price or plan changed, multiply the `B-A per user` line from `compare` by monthly users: `worth` takes one net value, so it gets a price change wrong, sometimes with the wrong sign. Use `pw.py worth` only when both groups pay the same.
+5. **Money.** When users and net value are known, turn the gap into money per month. In a random split where the price or plan changed, multiply the `B-A per user` line from `compare` by monthly users. For a before/after change read with `did`, use its effect instead, so the money and the verdict agree: monthly users × old conversion × old net value × the effect on first-payment revenue. Do not use `worth` for either: it takes one net value, so it gets a price change wrong, sometimes with the wrong sign. Use `pw.py worth` only when both groups pay the same.
 6. **Verdict**, in the format below.
 7. **Remember.** After a real decision, offer to log it. Log only when the person agrees.
 

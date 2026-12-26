@@ -173,7 +173,7 @@ def compare(a):
     elif hi < 0: verdict = "ROLL BACK to A: B earns less"
     else: verdict = "HOLD, NO CLEAR WINNER: the range includes zero"
     print("verdict:", verdict)
-    if lo <= 0 <= hi or small:
+    if (lo <= 0 <= hi or small) and not a.before_after:
         if d and se:
             m = ((1.96 + 0.84) * se / d) ** 2
             if m > 1: print(f"needed: about {math.ceil(n1 * m):,} users in A and {math.ceil(n2 * m):,} in B for an 80% chance to settle revenue/user, if today's gap is real")

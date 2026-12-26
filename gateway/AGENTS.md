@@ -17,18 +17,17 @@ or `_PLAIN_COMMANDS` (`run_busy.py`); no `if canonical == ...` chains. Adding on
 
 ## The gateway has TWO message guards — both must bypass approval/control commands
 
-While an agent runs, an inbound message passes two guards: (1) the **base adapter**
-(`platforms/base.py::_handle_message_while_active`) dispatches any recognised slash command inline and
-hands other input to the session authority's durable FIFO (`_pending_messages` only without an
-authority); (2) the **runner** (`run_busy.py::_dispatch_busy_slash_command`) routes the command by
-`CommandDef.busy_policy` / `busy_handler`. The default policy is `reject`: a command that must work
-mid-run (approval prompts) sets `busy_policy="dispatch"` AND is in `_PLAIN_COMMANDS` or has a
-`_busy_<key>_command`. Dispatch it inline, never via `_process_message_background()`, which races
-session lifecycle.
+While an agent runs, an inbound message passes two guards:
+1. `platforms/base.py::_handle_message_while_active` dispatches recognised commands inline, never via
+   `_process_message_background()` (it races session lifecycle). Other input goes to the authority's
+   durable FIFO, or `_pending_messages` without one.
+2. `run_busy.py::_busy_slash_route` checks `busy_handler` first: a mid-run variant is a
+   `_busy_<key>_command` whose key is in `_BUSY_SPECIAL_HANDLERS`. Otherwise a mid-run command needs
+   `busy_policy="dispatch"` AND `_PLAIN_COMMANDS` (`/approve`). The default is `reject`.
 
-- **Relay and webhook input never reaches `_handle_message`.** It commits through
-  `platforms/webhook_ingress.py::admit_producer`, so typed-answer or busy-mode behaviour added to
-  `_handle_message` that relay chats need also goes in `session_ingress_live_turn.py`.
+- **Relay commands reach `_handle_message`;** with an authority, other relay input and webhook runs
+  commit through `platforms/webhook_ingress.py::admit_producer`. Mirror typed-answer and busy-mode
+  changes that relay chats need in `session_ingress_live_turn.py`.
 - **Durable admission checks the event itself.** Adapters keep private notes off `event.metadata`: an
   unlisted key refuses the whole message (`session_envelope.py::_native_metadata`). Code that rebuilds
   an event before admission calls `session_ingress_context.carry_callback(old, new)`.

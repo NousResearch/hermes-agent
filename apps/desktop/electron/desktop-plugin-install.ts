@@ -380,11 +380,16 @@ export function noninteractiveGitEnv(): NodeJS.ProcessEnv {
 // Matches the backend's default `plugins.clone_timeout_seconds`.
 export const GIT_TIMEOUT_MS = 300_000
 
-function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: number; stderr: string }> {
+function runGit(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env: NodeJS.ProcessEnv = noninteractiveGitEnv()
+): Promise<{ code: number; stderr: string }> {
   return new Promise((resolve, reject) => {
     const spec = hiddenGitSpawnSpec(gitBin, args, {
       cwd,
-      env: noninteractiveGitEnv(),
+      env,
       stdio: ['ignore', 'ignore', 'pipe']
     })
 
@@ -413,8 +418,13 @@ function runGit(gitBin: string, args: string[], cwd?: string): Promise<{ code: n
   })
 }
 
-export async function runGitOrThrow(gitBin: string, args: string[], cwd?: string): Promise<void> {
-  const { code, stderr } = await runGit(gitBin, args, cwd)
+export async function runGitOrThrow(
+  gitBin: string,
+  args: string[],
+  cwd?: string,
+  env?: NodeJS.ProcessEnv
+): Promise<void> {
+  const { code, stderr } = await runGit(gitBin, args, cwd, env)
 
   if (code !== 0) {
     throw new Error(`Git ${args[0]} failed:\n${stderr.trim()}`)

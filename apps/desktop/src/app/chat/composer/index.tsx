@@ -1359,7 +1359,7 @@ export const ChatBar = memo(function ChatBar({
         triggerKeyConsumedRef.current = true
 
         const history = deriveUserHistory(scope.$messages.get(), chatMessageText)
-        const result = browseForward(sessionId, history)
+        const result = browseForward(sessionId, liveComposerDraft(editorRef.current, draftRef.current), history)
 
         if (result !== null) {
           loadIntoComposer(result.text, scope.attachments.$attachments.get())

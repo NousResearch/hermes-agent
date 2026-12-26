@@ -8,15 +8,19 @@ import { atom } from 'nanostores'
  * and avoids the entire class of seeding/dedup bugs that come from trying to
  * keep a parallel ring in sync with submit/queue/voice paths.
  *
- * We only persist the cursor and the saved draft:
+ * We persist the cursor, the saved draft, and the edits banked while browsing:
  *   - `cursor` — index into the derived user-text ring (0 = newest, larger = older).
  *     `-1` means "not browsing".
  *   - `draftSnapshot` — the composer text at the moment the user started
  *     browsing, so ArrowDown back to the "present" restores it.
+ *   - `edits` — per entry index, the text the user had in the composer when
+ *     they stepped away from that entry. Recalling history must never destroy
+ *     an in-progress edit: stepping back onto an entry restores its edit.
  */
 export interface SessionBrowseState {
   cursor: number
   draftSnapshot: string
+  edits: Record<number, string>
 }
 
 const $perSessionBrowse = atom<Record<string, SessionBrowseState>>({})
@@ -26,7 +30,7 @@ function ensure(sessionId: string): SessionBrowseState {
   let s = all[sessionId]
 
   if (!s) {
-    s = { cursor: -1, draftSnapshot: '' }
+    s = { cursor: -1, draftSnapshot: '', edits: {} }
     all[sessionId] = s
     $perSessionBrowse.set(all)
   }
@@ -73,6 +77,12 @@ export function deriveUserHistory<T extends { role: string }>(
  * Start browsing backward, or step to the next older entry.
  * Returns the text to place in the composer, or null if already at the oldest
  * entry (or the ring is empty).
+ *
+ * Stepping away from an entry banks the text the user typed into it (the
+ * recalled text as-is, or an in-progress edit): recall must never destroy
+ * typed text, and stepping back onto the entry restores the edit. An emptied
+ * composer is NOT banked — clearing must not permanently hide the recalled
+ * message; the raw entry (or the last substantive edit) is the safe fallback.
  */
 export function browseBackward(
   sessionId: string | null | undefined,
@@ -88,23 +98,38 @@ export function browseBackward(
   if (s.cursor === -1) {
     s.draftSnapshot = currentDraft
     s.cursor = 0
-  } else if (s.cursor < history.length - 1) {
-    s.cursor += 1
   } else {
-    return null
+    // The next press replaces the composer: bank the edit of the entry being
+    // left first. Only substantive text — an emptied composer keeps the raw
+    // entry (or an earlier edit) reachable instead of banking a permanent blank.
+    if (currentDraft.trim()) {
+      s.edits[s.cursor] = currentDraft
+    }
+
+    if (s.cursor >= history.length - 1) {
+      persist()
+
+      return null
+    }
+
+    s.cursor += 1
   }
 
   persist()
 
-  return history[s.cursor]!
+  return s.edits[s.cursor] ?? history[s.cursor]!
 }
 
 /**
  * Browse forward toward the present. When reaching the "newest" entry the
  * saved draft is restored and the cursor resets.
+ *
+ * Same banking rule as {@link browseBackward}: the text of the entry being
+ * left is kept, so ArrowDown never destroys an in-progress edit either.
  */
 export function browseForward(
   sessionId: string | null | undefined,
+  currentDraft: string,
   history: readonly string[]
 ): { text: string; returnedToPresent: boolean } | null {
   if (!valid(sessionId)) {
@@ -117,11 +142,16 @@ export function browseForward(
     return null
   }
 
+  // Same banking rule as browseBackward: keep substantive text, never a blank.
+  if (currentDraft.trim()) {
+    s.edits[s.cursor] = currentDraft
+  }
+
   if (s.cursor > 0) {
     s.cursor -= 1
     persist()
 
-    return { text: history[s.cursor]!, returnedToPresent: false }
+    return { text: s.edits[s.cursor] ?? history[s.cursor]!, returnedToPresent: false }
   }
 
   // At newest; moving forward restores the saved draft.
@@ -146,7 +176,7 @@ export function resetBrowseState(sessionId: string | null | undefined) {
     return
   }
 
-  all[sessionId] = { cursor: -1, draftSnapshot: '' }
+  all[sessionId] = { cursor: -1, draftSnapshot: '', edits: {} }
   $perSessionBrowse.set(all)
 }
 

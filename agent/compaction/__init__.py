@@ -1,4 +1,4 @@
-"""Context compaction: one lazy PEP 562 public surface for policy, guard, cut planning, and row classification.
+"""Context compaction: one lazy PEP 562 public surface for policy, guard, session, cut planning, and row classification.
 
 Names are imported on first use: turn-loop checks read ``policy`` and ``guard`` on every turn;
 heavier summarization and commit modules load only when a compaction actually runs.
@@ -40,9 +40,13 @@ if TYPE_CHECKING:
         stated_window,
     )
     from agent.compaction.row_kinds import RowKind, classify_row, is_real_user_message, is_summary_carrier
+    from agent.compaction.session import CompactionOutcome, CompactionReport, CompactionSession
 
 _LAZY: dict[str, tuple[str, str]] = {
+    "CompactionOutcome": ("agent.compaction.session", "CompactionOutcome"),
     "CompactionPolicy": ("agent.compaction.policy", "CompactionPolicy"),
+    "CompactionReport": ("agent.compaction.session", "CompactionReport"),
+    "CompactionSession": ("agent.compaction.session", "CompactionSession"),
     "CutWindow": ("agent.compaction.cut_plan", "CutWindow"),
     "DEFAULT_IMAGE_COST": ("agent.compaction.policy", "DEFAULT_IMAGE_COST"),
     "FALLBACK_CONTEXT_LENGTH": ("agent.compaction.policy", "FALLBACK_CONTEXT_LENGTH"),

@@ -17,14 +17,32 @@ test('Inspect progress distinguishes stored failures from finished and unanswere
   const results = [{ exit_code: 2 }, { error: 'Forbidden' }, { success: false }, { success: true }]
   const messages = [
     { role: 'user', content: 'Prepare a report', timestamp: 1 },
-    { role: 'assistant', content: '', timestamp: 2,
-      tool_calls: names.map(name => ({ id: name, function: { name, arguments: '{}' } })) },
-    ...results.map((result, i) => ({ role: 'tool', tool_call_id: names[i], tool_name: names[i],
-      content: JSON.stringify(result), timestamp: i + 3 }))
+    {
+      role: 'assistant',
+      content: '',
+      timestamp: 2,
+      tool_calls: names.map(name => ({ id: name, function: { name, arguments: '{}' } }))
+    },
+    ...results.map((result, i) => ({
+      role: 'tool',
+      tool_call_id: names[i],
+      tool_name: names[i],
+      content: JSON.stringify(result),
+      timestamp: i + 3
+    }))
   ]
-  vi.spyOn(sessions, 'getOlderSessionMessages').mockResolvedValue({ messages } as Awaited<ReturnType<typeof sessions.getOlderSessionMessages>>)
-  render(<DetachedWorkerPause admissionId="one" gateway={{} as HermesGateway}
-    hold={{ firstDetectedAt: 1, duration: 30000, deadline: 31000 }} queueKey="s" sessionId="s" />)
+  vi.spyOn(sessions, 'getOlderSessionMessages').mockResolvedValue({ messages } as Awaited<
+    ReturnType<typeof sessions.getOlderSessionMessages>
+  >)
+  render(
+    <DetachedWorkerPause
+      admissionId="one"
+      gateway={{} as HermesGateway}
+      hold={{ firstDetectedAt: 1, duration: 30000, deadline: 31000 }}
+      queueKey="s"
+      sessionId="s"
+    />
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Inspect progress' }))
   await screen.findByText('Prepare a report')
   expect(screen.getByRole('dialog').textContent).toContain('terminal · Failed')

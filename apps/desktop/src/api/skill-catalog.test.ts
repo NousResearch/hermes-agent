@@ -9,7 +9,15 @@ afterEach(() => vi.restoreAllMocks())
 
 it('serializes searches across queries and releases the queue after a real rejection', async () => {
   let reject!: (error: Error) => void
-  const api = vi.fn().mockImplementationOnce(() => new Promise((_, fail) => { reject = fail })).mockResolvedValue({ results: [] })
+  const api = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((_, fail) => {
+          reject = fail
+        })
+    )
+    .mockResolvedValue({ results: [] })
   window.hermesDesktop = { api } as unknown as typeof window.hermesDesktop
   const first = searchProvider(scope, 'one', 'old query', null).catch(error => error)
   const second = searchProvider(scope, 'two', 'new query', null)
@@ -24,9 +32,16 @@ it('serializes searches across queries and releases the queue after a real rejec
 
 it('keeps independent connection and profile search queues', async () => {
   const releases: (() => void)[] = []
-  const api = vi.fn().mockImplementation(() => new Promise(resolve => { releases.push(() => resolve({ results: [] })) }))
+  const api = vi.fn().mockImplementation(
+    () =>
+      new Promise(resolve => {
+        releases.push(() => resolve({ results: [] }))
+      })
+  )
   window.hermesDesktop = { api } as unknown as typeof window.hermesDesktop
-  const pending = [scope, { ...scope, profile: 'bob' }, { ...scope, connectionId: 'other' }].map(pin => searchProvider(pin, 'one', '', null))
+  const pending = [scope, { ...scope, profile: 'bob' }, { ...scope, connectionId: 'other' }].map(pin =>
+    searchProvider(pin, 'one', '', null)
+  )
   await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(3))
   releases.forEach(release => release())
   await Promise.all(pending)

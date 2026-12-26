@@ -95,7 +95,9 @@ describe('BootFailureOverlay', () => {
   it.each([true, false])('Light recovery never suggests a local fallback (envOverride=%s)', async envOverride => {
     const restore = stubDesktop({ ...remoteToken, envOverride }, { remoteOnlyBackend: true })
     try {
-      await act(async () => { render(<BootFailureOverlay />) })
+      await act(async () => {
+        render(<BootFailureOverlay />)
+      })
       expect(screen.getByRole('button', { name: en.boot.failure.retry })).toBeTruthy()
       expect(screen.queryByText(/local gateway|repair install|local machine/i)).toBeNull()
       expect(Boolean(screen.queryByRole('button', { name: en.install.connectExistingTitle }))).toBe(!envOverride)

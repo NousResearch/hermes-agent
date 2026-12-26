@@ -8,11 +8,7 @@ import {
   normalizeChangeProfile
 } from '@/store/change-notice-keys'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
-import {
-  beginDeltaFenceRead,
-  endDeltaFenceRead,
-  isDeltaTargetCurrent
-} from '@/store/delta-refresh-watermarks'
+import { beginDeltaFenceRead, endDeltaFenceRead, isDeltaTargetCurrent } from '@/store/delta-refresh-watermarks'
 import {
   $gatewayBootGeneration,
   type MergedOwnerSessionsDelta,
@@ -222,10 +218,7 @@ function upsertInSlice(
 ): void {
   setter(prev => {
     const index = prev.findIndex(row => sessionMatchesStoredId(row, patched.id) && rowMatchesOwner(row, owner))
-    const next =
-      index >= 0
-        ? prev.map((row, idx) => (idx === index ? patched : row))
-        : [patched, ...prev]
+    const next = index >= 0 ? prev.map((row, idx) => (idx === index ? patched : row)) : [patched, ...prev]
 
     next.sort((a, b) => recencyOf(b) - recencyOf(a))
 
@@ -339,9 +332,7 @@ function normalizePatchedRow(
     preview: fetched.preview || existing?.preview || null,
     profile,
     ...(unread !== undefined ? { unread } : {}),
-    ...(existing?._lineage_root_id && !fetched._lineage_root_id
-      ? { _lineage_root_id: existing._lineage_root_id }
-      : {}),
+    ...(existing?._lineage_root_id && !fetched._lineage_root_id ? { _lineage_root_id: existing._lineage_root_id } : {}),
     ...(existing?._lineage_ids && !fetched._lineage_ids ? { _lineage_ids: existing._lineage_ids } : {})
   }
 }
@@ -577,14 +568,7 @@ function routePatchedSessionRow(
     }
   }
 
-  const upsertSync = upsertInDestinationSlice(
-    owner,
-    row,
-    destination,
-    allow,
-    activeConnectionId,
-    skipProjectCaches
-  )
+  const upsertSync = upsertInDestinationSlice(owner, row, destination, allow, activeConnectionId, skipProjectCaches)
 
   return {
     fallbackToFullRefresh: false,
@@ -598,9 +582,7 @@ function anyListTargetAllowed(allow: AllowedDeltaTargets): boolean {
   return allow.recents || allow.cron || allow.messaging
 }
 
-function emptyDeltaPatchResult(
-  overrides: Partial<SessionDeltaPatchResult> = {}
-): SessionDeltaPatchResult {
+function emptyDeltaPatchResult(overrides: Partial<SessionDeltaPatchResult> = {}): SessionDeltaPatchResult {
   return {
     fallbackToFullRefresh: false,
     needsProjectTreeRefresh: false,
@@ -669,7 +651,9 @@ async function applySingleSessionDelta(
       source === 'subagent' &&
       (typeof raw.show_subagents === 'boolean'
         ? raw.show_subagents
-        : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+        : $sessions
+            .get()
+            .some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
     const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
     // compression lineage rotation — never trigger a full sidebar reload for them.
     if (

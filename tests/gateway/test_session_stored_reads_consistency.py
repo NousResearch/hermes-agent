@@ -192,7 +192,7 @@ async def test_a_compaction_committing_inside_a_lineage_read_drops_nothing(tmp_p
 
         def execute(self, sql, *args):
             cursor = self._conn.execute(sql, *args)
-            if fired or 'compacted, display_order' not in sql or 'tui-tip' not in str(args):
+            if fired or 'json_group_array' not in sql or 'compacted, display_order' not in sql or 'tui-tip' not in str(args):
                 return cursor
             rows = cursor.fetchall()  # the display rows are read; the removed rows' read comes next
             fired.append(True)

@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence
 from session_rules.activity import ActivityProvenance
 from persistence.sqlite._state.errors import SessionActiveWriteGuardError
+from persistence.sqlite._state.bulk_rows import read_all
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
@@ -1418,7 +1419,7 @@ def list_sessions_rich(
             """
         params.extend([limit, offset])
     try:
-        rows = holder._read_all(query, params)
+        rows = read_all(holder, query, params)
     except sqlite3.OperationalError as exc:
         # Like the tip walk, a reader on a pre-created_source store can only check markers.
         if not order_by_last_active or "no such column: parent.created_source" not in str(exc):

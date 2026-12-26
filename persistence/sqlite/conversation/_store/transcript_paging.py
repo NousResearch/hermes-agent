@@ -13,6 +13,7 @@ from typing import Any, Optional
 from persistence.conversation.messages import TranscriptCursor, TranscriptView
 from persistence.core.identity import MessageId, SessionId
 from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite._state.bulk_rows import read_all
 from persistence.sqlite.conversation._store.legacy_display import legacy_display_page_with_cursor
 from persistence.sqlite.conversation._store.lineage_tail import read_lineage_tail_page, slice_lineage_rows
 from persistence.sqlite.conversation._store.messages import (
@@ -194,7 +195,7 @@ def _read_plain_page(
         if probe_limit is not None or offset:
             sql += " LIMIT ? OFFSET ?"
             params.extend([-1 if probe_limit is None else probe_limit, offset])
-        raw = holder._read_all(sql, params)
+        raw = read_all(holder, sql, params)
     if latest:
         raw.reverse()
     has_more = want_more and limit is not None and len(raw) > limit

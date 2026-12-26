@@ -64,8 +64,8 @@ def test_persistent_ioerr_propagates_after_the_budget(db):
     assert db._db_corrupt is False  # busy/EIO is not corruption: no quarantine
 
 
-@pytest.mark.parametrize("include_compacted, fail_prefix", [(False, "SELECT"), (True, "WITH page AS")])
-def test_transient_ioerr_on_get_messages_is_retried(db, include_compacted, fail_prefix):
+@pytest.mark.parametrize("include_compacted, fail_prefix, replay", [(False, "SELECT", 2), (True, "WITH page AS", 1)])
+def test_transient_ioerr_on_get_messages_is_retried(db, include_compacted, fail_prefix, replay):
     """Both message read paths -- live rows and the deduped display-history CTE -- replay a transient IOERR."""
     append_message(db, "s", "user", "hi")
     # "WITH page AS" names the display CTE itself: _ensure_display_order's SELECT probe runs first and must not
@@ -73,5 +73,5 @@ def test_transient_ioerr_on_get_messages_is_retried(db, include_compacted, fail_
     _STATE.update(failures_left=1, attempts=0, fail_prefix=fail_prefix)
     rows = get_messages(db, "s", include_compacted=include_compacted)
     assert [r["content"] for r in rows] == ["hi"]
-    assert _STATE["failures_left"] == 0 and _STATE["attempts"] == 2  # one failure, one replay
+    assert _STATE["failures_left"] == 0 and _STATE["attempts"] == 1 + replay  # one failure, one replay (live rows: shape + packed read)
     assert db._db_corrupt is False and db._db_wal_generation_lost is False

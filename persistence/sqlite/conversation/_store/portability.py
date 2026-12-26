@@ -6,6 +6,7 @@ from persistence.sqlite._state.keys import (
     CRON_PRINCIPAL_ID, CRON_REQUEST_PREFIX, cron_request_range, cron_run_from_request, legacy_cron_run_job,
     prefix_range,
 )
+from persistence.sqlite._state.bulk_rows import fetch_all
 from persistence.sqlite._state.common import _shape_preview
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import _parse_schema_columns
@@ -223,7 +224,9 @@ def _get_session_rich_rows_batch(
         prompt_select=None if compact_rows else f", {_PROMPT_RESOLVED_SQL}",
         include_preview=include_preview,
     )
-    rows = list(map(_rich_row, _read_rows(holder, query, ids)))
+    with holder._read_ctx() as conn:
+        found = fetch_all(conn, query, ids)
+    rows = list(map(_rich_row, found))
     if include_preview:
         hydrate_branch_first_messages(holder, rows)
     return {s["id"]: s for s in rows}

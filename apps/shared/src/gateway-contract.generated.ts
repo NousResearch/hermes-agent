@@ -5088,6 +5088,7 @@ export interface AgentPluginRow {
   catalog_name?: string | null
   catalog_tier?: string | null
   catalog_default?: boolean | null
+  installed_source?: string | null
   installed_sha?: string | null
   catalog_sha?: string | null
   catalog_version?: string | null

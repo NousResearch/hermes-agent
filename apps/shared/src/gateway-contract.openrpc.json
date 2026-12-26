@@ -5440,6 +5440,18 @@
             "default": null,
             "title": "Catalog Default"
           },
+          "installed_source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Installed Source"
+          },
           "installed_sha": {
             "anyOf": [
               {

@@ -35,6 +35,7 @@ def _configured_peers() -> dict:
 
 
 def _peer_from_entry(entry: dict, **extra: Any) -> dict:
+    """Configured peer entry -> outbound peer; shared by a2a_call and a2a_orchestrate so both route alike."""
     return {"url": entry.get("url", ""), "auth": entry.get("auth", {}) or {},
             "timeout": int(entry.get("timeout", _DEFAULT_TIMEOUT)), "tenant": entry.get("tenant", ""), **extra}
 

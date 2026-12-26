@@ -15,7 +15,7 @@ from acp.schema import (
     SessionResumeCapabilities,
 )
 
-from hermes_cli.gateway_client import GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, connect_gateway
 from hermes_constants import get_hermes_home
 # Loaded with the client, not at first use: an editor's process outlives ``hermes update``, and a later import
 # would read the new release's module into the old one.
@@ -409,6 +409,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         return await client.rpc("session.info", session_id=session_id)
 
     async def _resume(self, cwd, held_id, mcp_servers):
+        try:
+            return await self._resume_once(cwd, held_id, mcp_servers)
+        except GatewayRPCError as exc:
+            if str(exc) != "runtime_retired":
+                raise
+            # The owner retired this connection's authority in place (see prompt()): the
+            # socket stays open, so drop it and let the successor re-attach the session.
+            await self._teardown()
+            return await self._resume_once(cwd, held_id, mcp_servers)
+
+    async def _resume_once(self, cwd, held_id, mcp_servers):
         client = await self._client()
         from acp_adapter.catalog import logical_session_id
         from hermes_cli.gateway_client import GatewayRPCError
@@ -913,11 +924,26 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         self._inflight_inputs.setdefault(session_id, set()).add(input_id)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
-            client = await self._client()
-            link, resumes = self._link, self._resumes.get(session_id, 0)
-            receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
+            for attempt in range(2):
+                client = await self._client()
+                link, resumes = self._link, self._resumes.get(session_id, 0)
+                try:
+                    receipt = await client.rpc("prompt.submit", session_id=session_id, input_id=input_id, **submit)
+                    break
+                except GatewayRPCError as exc:
+                    if str(exc) != "runtime_retired" or attempt:
+                        raise
+                    # The owner retired this connection's authority in place (a profile
+                    # reconcile inside a living gateway): the socket stays open, so
+                    # _client() would hand back the same refused connection forever and
+                    # brick the session. Dispatch refused before admission, so teardown +
+                    # re-attach to the successor and resubmitting the same input_id
+                    # admits exactly one turn.
+                    await self._teardown()
+                    await self._client()  # reconnects and re-attaches; a refused session is dropped there
+                    if session_id not in self._snapshots:
+                        raise GatewayRPCError("not_found") from exc
         except BaseException as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
             if not isinstance(exc, GatewayRPCError) and input_id not in self._cancelled_inputs:
                 # Transport loss, timeout or cancel before the ack: the owner may hold this admission.
                 # Keep its identity for the editor's retry of the same prompt (latest 64 sessions)

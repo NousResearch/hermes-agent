@@ -56,6 +56,50 @@ def test_claim_freezes_task_policy_and_rejects_forgery(tmp_path, monkeypatch):
         build_policy({'source': 'kanban', 'cwd': str(workspace)}, config)
 
 
+@pytest.mark.parametrize('symlinked', [False, True])
+def test_worker_removes_scratch_folder_under_custom_workspaces_root(tmp_path, monkeypatch, symlinked):
+    """The dispatcher creates scratch folders under HERMES_KANBAN_WORKSPACES_ROOT, so the worker
+    must be handed that same root or completion refuses to delete the folder (#172754)."""
+    from contextlib import closing
+    from gateway.session_contract import SessionActor
+    from gateway.session_kanban import build_kanban_policy
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_workspace as kbw
+    from hermes_cli.kanban_db_connect import connect
+    custom_root = tmp_path / 'custom' / 'scratch'
+    custom_root.mkdir(parents=True)
+    if symlinked:
+        link = tmp_path / 'link'
+        link.symlink_to(tmp_path / 'custom', target_is_directory=True)
+        custom_root = link / 'scratch'
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HERMES_KANBAN_HOME', str(home))
+    monkeypatch.setenv('HERMES_HOME', str(home))
+    monkeypatch.setenv('HERMES_KANBAN_WORKSPACES_ROOT', str(custom_root))
+    monkeypatch.delenv('HERMES_KANBAN_DB', raising=False)
+    monkeypatch.setattr('hermes_cli.profiles.resolve_profile_env', lambda name: str(home))
+    kb.create_board('owned')
+    with closing(connect(board='owned')) as conn:
+        task_id = kb.create_task(conn, title='Scratch', assignee='default')
+        kb.recompute_ready(conn)
+        task = kb.claim_task(conn, task_id)
+        with kb.pin_first_board_resolution():  # as the gateway dispatcher tick does
+            workspace = kbw.resolve_workspace(task, board='owned')
+        kbw.set_workspace_path(conn, task_id, workspace)
+        assert workspace.is_dir() and workspace.is_relative_to(custom_root)
+
+        connection = SimpleNamespace(
+            authority=SimpleNamespace(profile_id=str(home)), native_owner=True,
+            actor=SessionActor('owner', str(home), frozenset({'session:create'}), 'transport'))
+        params = dict(board='owned', task_id=task_id, run_id=task.current_run_id, claim_lock=task.claim_lock)
+        policy, _secrets = build_kanban_policy(
+            connection, params, {'model': {'default': 'm', 'provider': 'custom'}})
+
+        monkeypatch.setenv('HERMES_KANBAN_WORKSPACES_ROOT', json.loads(policy.kanban_json)['workspaces_root'])
+        assert kb.complete_task(conn, task_id, summary='done')
+    assert not workspace.exists()
+
+
 @pytest.mark.parametrize('mode', ['complete', 'timeout', 'rate_limit', 'billing', 'crash'])
 def test_real_dispatcher_lifecycle(tmp_path, mode):
     import os

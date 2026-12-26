@@ -23,6 +23,8 @@ from hermes_cli.update_cmd_windows import _READY_CONFIRM_S, _verify_relaunched_g
 def running(monkeypatch):
     """``{profile: callable -> pid or None}``: what each profile home's PID file names right now."""
     table: dict = {}
+    # Tests deliberately compress the production cold-start allowance as well as the retry window.
+    monkeypatch.setattr("hermes_startup_watchdog.DEFAULT_STARTUP_WATCHDOG_TIMEOUT_S", 3.0)
     monkeypatch.setattr(status, "get_running_pid",
                         lambda path, cleanup_stale=False: (table.get(path.parent.name) or (lambda: None))())
     monkeypatch.setattr(status, "_pid_exists", lambda pid: False)  # every old gateway is gone

@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import * as Gateway from '@/store/gateway'
-import { $inboxItems, $inboxLoaded } from '@/store/inbox'
+import { $inboxItems, $inboxLoaded, _resetInboxForTests } from '@/store/inbox'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { $shellChoice } from '@/store/shell-variant'
 
@@ -98,4 +98,33 @@ it('renders each inbox item on the shared card surface with unread status and pr
   expect(screen.getByText('Morning Release Watch')).toBeTruthy()
   expect(screen.getByText('Checked release assets and open PRs.')).toBeTruthy()
   expect(screen.getByText('Running')).toBeTruthy()
+})
+
+it.each([true, false])('marks every unread result read from the header (redesign: %s)', async redesign => {
+  const items = ['run-1', 'run-2', 'run-3'].map((id, index) => ({
+    delivered_at: 1_800_000_000,
+    job_id: id,
+    job_name: id,
+    preview: '',
+    running: false,
+    session_id: id,
+    unread: index !== 1
+  }))
+
+  _resetInboxForTests()
+  vi.mocked(Gateway.requestGatewayForAgent).mockResolvedValueOnce({ items, unread_count: 2 })
+  await renderInbox(redesign)
+  vi.mocked(Gateway.requestGatewayForAgent).mockClear()
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Mark all as read' }))
+  })
+
+  const reads = vi.mocked(Gateway.requestGatewayForAgent).mock.calls.filter(call => call[2] === 'inbox.read')
+  expect(reads.map(call => call[3])).toEqual([
+    { read: true, session_id: 'run-1' },
+    { read: true, session_id: 'run-3' }
+  ])
+  expect(screen.queryByRole('status', { name: 'Unread' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Mark all as read' })).toBeNull()
 })

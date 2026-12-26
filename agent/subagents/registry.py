@@ -281,8 +281,8 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
 
 # Registry record fields never exposed to the TUI/RPC snapshot.
 _PRIVATE_RECORD_KEYS = frozenset({
-    "agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer",
-    "goal_preview", "owner_profile_home", "start_claimed",
+    "agent", "owner_session_id", "owner_transport", "owner_session_record", "owner_live_session",
+    "accepting_steer", "goal_preview", "owner_profile_home", "start_claimed",
 })
 
 def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
@@ -302,6 +302,13 @@ def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
     """True when *child_agent* sits below *parent_agent* in the spawn tree (:func:`ancestors`). Identity only — a
     parent may steer/stop its own children and grandchildren, never a sibling tree owned by another conversation."""
     return parent_agent is not None and any(a is parent_agent for a in ancestors(child_agent))
+
+def release_live_session(owner: Any) -> None:
+    """A reset keeps a LOCAL ``LiveSession`` but replaces its conversation: drop the old children's owner stamp."""
+    with _active_subagents_lock:
+        for record in _active_subagents.values():
+            if record.get("owner_live_session") is owner:
+                record["owner_live_session"] = record["agent"]._canonical_session_owner = None
 
 # Model-facing control actions accepted by delegate_task(action=...).
 # "spawn" (or omitted) keeps the historical spawn semantics.

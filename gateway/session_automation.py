@@ -919,6 +919,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
     exhausted turn ran) still name the pre-reset transcript and are retargeted at the fresh one,
     in the same ordered worker step as the rotation; left stale, the drain refuses them
     (``admission_conflict``) and the Bot Chat's FIFO pauses for good, across restarts."""
+    from agent.subagents.registry import release_live_session
     from gateway.session_runtime_workers import tracked_write
     live = authority.sessions[owner.session_id]
     store = authority_persistence(authority)
@@ -934,6 +935,7 @@ async def _reset_and_retarget_local(authority, runner, session_key, old_session_
 
     async with live.mutation_lock:
         entry, moved = await tracked_write(authority, rotate_and_retarget, ordered=True)
+        release_live_session(live)
     if moved:
         authority._publish_pending(owner)
     return entry

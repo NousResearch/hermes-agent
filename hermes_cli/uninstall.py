@@ -360,9 +360,38 @@ def _remove_windows_gateway() -> bool:
         return False
 
 
+def _remove_runit_gateway() -> bool:
+    """Linux: uninstall runit services (both user and system scopes) if present."""
+    from hermes_cli import gateway_runit as runit
+
+    removed_any = False
+    for is_system, scope in ((False, "user"), (True, "system")):
+        svc_dir = runit.get_runit_service_dir(system=is_system)
+        enabled_path = runit.get_runit_enabled_path(system=is_system)
+        if not svc_dir.exists() and not enabled_path.is_symlink():
+            continue
+        try:
+            if is_system and os.geteuid() != 0:  # windows-footgun: ok — Linux-only runit path
+                log_warn(f"System runit gateway service exists at {svc_dir} but needs sudo to remove")
+                continue
+            runit.uninstall(system=is_system, stop=True)
+            log_success(f"Removed {scope} runit gateway service ({svc_dir})")
+            removed_any = True
+        except Exception as e:
+            log_warn(f"Could not remove {scope} runit gateway service: {e}")
+    return removed_any
+
+
+def _remove_linux_gateway() -> bool:
+    """Linux: remove systemd and/or runit gateway services."""
+    removed_systemd = _remove_systemd_gateway()
+    removed_runit = _remove_runit_gateway()
+    return removed_systemd or removed_runit
+
+
 # platform.system() -> (remover, warning label when the remover itself blows up)
 _GATEWAY_SERVICE_REMOVERS = {
-    "Linux": (_remove_systemd_gateway, "Could not check systemd gateway services"),
+    "Linux": (_remove_linux_gateway, "Could not check Linux gateway services"),
     "Darwin": (_remove_launchd_gateway, "Could not remove launchd gateway service"),
     "Windows": (_remove_windows_gateway, "Could not check Windows gateway service")}
 

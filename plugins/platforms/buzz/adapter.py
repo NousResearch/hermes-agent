@@ -495,6 +495,15 @@ def _event_reply_parent_id(event: dict) -> Optional[str]:
     return reply_id or root_id or last_e
 
 
+def _p_tag_pubkeys(event: dict) -> list[str]:
+    """Lower-cased 64-hex pubkeys from the event's ``p`` tags."""
+    tags = event.get("tags")
+    if not isinstance(tags, list):
+        return []
+    return [str(tag[1]).lower() for tag in tags if isinstance(tag, (list, tuple)) and len(tag) > 1 and tag[0] == "p"
+            and _HEX64_RE.fullmatch(str(tag[1]).lower())]
+
+
 def _p_tagged(event: dict, pubkey: str) -> bool:
     """True when the event carries a ``p`` tag equal to *pubkey* (case-insensitive)."""
     tags = event.get("tags")
@@ -538,6 +547,9 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         _rm_cfg = _setting_or("BUZZ_REQUIRE_MENTION", extra, "require_mention", True)
         self.require_mention = str(_rm_cfg).strip().lower() not in ("false", "0", "no", "off")
         self._reply_to_mode: str = _reply_to_mode(config, extra)
+        # thread_followup_silence (Slack parity): a bare silence marker may stand on an unaddressed reply in a thread.
+        _tfs_cfg = _setting_or("BUZZ_THREAD_FOLLOWUP_SILENCE", extra, "thread_followup_silence", False)
+        self._thread_followup_silence = str(_tfs_cfg).strip().lower() in ("true", "1", "yes", "on")
         # Inbound transport: "auto" (WebSocket with poll fallback), "websocket" (required), "poll".
         _transport_raw = _scoped_platform_setting("BUZZ_TRANSPORT", extra, "transport")
         _transport = (_transport_raw or str(extra.get("transport", "auto") or "auto")).strip().lower()
@@ -1469,7 +1481,8 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         reply_to_is_own = bool(reply_meta is not None and reply_meta[0] == self._self_pubkey)
         # Channels dispatch only when addressed (@mention or p-tag) or replying to us (Signal/WhatsApp parity),
         # unless require_mention is off. DMs always dispatch.
-        if not is_dm and self.require_mention and not self._is_addressed(event) and not reply_to_is_own:
+        addressed = self._is_addressed(event)
+        if not is_dm and self.require_mention and not addressed and not reply_to_is_own:
             return
         # Adapter-level allow-list (gateway also applies it centrally); empty = no filter.
         if self._allowed_pubkeys and pubkey not in self._allowed_pubkeys:
@@ -1503,7 +1516,26 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             reply_to_text=reply_meta[1] if reply_meta else None, reply_to_author_id=reply_meta[0] if reply_meta else None,
             reply_to_is_own_message=reply_to_is_own, media_urls=[attachment.path for attachment in attachments],
             media_types=[attachment.media_type for attachment in attachments], message_type=message_type, raw_message=event,
+            reply_expected=self._reply_expected(event, is_dm=is_dm, addressed=addressed, in_thread=thread_id is not None),
         )
+
+    def _reply_expected(self, event: dict, *, is_dm: bool, addressed: bool, in_thread: bool) -> Optional[bool]:
+        """``MessageEvent.reply_expected`` for an admitted message (BIT-2242/BIT-2246; Slack parity, ``_slack_reply_expected``).
+
+        True when the event addresses this agent. False (a bare silence marker may stand) when an
+        unaddressed group event is p-tagged to someone else, or, with ``thread_followup_silence`` on,
+        is an unaddressed reply inside a thread (Slack's ``thread_followup_silence``). Everything else,
+        DMs and unaddressed top-level posts included, stays None so the gateway keeps its visible warning.
+        """
+        if is_dm:
+            return None
+        if addressed:
+            return True
+        if any(p != self._self_pubkey for p in _p_tag_pubkeys(event)):
+            return False
+        if in_thread and self._thread_followup_silence:
+            return False
+        return None
 
     # ── DM classification: DMs leak in via ``channels list`` as "group"; a real channel's p-tag is only addressing ──
 
@@ -1723,6 +1755,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         reply_to_author_id: Optional[str] = None, reply_to_is_own_message: bool = False,
         media_urls: Optional[list[str]] = None, media_types: Optional[list[str]] = None,
         message_type: MessageType = MessageType.TEXT, raw_message: Any = None,
+        reply_expected: Optional[bool] = None,
     ) -> None:
         """Build a MessageEvent and hand it to the base class handler."""
         if not self._message_handler:
@@ -1751,6 +1784,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             timestamp=datetime.fromtimestamp(created_at) if created_at else datetime.now(),
             reply_to_message_id=reply_to_message_id, reply_to_text=reply_to_text,
             reply_to_author_id=reply_to_author_id, reply_to_is_own_message=reply_to_is_own_message,
+            reply_expected=reply_expected,
         )
         await self.handle_message(event)
         # "Seen" reaction: signals the message was received and is being processed.
@@ -1819,7 +1853,7 @@ _YAML_BRIDGE = (  # (extra key, env var, kind) for apply_yaml_bridge
     ("channels", "BUZZ_CHANNELS", "csv"), ("allowed_users", "BUZZ_ALLOWED_USERS", "csv"),
     ("reaction_only_users", "BUZZ_REACTION_ONLY_USERS", "csv"), ("allow_all_users", "BUZZ_ALLOW_ALL_USERS", "lower"),
     ("require_mention", "BUZZ_REQUIRE_MENTION", "lower"), ("reply_in_thread", "BUZZ_REPLY_IN_THREAD", "lower"),
-    ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"),
+    ("reply_to_mode", "BUZZ_REPLY_TO_MODE", "lower"), ("thread_followup_silence", "BUZZ_THREAD_FOLLOWUP_SILENCE", "lower"),
 )
 
 

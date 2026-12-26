@@ -17,7 +17,7 @@ from threading import Barrier
 import pytest
 
 from hermes_cli import kanban_db as kb, kanban_db_connect as kbc, kanban_db_dispatch as kbd
-from hermes_cli.kanban_limits.concurrency import DispatchLimits
+from hermes_cli.kanban_limits.concurrency import DispatchLimits, normalize_profile_cap_overrides
 
 
 @pytest.fixture()
@@ -74,8 +74,7 @@ def test_override_takes_priority_over_scalar_cap(board):
 
 
 def test_invalid_override_entries_are_ignored(board):
-    """Non-numeric / <1 override values are ignored; the valid entry still
-    applies. Overrides dict entirely invalid == no overrides."""
+    """Invalid entries leave the valid limit in force."""
     _seed_tasks(board, alpha=3, beta=3)
     res = kbd.dispatch_once(
         board, dry_run=True,
@@ -87,7 +86,6 @@ def test_invalid_override_entries_are_ignored(board):
     )
     spawn_assignees = [s[1] for s in res.spawned]
     assert spawn_assignees.count("alpha") == 2
-    # beta's invalid override is ignored -> unconstrained
     assert spawn_assignees.count("beta") == 3
 
 
@@ -116,24 +114,54 @@ def test_override_can_raise_the_fallback_but_not_the_host_limit(board, dry_run):
     assert kbd.count_running_tasks(board) == (0 if dry_run else 2)
 
 
-def test_capped_review_leaves_room_for_ready_and_retries_after_completion(board):
+@pytest.mark.parametrize("other_review", [False, True])
+def test_capped_review_leaves_room_and_retries_after_completion(board, other_review):
     busy = kb.create_task(board, title="busy", assignee="alpha")
     first = kb.claim_task(board, busy)
-    review = kb.create_task(board, title="review", assignee="alpha")
+    review = kb.create_task(board, title="review", assignee="alpha", priority=3)
+    ready = kb.create_task(board, title="ready", assignee="beta")
+    eligible = kb.create_task(board, title="other review", assignee="beta") if other_review else None
     with kb.write_txn(board):
-        board.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (review,))
-    other = kb.create_task(board, title="ready", assignee="beta")
+        board.execute("UPDATE tasks SET status = 'review' WHERE id IN (?, ?)", (review, eligible))
 
     def tick():
         return kbd.dispatch_once(
             board, spawn_fn=lambda *a, **kw: None, max_in_progress=2,
-            max_in_progress_per_profile_overrides={"alpha": 1},
+            max_in_progress_per_profile=2, max_in_progress_per_profile_overrides={"alpha": 1},
         )
 
-    assert [row[0] for row in tick().spawned] == [other]
+    # A full profile cannot take review priority away from the next eligible reviewer.
+    assert [row[0] for row in tick().spawned] == [eligible or ready]
     assert kb.get_task(board, review).status == "review"
     assert kb.complete_task(board, busy, summary="finished", expected_run_id=first.current_run_id)
     assert [row[0] for row in tick().spawned] == [review]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_review_uses_the_same_profile_slot_as_ready(board, dry_run):
+    ready = kb.create_task(board, title="first", assignee="alpha", priority=3)
+    review = kb.create_task(board, title="review", assignee="alpha")
+    with kb.write_txn(board):
+        board.execute("UPDATE tasks SET status = 'review' WHERE id = ?", (review,))
+    other = kb.create_task(board, title="second", assignee="beta")
+    res = kbd.dispatch_once(
+        board, spawn_fn=lambda *a, **kw: None, max_in_progress=2, dry_run=dry_run,
+        max_in_progress_per_profile_overrides={"alpha": 1},
+    )
+    assert [row[0] for row in res.spawned] == [review, other]
+    assert res.skipped_per_profile_capped == [(ready, "alpha", 1)]
+    assert kb.get_task(board, ready).status == "ready"
+
+
+def test_default_assignee_uses_the_same_profile_cap(board):
+    assigned = kb.create_task(board, title="assigned", assignee="alpha", priority=3)
+    unassigned = kb.create_task(board, title="unassigned")
+    res = kbd.dispatch_once(
+        board, spawn_fn=lambda *a, **kw: None, default_assignee="Alpha",
+        max_in_progress_per_profile_overrides={"alpha": 1},
+    )
+    assert [row[0] for row in res.spawned] == [assigned]
+    assert kb.get_task(board, unassigned).status == "ready"
 
 
 @pytest.mark.parametrize("lane", ["ready", "review"])
@@ -190,3 +218,20 @@ def test_two_dispatch_claims_for_different_cards_share_the_last_slot(board):
     with ThreadPoolExecutor(max_workers=2) as pool:
         assert sum(pool.map(claim, ids)) == 1
     assert sorted(kb.get_task(board, tid).status for tid in ids) == ["ready", "running"]
+
+
+def test_normalize_profile_cap_overrides_warns_and_keeps_valid_entries(caplog):
+    invalid = {
+        "zero": 0, "negative": -1, "bad": "many", "flag": True, "frac": 2.5,
+        "inf": float("inf"), "empty": None, "array": [1], "fraction": "1.5",
+    }
+    parsed = normalize_profile_cap_overrides({
+        " Supervisor ": 1, "implementer": "3", "default": 2,
+        "": 2, 17: 1, "bad/name": 1, **invalid,
+    })
+    assert parsed == {"supervisor": 1, "implementer": 3, "default": 2}
+    assert "profile name" in caplog.text
+    for name in invalid:
+        assert repr(name) in caplog.text
+    assert normalize_profile_cap_overrides(["alpha"]) == {}
+    assert "Expected a mapping" in caplog.text

@@ -59,7 +59,12 @@ def test_cap_2_balances_two_profiles(isolated_kanban_home_with_profiles):
 
 
 
-def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_profiles):
+@pytest.mark.parametrize("caps", [
+    {"max_in_progress_per_profile": 1},
+    {"max_in_progress_per_profile": 1, "max_in_progress_per_profile_overrides": {}},
+    {"max_in_progress_per_profile": 2, "max_in_progress_per_profile_overrides": {"alpha": 1}},
+])
+def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_profiles, caps):
     """A task deferred this tick because its profile was at cap should be
     eligible for dispatch on the next tick (after running tasks complete).
     This verifies the cap is per-tick state, not a permanent block."""
@@ -72,10 +77,7 @@ def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_pr
 
     # First tick: cap=1, only 1 alpha dispatched
     with kbc.connect_closing() as conn:
-        res1 = kbd.dispatch_once(
-            conn, spawn_fn=_fake_spawn, dry_run=False,
-            max_in_progress_per_profile=1,
-        )
+        res1 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False, **caps)
     assert len(res1.spawned) == 1
     assert len(res1.skipped_per_profile_capped) == 2
 
@@ -91,10 +93,7 @@ def test_capped_tasks_dispatched_on_subsequent_tick(isolated_kanban_home_with_pr
 
     # Second tick: 1 more alpha should now dispatch
     with kbc.connect_closing() as conn:
-        res2 = kbd.dispatch_once(
-            conn, spawn_fn=_fake_spawn, dry_run=False,
-            max_in_progress_per_profile=1,
-        )
+        res2 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False, **caps)
     assert len(res2.spawned) == 1
     assert len(res2.skipped_per_profile_capped) == 1
     assert res2.spawned[0][0] != spawned_id  # different task this time
@@ -141,33 +140,3 @@ def test_profile_overrides_share_capacity_across_ready_and_review(
     assert not {ready_alpha, review_alpha}.intersection(spawned_ids)
     assert not [task_id for task_id, assignee, _ in res.spawned if assignee == "alpha"]
     assert len(spawned_ids.intersection(beta_ids)) == 3
-
-
-def test_normalize_profile_cap_overrides_warns_and_keeps_valid_entries(caplog):
-    """Gateway and CLI share one parser with actionable invalid-entry warnings."""
-    import logging
-
-    from hermes_cli.kanban_limits.concurrency import normalize_profile_cap_overrides
-
-    with caplog.at_level(logging.WARNING):
-        parsed = normalize_profile_cap_overrides(
-            {
-                "supervisor": 1,
-                "implementer": "3",
-                "zero": 0,
-                "bad": "many",
-                "flag": True,
-                "inf": float("inf"),
-                "frac": 2.5,
-                "": 2,
-            }
-        )
-
-    assert parsed == {"supervisor": 1, "implementer": 3}
-    messages = [record.getMessage() for record in caplog.records]
-    assert any("zero" in message and "below 1" in message for message in messages)
-    assert any("bad" in message and "invalid" in message for message in messages)
-    assert any("'flag'" in m and "a boolean" in m for m in messages)
-    assert any("'inf'" in m and "whole number" in m for m in messages)
-    assert any("'frac'" in m and "whole number" in m for m in messages)
-    assert any("profile name" in message for message in messages)

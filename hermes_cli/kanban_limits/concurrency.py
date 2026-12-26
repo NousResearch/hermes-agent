@@ -14,21 +14,12 @@ _log = logging.getLogger(__name__)
 
 
 def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
-    """Return valid ``{profile: positive_limit}`` concurrency overrides.
-
-    Gateway, CLI, and direct dispatcher callers share this parser so every
-    dispatch surface applies identical precedence and validation. Invalid
-    entries are ignored individually; one typo must not disable valid limits
-    for other profiles.
-    """
+    """Normalize names like task assignment and ignore invalid entries individually."""
     if raw is None:
         return {}
+    key = "kanban.max_in_progress_per_profile_overrides"
     if not isinstance(raw, Mapping):
-        _log.warning(
-            "kanban dispatcher: invalid "
-            "kanban.max_in_progress_per_profile_overrides=%r; expected a mapping",
-            raw,
-        )
+        _log.warning("Invalid %s. Expected a mapping of profile names to positive integers.", key)
         return {}
 
     normalized: dict[str, int] = {}
@@ -37,47 +28,19 @@ def normalize_profile_cap_overrides(raw: Any) -> dict[str, int]:
             profile = normalize_profile_name(raw_profile)
             validate_profile_name(profile)
         except ValueError:
-            _log.warning(
-                "kanban dispatcher: invalid profile name %r in "
-                "kanban.max_in_progress_per_profile_overrides; ignoring",
-                raw_profile,
-            )
+            _log.warning("Ignoring invalid profile name %r in %s. Use a valid profile ID.", raw_profile, key)
             continue
-        if isinstance(raw_limit, bool):
-            _log.warning(
-                "kanban dispatcher: concurrency override for profile %r is "
-                "a boolean: %r; ignoring",
-                profile,
-                raw_limit,
-            )
+        # Quoted integers are common in existing cap settings. Avoid int(True)
+        # and int(2.5), which silently turn invalid values into working caps.
+        if isinstance(raw_limit, str) and raw_limit.strip().isdecimal():
+            try:
+                raw_limit = int(raw_limit)
+            except ValueError:  # Python's integer string conversion length limit
+                raw_limit = None
+        if type(raw_limit) is not int or raw_limit < 1:
+            _log.warning("Ignoring invalid %s[%r]. Expected an integer of at least 1.", key, profile)
             continue
-        if isinstance(raw_limit, float) and not raw_limit.is_integer():
-            _log.warning(
-                "kanban dispatcher: concurrency override for profile %r is "
-                "not a whole number: %r; ignoring",
-                profile,
-                raw_limit,
-            )
-            continue
-        try:
-            limit = int(raw_limit)
-        except (TypeError, ValueError, OverflowError):
-            _log.warning(
-                "kanban dispatcher: invalid concurrency override for profile "
-                "%r: %r; ignoring",
-                profile,
-                raw_limit,
-            )
-            continue
-        if limit < 1:
-            _log.warning(
-                "kanban dispatcher: concurrency override for profile %r is "
-                "below 1: %r; ignoring",
-                profile,
-                raw_limit,
-            )
-            continue
-        normalized[profile] = limit
+        normalized[profile] = raw_limit
     return normalized
 
 

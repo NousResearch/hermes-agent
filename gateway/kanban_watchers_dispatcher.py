@@ -143,11 +143,17 @@ def _positive_cap(key: str, raw: Any) -> Optional[int]:
     return value
 
 
+def _live_overrides(raw: Any) -> dict[str, int]:
+    if raw is not None and not isinstance(raw, dict):
+        raise _UntrustedCapRead("kanban.max_in_progress_per_profile_overrides must be a mapping")
+    return normalize_profile_cap_overrides(raw)
+
+
 _LIVE_CAP_PARSERS = {
     "max_spawn": _spawn_cap,
     "max_in_progress": lambda raw: _kbd().resolve_max_in_progress(_positive_cap("max_in_progress", raw)),
     "max_in_progress_per_profile": lambda raw: _positive_cap("max_in_progress_per_profile", raw),
-    "max_in_progress_per_profile_overrides": normalize_profile_cap_overrides,
+    "max_in_progress_per_profile_overrides": _live_overrides,
 }
 
 
@@ -185,6 +191,10 @@ def _live_caps(load_config) -> dict:
     raw_kanban = raw.get("kanban") or {}
     dropped = [key for key in _LIVE_CAP_PARSERS if key not in managed_keys
                and raw_kanban.get(key) is not None and kanban_cfg.get(key) is None]
+    # An interleaved empty load replaces this mapping with its empty default.
+    overrides = "max_in_progress_per_profile_overrides"
+    if overrides not in managed_keys and raw_kanban.get(overrides) and kanban_cfg.get(overrides) == {}:
+        dropped.append(overrides)
     if dropped:
         raise _UntrustedCapRead(f"the load lost kanban.{dropped[0]} that config.yaml sets (a save interleaved it)")
     return {key: parse(kanban_cfg.get(key)) for key, parse in _LIVE_CAP_PARSERS.items()}

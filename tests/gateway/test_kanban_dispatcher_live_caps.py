@@ -65,9 +65,15 @@ def test_profile_overrides_at_boot_and_on_live_edits(tmp_path, monkeypatch):
     _write(path, f"kanban:\n  {key}: {{alpha: 3, beta: 0}}\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
-    _write(path, "")
-    dispatcher.refresh_caps(load_config)
-    assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    with monkeypatch.context() as same_tick:
+        # A concurrent empty load can look just like the normal empty default.
+        same_tick.setattr("hermes_cli.config_backend.config_cache_version_or_none", lambda _path: ("same",))
+        dispatcher.refresh_caps(lambda: {"kanban": {key: {}}})
+        assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
+    for invalid in ("", f"kanban:\n  {key}: oops\n"):
+        _write(path, invalid)
+        dispatcher.refresh_caps(load_config)
+        assert settings.max_in_progress_per_profile_overrides == {"alpha": 3}
     _write(path, "kanban:\n  max_in_progress_per_profile: 2\n")
     dispatcher.refresh_caps(load_config)
     assert settings.max_in_progress_per_profile_overrides == {}

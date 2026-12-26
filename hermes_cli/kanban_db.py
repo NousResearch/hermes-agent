@@ -37,6 +37,7 @@ from hermes_cli.kanban_constants import (
     VALID_STATUSES,
 )
 from hermes_cli.kanban_db_project_link import board_project_link, lookup_project, project_from_source_task
+from hermes_cli.kanban_review_feedback import review_run_refusal
 from tools.toolsets import get_toolset_names
 from utils import unlink_files_older_than
 
@@ -3357,9 +3358,8 @@ def _nonblank_str(value: Any) -> Optional[str]:
 def request_changes(
     conn: sqlite3.Connection, task_id: str, *, reason: str, expected_run_id: Optional[int] = None,
 ) -> tuple[bool, Optional[str]]:
-    """Close an active reviewer run (claimed from ``review``) and hand the task
-    back to the implementer from the latest ``review_requested`` event, parent
-    gating reapplied. Returns ``(ok, implementer | reason)``."""
+    """Close a run claimed from ``review`` and requeue its implementer, subject
+    to parent gating. Returns ``(ok, implementer | reason)``."""
     reason = str(redact_review_value(reason or "")).strip()
     if not reason:
         return False, "reason is required"
@@ -3372,7 +3372,7 @@ def request_changes(
             return False, "task not found"
         current_run_id = task_row["current_run_id"]
         if task_row["status"] != "running" or current_run_id is None:
-            return False, "task is not in an active review run"
+            return False, review_run_refusal(task_row["status"])
         if expected_run_id is not None and int(current_run_id) != int(expected_run_id):
             return False, "run_id mismatch"
 

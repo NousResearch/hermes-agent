@@ -135,17 +135,52 @@ def test_deltas_are_not_applied_again_after_a_failed_commit(db, applied, caplog)
     assert "commit of 2 delta(s) failed" in caplog.text
 
 
+@pytest.mark.parametrize("writer_blocks_the_retry", [False, True])
+def test_a_commit_that_rolled_back_loses_no_delta(tmp_path, monkeypatch, writer_blocks_the_retry):
+    """Under ``journal_mode: delete`` a reader blocks COMMIT and leaves the transaction open, so nothing landed. The
+    batch must still be stored, also when the last retry then fails before it reaches the deltas."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text("database:\n  journal_mode: delete\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    path, retries = home / "state.db", []
+    with closing(StoreHolder(path)) as db, closing(sqlite3.connect(path, isolation_level=None)) as reader, \
+            closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        assert writer.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        for session_id in SESSIONS[:2]:
+            create_session(db, session_id, "cli")
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM sessions").fetchone()
+
+        def retry(*_args):
+            retries.append(None)
+            if writer_blocks_the_retry and len(retries) == 1:
+                writer.execute("BEGIN IMMEDIATE")
+                return True
+            for conn in (reader, writer):
+                if conn.in_transaction:
+                    conn.rollback()
+            return False
+
+        monkeypatch.setattr(db, "_sleep_before_write_retry", retry)
+        assert db._apply_token_batch([_delta(SESSIONS[0], 11), _delta(SESSIONS[1], 22)]) is True
+        assert len(retries) == 1 + writer_blocks_the_retry
+        stored = {SESSIONS[0]: 11, SESSIONS[1]: 22}
+        assert _input_tokens(db) == stored
+        assert dict(map(tuple, db._read_all("SELECT session_id, input_tokens FROM session_model_usage"))) == stored
+
+
 def test_a_busy_writer_mutex_hands_the_rest_back_in_order(db, applied, monkeypatch):
     """The second write of a long backlog is refused: the first stays applied, the rest waits its turn, in order."""
     monkeypatch.setattr(StoreHolder, "_TOKEN_DELTAS_PER_WRITE", 2)
     write, writes = db._execute_write, []
 
-    def refusing(fn, patience_s=None):
+    def refusing(fn, patience_s=None, **options):
         if db._joined_write is None:
             writes.append(fn)
             if len(writes) == 2:
                 raise WriterMutexTimeout("busy")
-        return write(fn, patience_s=patience_s)
+        return write(fn, patience_s=patience_s, **options)
 
     monkeypatch.setattr(db, "_execute_write", refusing)
     batch = [_delta(sid, number) for number, sid in enumerate(SESSIONS, 1)]

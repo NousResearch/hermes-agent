@@ -1029,12 +1029,15 @@ class StoreHolder:
 
     def _execute_write(  # health: allow CC -- lock retry, rollback and repair share one deadline
         self, fn: Callable[[sqlite3.Connection], T], patience_s: Optional[float] = None,
+        *, on_rolled_back: Optional[Callable[[], None]] = None,
     ) -> T:
         """Run *fn(conn)* inside BEGIN IMMEDIATE with jittered lock retry; commit
         is handled here (callers must not commit). Returns *fn*'s result.
         BEGIN IMMEDIATE takes the WAL write lock up front so contention surfaces
         immediately; on locked/busy the Python lock is released, a jitter slept,
-        and the WHOLE callback retried — *fn* must stay idempotent under retry."""
+        and the WHOLE callback retried — *fn* must stay idempotent under retry.
+        *on_rolled_back* runs after each attempt that certainly stored nothing: its transaction was still open
+        when it failed, also at COMMIT, and the rollback succeeded."""
         joined = self._joined_write
         if joined is not None and joined[0] == threading.get_ident():
             return fn(joined[1])  # one delta of a token batch: the batch's write commits, retries and reports
@@ -1074,10 +1077,14 @@ class StoreHolder:
                         result = fn(conn)
                         conn.commit()
                     except BaseException:
+                        # A COMMIT that ended the transaction itself may have landed; one that left it open did not.
+                        still_open = on_rolled_back is not None and conn.in_transaction
                         try:
                             conn.rollback()
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
-                            pass
+                            still_open = False
+                        if on_rolled_back is not None and still_open:
+                            on_rolled_back()
                         raise
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
@@ -1864,10 +1871,14 @@ class StoreHolder:
 
     def _apply_in_one_write(self, deltas: list[tuple[str, dict[str, Any]]]) -> bool:
         """Apply *deltas* in one transaction, so a burst costs one commit (one fsync) instead of two per delta.
-        False when one of them failed: nothing was written, and the caller applies them one by one so that only the
-        failing one is lost. A failed COMMIT is settled here: whether it landed is unknown, and applying the deltas
-        again could count them twice."""
+        False when nothing was written, because one of them failed or a failed COMMIT was rolled back: the caller
+        applies them one by one so that only a failing one is lost. A COMMIT that failed without a proven rollback is
+        settled here: it may have landed, and applying the deltas again could count them twice."""
         applied = False
+
+        def rolled_back() -> None:
+            nonlocal applied
+            applied = False
 
         def apply_all(conn: sqlite3.Connection) -> None:
             nonlocal applied
@@ -1881,7 +1892,8 @@ class StoreHolder:
             applied = True
 
         try:
-            self._execute_write(apply_all, patience_s=self._TRANSCRIPT_WRITE_PATIENCE_S)
+            self._execute_write(
+                apply_all, patience_s=self._TRANSCRIPT_WRITE_PATIENCE_S, on_rolled_back=rolled_back)
         except WriterMutexTimeout:
             raise
         except Exception as exc:  # health: allow BLE001 -- accounting loss is logged, never raised into a turn

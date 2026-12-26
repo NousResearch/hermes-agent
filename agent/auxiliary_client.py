@@ -1603,10 +1603,9 @@ def _translate_anthropic_response_format(anthropic_kwargs: dict[str, Any], respo
         if not isinstance(json_schema, dict) or "schema" not in json_schema:
             return
         schema = json_schema["schema"]
-    elif format_type == "json_object":
-        # Anthropic SDK has no schema-less JSON mode; only ``json_schema``.
-        schema = {"type": "object"}
     else:
+        # ``json_object`` is omitted too: Anthropic rejects ``{"type": "object"}`` without
+        # ``additionalProperties: false``, which would otherwise constrain output to ``{}`` (#148380).
         return
     output_config = anthropic_kwargs.get("output_config")
     if not isinstance(output_config, dict):

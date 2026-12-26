@@ -90,10 +90,7 @@ def test_json_object_response_format_uses_permissive_object_schema():
         "response_format": {"type": "json_object"},
     })
 
-    assert api_kwargs["output_config"]["format"] == {
-        "type": "json_schema",
-        "schema": {"type": "object"},
-    }
+    assert "output_config" not in api_kwargs
     _assert_no_raw_response_format(api_kwargs)
 
 

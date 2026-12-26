@@ -43,7 +43,7 @@ from gateway.session import (
 from gateway.session_transcript import TranscriptReadError
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
-from gateway.turn_setup_io import read_display_settings
+from gateway.session_toolsets import read_turn_settings
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from gateway.run_turn_runner import run_turn_stream_consumer
 from hermes_constants import get_hermes_home_override
@@ -410,7 +410,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         enabled = self._resolve_enabled_toolsets_for_source(user_config, source, platform_key)
         disabled = parse_config_string_list((user_config.get("agent") or {}).get("disabled_toolsets")) or None
         return enabled, disabled
-
 
     def _mcp_reload_refresh_cached_agents(self, multiplex: bool, profile, *, notice: str | None = None) -> None:
         """Refresh cached agents so existing sessions see new MCP tools on their next turn without
@@ -1967,7 +1966,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         from run_agent import AIAgent
 
-        disp = await read_display_settings(self, source)
+        opening = None if history or scheduled_heartbeat or persist_user_display_kind else title_user_message
+        disp = await read_turn_settings(self, source, session_id, session_key, opening=opening, message_id=inbound_message_id)
         if scheduled_heartbeat:
             # A heartbeat is proactive work: tool chrome, drafts, thinking and periodic
             # liveness notices would create a user-visible ping before its final result is known.

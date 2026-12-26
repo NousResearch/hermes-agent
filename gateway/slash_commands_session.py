@@ -1442,7 +1442,7 @@ class GatewaySessionCommandsMixin:
         import uuid as _uuid
         from datetime import datetime as _dt
 
-        from persistence.conversation.sessions import NewSession, SessionLineageKind
+        from persistence.conversation.sessions import SESSION_TOOLSETS_KEY, NewSession, SessionLineageKind
 
         if (store := self.persistence) is None:
             return self._session_db_unavailable_reply()
@@ -1478,12 +1478,14 @@ class GatewaySessionCommandsMixin:
         # ``_branched_from`` keeps the branch visible in /resume after the parent is
         # reopened and re-ended. ALL routing columns go in at CREATE time: a crash before
         # switch_session() records the peer would otherwise leave the branch unroutable.
-        # The child sends the parent's exact system prompt: a row without one makes the branch's
-        # first turn rebuild (re-probing the workspace) and forfeits the warm cache the copied
-        # transcript buys.
+        # The child sends the parent's exact system prompt and toolset choice: a row without them makes
+        # the branch's first turn rebuild (re-probing the workspace) and forfeits the warm cache the
+        # copied transcript buys.
         try:
             parent = await store.aio.sessions.get(parent_session_id)
+            chosen = parent.model_config.get(SESSION_TOOLSETS_KEY) if parent else None
             await store.aio.sessions.create(NewSession(
+                model_config={SESSION_TOOLSETS_KEY: chosen} if chosen else None,
                 session_id=new_session_id,
                 source=source.platform.value if source.platform else "gateway",
                 model=(self.config.get("model", {}) or {}).get("default") if isinstance(self.config, dict) else None,

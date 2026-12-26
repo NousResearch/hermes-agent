@@ -55,6 +55,7 @@ def cold_review_parent(runner, source, session_key, session_id):
     from gateway.session_api_turn import api_runtime_locked
     from gateway.session_authorities import active_authority
     from gateway.session_policy import policy_for_source, policy_scope, policy_turn_toolsets
+    from gateway.session_toolsets import stored_toolsets
     from gateway.session_worker_construct import session_prefill, session_routing
     from run_agent import AIAgent
     policy = policy_for_source(runner, source)
@@ -62,8 +63,8 @@ def cold_review_parent(runner, source, session_key, session_id):
     user_config = policy.config(authority, secrets=False) if policy else _load_gateway_config()
     platform_key = policy.platform if policy else _platform_config_key(source.platform)
     enabled, disabled = runner._resolve_turn_toolsets(user_config, source, platform_key)
-    if policy:
-        enabled = policy_turn_toolsets(authority, policy, user_config, source.chat_id)
+    enabled = (policy_turn_toolsets(authority, policy, user_config, source.chat_id) if policy else
+               stored_toolsets(runner, source, session_id, enabled))
     # Each input below is the one the turn runner reads for this session (``run_turn_runner``).
     pr = session_routing(authority, policy) if policy else runner._provider_routing
     prefill = session_prefill(authority, policy, source.chat_id) if policy else runner._prefill_messages

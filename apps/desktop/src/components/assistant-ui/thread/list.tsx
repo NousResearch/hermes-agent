@@ -1165,7 +1165,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const el = scrollRef.current
     if (
       paneVisible && !isHistorical && el &&
-      (hold.fold || (hold.readerScroll && shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop))) &&
+      (hold.fold || hold.replyStart || (hold.readerScroll && shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop))) &&
       !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
     ) {
       startJump('instant')

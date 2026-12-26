@@ -1131,6 +1131,9 @@ export const frOverrides = {
       reasoningCollapsedTitle: 'Réduire le raisonnement par défaut',
       reasoningCollapsedDesc:
         "Conserver le raisonnement diffusé en continu sans le développer tant que vous ne l'ouvrez pas.",
+      keepReplyStartTitle: 'Garder le début des réponses visible',
+      keepReplyStartDesc:
+        'Le défilement s’arrête à la première ligne des longues réponses. Désactivé, il suit le texte le plus récent.',
       uiScaleTitle: "Échelle de l'interface",
       uiScaleDesc: (percent: number) =>
         `Redimensionne le texte et les contrôles dans toute l'application. Cmd/Ctrl avec +, - et 0 fonctionne aussi. Actuel : ${percent}%.`,

@@ -463,6 +463,17 @@ def _partial_clone(git_cmd: Sequence[str], kwargs: dict) -> bool:
         return False
 
 
+def prefetch_changed_paths(git_cmd: Sequence[str], target: str, paths: Sequence[str], **kwargs) -> None:
+    """Partial clones: fetch the blobs of ``paths`` that differ between HEAD and ``target`` in ONE
+    round trip. ``git cat-file --batch`` lazily fetches each missing blob over its own connection;
+    ``git diff`` asks for all of them at once. A git failure is left to the read that follows;
+    ``subprocess.TimeoutExpired`` propagates, so the caller's time limit covers the fetch."""
+    if not _partial_clone(git_cmd, kwargs):
+        return
+    run_git(git_cmd, ["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD", target, "--", *paths],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+
+
 def _prefetch_for_move(git_cmd: list[str], args: list[str], kwargs: dict) -> None:
     """Partial clones: fetch what a move to another commit will read — the target's changed trees
     and blobs — WITHOUT the lock fd and with the user's credential helpers, so the mutator (which

@@ -236,6 +236,14 @@ def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, 
     claim = _worker_post_claim.get()
     if claim is None or claim.claim():
         ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
+        # A failed unwrap never reaches the dispatcher's bridge result hook.
+        from session_rules.tool_call_entries import TOOL_CALL_NAME
+        if ref.name == TOOL_CALL_NAME:
+            from agent.inline_tool_executors import apply_transform_tool_result
+            return apply_transform_tool_result(
+                agent, function_name=ref.name, function_args=ref.args, result=result,
+                effective_task_id=ref.task_id, tool_call_id=ref.call_id,
+            )
     return result
 
 

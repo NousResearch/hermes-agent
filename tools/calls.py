@@ -492,7 +492,7 @@ def _apply_transform_tool_result_hook(function_name: str, function_args: dict[st
                                       ids: CallIds) -> Any:
     """transform_tool_result: plugins may replace the final result string.
 
-    Runs after post_tool_call and before the result enters context. Fail-open;
+    Runs after a dispatcher-owned post_tool_call and before the result enters context. Fail-open;
     first string return wins. Gated on has_hook so the no-listener path is cheap.
     """
     try:
@@ -512,6 +512,14 @@ def _elapsed_ms(start: float) -> int:
     return int((time.monotonic() - start) * 1000)
 
 
+def _finish_bridge_result(name, args, result, duration_ms, ids, emit, *, batch=False):
+    """Transform whole-call results, not aggregates whose entries own their hooks."""
+    emit(result, duration_ms=duration_ms)
+    if batch and "error" not in json.loads(result):
+        return result
+    return _apply_transform_tool_result_hook(name, args, result, duration_ms, ids)
+
+
 def handle_function_call(
     function_name: str, function_args: dict[str, Any], task_id: Optional[str] = None,
     tool_call_id: Optional[str] = None, session_id: Optional[str] = None, turn_id: Optional[str] = None,
@@ -521,7 +529,7 @@ def handle_function_call(
     enabled_toolsets: Optional[list[str]] = None, disabled_toolsets: Optional[list[str]] = None,
     conversation_id: Optional[str] = None, tool_policy_checked: bool = False,
 ) -> str:
-    """Route a tool call through hooks/middleware to the registry; returns a JSON string.
+    """Route a tool call through hooks/middleware; a transform may replace the JSON result.
 
     task_id isolates terminal/browser sessions; user_task is forwarded to every handler as a kwarg.
     enabled_tools picks execute_code's sandbox tools (default: the process-global
@@ -561,15 +569,16 @@ def handle_function_call(
     if bridged is not None:
         result, underlying = bridged
         if underlying is None:
-            return _emit(result, duration_ms=_elapsed_ms(start))
+            return _finish_bridge_result(function_name, function_args, result, _elapsed_ms(start), ids, _emit)
         from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
             from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
-            return _emit(dispatch_connector_batch(
+            batch = dispatch_connector_batch(
                 underlying[1]["calls"], ids, user_task=user_task,
                 enabled_tools=enabled_tools, middleware_trace=trace,
                 enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
-            ), duration_ms=_elapsed_ms(start))
+            )
+            return _finish_bridge_result(function_name, function_args, batch, _elapsed_ms(start), ids, _emit, batch=True)
         # The caller's skip_* flags describe the WRAPPER call it already policed, never the
         # underlying tool: forwarding them left the real tool with no pre_tool_call hook,
         # no request middleware and no execution middleware at all. Same rule as the

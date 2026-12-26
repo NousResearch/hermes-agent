@@ -871,6 +871,53 @@ describe('profile-aware plugin session opens', () => {
     expect($gatewaySwapTarget.get()).toBeNull()
   })
 
+  it('settles a reset Bot Chat when the selection rotates onto its owner alias', async () => {
+    vi.mocked(openGatewayForProfile).mockImplementationOnce(async () => undefined)
+    setMockAtom($selectedStoredSessionId, null)
+    setMockAtom($activeSessionId, null)
+    setMockAtom($messages, [])
+
+    const opening = host.openSession('reset-tip', {
+      profile: 'hyoseob',
+      awaitHydration: true,
+      expectHistory: true,
+      hydrationAliases: ['owner-root', 'reset-tip'],
+      hydrationTimeoutMs: 1_000
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    // The resume reply named the logical owner, so selection rotated onto it.
+    setMockAtom($selectedStoredSessionId, 'owner-root')
+    setMockAtom($activeSessionId, 'runtime-reset')
+    setMockAtom($messages, [{ id: 'history-reset', parts: [], role: 'assistant' }] as never)
+
+    await opening
+    expect(setResumeExhaustedSessionId).not.toHaveBeenCalled()
+  })
+
+  it('still times out when the selection is an unrelated chat, not an alias', async () => {
+    vi.mocked(openGatewayForProfile).mockImplementationOnce(async () => undefined)
+    setMockAtom($selectedStoredSessionId, null)
+    setMockAtom($activeSessionId, null)
+    setMockAtom($messages, [])
+
+    const opening = host.openSession('reset-tip', {
+      profile: 'hyoseob',
+      awaitHydration: true,
+      expectHistory: true,
+      hydrationAliases: ['owner-root', 'reset-tip'],
+      hydrationTimeoutMs: 20
+    })
+
+    await new Promise(resolve => setTimeout(resolve, 0))
+    setMockAtom($selectedStoredSessionId, 'some-other-chat')
+    setMockAtom($activeSessionId, 'runtime-other')
+    setMockAtom($messages, [{ id: 'other-history', parts: [], role: 'assistant' }] as never)
+
+    await expect(opening).rejects.toThrow(/Timed out loading/)
+  })
+
   it('requests a fresh resume when the same main Bot Chat lost its transcript', async () => {
     $activeGatewayProfile.set('hyoseob')
     setMockAtom($selectedStoredSessionId, 'bot-chat')

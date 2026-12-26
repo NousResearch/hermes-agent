@@ -105,6 +105,7 @@ import type { SessionMutationSnapshot } from '../../../shared/src/session-http-m
 import { logBotWake } from './bot-wake-log'
 import { pluginDecisions, profiles, skills, toolsets } from './bridge'
 import { composerHost } from './composer'
+import { type HydrationTarget, hydrationTarget } from './hydration-target'
 import { i18nHost } from './i18n'
 import { openPluginWorkspace } from './open-workspace'
 import { planPluginOpenSession } from './plugin-open-session-plan'
@@ -225,6 +226,15 @@ export interface PluginOpenSessionOptions {
    *  requests as no-ops), so callers who know the user explicitly navigated
    *  here set this to guarantee freshness. Only honored with awaitHydration. */
   forceResume?: boolean
+  /** Other stored ids that name THIS conversation (e.g. a hidden Bot Chat's
+   *  registry/owner id beside the lineage tip being opened). After an
+   *  automatic reset the gateway's resume reply names the logical owner while
+   *  the caller opened the physical tip, and the selection/tile then rotates
+   *  onto the owner id. Hidden Bot Chats never reach `$sessions`, so lineage
+   *  lookups cannot bridge the two; hydration counts a surface holding any of
+   *  these ids as the target instead of waiting out the whole budget with the
+   *  transcript already painted. */
+  hydrationAliases?: readonly string[]
   hydrationTimeoutMs?: number
   intent?: OpenSessionIntent
   keepAllProfilesScope?: boolean
@@ -309,7 +319,7 @@ function waitForFocusedSessionHydration({
   isCurrent,
   profile,
   requireActiveProfile,
-  storedSessionId,
+  target,
   timeoutMs
 }: {
   expectHistory: boolean
@@ -317,7 +327,7 @@ function waitForFocusedSessionHydration({
   isCurrent?: () => boolean
   profile: string
   requireActiveProfile: boolean
-  storedSessionId: string
+  target: HydrationTarget
   timeoutMs: number
 }): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -355,10 +365,10 @@ function waitForFocusedSessionHydration({
       }
 
       const profileMatches = !requireActiveProfile || normalizeProfileKey($activeGatewayProfile.get()) === profile
-      const mainMatches = $selectedStoredSessionId.get() === storedSessionId
-      const storedTile = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
-      const tileMatches = $focusedStoredSessionId.get() === storedSessionId || Boolean(storedTile)
-      const focusedTileMatches = $focusedStoredSessionId.get() === storedSessionId
+      const mainMatches = target.matches($selectedStoredSessionId.get())
+      const storedTile = target.findTile($sessionTiles.get())
+      const focusedTileMatches = target.matches($focusedStoredSessionId.get())
+      const tileMatches = focusedTileMatches || Boolean(storedTile)
       const tileRuntimeId = focusedTileMatches ? $focusedRuntimeId.get() : (storedTile?.runtimeId ?? null)
 
       const tileState = focusedTileMatches
@@ -776,6 +786,7 @@ export const host = {
    *  also scope chrome onto that profile and collapse the sidebar. */
   openSession: async (storedSessionId: string, options: PluginOpenSessionOptions = {}): Promise<void> => {
     const generation = ++openSessionGeneration
+    const hydration = hydrationTarget(storedSessionId, options.hydrationAliases)
 
     // A new wake owns the syncing affordance — a lingering badge from an
     // earlier paint-first wake must not survive into this one.
@@ -1038,7 +1049,7 @@ export const host = {
               // A background dial never moves $activeGatewayProfile, so gating
               // hydration on it would wait for something that is not coming.
               requireActiveProfile: ownerRoute ? false : plan.requireActiveProfileForHydration,
-              storedSessionId,
+              target: hydration,
               timeoutMs: hydrationTimeoutMs
             })
           }
@@ -1089,8 +1100,7 @@ export const host = {
           profile: targetProfile,
           profileActivationMs: (wakePhase === 'activation' ? timedOutAt : profileActiveAt) - wakeStartedAt,
           runtimeBound: Boolean($activeSessionId.get()),
-          selectionSettled: $selectedStoredSessionId.get() === storedSessionId,
-          storedSessionId,
+          ...hydration.selectionDetails($selectedStoredSessionId.get()),
           transcriptPainted: $messages.get().length > 0
         })
         // Reuse the core stranded-session surface: it renders the explicit

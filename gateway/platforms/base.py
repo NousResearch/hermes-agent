@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 # Hermes but not to sendAudio).
 _AUDIO_MIME_TYPES = {
     ".ogg": "audio/ogg", ".opus": "audio/opus", ".mp3": "audio/mpeg", ".m2a": "audio/mpeg",
-    ".wav": "audio/wav", ".m4a": "audio/m4a", ".flac": "audio/flac"}
+    ".wav": "audio/wav", ".m4a": "audio/m4a", ".flac": "audio/flac", ".amr": "audio/amr"}
 _AUDIO_EXTS = frozenset(_AUDIO_MIME_TYPES)
 # Outbound dispatch partition for MEDIA/local files (image batch vs send_video).
 _VIDEO_EXTS = frozenset({".mp4", ".mov", ".avi", ".mkv", ".webm", ".3gp"})
@@ -201,8 +201,8 @@ def should_send_media_as_audio(platform, ext: str, is_voice: bool = False) -> bo
 
 
 def build_auto_tts_output_path(platform) -> str:
-    """Unique temp output path for gateway auto-TTS: ``.ogg`` for ``OPUS_VOICE_PLATFORMS``
-    (the tool's ``_repair_ogg_container`` then guarantees real Opus bytes), else ``.mp3``.
+    """Unique temp output path for gateway auto-TTS: ``.ogg`` for ``OPUS_VOICE_PLATFORMS`` (real
+    Opus bytes via ``_repair_ogg_container``); ``.mp3`` default, ``.amr`` via the auto-TTS wrapper.
     Platform-awareness lives HERE because ``_clear_session_env`` wipes the TTS tool's
     ``HERMES_SESSION_PLATFORM`` contextvar before the post-handler auto-TTS block runs.
 

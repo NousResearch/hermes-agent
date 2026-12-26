@@ -220,6 +220,17 @@ def clear_session_vars(tokens: list) -> None:
     _runtime_cwd("clear_session_cwd")
 
 
+def set_session_platform(platform: str) -> None:
+    """Bind ONLY the platform var (``HERMES_SESSION_PLATFORM``), leaving every other session
+    binding untouched. For the post-handler auto-TTS worker thread: it runs after
+    ``_clear_session_env`` and needs platform-aware voice routing (#78595 Bug C), while the
+    profile scope wrapping the synthesis (#145151) keeps its own bindings. Not nestable: bind,
+    call, then reset with ``set_session_platform("")``; the auto-TTS caller runs in a fresh
+    worker-thread context copy, so nothing else observes the binding."""
+    engage_session_context()
+    _SESSION_PLATFORM.set(platform or "")
+
+
 def reset_session_vars() -> None:
     """Reset every session var to ``_UNSET`` ("never bound here") for THIS context.  Call at
     the top of a fresh task *before* it binds: ``create_task`` snapshots the context, so B's

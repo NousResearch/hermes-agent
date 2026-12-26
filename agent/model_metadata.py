@@ -2077,9 +2077,7 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
     with contextlib.suppress(Exception):  # fall through to models.dev
         if profile is not None and (ctx := model_metadata_http.offline_skip()(profile.live_context_length)(model, api_key=api_key or "", base_url=base_url or "")):
             return ctx
-    # 5b/5c. Nous portal and Codex OAuth (lower limits than the direct API for the same slug; its
-    # own /models is authoritative). Persist ONLY the authoritative source ("portal" / "live"): an
-    # OR-fallback or static-table value cached on a blip would be frozen in by step 1 forever.
+    # 5b/5c. Nous portal and Codex OAuth: only an authoritative source ("portal" / "live") may be persisted.
     sourced = {
         "nous": lambda: _resolve_nous_context_length(model, base_url=base_url or "", api_key=api_key or "") + ("portal",),
         "openai-codex": lambda: _resolve_codex_oauth_context_length_with_source(model, access_token=api_key or "", base_url=base_url or "") + ("live",),
@@ -2089,6 +2087,8 @@ def _resolve_provider_aware_context_length(model: str, base_url: str, api_key: s
         if ctx:
             if base_url and source == persist_on:
                 save_context_length(model, base_url, ctx)
+            if source == "fallback" and model_metadata_http.is_offline() and is_codex_context_variant(model):
+                mark_context_defaulted()  # the extended cap is account-specific, not known from the alias
             return ctx
     if effective_provider in {"gmi", "commandcode", "commandcode-anthropic"} and base_url:
         # GMI and CommandCode expose authoritative context_length via /models (e.g. muse-spark 1M) but are

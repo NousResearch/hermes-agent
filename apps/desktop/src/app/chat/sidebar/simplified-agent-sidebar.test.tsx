@@ -22,6 +22,7 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import {
   $hiddenSidebarAgents,
   $hiddenSidebarAgentsExpanded,
+  $portalAgentChatExpansion,
   $portalPinnedSectionOpen,
   $sidebarAgentExpanded,
   $sidebarAgentScroll,
@@ -213,6 +214,7 @@ describe('Portal sidebar', () => {
     $groupChats.set({})
     $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
     $sessionWindows.set({})
+    $portalAgentChatExpansion.set({})
     $lastRoster.set([])
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)

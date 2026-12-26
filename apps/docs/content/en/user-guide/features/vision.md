@@ -248,6 +248,34 @@ For text-only main models (or providers whose tool-result channel doesn't carry 
 
 Every other tool that hands the model an image uses this same decision: browser screenshots, `computer_use` captures (which are described by the auxiliary vision model when the main model can't take them natively), and [MCP image results](mcp.md#image-results). `agent.image_input_mode: text` therefore keeps pixels out of all of them.
 
+### Native video fast-path (`agent.video_input_mode`)
+
+`agent.video_input_mode` controls native video delivery across two complementary paths:
+
+- **Inbound chat & catalog-routed `@file:` videos** follow [Audio files and videos](#audio-files-and-videos) (`agent.media_input` / `agent.native_video`): catalog-listed video models receive the MP4 clip within the per-request budget (10 MB default, 5 MB on Nous Portal) with automatic re-encoding or fallback to up to 32 timestamped frames, and do not consult `auxiliary.video` / `auxiliary.vision`.
+- **Public YouTube `@url:` links, unlisted-Gemini direct `@file:` videos, and Gemini 3+ `video_analyze` tool results** (via both the Interactions API and `generateContent`) use `agent.native_media_routing`: inline files are capped at **15 MB raw (~20 MB base64)** per file and share a **20 MB raw / 8 attachments per turn** ceiling on user turns, while public YouTube URLs are passed directly by URI reference without downloading.
+
+Desktop **Settings -> Chats & History** (Portal) and **Settings -> Chat -> Attachments** (Classic) expose all four attachment modes (`image_input_mode`, `pdf_input_mode`, `audio_input_mode`, `video_input_mode`).
+
+To override the automatic choice, set `agent.video_input_mode` in `config.yaml`:
+
+| Value | Behavior |
+|-------|----------|
+| `auto` (default) | Inbound/catalog-routed chat videos attach natively whenever the model supports vision/video (per the table above). On the `native_media_routing` fast-path (YouTube `@url:`, unlisted-Gemini `@file:` videos, and Gemini 3+ `video_analyze` tool results), attaches natively when the model declares video support (`models.dev` or `model.supports_video: true`) and no explicit `auxiliary.video`, `auxiliary.vision`, or `AUXILIARY_VIDEO_MODEL` override is configured; falls back to the auxiliary describer otherwise. |
+| `native` | Force native video delivery whenever the active route accepts video in that position (non-supporting providers such as Anthropic still fall back safely to the auxiliary describer). |
+| `text` (legacy alias `auxiliary`) | Always analyze videos through the configured auxiliary vision/video model and return plain text (and leave path notes on the sampled-frame path). |
+
+Native inline video tool embeds are capped at **20 MB** (base64) to keep multi-turn session history bounded; on native Gemini routes, public YouTube URLs are passed directly as URI references without downloading or inflating session size. If a session later switches or falls back to a model that does not support video input, historical video parts are replaced with a short text note on the outbound request copy without altering persisted history.
+
+### Native audio & PDF fast-path (`agent.audio_input_mode`, `agent.pdf_input_mode`)
+
+Two matching `config.yaml` keys (also configurable in Desktop **Settings -> Chats & History** and **Settings -> Chat -> Attachments**) control how audio attachments and PDF documents reach multimodal models (neither checks `auxiliary.vision`):
+
+- **`agent.audio_input_mode`** (`auto` | `native` | `text`, legacy alias `auxiliary`; default `auto`) — inbound chat audio files and catalog-routed `@file:` audio attachments follow [Audio files and videos](#audio-files-and-videos) (`input_audio` up to 20 min, converted to MP3 unless already WAV/MP3) while voice notes keep STT active for steer/interrupt/clarify routing. Direct `@file:` audio on unlisted Gemini models and Gemini 3+ `video_analyze` audio tool results (`.mp3`/`.wav`/`.ogg`/`.opus`/`.flac`/`.aac`/`.m4a`/`.aiff`) pass natively up to **15 MB raw (~20 MB base64)** per file (**20 MB raw / 8 attachments per turn** on user turns, magic-byte validated, with `audio/x-*`, `audio/wave`, `audio/m4a`, and `audio/mp3` MIME normalization). Unsupported routes fall back safely even when set to `native`.
+- **`agent.pdf_input_mode`** (`auto` | `native` | `text`, legacy alias `auxiliary`; default `auto`) — on PDF-capable routes (native Gemini 2.5+ and Anthropic Messages for user turns; Gemini 3+ for `read_file` tool results), unpaginated `read_file` calls (default `offset == 1`, non-tail, on host local backends outside hosted scopes and never for programmatic `execute_code` callers), Desktop `pdf.attach` (bypassing `pdftoppm`), Desktop/TUI `@file:` PDF attachments, and inbound gateway PDFs are attached natively (up to **15 MB raw / ~20 MB base64** per file, **20 MB raw / 8 attachments per turn**, `%PDF-` magic-checked, `O_NOFOLLOW` bounded read, fail-closed PDF secret-redaction scan, subject to `vision.max_calls_per_image` repeat caps for subagents and a 4-read identical-file loop guard for the main agent). On non-native models or unsupported routes, `read_file` falls back to text extraction and `pdf.attach` falls back to `pdftoppm` PNG rendering. For secret-bearing, encrypted, or undecodable PDFs, `read_file` falls back to redacted text extraction while native `pdf.attach` fails closed (error `4017`, without falling through to `pdftoppm` PNG rendering).
+
+If a conversation switches or falls back to a model that does not support audio or native documents, Hermes strips only the unsupported modality on an outbound copy (leaving persisted history intact) and tracks rejections per modality so an audio/PDF rejection never disables image vision.
+
 ### SVG and other non-raster images on Responses backends
 
 Responses-style backends (for example `openai-codex`) accept only inline JPEG, PNG, GIF and WebP; any other `data:image/*` part makes them reject the **whole** request, and because the part stays in history every later turn fails the same way. Hermes handles this at the send layer: an inline **SVG** is rasterized to PNG when a rasterizer is installed (`cairosvg`, `svglib`+`reportlab`, `rsvg-convert`, or `inkscape` — the same soft dependencies `vision_analyze` uses), so the model still sees the drawing. Without a rasterizer, an SVG — and any other unsupported inline format such as BMP or TIFF — is replaced by a short text placeholder (`[image omitted: image/svg+xml is not a supported image format]`) while the valid images in the same message are still sent.

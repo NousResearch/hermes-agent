@@ -1520,13 +1520,13 @@ def _save_jobs_unlocked(
     definitions: list[Any] = []
     runtime: dict[str, dict[str, Any]] = {}
     for job in jobs:
-        if not isinstance(job, dict):
-            definitions.append(job)  # junk entries round-trip untouched, as before the split
+        if not isinstance(job, dict) or not job.get("id"):
+            # Junk, or a record with no id to key a runtime row by: kept whole, repaired on load.
+            definitions.append(job)
             continue
         definition, row = job_store._split_job(job)
         definitions.append(definition)
-        if job.get("id"):
-            runtime[str(job["id"])] = row
+        runtime[str(job["id"])] = row
     loaded = None if replace else getattr(_jobs_lock_state, "loaded_runtime", None)
     if loaded is not None:
         # Rows this section never changed are not rewritten, so a stale writer under the degraded
@@ -1560,11 +1560,7 @@ def _save_jobs_unlocked(
                     payload = _merge_unexpected_disk_jobs(jobs, removed_ids=removed_ids)
                 recovered = [j for j in payload[len(jobs):] if isinstance(j, dict)]
                 file_definitions = definitions + [job_store._split_job(j)[0] for j in recovered]
-                # A recovered record still carrying scheduler state is the newest word on it.
-                rows = dict(runtime)
-                rows.update({
-                    str(j["id"]): job_store._split_job(j)[1] for j in recovered
-                    if j.get("id") and job_store._has_legacy_runtime(j)})
+                rows = {**runtime, **job_store._recovered_rows(store.cron_dir, recovered)}
                 tmp_path = _stage_jobs_payload(jobs_file, file_definitions)
                 # Verify-after-stage: a sibling landing during serialization forces another merge
                 # round.

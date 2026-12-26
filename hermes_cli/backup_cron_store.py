@@ -84,7 +84,7 @@ def _copy_with_cron_pairs_locked(root: Path, entries, copy) -> None:
                          if isinstance(members[0][1], str) else prefix / pair_rel)
 
 
-def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path) -> None:
+def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path) -> bool:
     """Restore ``live_path`` (cron/jobs.json) from a snapshot, under the store's lock, together
     with the scheduler state of the jobs it brings back.
 
@@ -99,10 +99,14 @@ def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path
 
     Every path, the plain copy included, writes jobs.json while holding the lock that the live
     rows were read under: a removal slipping in between would otherwise have its definition
-    brought back without its runtime row."""
+    brought back without its runtime row.
+
+    An interrupted save's journal is settled first: left armed, it would match the restored file as
+    the one it started from, and the next load would delete the restored jobs again. ``False`` when
+    the live store turns out, under the lock, to have lost nothing."""
     import copy
 
-    from cron.job_store import _merge_job
+    from cron.job_store import _merge_job, _recover_pending_definitions
     from cron.jobs import _parse_jobs_file, _write_definitions_file
     from cron.runtime_state import RUNTIME_DB_NAME, read_store
 
@@ -120,6 +124,12 @@ def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path
             snap_rows = {}
     folded = 0
     with _cron_store_lock(home):
+        try:
+            _recover_pending_definitions()
+        except _CRON_STORE_READ_ERRORS as exc:
+            logger.warning("Could not settle an interrupted cron save before the restore: %s", exc)
+        if (_count_cron_jobs(live_path) or 0) >= (_count_cron_jobs(snap_path) or 0):
+            return False
         restored = []
         if snap_rows and isinstance(records, list):
             try:
@@ -142,6 +152,7 @@ def _restore_cron_jobs_with_runtime(home: Path, snap_path: Path, live_path: Path
     if folded:
         logger.warning("Restored the run state of %d cron job(s) from the snapshot's %s",
                        folded, RUNTIME_DB_NAME)
+    return True
 
 
 def restore_cron_jobs_if_emptied(
@@ -204,7 +215,8 @@ def restore_cron_jobs_if_emptied(
 
     try:
         live_path.parent.mkdir(parents=True, exist_ok=True)
-        _restore_cron_jobs_with_runtime(home, snap_path, live_path)
+        if not _restore_cron_jobs_with_runtime(home, snap_path, live_path):
+            return None
     except (OSError, PermissionError) as exc:
         logger.error(
             "Cron jobs were emptied during update but auto-restore failed: %s", exc

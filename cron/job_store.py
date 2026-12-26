@@ -56,6 +56,13 @@ def _canonical_digest(value: Any) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _schedule_digest(definition: dict[str, Any]) -> str:
+    """Digest of what the derived instants were computed from: the schedule, and the job's own
+    timezone when it pins one (its wall clock)."""
+    schedule, timezone = definition.get("schedule"), definition.get("timezone")
+    return _canonical_digest([schedule, timezone] if timezone else schedule)
+
+
 def _has_legacy_runtime(record: dict[str, Any]) -> bool:
     """True for a jobs.json record still carrying scheduler state (pre-split store, or written by an
     older Hermes after a downgrade)."""
@@ -75,7 +82,7 @@ def _split_job(job: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         repeat = dict(repeat)
         runtime[_RUNTIME_REPEAT_COMPLETED] = repeat.pop("completed")
         definition["repeat"] = repeat
-    runtime[_RUNTIME_SCHEDULE_DIGEST] = _canonical_digest(definition.get("schedule"))
+    runtime[_RUNTIME_SCHEDULE_DIGEST] = _schedule_digest(definition)
     return definition, runtime
 
 
@@ -100,7 +107,7 @@ def _merge_job(definition: dict[str, Any], runtime: Optional[dict[str, Any]]) ->
     if runtime.get("runtime_tombstone") and "state" not in carried:
         _complete_job_record(job)
     stored_digest = runtime.get(_RUNTIME_SCHEDULE_DIGEST)
-    if stored_digest and stored_digest != _canonical_digest(definition.get("schedule")):
+    if stored_digest and stored_digest != _schedule_digest(definition):
         logger.info(
             "Cron job %r: schedule changed outside the scheduler; recomputing its next run",
             definition.get("id"))
@@ -175,8 +182,7 @@ def _load_jobs(*, recover: bool) -> list[dict[str, Any]]:
     pre_read_stamp = _jobs_file_stamp(jobs_file)
     if not jobs_file.exists():
         if recover and _journal_pending(store.cron_dir):
-            _recover_pending_definitions()
-            return _load_jobs(recover=False)
+            return _reload_locked(recover)
         _record_load_stamp(None)
         _record_loaded_runtime(None)
         return []
@@ -237,14 +243,8 @@ def _load_jobs(*, recover: bool) -> list[dict[str, Any]]:
     from cron.runtime_state import read_store
 
     runtime_rows, stored_rows, journal_pending = read_store(store.cron_dir)
-    if not getattr(owner._jobs_lock_state, "depth", 0) and _jobs_file_stamp(jobs_file) != pre_read_stamp:
-        # A writer replaced jobs.json between the two reads, so these definitions and rows may be a
-        # pair that never existed (a removed job without its row). Read both again under the lock.
-        with owner._jobs_lock():
-            return _load_jobs(recover=recover)
-    if journal_pending and recover:
-        _recover_pending_definitions()
-        return _load_jobs(recover=False)
+    if _must_reload_locked(jobs_file, pre_read_stamp, interrupted=journal_pending and recover):
+        return _reload_locked(recover)
     records = list(jobs)  # every entry is a dict now (junk dropped above)
     legacy = sum(1 for j in records if _has_legacy_runtime(j))
     # Digest the records as parsed, BEFORE the in-place merge below adds runtime fields to them.
@@ -297,6 +297,37 @@ def _jobs_file_stamp(jobs_file: Path) -> Optional[tuple[int, int, int]]:
         return (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         return None
+
+
+def _must_reload_locked(
+    jobs_file: Path, pre_read_stamp: Optional[tuple[int, int, int]], *, interrupted: bool,
+) -> bool:
+    """Whether this load cannot use what it read: an ``interrupted`` save must be finished first, or a
+    writer replaced jobs.json during an unlocked load. The definitions and runtime rows just read may
+    then be a pair that never existed (a removed job without its row)."""
+    return interrupted or (
+        not getattr(owner._jobs_lock_state, "depth", 0) and _jobs_file_stamp(jobs_file) != pre_read_stamp)
+
+
+def _reload_locked(recover: bool) -> list[dict[str, Any]]:
+    """Finish an interrupted save, then read both files under ONE lock section: released in between,
+    the next writer's half-done save would be read as a pair."""
+    with owner._jobs_lock():
+        if recover:
+            _recover_pending_definitions()
+        return _load_jobs(recover=False)
+
+
+def _recovered_rows(cron_dir: Path, recovered: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Runtime rows for disk-only records a shrink-merge keeps that still carry scheduler state. Each
+    carried field is the newest word on THAT field only, so it is laid over the stored row: one
+    hand-added key must not erase the job's repeat progress or claims."""
+    from cron.runtime_state import load_runtime_states
+
+    carrying = [j for j in recovered if j.get("id") and _has_legacy_runtime(j)]
+    stored = load_runtime_states(cron_dir) if carrying else {}
+    return {str(j["id"]): _split_job(_merge_job(copy.deepcopy(j), stored.get(str(j["id"]))))[1]
+            for j in carrying}
 
 
 def _record_load_stamp(stamp: Optional[tuple[int, int, int]]) -> None:

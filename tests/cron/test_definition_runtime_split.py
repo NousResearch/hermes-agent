@@ -230,6 +230,96 @@ def test_unlocked_load_never_pairs_old_definitions_with_newer_rows(hermes_env, m
     assert [(j["id"], j["repeat"]["completed"]) for j in jobs] == [(kept["id"], 1)]
 
 
+def test_reload_after_an_interrupted_save_holds_the_store_lock(hermes_env, monkeypatch):
+    """Released between finishing the save and reading again, the next writer could be caught
+    half-way with nothing left to notice it."""
+    from cron import jobs, runtime_state
+
+    job = jobs.create_job(prompt="p", schedule="every 2h")
+    jobs.update_job(job["id"], {"name": "x"})
+    records = _disk_records(hermes_env)
+    from cron.job_store import _canonical_digest
+    runtime_state.stage_runtime_and_definitions(
+        hermes_env / "cron", {}, [{**records[0], "name": "y"}],
+        base_definitions_digest=_canonical_digest(records))
+    depths, real_read = [], runtime_state.read_store
+
+    def recording_read(cron_dir):
+        depths.append(getattr(jobs._jobs_lock_state, "depth", 0))
+        return real_read(cron_dir)
+
+    monkeypatch.setattr(runtime_state, "read_store", recording_read)
+
+    assert [j["name"] for j in jobs.load_jobs()] == ["y"]
+    assert depths[0] == 0 and depths[-1] > 0
+
+
+def test_shrink_merge_keeps_the_stored_row_of_a_hand_annotated_job(hermes_env):
+    from cron.jobs import create_job, load_jobs, mark_job_run, save_jobs
+
+    first = create_job(prompt="a", schedule="every 2h")
+    stale = load_jobs()
+    second = create_job(prompt="b", schedule="every 2h", repeat=5)
+    for _ in range(3):
+        assert mark_job_run(second["id"], True)
+    records = _disk_records(hermes_env)
+    next(r for r in records if r["id"] == second["id"])["operator_note"] = "maint"
+    _jobs_file(hermes_env).write_text(json.dumps({"jobs": records}), encoding="utf-8")
+
+    save_jobs(stale)
+
+    after = {j["id"]: j for j in load_jobs()}
+    assert set(after) == {first["id"], second["id"]}
+    assert after[second["id"]]["repeat"] == {"times": 5, "completed": 3}
+    assert after[second["id"]]["operator_note"] == "maint"
+
+
+def test_saving_a_record_without_an_id_keeps_its_identity_and_state(hermes_env):
+    from cron.jobs import create_job, load_jobs, save_jobs
+
+    job = create_job(prompt="p", schedule="every 2h", repeat=5)
+    legacy = {**load_jobs()[0], "last_status": "ok", "repeat": {"times": 5, "completed": 3}}
+    legacy["job_id"] = legacy.pop("id")
+    save_jobs([legacy], replace=True)
+
+    after = load_jobs()[0]
+    assert (after["id"], after["repeat"]["completed"], after["last_status"]) == (job["id"], 3, "ok")
+
+
+def test_timezone_edited_outside_the_scheduler_drops_the_old_next_run(hermes_env):
+    from cron.jobs import create_job, load_jobs
+
+    create_job(prompt="p", schedule="0 9 * * *", timezone="UTC")
+    assert load_jobs()[0]["next_run_at"]
+    records = _disk_records(hermes_env)
+    records[0]["timezone"] = "America/Denver"
+    _jobs_file(hermes_env).write_text(json.dumps({"jobs": records}), encoding="utf-8")
+
+    assert not load_jobs()[0].get("next_run_at")
+
+
+def test_update_recovery_is_not_undone_by_an_unacknowledged_save(hermes_env, monkeypatch):
+    """The save that emptied the store may have left its journal behind; the restored jobs.json is
+    exactly the file that save started from, so an armed journal would empty it again."""
+    from cron import runtime_state
+    from cron.jobs import create_job, load_jobs, mark_job_run, save_jobs
+    from hermes_cli.backup import create_quick_snapshot, restore_cron_jobs_if_emptied
+
+    job = create_job(prompt="p", schedule="every 2h", repeat=5)
+    assert mark_job_run(job["id"], True)
+    snapshot_id = create_quick_snapshot(hermes_home=hermes_env)
+    with monkeypatch.context() as crash:
+        def no_ack(*args, **kwargs):
+            raise OSError("crashed before the acknowledgement")
+
+        crash.setattr(runtime_state, "acknowledge_pending_definitions", no_ack)
+        save_jobs([], replace=True)
+
+    assert restore_cron_jobs_if_emptied(snapshot_id, hermes_home=hermes_env)
+    after = load_jobs()
+    assert [(j["id"], j["repeat"]["completed"]) for j in after] == [(job["id"], 1)]
+
+
 def test_ownership_and_tool_default_mark_survive_losing_runtime_db(hermes_env):
     """Neither is scheduler state: a lost runtime.db must not orphan a plugin's job or turn a
     suggested tool list into one the operator pinned."""

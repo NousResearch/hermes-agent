@@ -44,6 +44,7 @@ import { useEffect, useRef, useState } from 'react'
 import { avatarColor, blobatarSvg, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
 import { AvatarEditorPreview, AvatarPicker } from './avatar-picker'
+import { normalizeBotRole } from './bot-role'
 import { $selectedBot } from './bot-state'
 import { $botsPaneHosted } from './bots-pane-host'
 import { createCanonicalChat } from './canonical-chat'
@@ -90,6 +91,7 @@ import { CapabilitiesView, CheckList } from './profile-config'
 import { deleteBot } from './profile-ops'
 import { botRosterMeta } from './routing'
 import { composeSoul } from './soul'
+import { TitleRoleFields } from './title-role-fields'
 import type { BotMeta, ConnectionRow, RosterRow } from './types'
 
 
@@ -504,6 +506,8 @@ interface CreatedAgentAppearance {
   portal: boolean
   remoteTarget: boolean
   requestForTarget: CreatedAgentRequest
+  /** Short job label typed in the dialog (`bot-role.ts`); '' when none. */
+  role: string
   shape: string
   slug: string
   title: string
@@ -531,6 +535,7 @@ function saveCreatedAgentAppearance({
   portal,
   remoteTarget,
   requestForTarget,
+  role: enteredRole,
   shape,
   slug,
   title
@@ -539,6 +544,9 @@ function saveCreatedAgentAppearance({
   // when unpicked, so the agent keeps the look the dialog offered it.
   const savedShape = resolveCreatedShape(portal, image, shape, lookName)
   const color = pickedColor ?? (portal ? avatarColor(null, lookName) : null)
+  // A role left blank writes no key, so an older bot's record stays as it was.
+  const role = normalizeBotRole(enteredRole)
+  const roleMeta = role ? { role } : {}
 
   if (!remoteTarget) {
     saveBotMeta(
@@ -549,6 +557,7 @@ function saveCreatedAgentAppearance({
         image,
         imageKind: image ? 'photo' : 'shape',
         title,
+        ...roleMeta,
         created: Date.now()
       }
     )
@@ -565,6 +574,7 @@ function saveCreatedAgentAppearance({
     image,
     imageKind: image ? 'photo' : 'shape',
     title,
+    ...roleMeta,
     created: Date.now()
   }
 
@@ -696,6 +706,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const flightRef = useRef<Promise<null | string> | null>(null)
   const { discardDraft, draftGenRef, draftTargetRef, draftReceiptRef } = useDraftProfile(createdRef, flightRef)
   const [title, setTitle] = useState('')
+  const [role, setRole] = useState('')
   const [description, setDescription] = useState('')
   // Default shapes mode: deterministic blob face drawn from the agent's name
   // (falls back to the legacy shape vocabulary on older SDKs).
@@ -751,6 +762,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   const reset = () => {
     setName('')
     setTitle('')
+    setRole('')
     setDescription('')
     setShape(blobatarSvg ? 'blobatar' : 'circle')
     setColor(null)
@@ -987,6 +999,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         portal,
         remoteTarget,
         requestForTarget,
+        role,
         shape,
         slug,
         title: shownTitle
@@ -1174,13 +1187,14 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
           {remoteTarget ? (
             <div className="text-sm leading-5 text-(--ui-text-tertiary)">{b.editor.remoteHint(targetLabel)}</div>
           ) : null}
-          {labeled(
-            b.editor.title,
-            <>
-              <Input onChange={event => setTitle(event.target.value)} placeholder="Inbox Triage" value={title} />
-              <FieldHint>{b.editor.titleHint}</FieldHint>
-            </>
-          )}
+          <TitleRoleFields
+            onRole={setRole}
+            onTitle={setTitle}
+            placeholder="Inbox Triage"
+            role={role}
+            title={title}
+            titleHint={b.editor.titleHint}
+          />
           {labeled(
             b.editor.description,
             <Textarea

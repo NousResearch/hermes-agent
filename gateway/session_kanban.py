@@ -443,6 +443,48 @@ def _run_card_turn(agent, context, prompt, history, **author):
     return result
 
 
+def _card_log_writer(context):
+    """A log callback that appends to the card's own worker log, the file
+    ``hermes kanban log <card>`` reads.
+
+    The gateway (managed worker) path cannot use ``print``: the dispatcher hands the
+    per-card log's fd to the worker client subprocess, while a managed worker runs
+    INSIDE the gateway, whose stdout is the binary frame channel and whose stderr is
+    drained into the profile's ``managed-worker.log`` (neither is the card log). So a
+    printed verdict line would land somewhere the operator never looks, and the
+    goal loop would stay invisible. Append to the card log directly instead.
+
+    Append-only, one line per message, redacted at the boundary (the judge quotes the
+    worker's own text, which may carry a secret). A write failure never breaks the
+    goal loop: it is logged and swallowed, because a card that cannot log its
+    verdicts is still a card whose work must proceed.
+    """
+    import logging
+
+    from hermes_cli import kanban_db as kb
+    board = context.get('board')
+    task_id = context.get('task_id')
+    try:
+        path = kb.worker_log_path(task_id, board=board)
+    except Exception:
+        logging.getLogger(__name__).exception('kanban goal log: card log path unavailable')
+        return None
+
+    def _write(msg):
+        try:
+            from hermes_cli import kanban_db as _kb
+            line = _kb.redact_review_value(str(msg))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, 'a', encoding='utf-8', errors='replace') as fh:
+                fh.write(line.rstrip('\n') + '\n')
+                fh.flush()
+        except Exception:
+            # health: allow S110 -- a log that cannot be written must not break the goal loop
+            logging.getLogger(__name__).exception('kanban goal log: write failed')
+
+    return _write
+
+
 def _run_task_turns(agent, frame, history, context):
     from agent.skill_commands import build_preloaded_skills_prompt
     skills, loaded, missing = build_preloaded_skills_prompt(context['skills'], task_id=agent.session_id)
@@ -485,5 +527,9 @@ def _run_task_turns(agent, frame, history, context):
         return result.get('final_response', '')
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,
-        first_response=result.get('final_response', ''))
+        first_response=result.get('final_response', ''),
+        # Without a log callback the loop's per-turn verdicts are dropped on the floor
+        # (``kanban_loop._log`` is a no-op when ``log`` is None), so the card reads as
+        # "running but silent" and nobody can tell continue from stop.
+        log=_card_log_writer(context))
     return result

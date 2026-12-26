@@ -57,7 +57,6 @@ import {
   $selectedStoredSessionId,
   $sessions,
   $unlistedSessionOwnerRows,
-  ownerLookupSessionRows,
   sessionMatchesStoredId,
   sessionPinId
 } from '@/store/session'
@@ -87,7 +86,7 @@ import { SessionDraftTitle } from './session-draft-title'
 import { startSessionDrag } from './session-drag'
 import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
-import { tileOwnerRoute } from './session-tile-owner'
+import { tileOwnerRoute, tileStoredRow } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
@@ -622,34 +621,6 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 // Tile -> pane contribution sync (call once from the app root).
 // ---------------------------------------------------------------------------
 
-/** Resolve a tile's stored row: every loaded sidebar slice first, then the
- *  project tree. A session opened as a tab from a project group is often older
- *  than the paginated recents page, so it has no `$sessions` row at all until
- *  new activity lands it there — resolving through the tree keeps its tab
- *  titled and tinted instead of a grey "Session" placeholder.
- *
- *  The slice scan is `ownerLookupSessionRows`, not `$sessions`: the sidebar
- *  fetch splits its rows three ways, and a telegram/discord/cron conversation
- *  is listed ONLY in `$messagingSessions` / `$cronSessions` — recents excludes
- *  those sources outright. Searching recents alone made every such tab read
- *  "New session" forever, since the row it needed was one atom over and no
- *  amount of activity would ever move it into recents. */
-export function tileStoredRow(storedSessionId: string): SessionInfo | undefined {
-  const match = (s: SessionInfo) => sessionMatchesStoredId(s, storedSessionId)
-
-  return (
-    ownerLookupSessionRows().find(match) ??
-    $projectTree
-      .get()
-      .flatMap(p => [
-        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
-        ...(p.previewSessions ?? []),
-        ...(p.shelfSessions ?? [])
-      ])
-      .find(match)
-  )
-}
-
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
  *  A restored background tab has no runtimeId and does not mount its pane, so
  *  the resolution effect above never runs; when its row is outside the recents
@@ -1165,3 +1136,5 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   },
   close: requestCloseSessionTile
 })
+
+export { tileStoredRow }

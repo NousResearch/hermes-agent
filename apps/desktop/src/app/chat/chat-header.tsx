@@ -13,6 +13,7 @@ import type { SessionInfo } from '@/types/hermes'
 import { titlebarHeaderBaseClass, titlebarHeaderShadowClass, titlebarHeaderTitleClass } from '../shell/titlebar'
 
 import { ProfileTag } from './profile-tag'
+import { useSessionOwnerRoute } from './session-tile-owner'
 import { SessionActionsMenu } from './sidebar/session-actions-menu'
 
 export interface ChatHeaderProps {
@@ -78,6 +79,11 @@ export function ChatHeader({
   // (#66003). Single-profile users see the unchanged header.
   const showProfileTag = profiles.length > 1 && Boolean(activeStoredSession)
 
+  // Without the owner the menu's "Move to project" lists the ambient (local)
+  // connection's projects, which is empty for a remote session. Resolved here
+  // because hooks cannot follow the early return below.
+  const ownerRoute = useSessionOwnerRoute(selectedSessionId || activeSessionId || '')
+
   // Pins live on the durable lineage-root id, but selectedSessionId is the live
   // (tip) id — resolve through the loaded row so the menu reflects the pin
   // state after auto-compression rotates the id.
@@ -109,6 +115,7 @@ export function ChatHeader({
           align="start"
           onDelete={selectedSessionId ? onDeleteSelectedSession : undefined}
           onPin={selectedSessionId ? onToggleSelectedPin : undefined}
+          ownerRoute={ownerRoute}
           pinned={selectedIsPinned}
           profile={activeStoredSession?.profile}
           sessionId={selectedSessionId || activeSessionId || ''}

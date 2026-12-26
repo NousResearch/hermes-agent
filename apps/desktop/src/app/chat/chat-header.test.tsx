@@ -6,7 +6,7 @@ import { registry } from '@/contrib'
 import { CHAT_HEADER_IDENTITY_AREA, type ChatHeaderIdentityContribution } from '@/lib/chat-header-identity'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $profiles } from '@/store/profile'
-import { $sessions } from '@/store/session'
+import { $messagingSessions, $sessions, _resetSessionOwnerHintsForTests } from '@/store/session'
 
 import { ChatHeader } from './chat-header'
 
@@ -188,5 +188,38 @@ describe('ChatHeader identity slot', () => {
 
     expect(screen.getByText('Second Bot')).toBeTruthy()
     expect(screen.queryByText('First Bot')).toBeNull()
+  })
+})
+
+describe('ChatHeader owner route', () => {
+  beforeEach(() => {
+    sessionActionsMenuProps.current = null
+    _resetSessionOwnerHintsForTests()
+    $sessions.set([])
+    $messagingSessions.set([])
+  })
+
+  afterEach(() => {
+    cleanup()
+    $sessions.set([])
+    $messagingSessions.set([])
+  })
+
+  it("hands the menu the row's (connection, profile) for a remote session", () => {
+    $sessions.set([{ connection_id: 'remote-b', id: 's1', profile: 'research' } as never])
+
+    renderHeader('s1')
+
+    expect(sessionActionsMenuProps.current?.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
+  })
+
+  it('resolves the owner of a row that arrives later in a secondary list', () => {
+    renderHeader('s2')
+
+    act(() => {
+      $messagingSessions.set([{ connection_id: 'remote-b', id: 's2', profile: 'research' } as never])
+    })
+
+    expect(sessionActionsMenuProps.current?.ownerRoute).toEqual({ connectionId: 'remote-b', profile: 'research' })
   })
 })

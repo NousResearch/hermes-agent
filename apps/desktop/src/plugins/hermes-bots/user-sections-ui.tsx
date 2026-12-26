@@ -27,6 +27,7 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
+  host,
   Input,
   isSubmitEnter,
   useI18n,
@@ -34,9 +35,10 @@ import {
 } from '@hermes/plugin-sdk'
 import { type DragEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react'
 
-import { useBots } from './i18n'
+import { type BotsText, useBots } from './i18n'
 import { RosterSectionHeader } from './roster-sections'
-import { $draggingBot, BOT_DRAG_MIME } from './user-sections'
+import type { RosterRow } from './types'
+import { $botSections, $draggingBot, BOT_DRAG_MIME, deleteBotSection } from './user-sections'
 
 // ── name dialog ──────────────────────────────────────────────────────────────
 
@@ -181,7 +183,6 @@ export function UserSectionHeader({
   onToggle
 }: UserSectionHeaderProps) {
   const b = useBots()
-  const { t } = useI18n()
 
   // Unassigned has no record to rename, reorder or delete — it is whatever is
   // left over — so it gets the plain heading rather than a menu of disabled
@@ -198,21 +199,88 @@ export function UserSectionHeader({
     )
   }
 
-  // RIGHT-CLICK IS THE SAME MENU. The ⋯ button only appears on hover and is a
-  // small target; right-clicking the heading is what people actually try
-  // first. Both drive the identical actions, so neither can drift.
+  return (
+    <UserSectionMenu
+      canMoveDown={canMoveDown}
+      canMoveUp={canMoveUp}
+      id={id}
+      name={name}
+      onDelete={onDelete}
+      onMove={onMove}
+      onRename={onRename}
+    >
+      {action => (
+        <div className="group/section" data-section-id={id} data-slot="bots-section-heading">
+          <RosterSectionHeader
+            action={action}
+            collapsed={collapsed}
+            count={count}
+            icon="folder"
+            label={name}
+            onDoubleClick={onRename}
+            onToggle={onToggle}
+            tip={b.sections.headingTip}
+          />
+        </div>
+      )}
+    </UserSectionMenu>
+  )
+}
+
+/** Delete a section with no confirmation: nothing is lost (its bots fall back
+ *  to Unassigned) and the toast's Undo puts the section and its members back.
+ *  Shared by the classic roster pane and the redesigned agent lists. */
+export function removeBotSectionWithUndo(id: string, roster: RosterRow[], b: BotsText): void {
+  const name = $botSections.get().find(section => section.id === id)?.name || ''
+  const { members, undo } = deleteBotSection(id, roster)
+
+  host.notify({
+    action: { label: b.sections.undo, onClick: undo },
+    durationMs: 8_000,
+    kind: 'info',
+    message: b.sections.deleted(name, members.length)
+  })
+}
+
+interface UserSectionMenuProps {
+  canMoveDown: boolean
+  canMoveUp: boolean
+  /** Draws the heading; gets the ⋯ button to place in it. */
+  children: (action: ReactNode) => ReactNode
+  id: string
+  name: string
+  onDelete: () => void
+  onMove: (delta: number) => void
+  onRename: () => void
+}
+
+/** A named section's options (Rename, Move up, Move down, Delete) as a ⋯
+ *  button the heading places and as a right-click menu on the whole heading.
+ *  Any heading can host it: the classic roster's and the redesigned lists'. */
+export function UserSectionMenu({
+  canMoveUp,
+  canMoveDown,
+  children,
+  id,
+  name,
+  onDelete,
+  onMove,
+  onRename
+}: UserSectionMenuProps) {
+  const b = useBots()
+  const { t } = useI18n()
+
   const items = [
     { icon: 'edit', label: b.sections.rename, onSelect: onRename },
     { disabled: !canMoveUp, icon: 'arrow-up', label: b.sections.moveUp, onSelect: () => onMove(-1) },
     { disabled: !canMoveDown, icon: 'arrow-down', label: b.sections.moveDown, onSelect: () => onMove(1) }
   ]
-
   const action = (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
           aria-label={b.sections.options(name)}
-          className="shrink-0 rounded-md p-0.5 text-(--ui-text-quaternary) opacity-0 transition hover:text-foreground group-hover/section:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+          className="shrink-0 rounded-md p-0.5 text-(--ui-text-quaternary) opacity-0 transition hover:text-foreground group-has-[:focus-visible]/section:opacity-100 group-hover/section:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(hover:none),(pointer:coarse)]:opacity-100"
           type="button"
         >
           <Codicon name="ellipsis" />
@@ -236,20 +304,7 @@ export function UserSectionHeader({
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild>
-        <div data-section-id={id} data-slot="bots-section-heading">
-          <RosterSectionHeader
-            action={action}
-            collapsed={collapsed}
-            count={count}
-            icon="folder"
-            label={name}
-            onDoubleClick={onRename}
-            onToggle={onToggle}
-            tip={b.sections.headingTip}
-          />
-        </div>
-      </ContextMenuTrigger>
+      <ContextMenuTrigger asChild>{children(action)}</ContextMenuTrigger>
       <ContextMenuContent>
         {items.map(item => (
           <ContextMenuItem disabled={item.disabled} key={item.label} onSelect={item.onSelect}>

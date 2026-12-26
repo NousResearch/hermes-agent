@@ -2,7 +2,17 @@ import { atom } from 'nanostores'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { persistBoolean, persistString, storedBoolean, storedString } from '@/lib/storage'
-import { $petActivity, $petInfo, $petUnread, clearPetUnread, type PetActivity, type PetInfo } from '@/store/pet'
+import {
+  $petActivity,
+  $petInfo,
+  $petModel,
+  $petUnread,
+  clearPetUnread,
+  type PetActivity,
+  petFrameWidth,
+  type PetInfo,
+  type PetModelAsset
+} from '@/store/pet'
 import { $petPluginMessages, type PetPluginMessage } from '@/store/pet-plugin-messages'
 
 /**
@@ -40,6 +50,8 @@ export interface PetOverlayOpenRequest {
 }
 
 /** Everything the overlay needs to reproduce the live mascot. */
+export type PetOverlayModelPayload = PetModelAsset | null
+
 export interface PetOverlayStatePayload {
   info: PetInfo
   activity: PetActivity
@@ -159,6 +171,10 @@ function pushNow(): void {
   window.hermesDesktop?.petOverlay?.pushState(currentPayload())
 }
 
+function pushModel(): void {
+  window.hermesDesktop?.petOverlay?.pushModel?.($petModel.get())
+}
+
 /**
  * Open the overlay window and start mirroring live state into it. The main
  * process echoes back the actual screen bounds it used, which we persist so the
@@ -184,6 +200,7 @@ function openOverlay(request: PetOverlayOpenRequest): void {
   // overlay also gets a first frame the moment it's ready (it asks via 'ready').
   stateUnsubs = [
     $petInfo.subscribe(pushNow),
+    $petModel.subscribe(pushModel),
     $petActivity.subscribe(pushNow),
     PRIMARY_SESSION_VIEW.$busy.subscribe(pushNow),
     PRIMARY_SESSION_VIEW.$awaitingResponse.subscribe(pushNow),
@@ -215,7 +232,7 @@ export function popOutPet(petRect: PetOverlayBounds): void {
   // Size the window off the pet's scale (not the measured rect, which includes
   // the shadow) so it matches the live resize math exactly — no jump on open.
   const pet = $petInfo.get()
-  const { width, height } = overlayWindowSize(pet.frameW ?? 192, pet.frameH ?? 208, pet.scale ?? 0.33)
+  const { width, height } = overlayWindowSize(petFrameWidth(pet), pet.frameH ?? 208, pet.scale ?? 0.33)
   const x = Math.round(petRect.x - (width - petRect.width) / 2)
   const y = Math.round(petRect.y - (height - petRect.height) / 2)
 
@@ -284,8 +301,9 @@ export function initPetOverlayBridge(): () => void {
     if (payload?.type === 'pop-in') {
       popInPet()
     } else if (payload?.type === 'ready') {
-      // The overlay just mounted — hand it the current frame.
+      // The overlay just mounted — hand it the current frame and model bytes separately.
       pushNow()
+      pushModel()
     } else if (payload?.type === 'submit' && typeof payload.text === 'string') {
       submitHandler?.(payload.text)
     } else if (payload?.type === 'bounds' && payload.bounds) {

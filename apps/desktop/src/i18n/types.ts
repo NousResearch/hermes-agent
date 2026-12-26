@@ -1001,6 +1001,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         chooseTitle: string
         chooseDesc: string
         searchPlaceholder: string
+        browseFile: string
+        importFailed: string
+        importContextChanged: string
         unreachable: string
         noMatch: (query: string) => string
         installedTag: string

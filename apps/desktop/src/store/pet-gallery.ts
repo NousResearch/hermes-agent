@@ -2,6 +2,8 @@ import { atom } from 'nanostores'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { normalize } from '@/lib/text'
+import { activeGateway, activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
+import { notifyError } from '@/store/notifications'
 import {
   $petInfo,
   hasPetSpriteForMeta,
@@ -39,6 +41,8 @@ export interface GalleryPet {
   curated?: boolean
   /** Hatched locally by the user (createdBy=generator) — badged + ranked first. */
   generated?: boolean
+  /** Imported pets have no remote source to reinstall after deletion. */
+  imported?: boolean
 }
 
 export interface PetGallery {
@@ -87,6 +91,7 @@ export const $petBusy = atom<string | null>(null)
 // Process-global caches (survive component unmount → instant reopen).
 const thumbCache = new Map<string, Promise<string | null>>()
 let galleryLoad: Promise<void> | null = null
+let importRevision = 0
 
 /**
  * Drop the cached gallery, thumbnails, and in-flight load so the next open
@@ -131,6 +136,7 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
   }
 
   const owner = petProfile()
+  const revision = importRevision
 
   galleryLoad = (async () => {
     if (!$petGallery.get()) {
@@ -147,7 +153,7 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
         syncInfo(request, owner)
       ])
 
-      if (!stillShown(owner)) {
+      if (!stillShown(owner) || revision !== importRevision) {
         return
       }
 
@@ -176,7 +182,7 @@ export function loadPetGallery(request: GatewayRequest, options: { force?: boole
       try {
         const full = await petRpc<PetGallery>(request, 'pet.gallery', {}, owner)
 
-        if (full && stillShown(owner)) {
+        if (full && stillShown(owner) && revision === importRevision) {
           $petGallery.set(full)
           $petGalleryStatus.set('ready')
         }
@@ -327,6 +333,94 @@ async function mutate(
     return false
   } finally {
     $petBusy.set(null)
+  }
+}
+
+const MAX_PET_FILE_BYTES = 100 * 1024 * 1024
+let importSequence = 0
+
+export function capturePetImportRoute() {
+  const owner = petProfile()
+  const gateway = activeGateway()
+  const connection = activeGatewayConnectionId()
+  const profile = activeGatewayProfileKey()
+
+  return {
+    owner,
+    isCurrent: () => stillShown(owner) && gateway === activeGateway() && connection === activeGatewayConnectionId() && profile === activeGatewayProfileKey()
+  }
+}
+
+/** Copy a chosen file to the owning gateway profile and select it. */
+export async function importPet(request: GatewayRequest, file: File, fallback: string, contextChanged: string, route: ReturnType<typeof capturePetImportRoute>): Promise<boolean> {
+  const { owner, isCurrent: ownsRoute } = route
+  const busyKey = `\u0000import${++importSequence}`
+
+  try {
+    if (!ownsRoute()) {
+      throw new Error(contextChanged)
+    }
+
+    $petBusy.set(busyKey)
+    $petGalleryError.set(null)
+    if (!file.size || file.size > MAX_PET_FILE_BYTES) {
+      throw new Error(fallback)
+    }
+
+    const data = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onerror = () => reject(reader.error ?? new Error(fallback))
+      reader.onload = () => {
+        if (typeof reader.result !== 'string' || !reader.result.includes(',')) {
+          reject(new Error(fallback))
+        } else {
+          resolve(reader.result.slice(reader.result.indexOf(',') + 1))
+        }
+      }
+      reader.readAsDataURL(file)
+    })
+
+    if (!ownsRoute()) {
+      throw new Error(contextChanged)
+    }
+
+    const result = await petRpc<{ ok: boolean; slug: string; displayName: string }>(request, 'pet.import', {
+      filename: file.name,
+      dataBase64: data
+    }, owner)
+
+    if (!result?.ok || !result.slug) {
+      throw new Error(fallback)
+    }
+
+    if (ownsRoute()) {
+      importRevision++
+      const gallery = $petGallery.get() ?? { enabled: false, active: '', pets: [] }
+      $petGallery.set({
+        ...gallery,
+        enabled: true,
+        active: result.slug,
+        pets: [...gallery.pets.filter(pet => pet.slug !== result.slug), {
+          slug: result.slug, displayName: result.displayName, installed: true, imported: true, spritesheetUrl: ''
+        }]
+      })
+      $petGalleryStatus.set('ready')
+      await syncInfo(request, owner)
+    }
+
+    return ownsRoute()
+  } catch (error) {
+    if (ownsRoute()) {
+      $petGalleryError.set(error instanceof Error ? error.message : fallback)
+    } else {
+      notifyError(error, fallback)
+    }
+
+    return false
+  } finally {
+    if ($petBusy.get() === busyKey) {
+      $petBusy.set(null)
+    }
   }
 }
 
@@ -543,7 +637,7 @@ export function removePet(request: GatewayRequest, slug: string, fallback: strin
           return [p]
         }
 
-        return p.generated || !p.spritesheetUrl ? [] : [{ ...p, installed: false }]
+        return p.generated || p.imported || !p.spritesheetUrl ? [] : [{ ...p, installed: false }]
       })
     }))
   })

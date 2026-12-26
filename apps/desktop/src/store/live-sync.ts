@@ -43,7 +43,9 @@ export interface PetChangeMeta {
   slug?: string
   displayName?: string
   scale?: number
+  renderer?: 'sprite' | 'vrm'
   spritesheetRevision?: string
+  modelRevision?: string
 }
 
 export const $petChange = atom<{ meta?: PetChangeMeta; tick: number }>({ tick: 0 })

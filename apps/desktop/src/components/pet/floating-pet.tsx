@@ -12,26 +12,32 @@ import { $changeEventsAvailable, $petChange } from '@/store/live-sync'
 import {
   $petAtRest,
   $petInfo,
+  $petModel,
   $petProfile,
   $petRoam,
   $petRoamDir,
+  activatePetModel,
   clearPetUnread,
-  hasPetSpriteForMeta,
+  hasPetRendererForMeta,
   mergePetInfoMeta,
+  petFrameWidth,
   type PetInfo,
   type PetInfoMeta,
   petProfile,
-  setPetInfo
+  setPetInfo,
+  setPetModel
 } from '@/store/pet'
 import { resetPetGallery, setPetScale } from '@/store/pet-gallery'
 import { $petOverlayActive, initPetOverlayBridge, popOutPet, restorePetOverlay } from '@/store/pet-overlay'
-import { $gatewayState } from '@/store/session'
+import { $connection, $gatewayState } from '@/store/session'
 import { isSecondaryWindow } from '@/store/windows'
 import { useTheme } from '@/themes/context'
 
 import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint, petViewport } from './pet-bounds'
 import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
 import { PetSprite, roamWalkRow } from './pet-sprite'
+import { PetVrm } from './pet-vrm'
+import { createPetDragMotion } from './pet-vrm-animation'
 import { usePetRoam } from './use-pet-roam'
 import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 
@@ -41,9 +47,12 @@ function facing(leftX: number, petW: number): string {
   return leftX + petW / 2 < petViewport().width / 2 ? 'scaleX(-1)' : 'none'
 }
 
-// Sprites already fetched for other profiles, so switching between chats of
-// different profiles swaps the mascot at once; the pull below still validates
-// the cached copy against `pet.info.meta` before trusting it.
+function petOwnerKey(connection: ReturnType<typeof $connection.get>, profile: string): string {
+  return `${connection?.connectionId ?? connection?.mode ?? 'local'}:${profile}`
+}
+
+// Pets already fetched for other backend/profile owners swap in immediately;
+// the pull below still validates cached metadata before trusting it.
 const petInfoByProfile = new Map<string, PetInfo>()
 
 /**
@@ -71,9 +80,12 @@ const petInfoByProfile = new Map<string, PetInfo>()
 export function FloatingPet() {
   const { requestGateway } = useGatewayRequest()
   const petKey = useStore($petProfile)
+  const connection = useStore($connection)
+  const modelOwner = petOwnerKey(connection, petKey)
   const { resolvedMode } = useTheme()
   const gatewayState = useStore($gatewayState)
   const info = useStore($petInfo)
+  const model = useStore($petModel)
   const changeEventsAvailable = useStore($changeEventsAvailable)
   const petChange = useStore($petChange)
   const overlayActive = useStore($petOverlayActive)
@@ -90,7 +102,8 @@ export function FloatingPet() {
   // The facing mirror lives on the sprite wrapper, not the container, so the
   // speech bubble (a container child) never renders flipped/backwards.
   const spriteWrapRef = useRef<HTMLDivElement | null>(null)
-  const petW = (info.frameW ?? 192) * (info.scale ?? 0.33)
+  const frameWidth = petFrameWidth(info)
+  const petW = frameWidth * (info.scale ?? 0.33)
   const petH = (info.frameH ?? 208) * (info.scale ?? 0.33)
   // Soft contact shadow, sized off the pet so every scale/species grounds the
   // same way (cf. lairp's per-actor feet ellipse). Lighter on light backgrounds.
@@ -101,6 +114,7 @@ export function FloatingPet() {
   // directly to avoid a React re-render (and canvas reflow) per pointermove —
   // state is only committed on release.
   const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
+  const dragMotion = useRef(createPetDragMotion()).current
 
   // Keep the *whole* pet on-screen at its current size and below the native
   // drag chrome, so growing it near an edge can't leave the window cropping it.
@@ -113,7 +127,7 @@ export function FloatingPet() {
   // Fetch pet.info on connect. pet.changed re-runs this effect when the
   // signature moves; a slow backstop covers silent seed + cold-start races.
   // Older backends (no change_events) keep the legacy fast-while-inactive poll.
-  const active = info.enabled && Boolean(info.spritesheetBase64)
+  const active = info.enabled && (info.renderer === 'vrm' ? Boolean(info.modelRevision) : Boolean(info.spritesheetBase64))
   useEffect(() => {
     if (gatewayState !== 'open') {
       return
@@ -144,7 +158,12 @@ export function FloatingPet() {
 
             const current = $petInfo.get()
 
-            if (hasPetSpriteForMeta(current, meta)) {
+            const heldModel = $petModel.get()
+            const modelLoaded = Boolean(
+              heldModel && heldModel.profile === modelOwner && heldModel.modelRevision === meta.modelRevision
+            )
+
+            if (hasPetRendererForMeta(current, meta, modelLoaded)) {
               const merged = mergePetInfoMeta(current, meta)
 
               if (merged !== current) {
@@ -162,7 +181,7 @@ export function FloatingPet() {
         // revision we already hold so an unchanged multi-MB sheet is not
         // re-sent over the WebSocket on every backstop refresh.
         const held = $petInfo.get()
-        const knownRevision = held.enabled && held.spritesheetBase64 ? held.spritesheetRevision : undefined
+        const knownRevision = held.enabled && held.renderer !== 'vrm' && held.spritesheetBase64 ? held.spritesheetRevision : undefined
 
         const next = await requestGateway<PetInfo & { spritesheetUnchanged?: boolean }>('pet.info', {
           knownRevision,
@@ -172,7 +191,7 @@ export function FloatingPet() {
         if (!cancelled && next) {
           const current = $petInfo.get()
 
-          if (next.enabled && next.spritesheetUnchanged && !next.spritesheetBase64) {
+          if (next.enabled && next.renderer !== 'vrm' && next.spritesheetUnchanged && !next.spritesheetBase64) {
             // Gateway confirmed our held sheet is current; keep the bytes.
             next.spritesheetBase64 = current.spritesheetBase64
           }
@@ -183,8 +202,9 @@ export function FloatingPet() {
             current.slug === next.slug &&
             current.displayName === next.displayName &&
             current.scale === next.scale &&
-            current.spritesheetRevision &&
-            current.spritesheetRevision === next.spritesheetRevision
+            (current.renderer ?? 'sprite') === (next.renderer ?? 'sprite') &&
+            current.spritesheetRevision === next.spritesheetRevision &&
+            current.modelRevision === next.modelRevision
           ) {
             return
           }
@@ -215,7 +235,7 @@ export function FloatingPet() {
 
         const current = $petInfo.get()
 
-        if (current.enabled && current.spritesheetBase64) {
+        if (current.enabled && (current.renderer === 'vrm' ? current.modelRevision : current.spritesheetBase64)) {
           return
         }
 
@@ -238,25 +258,95 @@ export function FloatingPet() {
 
       window.clearInterval(timer)
     }
-  }, [gatewayState, active, changeEventsAvailable, petChange, petKey, requestGateway])
+  }, [gatewayState, active, changeEventsAvailable, petChange, petKey, modelOwner, requestGateway])
 
-  // Pets are per-profile and follow the focused chat's profile. On a change,
-  // park the previous profile's mascot, show the new one's cached sprite (or
-  // nothing) and let the pull above, which re-runs on `petKey`, validate it.
-  useEffect(
-    () =>
-      $petProfile.listen((next, previous) => {
-        const held = $petInfo.get()
+  useEffect(() => {
+    if (!info.enabled || info.renderer !== 'vrm' || !info.modelRevision) {
+      activatePetModel(modelOwner)
 
-        if (held.enabled && held.spritesheetBase64) {
-          petInfoByProfile.set(previous, held)
+      return
+    }
+
+    const owner = modelOwner
+    const cached = activatePetModel(owner, info.modelRevision)
+
+    if (cached || gatewayState !== 'open') {
+      return
+    }
+
+    let cancelled = false
+    let retryTimer: number | undefined
+    let retryAttempt = 0
+
+    const fetchModel = async () => {
+      try {
+        const result = await requestGateway<{
+          modelBase64: string
+          modelRevision: string
+          mime: 'model/gltf-binary'
+        }>('pet.model', { profile: petProfile() })
+
+        if (cancelled || modelOwner !== owner) {
+          return
         }
 
-        setPetInfo(petInfoByProfile.get(next) ?? { enabled: false })
-        resetPetGallery()
-      }),
-    []
-  )
+        if (!result || result.modelRevision !== info.modelRevision || $petInfo.get().modelRevision !== result.modelRevision) {
+          throw new Error('VRM model revision changed before delivery completed')
+        }
+
+        setPetModel(owner, result)
+      } catch (error) {
+        if (cancelled) {
+          return
+        }
+
+        console.warn('Could not load active VRM pet model', error)
+        retryTimer = window.setTimeout(() => void fetchModel(), Math.min(30_000, 1_000 * 2 ** retryAttempt))
+        retryAttempt += 1
+      }
+    }
+
+    void fetchModel()
+
+    return () => {
+      cancelled = true
+      if (retryTimer !== undefined) {
+        window.clearTimeout(retryTimer)
+      }
+    }
+  }, [gatewayState, info.enabled, info.modelRevision, info.renderer, modelOwner, petKey, requestGateway])
+
+  // Cache pets per backend connection and profile: two backends can have
+  // different pets with the same profile name and revision.
+  useEffect(() => {
+    let previousOwner = petOwnerKey($connection.get(), $petProfile.get())
+
+    const onOwnerChange = () => {
+      const nextOwner = petOwnerKey($connection.get(), $petProfile.get())
+
+      if (previousOwner === nextOwner) {
+        return
+      }
+
+      const held = $petInfo.get()
+
+      if (held.enabled && (held.spritesheetBase64 || held.renderer === 'vrm')) {
+        petInfoByProfile.set(previousOwner, held)
+      }
+
+      setPetInfo(petInfoByProfile.get(nextOwner) ?? { enabled: false })
+      previousOwner = nextOwner
+      resetPetGallery()
+    }
+
+    const stopProfile = $petProfile.subscribe(onOwnerChange)
+    const stopConnection = $connection.subscribe(onOwnerChange)
+
+    return () => {
+      stopProfile()
+      stopConnection()
+    }
+  }, [])
 
   // Wire the overlay control channel once, only in the primary window — the
   // pop-out overlay belongs to it (main.ts positions it against the main
@@ -365,9 +455,10 @@ export function FloatingPet() {
     }
 
     dragRef.current = { dx: pointerX - rect.left, dy: pointerY - rect.top, x: rect.left, y: rect.top }
+    dragMotion.begin(rect.left, rect.top, performance.now())
     el.setPointerCapture(e.pointerId)
     el.style.cursor = 'grabbing'
-  }, [])
+  }, [dragMotion])
 
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
@@ -380,6 +471,7 @@ export function FloatingPet() {
 
       const scale = browserUiScale(el)
       const next = clamp({ x: e.clientX / scale - drag.dx, y: e.clientY / scale - drag.dy })
+      dragMotion.move(next.x, next.y, performance.now())
       drag.x = next.x
       drag.y = next.y
       // Mutate the DOM directly — no setState, so no re-render while dragging. The
@@ -388,15 +480,16 @@ export function FloatingPet() {
       el.style.left = `${next.x}px`
       el.style.top = `${next.y}px`
 
-      if (spriteWrapRef.current) {
+      if (spriteWrapRef.current && info.renderer !== 'vrm') {
         spriteWrapRef.current.style.transform = facing(next.x, petW)
       }
     },
-    [clamp, petW]
+    [clamp, dragMotion, info.renderer, petW]
   )
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     const drag = dragRef.current
+    dragMotion.end()
 
     if (drag) {
       dragRef.current = null
@@ -411,7 +504,7 @@ export function FloatingPet() {
       el.style.cursor = 'grab'
       el.releasePointerCapture?.(e.pointerId)
     }
-  }, [])
+  }, [dragMotion])
 
   // Alt+wheel over the pet resizes it (persisted via the same path as the
   // settings slider). Zoom toward the cursor — shift the top-left so the pixel
@@ -428,7 +521,7 @@ export function FloatingPet() {
         const at = clampPetPoint(
           anchorX - (anchorX - prev.x) * ratio,
           anchorY - (anchorY - prev.y) * ratio,
-          (info.frameW ?? 192) * next,
+          frameWidth * next,
           (info.frameH ?? 208) * next,
           topInset
         )
@@ -438,7 +531,7 @@ export function FloatingPet() {
         return at
       })
     },
-    [requestGateway, info.frameW, info.frameH, topInset]
+    [requestGateway, frameWidth, info.frameH, topInset]
   )
 
   usePetZoomGesture(containerRef, onScale, active && !overlayActive)
@@ -475,7 +568,7 @@ export function FloatingPet() {
 
   // While popped out, the desktop overlay window owns the mascot — hide the
   // in-window one so there aren't two.
-  if (!info.enabled || !info.spritesheetBase64 || overlayActive) {
+  if (!info.enabled || !(info.renderer === 'vrm' ? info.modelRevision : info.spritesheetBase64) || overlayActive) {
     return null
   }
 
@@ -483,6 +576,20 @@ export function FloatingPet() {
     <div
       className="[-webkit-app-region:no-drag]"
       data-slot="floating-pet"
+      onLostPointerCapture={() => {
+        dragMotion.end()
+        const drag = dragRef.current
+        dragRef.current = null
+        if (drag) {
+          const committed = { x: drag.x, y: drag.y }
+          setPosition(committed)
+          persistString(PET_POSITION_KEY, JSON.stringify(committed))
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'grab'
+          }
+        }
+      }}
+      onPointerCancel={onPointerUp}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -517,11 +624,11 @@ export function FloatingPet() {
         style={{
           lineHeight: 0,
           position: 'relative',
-          transform: roamDir !== 0 ? (walk.mirror ? 'scaleX(-1)' : 'none') : facing(position.x, petW),
+          transform: info.renderer === 'vrm' ? 'none' : roamDir !== 0 ? (walk.mirror ? 'scaleX(-1)' : 'none') : facing(position.x, petW),
           zIndex: 1
         }}
       >
-        <PetSprite info={info} rowOverride={walk.row} />
+        {info.renderer === 'vrm' ? <PetVrm dragMotion={dragMotion} info={info} model={model} /> : <PetSprite info={info} rowOverride={walk.row} />}
       </div>
       {/* Hearts puff off the pet; its celebrate ("yay"/jump) pose is driven by
           burstVibeHearts's router. */}

@@ -1,9 +1,9 @@
 """On-disk pet store — install / list / resolve pets.
 
 Pets live under ``get_hermes_home()/pets/<slug>/`` (profile-scoped; NOT petdex's
-``~/.codex/pets``, which its CLI owns): ``pet.json`` ({id, displayName,
-description, spritesheetPath}) plus ``spritesheet.webp`` (or .png). The active
-pet comes from the caller-supplied ``display.pet.slug`` (no config loader here).
+``~/.codex/pets``, which its CLI owns): ``pet.json`` may name a sprite sheet or a
+VRM model. The active pet comes from the caller-supplied ``display.pet.slug``
+(no config loader here).
 """
 
 from __future__ import annotations
@@ -45,14 +45,28 @@ class InstalledPet:
     directory: Path
     spritesheet: Path
     created_by: str = ""  # "generator" for pets hatched locally; "" for petdex installs
+    model_path: Path | None = None
+    renderer: str = "sprite"
+
+    @property
+    def has_spritesheet(self) -> bool:
+        return self.spritesheet.is_file()
+
+    @property
+    def has_model(self) -> bool:
+        return self.renderer == "vrm" and self.model_path is not None and self.model_path.is_file()
 
     @property
     def exists(self) -> bool:
-        return self.spritesheet.is_file()
+        return self.has_spritesheet or self.has_model
 
     @property
     def generated(self) -> bool:
         return self.created_by == "generator"
+
+    @property
+    def imported(self) -> bool:
+        return self.created_by == "import"
 
 
 def _ensure_dir(path: Path) -> Path:
@@ -90,6 +104,21 @@ def _resolve_spritesheet(directory: Path, meta: dict) -> Path:
     return next((directory / n for n in names if (directory / n).is_file()), directory / "spritesheet.webp")  # stable default
 
 
+def _resolve_model(directory: Path, meta: dict) -> Path | None:
+    """Resolve an explicitly declared VRM file or a conventional model filename within *directory*."""
+    declared = str(meta.get("modelPath", "") or "").strip()
+    candidates = ([declared] if declared else []) + ["model.vrm", "avatar.vrm"]
+    root = directory.resolve()
+    for name in candidates:
+        try:
+            path = (directory / name).resolve(strict=True)
+            if path.is_file() and path.suffix.lower() == ".vrm" and path.is_relative_to(root):
+                return path
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return None
+
+
 def _safe_slug(slug: str) -> str:
     """Normalize a slug to one bare path segment so ``pets_dir()/<slug>`` can never escape the pets directory."""
     segment = Path(str(slug).strip()).name
@@ -102,11 +131,13 @@ def load_pet(slug: str) -> InstalledPet | None:
         return None
     meta = _read_pet_json(directory)
     name, desc, by = (str(meta.get(k, "") or d) for k, d in (("displayName", slug), ("description", ""), ("createdBy", "")))
-    return InstalledPet(slug, name, desc, directory, _resolve_spritesheet(directory, meta), by)
+    model_path = _resolve_model(directory, meta)
+    renderer = "vrm" if str(meta.get("renderer", "") or "").strip().lower() == "vrm" and model_path else "sprite"
+    return InstalledPet(slug, name, desc, directory, _resolve_spritesheet(directory, meta), by, model_path, renderer)
 
 
 def _usable_pet(slug: str, error: str = "") -> InstalledPet | None:
-    """:func:`load_pet` result only when its spritesheet is on disk; raises :class:`PetStoreError` *error* if given."""
+    """:func:`load_pet` result only when its configured renderer has a usable asset."""
     if (pet := load_pet(slug)) and pet.exists:
         return pet
     if error:
@@ -115,7 +146,7 @@ def _usable_pet(slug: str, error: str = "") -> InstalledPet | None:
 
 
 def installed_pets() -> list[InstalledPet]:
-    """Return every installed pet (dirs containing a usable spritesheet)."""
+    """Return every installed pet (dirs containing a usable sprite sheet or configured VRM model)."""
     return [pet for child in sorted(pets_dir().iterdir()) if child.is_dir() and (pet := _usable_pet(child.name))]
 
 

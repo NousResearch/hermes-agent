@@ -8,6 +8,8 @@ client always resolves and branches on the envelope. ``BillingEnvelope`` is that
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -580,6 +582,8 @@ class PetHatchParams(ProfileParams):
 class PetSpritePayload(Result):
     slug: str | None = None
     displayName: str | None = None
+    renderer: Literal["sprite", "vrm"] | None = None
+    modelRevision: str | None = None
     mime: str | None = None
     spritesheetBase64: str | None = None
     spritesheetRevision: str | None = None

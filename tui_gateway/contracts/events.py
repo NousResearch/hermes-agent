@@ -909,7 +909,9 @@ class PetChangedPayload(OpenPayload):
     slug: str | None = None
     displayName: str | None = None
     scale: float | None = None
+    renderer: Literal["sprite", "vrm"] | None = None
     spritesheetRevision: str | None = None
+    modelRevision: str | None = None
 
 
 class PetGenerateProgressPayload(OpenPayload):

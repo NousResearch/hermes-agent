@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
-from agent.compression_marker import elide
+from agent.compaction.compression_marker import elide
 from agent.verification_evidence import last_unattributed_run
 
 

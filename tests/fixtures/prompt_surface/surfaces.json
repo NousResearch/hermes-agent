@@ -2,7 +2,7 @@
   "cli-code.claude": {
     "prompt_tokens": {
       "context": 134,
-      "stable": 2060,
+      "stable": 2463,
       "volatile": 1246
     },
     "tool_tokens": 10485,
@@ -34,7 +34,7 @@
   "cli.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1449,
+      "stable": 1852,
       "volatile": 1246
     },
     "tool_tokens": 10485,
@@ -66,7 +66,7 @@
   "cli.gemini": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1871,
+      "stable": 2067,
       "volatile": 1245
     },
     "tool_tokens": 10485,
@@ -98,7 +98,7 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 2644,
+      "stable": 1852,
       "volatile": 1243
     },
     "tool_tokens": 10565,
@@ -194,7 +194,7 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1756,
+      "stable": 2159,
       "volatile": 1247
     },
     "tool_tokens": 11140,
@@ -227,7 +227,7 @@
   "discord.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1469,
+      "stable": 1871,
       "volatile": 1247
     },
     "tool_tokens": 10485,
@@ -259,7 +259,7 @@
   "telegram.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1555,
+      "stable": 1958,
       "volatile": 1248
     },
     "tool_tokens": 10485,

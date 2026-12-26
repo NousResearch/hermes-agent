@@ -677,7 +677,7 @@ def _cache_expiry_candidates() -> list[tuple[str, dict, str]]:
 def _offload_expired_cache(sid: str, session: dict) -> None:
     """Step 3: the cache is over and nothing compacted it, so old tool output goes to disk now (the cold
     prune), under the same manual-compress claim as a compaction, so the person returns to a small chat."""
-    from agent.turn_proactive_prune import offload_cold_history
+    from agent.compaction.turn_proactive_prune import offload_cold_history
     agent = session["agent"]
     with _session_profile_runtime_scope(session), _manual_compress_turn(sid, session):
         with session["history_lock"]:
@@ -697,7 +697,7 @@ def _compact_before_cache_expiry(sid: str, session: dict, action: str = "compact
     of its keep-alive budget (step 2). Nothing is sent afterwards: the next user message starts the
     compacted chat's cache (and its keep-alives)."""
     from agent.conversation_compression import finalize_context_engine_compression_notification
-    from agent.manual_compression_feedback import summarize_manual_compression
+    from agent.compaction.manual_compression_feedback import summarize_manual_compression
     from agent.prompt_cache_lifecycle import TRIGGER
     agent = session["agent"]
     if action == "offload":

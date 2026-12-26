@@ -304,6 +304,35 @@ class TestSkillManageBatch(unittest.TestCase):
         self.assertTrue(self._call("", [note, free, edit])["success"])
         self.assertIn("Step 2", markers[1].read_text(encoding="utf-8"))
 
+    def test_replaced_text_never_lands_on_a_similar_untouched_lesson(self):
+        lesson = "- Run the smoke tests with a 30 second timeout on the api service."
+        sibling = "- Run the smoke tests with a 90 second timeout on the web service."
+        path = self._seed("probe", "probe") / "SKILL.md"
+        start = path.read_text(encoding="utf-8") + f"{lesson}\n{sibling}\n"
+        later = {"action": "patch", "old_string": lesson, "new_string": lesson + " Record the result."}
+
+        def run(first, *more, start=start):
+            path.write_text(start, encoding="utf-8")
+            r = self._call("probe", [{"action": "patch", "old_string": lesson, "new_string": first}, *more])
+            return r, path.read_text(encoding="utf-8")
+
+        for gone in ("", "- The api service has no smoke tests; open its health page."):
+            r, text = run(gone, dict(later))
+            self.assertEqual((r["success"], r.get("failed_index"), text), (False, 1, start), r)
+        # An untouched lesson between two replacements is not part of either replacement.
+        repeated = start + lesson + "\n"
+        path.write_text(repeated, encoding="utf-8")
+        r = self._call("probe", [{**later, "new_string": "- Use CI.", "replace_all": True}, dict(later)])
+        self.assertEqual((r["success"], r.get("failed_index"), path.read_text(encoding="utf-8")), (False, 1, repeated), r)
+        # The batch's own reworded line, and a typo that never was the replaced text, still match.
+        tweaked = lesson.replace("30", "45")
+        r, text = run(tweaked, dict(later), start=start.replace(sibling, "- Stop."))
+        self.assertTrue(r["success"], r)
+        self.assertIn(later["new_string"], text)
+        r, text = run("- Gone.", {**later, "old_string": sibling.replace("second", "secnd")})
+        self.assertTrue(r["success"], r)
+        self.assertNotIn(sibling, text)
+
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back
         every touched skill, including removing a batch-created one — but a dir

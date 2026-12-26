@@ -62,6 +62,16 @@ def data_use_requirement(messages: Any) -> frozenset[str]:
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
 
 
+def merged_user_copy(first: dict, second: dict, content: Any) -> dict:
+    """Keep both rows' request requirements without changing the stored history."""
+    merged = {**first, "content": content}
+    if second.get("_delegated_brief"):
+        merged["_delegated_brief"] = True
+    if second.get(DATA_USE):
+        merged[DATA_USE] = sorted(data_use_requirement((first, second)))
+    return merged
+
+
 def without_data_use(messages: list) -> list:
     """*messages* with each row's ``data_use`` key dropped (copies only where present): strict wires 400 on it."""
     if not any(isinstance(m, Mapping) and DATA_USE in m for m in messages or ()):

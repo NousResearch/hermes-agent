@@ -57,8 +57,15 @@ def _wings(*glyphs) -> list[list[str]]:
 
 
 # Branding shared by every Hermes-named built-in (mono/daylight override help_header).
-_HERMES_BRANDING: dict[str, str] = _branding(
-    "Hermes", "☤", "Goodbye! ☤", prompt="❯", help_header="(^_^)? Available Commands")
+# `welcome`, `goodbye` and `help_header` are deliberately left out: the CLI asks the active
+# language for those three through t() and hands the result to the skin as its fallback, so a
+# translated profile shows its own words; a skin that wants a fixed wording sets the key itself.
+_HERMES_BRANDING: dict[str, str] = {
+    key: value
+    for key, value in _branding("Hermes", "☤", "Goodbye! ☤", prompt="❯",
+                                help_header="(^_^)? Available Commands").items()
+    if key not in {"welcome", "goodbye", "help_header"}
+}
 
 _BUILTIN_SKINS: dict[str, dict[str, Any]] = {
     "default": {

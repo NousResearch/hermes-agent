@@ -159,3 +159,94 @@ def test_secondary_local_session_adapter_does_not_count_as_messaging(tmp_path, m
         assert "telegram" in run_idle_exit.busy_reason(runner, window=0.2)
     finally:
         db.close()
+
+
+def _stamp_platform(runner, monkeypatch, platform_key: str, **kwargs):
+    from gateway.run import GatewayRunner
+    monkeypatch.setattr("gateway.run._write_runtime_status_quiet", lambda **_kw: None)
+    GatewayRunner._update_platform_runtime_status(runner, platform_key, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_parked_primary_platform_exits_idle_while_live_retrying_or_restarting_hold(tmp_path, monkeypatch):
+    """Primary platforms parked as fatal or disabled do not hold an unmanaged ``--idle-exit``
+    gateway up, while sibling unparked, retrying, connected, or hot-restarting platforms still do."""
+    runner, _home, db, stops = _runner(tmp_path, monkeypatch)
+    try:
+        runner.config.platforms[Platform.TELEGRAM] = SimpleNamespace(enabled=True)
+        runner.config.platforms[Platform.DISCORD] = SimpleNamespace(enabled=True)
+
+        _stamp_platform(runner, monkeypatch, Platform.TELEGRAM.value, platform_state="fatal")
+        assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['discord']"
+
+        _stamp_platform(runner, monkeypatch, Platform.DISCORD.value, platform_state="disabled")
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+
+        # Hot-reconcile restart stamps disabled before connecting; the in-flight plan holds it up.
+        runner._primary_platform_plan = SimpleNamespace(start=(), restart=(Platform.DISCORD,), stop=())
+        assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['discord']"
+        runner._primary_platform_plan = None
+
+        runner._failed_platforms[Platform.DISCORD] = {"attempts": 1}
+        assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['discord']"
+        runner._failed_platforms.clear()
+
+        runner.adapters[Platform.DISCORD] = object()
+        assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['discord']"
+        runner.adapters.pop(Platform.DISCORD)
+
+        await asyncio.wait_for(run_idle_exit.unmanaged_idle_exit_watcher(runner), 10)
+        await runner._idle_exit_stop_task
+        assert stops == [True]
+        assert runner.session_runtime_descriptor["state"] == "draining"
+        assert runner.session_runtime_descriptor["drain_reason"] == run_idle_exit.IDLE_EXIT_REASON
+    finally:
+        db.close()
+
+
+def test_parked_platform_profile_scoping_and_unparking(tmp_path, monkeypatch):
+    """Secondary ``<profile>:<platform>`` fatals do not park the primary platform, primary-prefixed
+    duplicate-claim fatals do, metadata-only writes preserve parked state, and active states un-park."""
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    try:
+        runner.config.platforms[Platform.TELEGRAM] = SimpleNamespace(enabled=True)
+
+        _stamp_platform(runner, monkeypatch, f"work:{Platform.TELEGRAM.value}", platform_state="fatal")
+        assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['telegram']"
+
+        _stamp_platform(runner, monkeypatch, f"default:{Platform.TELEGRAM.value}", platform_state="fatal")
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+
+        _stamp_platform(runner, monkeypatch, Platform.TELEGRAM.value, needs_attention=True)
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+
+        for active_state in ("connecting", "retrying", "connected", "paused"):
+            _stamp_platform(runner, monkeypatch, Platform.TELEGRAM.value, platform_state="fatal")
+            assert run_idle_exit.busy_reason(runner, window=0.2) is None
+            _stamp_platform(runner, monkeypatch, Platform.TELEGRAM.value, platform_state=active_state)
+            assert run_idle_exit.busy_reason(runner, window=0.2) == "messaging ['telegram']"
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_drop_without_credential_parks_primary_for_idle_exit(tmp_path, monkeypatch):
+    """Dropping an empty-credential primary platform from ``_failed_platforms`` stamps it
+    disabled so ``config.platforms`` does not keep holding ``--idle-exit`` up."""
+    from gateway.run import GatewayRunner
+
+    runner, _home, db, _stops = _runner(tmp_path, monkeypatch)
+    monkeypatch.setattr("gateway.run._write_runtime_status_quiet", lambda **_kw: None)
+    monkeypatch.setattr("gateway.run._platform_has_bot_credential", lambda _p, _c: False)
+    runner._update_platform_runtime_status = lambda *a, **kw: GatewayRunner._update_platform_runtime_status(runner, *a, **kw)
+    runner._drop_from_reconnect_queue = lambda p, _r: runner._failed_platforms.pop(p, None)
+    runner._flag_reconnect_needs_attention = lambda *_a, **_kw: False
+    try:
+        cfg = SimpleNamespace(enabled=True)
+        runner.config.platforms[Platform.TELEGRAM] = cfg
+        runner._failed_platforms[Platform.TELEGRAM] = {"config": cfg, "attempts": 0, "next_retry": 0.0}
+        await GatewayRunner._reconnect_failed_platform(runner, Platform.TELEGRAM, now=1.0)
+        assert Platform.TELEGRAM not in runner._failed_platforms
+        assert run_idle_exit.busy_reason(runner, window=0.2) is None
+    finally:
+        db.close()

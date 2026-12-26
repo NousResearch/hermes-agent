@@ -702,15 +702,14 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         needs_attention: Optional[bool] = None, retrying_since: Any = _UNSET,
     ) -> None:
         from gateway.run import _write_runtime_status_quiet
-        extra: dict[str, Any] = {}
-        if needs_attention is not None:
-            extra["needs_attention"] = needs_attention
-        if retrying_since is not _UNSET:
-            extra["retrying_since"] = retrying_since
-        _write_runtime_status_quiet(
-            platform=platform, platform_state=platform_state, error_code=error_code,
-            error_message=error_message, **extra,
-        )
+        from gateway.run_idle_exit import record_primary_platform_state
+        record_primary_platform_state(self, platform, platform_state)
+        extra: dict[str, Any] = {
+            **({} if needs_attention is None else {"needs_attention": needs_attention}),
+            **({} if retrying_since is _UNSET else {"retrying_since": retrying_since}),
+        }
+        _write_runtime_status_quiet(platform=platform, platform_state=platform_state,
+                                    error_code=error_code, error_message=error_message, **extra)
 
     # Per-platform circuit breaker (pause/resume): reconnect watcher + /platforms pause|resume.
     def _pause_failed_platform(self, platform, *, reason: str = "") -> None:

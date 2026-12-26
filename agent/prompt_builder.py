@@ -28,7 +28,8 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
-    frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
+    frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_index_compact,
+    get_skill_search_roots,
     iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
@@ -1313,9 +1314,34 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 _ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
 
 
+def _load_category_descriptions(skills_dir: Path) -> dict[str, str]:
+    """The one-line blurb of each top-level category, from its ``DESCRIPTION.md`` (the category metadata
+    hermes_cli/profile_distribution and tools/skills_sync already ship with bundled skills): the
+    frontmatter ``description`` when present, else the first prose line.
+
+    A category with one renders as a single names-only row (``  name — what it is for: a, b, c``):
+    the index pays the branch map, not one description per skill, every turn. Per-skill descriptions
+    stay one ``skills_list(category=...)`` call away. A category without the file keeps its usual rows.
+    """
+    out: dict[str, str] = {}
+    for desc_md in sorted(skills_dir.glob("*/DESCRIPTION.md")):
+        try:
+            raw = desc_md.read_text(encoding="utf-8-sig")
+        except Exception:
+            continue
+        frontmatter, body = parse_frontmatter(raw)
+        desc = " ".join(str(frontmatter.get("description") or "").split())
+        if not desc:
+            desc = " ".join(ln.strip() for ln in body.splitlines() if ln.strip())[:300]
+        if desc:
+            out[desc_md.parent.name] = _ROW_BREAK_RE.sub(" ", desc).rstrip(".")
+    return out
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+    category_descriptions: dict[str, str] | None = None,
 ) -> str:
     """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
     sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
@@ -1329,6 +1355,12 @@ def _render_skills_index(
         "context, so their descriptions are omitted — the skills work "
         "normally and load with skill_view(name) as usual.)"
     ) if demoted else ""
+    if category_descriptions:
+        hidden_note += (
+            "\n(Categories shaped `name — what it is for: skill1, skill2` list skill names only: "
+            "pick the branch that fits, call skills_list(category=\"name\") for the per-skill "
+            "descriptions inside it, then skill_view(name) on the matches.)"
+        )
     if unloadable:
         hidden_note += (f"\n(A copy of {', '.join(unloadable)} is not listed: it shares both its name and its path "
                         "with a different skill in the same skills directory tier (e.g. another external_dirs entry), "
@@ -1340,6 +1372,11 @@ def _render_skills_index(
         entries = skills_by_category[category]
         if category in demoted:
             index_lines.append(f"  {category} [names only]: {', '.join(sorted({n for n, _ in entries}))}")
+            continue
+        cat_desc = (category_descriptions or {}).get(category.split("/", 1)[0])
+        if cat_desc:
+            # One row per category: what the branch is for + every skill name in it. Never drops an entry.
+            index_lines.append(f"  {category} — {cat_desc}: {', '.join(sorted({n for n, _ in entries}))}")
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
@@ -1402,6 +1439,7 @@ def _build_skills_system_prompt_inner(
     # inside the gateway, a git pull of an external dir) never clears this process's LRU, so a key of
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
+    category_descriptions = _load_category_descriptions(skills_dir) if get_skill_index_compact() else {}
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
     extra_manifests = [(t, d, _build_skills_manifest(d)) for t, d in extra_roots]
     files |= {(str(d), rel, *sig) for _, d, m in extra_manifests for rel, sig in m.items()}
@@ -1415,6 +1453,7 @@ def _build_skills_system_prompt_inner(
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
         tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        tuple(sorted(category_descriptions.items())),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
     # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
@@ -1516,7 +1555,8 @@ def _build_skills_system_prompt_inner(
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable,
+                                  category_descriptions)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")

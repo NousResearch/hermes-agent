@@ -974,6 +974,16 @@ def get_skill_desc_limit() -> int:
     return max(SKILL_PROMPT_DESC_LIMIT, min(val, _SKILL_PROMPT_DESC_LIMIT_MAX))
 
 
+def get_skill_index_compact() -> bool:
+    """skills.index_compact from the active profile's config.yaml: True collapses every category
+    that has a DESCRIPTION.md into one names-only row (``name — what it is for: a, b, c``) instead
+    of one row per skill. Off (the default) keeps the per-skill rows exactly as before."""
+    val = _skills_cfg_get("index_compact")
+    if isinstance(val, str):
+        return val.strip().lower() in ("1", "true", "yes", "on")
+    return val is True
+
+
 def _normalize_skill_description(frontmatter: dict[str, Any]) -> str:
     """Normalize a skill's description field for comparison/truncation."""
     raw_desc = frontmatter.get("description", "")

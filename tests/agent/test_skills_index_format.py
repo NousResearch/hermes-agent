@@ -104,6 +104,45 @@ def test_index_desc_limit_widens_the_index_and_rebuilds_a_stale_snapshot(monkeyp
     assert release_row(fresh_process=True).endswith("...")
 
 
+def test_index_compact_collapses_a_described_category_to_one_names_only_row(monkeypatch, tmp_path):
+    """skills.index_compact: a category with a DESCRIPTION.md becomes one row (branch map +
+    every skill name); a category without one keeps its rows. Off, the index is byte-identical."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    skills = tmp_path / "skills"
+    _skill(skills, "creative/ascii-art", "ASCII art banners.")
+    _skill(skills, "creative/pixel-art", "Pixel art sprites.")
+    (skills / "creative" / "DESCRIPTION.md").write_text(
+        "---\ndescription: Creative content generation and visual design tools.\n---\n", encoding="utf-8")
+    _skill(skills, "github/hermes-release", LONG)
+    config = tmp_path / "config.yaml"
+
+    full = build_skills_system_prompt()
+    assert "  creative:" in full and "Creative content generation" not in full
+
+    config.write_text("skills:\n  index_compact: true\n", encoding="utf-8")
+    compact = build_skills_system_prompt()
+    block = re.search(r"<available_skills>\n(.*?)\n</available_skills>", compact, re.DOTALL).group(1)
+    lines = block.splitlines()
+    assert "  creative — Creative content generation and visual design tools: ascii-art, pixel-art" in lines
+    assert "  creative:" not in lines and "ASCII art banners." not in block
+    assert any(line.startswith("  - hermes-release: ") for line in lines)  # undescribed: rows as always
+    assert "skills_list(category=" in compact  # tells the model where the per-skill descriptions went
+    # Nothing dropped: the turn-delta parser still reads every name out of the compact index.
+    assert set(index_entries(compact)) == {"ascii-art", "pixel-art", "hermes-release"}
+
+    config.write_text("skills:\n  index_compact: false\n", encoding="utf-8")
+    assert build_skills_system_prompt() == full  # the LRU does not serve the compact index
+
+
+def test_index_entries_reads_a_category_row_at_the_last_colon():
+    """A branch description may carry colons of its own ("Notes: quick capture"); only the tail
+    after the last one is the names list."""
+    prompt = ("<available_skills>\n"
+              "  apps — Notes: quick capture, calendar sync: obsidian, box\n"
+              "</available_skills>")
+    assert set(index_entries(prompt)) == {"obsidian", "box"}
+
+
 @contextlib.contextmanager
 def _without_modules(*names: str):
     saved = []

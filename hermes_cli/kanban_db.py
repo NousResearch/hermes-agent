@@ -3945,9 +3945,9 @@ def gc_worker_logs(*, older_than_seconds: int = 30 * 24 * 3600, board: Optional[
 # --- Worker log accessor ---
 
 def worker_log_path(task_id: str, *, board: Optional[str] = None) -> Path:
-    """Worker log path (may not exist). The dispatcher always passes ``board``
-    explicitly to avoid resolution ambiguity."""
-    return worker_logs_dir(board=board) / f"{task_id}.log"
+    """Worker log path (may not exist), always inside the logs dir: only the last path component of
+    ``task_id`` names the file. The dispatcher passes ``board`` explicitly to avoid resolution ambiguity."""
+    return worker_logs_dir(board=board) / f"{Path(task_id).name}.log"
 
 
 def read_worker_log(

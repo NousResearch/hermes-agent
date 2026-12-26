@@ -232,6 +232,30 @@ def _is_delegated_child_cli_mutation(args: argparse.Namespace) -> bool:
     return kanban_path_is_fenced(kb.kanban_home()) or kanban_path_is_fenced(kb.kanban_db_path())
 
 
+def _host_path_form(args: argparse.Namespace) -> Optional[str]:
+    """The form of a parsed invocation that names a path on the machine running Hermes, or starts the
+    standalone dispatcher there, under its full spelling; None for every other form. Read from the
+    parsed arguments, so an abbreviated option (``--body-f``) is the same form."""
+    action = getattr(args, "kanban_action", None)
+    if action == "boards":
+        sub = getattr(args, "boards_action", None)
+        if sub in {"export", "import"}:
+            return f"boards {sub}"
+        if sub == "set-default-workdir" and getattr(args, "path", None):
+            return "boards set-default-workdir <path>"
+        if getattr(args, "default_workdir", None):
+            return f"boards {sub} --default-workdir"
+        return None
+    if action in {"daemon", "attach"}:
+        return action
+    if action == "create":
+        if getattr(args, "body_file", None) is not None:
+            return "create --body-file"
+        if (getattr(args, "workspace", None) or "").strip().startswith(("dir:", "worktree:")):
+            return "create --workspace <path>"
+    return None
+
+
 def _joined_words(words) -> Optional[str]:
     """Free-text positional ``nargs="*"`` words -> stripped string, or None when absent."""
     return " ".join(words).strip() if words else None
@@ -1396,9 +1420,11 @@ Read-only commands are safe while an agent is running.\
 """
 
 
-def run_slash(rest: str) -> str:
+def run_slash(rest: str, *, host_paths: bool = True) -> str:
     """Execute a ``/kanban …`` string (``rest`` = everything after ``/kanban``) and return captured
-    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical."""
+    stdout/stderr. Shared by the interactive CLI and the gateway so formatting is identical.
+    ``host_paths=False`` refuses the forms that name a path on this machine (:func:`_host_path_form`):
+    the gateway passes it for a chat sender its slash policy does not count as an admin."""
     import io
 
     # Non-posix split (Windows) keeps backslashes as path separators but
@@ -1450,6 +1476,9 @@ def run_slash(rest: str) -> str:
         return f"⚠ /kanban usage error\n{body}" if body else "⚠ /kanban usage error"
     except argparse.ArgumentError as exc:
         return f"⚠ /kanban usage error\n{_usage_for_error()}\n{exc}"
+
+    if not host_paths and (form := _host_path_form(args)):
+        return f"⛔ /kanban {form} is admin-only here: it uses files or processes on the machine running Hermes."
 
     with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
         try:

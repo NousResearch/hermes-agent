@@ -206,3 +206,94 @@ def test_redirect_is_not_followed_or_returned(ca, monkeypatch):
     finally:
         server.close()
         target.close()
+
+
+@pytest.mark.parametrize("failure", ["rate_limited", "network"])
+def test_a_temporary_refresh_failure_is_not_reported_as_signed_out(monkeypatch, failure):
+    """The user is still signed in: telling them to sign in again would not help, retrying would."""
+    import httpx
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+
+    secret = "refresh-token-fixture"
+
+    def fail():
+        if failure == "network":
+            raise httpx.ConnectError(secret, request=httpx.Request("POST", "https://auth.example", content=secret))
+        raise AuthError(f"provider said {secret}", provider="openai-codex", code=secret, retry_after=30.0)
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", fail)
+    monkeypatch.setattr(client, "connect", lambda *a, **k: pytest.fail("unexpected dial"))
+    with pytest.raises((AuthError, ConnectionError)) as err:
+        _plugin("openai-codex")("openai-codex", "rtc_x")
+    if failure == "rate_limited":
+        assert isinstance(err.value, AuthError)
+        assert err.value.retry_after == 30.0 and err.value.retryable and not err.value.relogin_required
+    assert secret not in str(err.value) and secret not in repr(vars(err.value))
+    assert err.value.__context__ is None and err.value.__cause__ is None
+
+
+def test_an_account_without_entitlement_is_not_told_to_retry(monkeypatch):
+    from hermes_cli import auth_xai
+    from hermes_cli.auth_constants import AuthError
+
+    def fail():
+        raise AuthError("server text", provider="xai-oauth", code="xai_oauth_tier_denied")
+
+    monkeypatch.setattr(auth_xai, "resolve_xai_oauth_runtime_credentials", fail)
+    with pytest.raises(AuthError) as err:
+        _plugin("xai-oauth")("xai-oauth")
+    assert err.value.retryable is False and err.value.code == "xai_oauth_tier_denied"
+    assert "server text" not in str(err.value)
+
+
+def test_an_unreadable_local_store_is_not_a_network_failure(monkeypatch):
+    from hermes_cli import auth_codex
+
+    def fail():
+        raise PermissionError(13, "denied", "/private/auth.json")
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", fail)
+    with pytest.raises(OSError, match="on this machine") as err:
+        _plugin("openai-codex")("openai-codex", "rtc_x")
+    assert not isinstance(err.value, ConnectionError)
+    assert "/private" not in str(err.value) and err.value.__context__ is None
+
+
+def test_a_revoked_sign_in_is_reported_as_signed_out(monkeypatch):
+    from hermes_cli import auth_codex
+    from hermes_cli.auth_constants import AuthError
+
+    def fail():
+        raise AuthError("revoked", provider="openai-codex", code="invalid_grant", relogin_required=True)
+
+    monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", fail)
+    with pytest.raises(ppr.ProviderNotSignedIn):
+        _plugin("openai-codex")("openai-codex", "rtc_x")
+
+
+def test_a_second_reader_is_told_so_and_the_first_keeps_receiving(ca, monkeypatch):
+    server = _WSServer(ca)
+    try:
+        _route(monkeypatch, server)
+        _sign_in("xai-oauth")
+        with _plugin("xai-oauth")("xai-oauth") as ws:
+            got = []
+            reader = threading.Thread(target=lambda: got.append(ws.recv(timeout=20)), daemon=True)
+            reader.start()
+            errors = []
+            deadline = time.monotonic() + 10
+            while not errors and time.monotonic() < deadline:  # until the first reader is waiting
+                try:
+                    ws.recv(timeout=0.01)
+                except TimeoutError:
+                    continue
+                except Exception as exc:
+                    errors.append(exc)
+            assert [type(e) for e in errors] == [RuntimeError]
+            assert "already" in str(errors[0]) and errors[0].__context__ is None
+            ws.send("hi")
+            reader.join(timeout=20)
+            assert got == ["echo:hi"]
+    finally:
+        server.close()

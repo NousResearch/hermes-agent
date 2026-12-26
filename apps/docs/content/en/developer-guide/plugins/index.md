@@ -742,8 +742,12 @@ at the Codex live endpoint. Pass the returned call ID (not a URL) as
 `credentialed_voice_websocket("openai-codex", call_id=call_id)`. Hermes opens only
 `wss://api.openai.com/v1/live/<id>` or `wss://api.x.ai/v1/realtime?model=grok-voice-latest`.
 No caller headers, custom inference bases, redirects, proxies, plugin OAuth clients or
-metered-key fallback. A missing subscription raises `ProviderNotSignedIn`; a failed
-handshake raises `ConnectionError`. Close the socket when done. Only literal credential
+metered-key fallback. A missing or revoked sign-in raises `ProviderNotSignedIn`.
+A refresh that failed for now (rate limit, outage) raises `AuthError`, with `retry_after` when the
+provider gave one, or `ConnectionError`: retry instead of asking for a new sign-in. `AuthError` with
+`retryable` false means the account is not entitled, and any other `OSError` that the stored sign-in
+could not be read or saved on this machine. A failed handshake also raises `ConnectionError`. Receive from one thread at a time; a second concurrent `recv()`
+raises `RuntimeError` and leaves the socket open. Close the socket when done. Only literal credential
 echoes within one text frame are scrubbed; this is not isolation from in-process code.
 
 **Usage panels:** don't call the usage endpoints yourself. Use

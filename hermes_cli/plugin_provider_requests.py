@@ -387,7 +387,8 @@ def _send_attempts(client: Any, provider: str, signer: _Signer, method: str, url
 
 
 class _VoiceSocket:
-    """Text frames only. Do not expose the library's handshake, headers or close reasons."""
+    """Text frames only, one receiving thread at a time (a second gets ``RuntimeError``; the socket stays
+    open). Do not expose the library's handshake, headers or close reasons."""
 
     __slots__ = ("__connection", "__secrets")
 
@@ -404,9 +405,9 @@ class _VoiceSocket:
         return self._transfer(None, timeout)
 
     def _transfer(self, text: Optional[str], timeout: Optional[float]) -> str:
-        from websockets.exceptions import WebSocketException
+        from websockets.exceptions import ConcurrencyError, WebSocketException
 
-        timed_out = False
+        timed_out = busy = False
         try:
             if text is not None:
                 self.__connection.send(text)
@@ -416,10 +417,14 @@ class _VoiceSocket:
                 return _scrub(message, self.__secrets)
         except TimeoutError:
             timed_out = True
+        except ConcurrencyError:
+            busy = True
         except (WebSocketException, OSError, ValueError):
             pass
         if timed_out:
             raise TimeoutError("Voice socket timed out")
+        if busy:
+            raise RuntimeError("Another thread is already receiving from this voice socket")
         raise ConnectionError("Voice socket closed or received a non-text frame")
 
     def close(self) -> None:
@@ -445,13 +450,32 @@ def _open_voice_socket(provider: str, endpoint: str) -> _VoiceSocket | Exception
 
     from agent.codex_headers import codex_account_headers
     from hermes_cli.auth_codex import resolve_codex_runtime_credentials
-    from hermes_cli.auth_constants import DEFAULT_CODEX_BASE_URL, DEFAULT_XAI_API_BASE_URL, DEFAULT_XAI_OAUTH_BASE_URL
+    from hermes_cli.auth_constants import (
+        AuthError,
+        DEFAULT_CODEX_BASE_URL,
+        DEFAULT_XAI_API_BASE_URL,
+        DEFAULT_XAI_OAUTH_BASE_URL,
+    )
     from hermes_cli.auth_xai import resolve_xai_oauth_runtime_credentials
 
     codex = provider == "openai-codex"
     try:
         creds = resolve_codex_runtime_credentials() if codex else resolve_xai_oauth_runtime_credentials()
-    except (RuntimeError, OSError, ValueError, LookupError, TypeError, httpx.HTTPError):
+    except AuthError as exc:
+        if exc.relogin_required:
+            return ProviderNotSignedIn(f"Could not resolve the {provider} sign-in")
+        if not codex and exc.code == "xai_oauth_tier_denied":  # signed in, but neither retry nor sign-in helps
+            return AuthError("This xAI account is not entitled to API access", provider=provider, code=exc.code,
+                             retryable=False)
+        # Still signed in: a rate limit or an outage at the token endpoint. The message and code can come
+        # from the server, so only the retry hints pass through.
+        return AuthError(f"Refreshing the {provider} sign-in failed", provider=provider, code="refresh_failed",
+                         retryable=exc.retryable is not False, retry_after=exc.retry_after)
+    except (httpx.HTTPError, ConnectionError, TimeoutError) as exc:
+        return ConnectionError(f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
+    except OSError as exc:
+        return OSError(f"Could not read or save the {provider} sign-in on this machine ({type(exc).__name__})")
+    except (RuntimeError, ValueError, LookupError, TypeError):
         return ProviderNotSignedIn(f"Could not resolve the {provider} sign-in")
     token = creds.get("api_key")
     modes = ("chatgpt",) if codex else ("oauth_device_code", "oauth_pkce")
@@ -486,7 +510,11 @@ def credentialed_voice_websocket(provider: str, *, call_id: Optional[str] = None
 
     Pass the call id from the Codex live offer exchange, or omit it for Grok Voice. The caller
     cannot supply a URL, headers or proxy. Use the result as a context manager; send / recv are
-    synchronous text operations. As with HTTP, this is a supported interface, not a sandbox.
+    synchronous text operations, with one receiving thread at a time. Raises
+    :class:`ProviderNotSignedIn` when the user must sign in, ``ConnectionError`` or ``AuthError`` when a
+    refresh failed but the sign-in may still be good (``AuthError.retryable`` is False when the account is
+    not entitled), other ``OSError`` for a local store problem. As with HTTP, this is a supported interface,
+    not a sandbox.
     """
     from hermes_cli.plugin_oauth import _plugin_oauth_spec
 

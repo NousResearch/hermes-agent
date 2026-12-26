@@ -619,6 +619,28 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       return { status: 'streaming' }
     }) as <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
 
+  // #176205: a regenerate that finds a turn running (this window missed it) must not stop that turn.
+  it.each([
+    ['never', false],
+    [false, true]
+  ] as const)('a busy gateway is interrupted for interruptFirst=%s: %s', async (interruptFirst, interrupts) => {
+    const methods: string[] = []
+
+    const gateway = vi.fn(async (method: string) => {
+      methods.push(method)
+
+      if (method === 'prompt.submit' && methods.filter(name => name === 'prompt.submit').length === 1) {
+        throw new Error('session_busy')
+      }
+
+      return { status: 'streaming' }
+    }) as unknown as Parameters<typeof runRewindSubmit>[0]
+
+    await runRewindSubmit(gateway, 'sid', 'again', undefined, undefined, interruptFirst)
+
+    expect(methods).toEqual(['prompt.submit', ...(interrupts ? ['session.interrupt'] : []), 'prompt.submit'])
+  })
+
   it('resolves a missing rowId by content before submitting, and drops the client ordinal', async () => {
     const calls: Call[] = []
 

@@ -360,12 +360,11 @@ export function useComposerSubmit({
   //
   // Busy: a request from a card the user just clicked must not be dropped
   // because the agent is mid-sentence — that gap is exactly when they click.
-  // Steer the live turn (the same stop-and-correct a typed message gets), and
-  // if the turn has already ended, or a steer is not possible, queue it so it
-  // runs next. This holds for hidden setup notes and for visible messages a
-  // button sends on the user's behalf alike.
-  const externalSubmitRef = useRef({ busy, dispatchSubmit, onSteer, onSteerHidden })
-  externalSubmitRef.current = { busy, dispatchSubmit, onSteer, onSteerHidden }
+  // A visible message follows the user's busy-input policy exactly as a typed
+  // one does (interrupt / steer / queue); a hidden setup note is steered. If the
+  // turn has already ended, or a steer is not possible, it queues and runs next.
+  const externalSubmitRef = useRef({ busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden })
+  externalSubmitRef.current = { busy, busyInputMode, dispatchSubmit, onSteer, onSteerHidden }
 
   useLayoutEffect(
     () =>
@@ -434,13 +433,17 @@ export function useComposerSubmit({
             return
           }
 
+          // Unread policy (null): the queue neither interrupts the turn nor drops the words.
+          const mode = current.busyInputMode ?? 'queue'
+
           if (
+            mode !== 'queue' &&
             current.onSteer &&
             !hasBlockingPromptRequest(sessionId) &&
             text.trim() &&
             !SLASH_COMMAND_RE.test(text.trim())
           ) {
-            void Promise.resolve(current.onSteer(text))
+            void Promise.resolve(current.onSteer(text, mode))
               .then(accepted => {
                 if (!accepted) {
                   enqueue()

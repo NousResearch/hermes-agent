@@ -1564,6 +1564,8 @@
   "settings.localModels.deleteConfirm": ["ar","ru"],
   "settings.localModels.deleteFailed": ["ar","ru"],
   "settings.localModels.deleted": ["ar","ru"],
+  "settings.localModels.detectedServerDetail": ["ar","ru"],
+  "settings.localModels.detectedServerTitle": ["ar","ru"],
   "settings.localModels.downloadAction": ["ar","ru"],
   "settings.localModels.downloadDoneToast": ["ar","ru"],
   "settings.localModels.downloadEta": ["ar","de","es","fr","ru"],

@@ -824,16 +824,36 @@ def test_status_reports_a_missing_default_while_another_profile_keeps_the_server
     pytest.param({"enabled": False}, id="managed-runtime-off"),
     pytest.param({"extra": "providers:\n  llamacpp:\n    base_url: http://10.0.0.5:8080/v1\n"}, id="own-endpoint"),
 ])
-def test_status_never_calls_a_default_missing_that_hermes_does_not_store(local_default, case):
-    assert local_default(**case)["active_model_missing"] is False
+def test_status_never_reports_a_default_that_is_here_or_served_elsewhere_on_purpose(
+    local_default, own_llama_server, case,
+):
+    """The detected server is up in every case, so each one also proves it is not named needlessly."""
+    status = local_default(**case)
+    assert (status["active_model_missing"], status["active_model_detected_url"]) == (False, None)
 
 
-def test_a_default_served_by_the_users_own_llama_server_is_not_missing(local_default, monkeypatch):
+@pytest.fixture
+def own_llama_server(local_default, monkeypatch):
+    """The user's own llama-server, as detection reports it. Set to ``auth_required`` for a keyed one."""
     from hermes_cli.local_runtime import detect
 
-    own = detect.DetectedServer("http://127.0.0.1:8080/v1", "b1", "", None, router_mode=False, auth_required=False)
+    own = detect.DetectedServer("http://127.0.0.1:8080/v1", "b1", "/their/Different-Model.gguf", None,
+                                router_mode=False, auth_required=False)
     monkeypatch.setattr(detect, "detect_server", lambda extra_ports=(): own)
-    assert local_default()["active_model_missing"] is False
+    return own
+
+
+def test_status_names_the_detected_server_that_answers_for_a_default_without_a_file(local_default, own_llama_server):
+    """It may be the user's own setup or a deleted default answered by another model; the default's name
+    cannot settle which, so the server is named and the default is not called missing."""
+    status = local_default()
+    assert (status["active_model_missing"], status["active_model_detected_url"]) == (False, own_llama_server.base_url)
+
+
+def test_a_detected_server_new_chats_cannot_use_leaves_the_default_missing(local_default, own_llama_server):
+    own_llama_server.auth_required = True
+    status = local_default()
+    assert (status["active_model_missing"], status["active_model_detected_url"]) == (True, None)
 
 
 def test_delete_model_still_stops_server_when_engine_is_missing(client, monkeypatch):

@@ -97,9 +97,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   const top = (
     <>
       {header}
-      {status.active_model_missing && status.active_model_id && (
-        <LocalModelsMissingDefault model={status.active_model_id} />
-      )}
+      <LocalModelsMissingDefault status={status} />
     </>
   )
 

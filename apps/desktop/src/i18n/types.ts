@@ -1485,6 +1485,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       recommendedReason: Record<string, string>
       missingDefaultTitle: string
       missingDefaultDetail: (model: string) => string
+      detectedServerTitle: string
+      detectedServerDetail: (model: string, server: string) => string
       noRecommendationTitle: string
       noRecommendationDetail: string
       noRecommendationAction: string

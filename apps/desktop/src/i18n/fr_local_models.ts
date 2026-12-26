@@ -34,6 +34,9 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
   missingDefaultTitle: 'Votre modèle par défaut est introuvable',
   missingDefaultDetail: model =>
     `Les nouvelles conversations doivent utiliser ${model}, mais son fichier n’est plus sur le disque. Choisissez un autre modèle ou téléchargez-le à nouveau.`,
+  detectedServerTitle: 'Les nouvelles conversations utilisent un autre serveur local',
+  detectedServerDetail: (model, server) =>
+    `${model} n’est pas stocké dans Hermes. Les nouvelles conversations passent par le llama-server à l’adresse ${server}, qui exécute peut-être un autre modèle. Si ce n’est pas ce que vous voulez, choisissez un autre modèle.`,
   noRecommendationTitle: 'Aucune recommandation automatique pour cette machine',
   noRecommendationDetail:
     "La configuration automatique nécessite un modèle présélectionné qui tient entièrement dans la mémoire GPU ou unifiée et s'exécute à pleine vitesse. Vous pouvez toujours choisir un modèle ci-dessous ou parcourir d'autres modèles.",

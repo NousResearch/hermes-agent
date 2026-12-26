@@ -578,21 +578,28 @@ def _active_llamacpp_model_id() -> str | None:
     return _quiet(read, None)
 
 
-def _active_model_missing(model_id: str | None, managed: dict[str, Any] | None) -> bool:
-    """True when new chats ask the managed server for ``model_id`` but its file is gone, however it was
-    deleted (the models dir is shared, so another profile or a file manager can do it).
+def _default_without_a_file(model_id: str | None, managed: dict[str, Any] | None) -> tuple[bool, str | None]:
+    """``(missing, detected_url)`` for a default whose file is not in our folder, however it was deleted
+    (the models dir is shared, so another profile or a file manager can do it).
+
+    ``missing``: new chats ask for a model nothing can serve. ``detected_url``: they go to a llama-server
+    we detected instead. That is either the user's own setup or a deleted default quietly answered by
+    another model, and we cannot tell which (a server started with one model ignores the requested name,
+    and reports its file path as the id), so the server is named rather than called an error.
 
     Reported, never repaired: rewriting ``model.default`` could move chats meant to stay on this machine
-    to another provider. A llamacpp default can also be served by the user's own server (a
-    ``providers.llamacpp`` entry, or a detected llama-server); its models are never in our folder."""
+    to another provider. A ``providers.llamacpp`` entry is an explicit choice of server: nothing to report."""
     if model_id is None or model_id.lower() in {staged.lower() for staged in bootstrap.staged_model_ids()}:
-        return False
+        return False, None
     config = _load_config() or {}
     if _get_named_custom_provider(config["model"]["provider"], config=config, resolve_credentials=False):
-        return False
+        return False, None
     if managed is not None:
-        return True
-    return bool(_runtime_section().get("enabled")) and resolve_llamacpp_endpoint(config, wait_for_boot_s=0) is None
+        return True, None
+    if not _runtime_section().get("enabled"):
+        return False, None
+    detected = resolve_llamacpp_endpoint(config, wait_for_boot_s=0)
+    return (True, None) if detected is None else (False, detected["base_url"])
 
 
 @router.get("/api/local-models/status")
@@ -621,14 +628,15 @@ def _local_models_status():
     # silent: an empty dict here renders as 'Not in memory' on a machine whose VRAM is visibly full.
     loaded, placement = ({}, {}) if running is None else _quiet(
         lambda: _loaded_models(running), ({}, {}), warn="loaded-models read failed: %r")
+    missing, detected_url = _quiet(
+        lambda: _default_without_a_file(active_id, running), (False, None), debug="missing-default check skipped")
     return {
         "enabled": bool(section.get("enabled")), "tag": tag, "configured_tag": configured_tag,
         "update_available": bool(section.get("enabled") and engine is not None and current is None),
         "runtime_installed": runtime_backend is not None, "runtime_backend": runtime_backend,
         "server_running": running is not None, "server_base_url": (running or {}).get("base_url"),
         "active_model_id": active_id, "loaded_models": loaded,
-        "active_model_missing": _quiet(
-            lambda: _active_model_missing(active_id, running), False, debug="missing-default check skipped"),
+        "active_model_missing": missing, "active_model_detected_url": detected_url,
         # Live load progress per model (SSE-fed): {model_id: {stage, value, percent}}.
         # The chat's loading bar and the picker rows poll this; garnish, never a 500.
         "loading": _quiet(load_progress.get_loading_progress, {}),

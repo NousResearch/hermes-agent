@@ -235,3 +235,6 @@ Selecting a local model as your main model uses the standard
 - Deleting a model removes every file it staged, including vision
   adapters and speculative-decoding companions. If it was your default,
   Hermes keeps the setting and Local Models tells you the model is missing.
+  If Hermes detects [your own llama-server](#using-your-own-llama-server), new
+  chats go there instead, and Local Models shows its address: it may be running
+  a different model.

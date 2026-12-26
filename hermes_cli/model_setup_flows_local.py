@@ -134,6 +134,9 @@ def _model_flow_local(config, current_model=""):
         print(f"  Engine:   not installed; select a model to install llama.cpp {status['configured_tag']}")
     if status.get("active_model_missing"):
         print(f"  Default:  {status['active_model_id']} (its file is no longer on disk; pick another model)")
+    elif status.get("active_model_detected_url"):
+        print(f"  Default:  {status['active_model_id']} (not stored here; new chats go to the llama-server at "
+              f"{status['active_model_detected_url']}, which may be running a different model)")
     print()
 
     rows = lm.local_models_catalog()["models"]

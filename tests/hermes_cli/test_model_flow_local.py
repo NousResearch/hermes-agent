@@ -145,8 +145,12 @@ def test_picked_model_runs_the_quickstart_job_and_reports_how_it_ended(monkeypat
         assert "✗ disk full" in out and "Default model set to" not in out
 
 
-@pytest.mark.parametrize("missing", [True, False])
-def test_terminal_setup_names_a_default_whose_file_is_gone(monkeypatch, capsys, missing):
+@pytest.mark.parametrize(("missing", "server", "expected"), [
+    (True, None, ["Deleted-Q4", "no longer on disk"]),
+    (False, "http://127.0.0.1:8080/v1", ["Deleted-Q4", "http://127.0.0.1:8080/v1"]),
+    (False, None, []),
+])
+def test_terminal_setup_says_what_happens_to_a_default_without_a_file(monkeypatch, capsys, missing, server, expected):
     import hermes_cli.main_provider_setup as provider_setup
     from hermes_cli.model_setup_flows_local import _model_flow_local
     from hermes_cli.web_routers import local_models as lm
@@ -154,9 +158,12 @@ def test_terminal_setup_names_a_default_whose_file_is_gone(monkeypatch, capsys, 
     monkeypatch.setattr(lm, "local_models_hardware", dict)
     monkeypatch.setattr(lm, "local_models_status", lambda: {
         "runtime_installed": True, "tag": "b1", "runtime_backend": "cpu", "models": [],
-        "active_model_id": "Deleted-Q4", "active_model_missing": missing})
+        "active_model_id": "Deleted-Q4", "active_model_missing": missing,
+        "active_model_detected_url": server})
     monkeypatch.setattr(lm, "local_models_catalog", lambda: {"models": []})
     monkeypatch.setattr(provider_setup, "_prompt_provider_choice", lambda *a, **kw: None)
 
     _model_flow_local({})
-    assert ("Deleted-Q4" in capsys.readouterr().out) is missing
+    out = capsys.readouterr().out
+    assert all(text in out for text in expected)
+    assert ("Default:" in out) is bool(expected)

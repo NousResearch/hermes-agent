@@ -102,6 +102,36 @@ def _active_logical_message_row(
     ).fetchone()
 
 
+def _restored_candidate_uids(messages: list[dict[str, Any]]) -> set[str]:
+    """Uids of *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard's candidates
+    (see the ``_active_uid_dedupe`` docstring for the full trust argument)."""
+    return {
+        uid
+        for msg in messages
+        if isinstance(msg, dict)
+        and msg.get(RESTORED_FROM_STORE) is True
+        and not isinstance(msg.get("_row_id"), int)
+        and not isinstance(msg.get(DB_ROW_SNAPSHOT), str)
+        and (uid := message_uid_or_none(msg))
+    }
+
+
+def _uid_rows(
+    conn: sqlite3.Connection, session_id: str, candidate_uids: set[str], *, active: bool
+) -> dict[str, list[sqlite3.Row]]:
+    """Durable rows by uid for the candidates, filtered to one activeness side. Runs INSIDE the
+    caller's write transaction; a probe error fails the write like any other statement in it."""
+    rows: dict[str, list[sqlite3.Row]] = {}
+    clause = "active = 1" if active else "active = 0"
+    for chunk in _id_chunks(sorted(candidate_uids)):
+        for row in conn.execute(
+            f"SELECT * FROM messages WHERE session_id = ? AND {clause} AND message_uid IN ({_placeholders(chunk)})",
+            (session_id, *chunk),
+        ).fetchall():
+            rows.setdefault(row["message_uid"], []).append(row)
+    return rows
+
+
 def _active_uid_dedupe(
     conn: sqlite3.Connection, session_id: str, messages: list[dict[str, Any]]
 ) -> dict[str, list[sqlite3.Row]]:
@@ -119,23 +149,17 @@ def _active_uid_dedupe(
     guarantee the repair path relies on: the active set cannot change between this read and the
     INSERT). A probe error fails the write like any other statement in it.
     """
-    candidate_uids = sorted({
-        uid
-        for msg in messages
-        if isinstance(msg, dict)
-        and msg.get(RESTORED_FROM_STORE) is True
-        and not isinstance(msg.get("_row_id"), int)
-        and not isinstance(msg.get(DB_ROW_SNAPSHOT), str)
-        and (uid := message_uid_or_none(msg))
-    })
-    durable: dict[str, list[sqlite3.Row]] = {}
-    for chunk in _id_chunks(candidate_uids):
-        for row in conn.execute(
-            f"SELECT * FROM messages WHERE session_id = ? AND active = 1 AND message_uid IN ({_placeholders(chunk)})",
-            (session_id, *chunk),
-        ).fetchall():
-            durable.setdefault(row["message_uid"], []).append(row)
-    return durable
+    return _uid_rows(conn, session_id, _restored_candidate_uids(messages), active=True)
+
+
+def _inactive_uid_rows(
+    conn: sqlite3.Connection, session_id: str, messages: list[dict[str, Any]]
+) -> dict[str, list[sqlite3.Row]]:
+    """INACTIVE durable rows by uid among the same restored candidates — the adopt-or-archive arm of the
+    re-insert guard. A dict can outlive its row's deactivation (a rewind or compaction while the agent
+    still holds it); a replaying flush must adopt the row that matches it, never fork a second active
+    copy sharing one ``message_uid``."""
+    return _uid_rows(conn, session_id, _restored_candidate_uids(messages), active=False)
 
 
 _RESTORE_MAY_OMIT = (
@@ -172,7 +196,7 @@ def _same_as_stored(
     encode_content_fn: Callable[[Any], Any], decode_content_fn: Callable[[Any], Any],
     checkpoint_row_id: int,
 ) -> bool:
-    """*msg* serializes to the replayed columns of one of its uid's active *rows*: the re-handed copy, not an edit.
+    """*msg* serializes to the replayed columns of one of the given durable *rows*: the re-handed copy, not an edit.
 
     The row is seen through the restore lens (``_loaded_view_content``: user/assistant text sanitized and
     stripped on load), because that is what the dict was rebuilt from; the dict's own content is never
@@ -217,14 +241,18 @@ def resolve_and_repair_transcript_batch(
     active generation without matching mutable payload. Watermark-compaction clones are matched by their
     copied payload identity, not timestamp alone. Legacy blank assistant rows retain the narrow interrupted-
     stream content repair. A snapshot-less restored dict whose uid is already an ACTIVE durable row with the
-    same payload is that message re-handed to the flush — stamped durable and skipped, never re-INSERTed. Returns
-    only rows that need fresh inserts.
+    same payload is that message re-handed to the flush — stamped durable and skipped, never re-INSERTed. When
+    its uid has no active row but an INACTIVE row matches its payload, the matching non-compacted row is
+    reactivated in place; a matching compacted archive stays archived, stamped durable without revival. If
+    the uid already has an active row, the inactive rows are left alone and the dict inserts as before.
+    Returns only rows that need fresh inserts.
     """
     # Late import: agent.session_persistence imports this module at load time.
     from persistence.sqlite.conversation._store.rules import _PERSIST_AFTER_ADMISSION_INTERRUPT
 
     inserted_rows: list[dict[str, Any]] = []
     durable_uids = _active_uid_dedupe(conn, session_id, messages)
+    stale_uids = _inactive_uid_rows(conn, session_id, messages)
     checkpoint_limits = _retry_checkpoint_limits(messages, durable_uids)
     for msg in messages:
         existing_row_id = msg.get("_row_id") if isinstance(msg, dict) else None
@@ -253,6 +281,36 @@ def resolve_and_repair_transcript_batch(
                 # repair above keeps snapshot-carrying rewrites live.
                 msg[_DB_PERSISTED_MARKER] = True
                 continue
+            if (
+                isinstance(msg, dict)
+                and (uid := message_uid_or_none(msg) or "") not in durable_uids
+                and (stale := stale_uids.get(uid))
+                and not msg.get(_PERSIST_AFTER_ADMISSION_INTERRUPT)
+            ):
+                # Same message, INACTIVE durable row: the dict outlived its row's deactivation
+                # (active = 0) while the agent still held it, and the replaying flush re-sends it.
+                # Adopt only a row that matches *this* payload, never a uid sibling: the newest
+                # matching non-compacted row returns to the live set in its original position. A
+                # compacted archive that matches stays archived — the summary has replaced it — so
+                # it is only stamped durable, never revived and never duplicated. If the uid already
+                # has an active row (durable_uids), leave inactive rows alone and insert as before.
+                checkpoint_row_id = checkpoint_limits.get(id(msg), 0)
+                matched = [
+                    row for row in stale
+                    if _same_as_stored(
+                        msg, [row], serialize_message_fn, encode_content_fn, decode_content_fn,
+                        checkpoint_row_id)
+                ]
+                if matched:
+                    rewound = [row for row in matched if not row["compacted"]]
+                    target = max(rewound or matched, key=lambda row: int(row["id"]))
+                    if rewound:
+                        conn.execute(
+                            "UPDATE messages SET active = 1 WHERE id = ? AND session_id = ? AND active = 0",
+                            (int(target["id"]), session_id))
+                    msg["_row_id"] = int(target["id"])
+                    msg[_DB_PERSISTED_MARKER] = True
+                    continue
             inserted_rows.append(msg)
             continue
 

@@ -1,0 +1,26 @@
+name: radiance
+repo: https://github.com/oguska/hermes-radiance-plugin
+sha: d00fcdbe3481b507bdc264cd0c4eeb260daab276
+subdir: plugins/radiance
+title: Radiance Fleet
+description: >-
+  Monitor Radiance GPU memory, queues and model loading in Hermes Desktop.
+  Manage model residency and run embeddings and reranking. Sends input text,
+  optional bearer credentials and admin requests to your configured Radiance
+  server. A pre-request hook can warm cold or parked models automatically.
+maintainer: oguska
+tier: community
+category: desktop
+requires_hermes: ">=1.0.8"
+version: "1.0.0"
+docs_url: https://github.com/oguska/hermes-radiance-plugin#readme
+screenshots:
+  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/d00fcdbe3481b507bdc264cd0c4eeb260daab276/docs/screenshots/fleet-pane.png
+  - https://raw.githubusercontent.com/oguska/hermes-radiance-plugin/d00fcdbe3481b507bdc264cd0c4eeb260daab276/docs/screenshots/quick-controls.png
+known_issues:
+  - The chat model provider is a separate package in the same repository.
+capabilities:
+  provides_tools: [radiance_fleet, radiance_model_admin, radiance_embed, radiance_rerank]
+  provides_hooks: [pre_api_request]
+  provides_middleware: []
+  requires_env: []

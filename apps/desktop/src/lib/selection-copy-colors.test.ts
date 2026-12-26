@@ -172,6 +172,21 @@ describe('serializeSelectionStructure', () => {
     host.remove()
   })
 
+  it('copies a text file view as one block holding exactly the plain text', () => {
+    const host = armSelection('<div data-copy-as-text=""><div><pre>one</pre></div><div><pre>two</pre></div></div>')
+    const selection = window.getSelection()!
+
+    selection.selectAllChildren(host.querySelector('[data-copy-as-text]')!)
+
+    const pasted = document.createElement('div')
+
+    pasted.innerHTML = serializeSelectionStructure(selection, document)
+    expect([...pasted.children].map(el => el.tagName)).toEqual(['PRE'])
+    expect(pasted.textContent).toBe(selection.toString())
+
+    host.remove()
+  })
+
   it('pins monospace inside code elements', () => {
     const host = armSelection('<pre><code>npm run build</code></pre>')
     const html = serializeSelectionStructure(window.getSelection()!, document)

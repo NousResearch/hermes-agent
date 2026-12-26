@@ -135,6 +135,7 @@ export function WrappedSource({ language, renderGutterCell, text, theme }: Sourc
   return (
     <div
       className="h-full overflow-x-hidden overflow-y-auto"
+      data-copy-as-text=""
       ref={node => {
         scrollerRef.current = node
 

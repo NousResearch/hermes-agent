@@ -24,7 +24,8 @@ from persistence.sqlite.conversation._store.sql_common import (
 )
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
-    carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
+    _clone_message_rows, carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
+    prepare_repaired_replies,
 )
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
 from persistence.sqlite.conversation._store.uid_projection import UidGroups, recall_visible_sql, resolve_uid_rows, slot_sql, uid_admit_sql
@@ -567,6 +568,7 @@ def get_message_role(holder: StoreHolder, session_id: str, row_id: int) -> Optio
 
 def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: list[dict[str, Any]], *,
                          originals: Optional[dict] = None, prune_checkpoints: bool = True,
+                         display_copies: Optional[dict[int, list[int]]] = None,
                          batch_index: Optional[MutableMapping[str, Any]] = None,
                          seed_tail: Optional[bool] = None) -> tuple[int, int]:
     """Insert *messages* as fresh active rows in the caller's txn -> ``(inserted, tool_call_count)``.
@@ -587,6 +589,8 @@ def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: l
                 index_tool_call_uids(batch_tool_index, {"tool_calls": tc, TOOL_CALL_UIDS: _uid_map(tr["tool_call_uids"])},
                                      extend=("" in batch_tool_index))
     for msg in messages:
+        if display_copies and (ids := display_copies.get(id(msg))):
+            _clone_message_rows(holder, conn, ids, archived=True)
         role = msg.get("role", "unknown")
         tool_calls = _parse_tool_calls(msg.get("tool_calls"))
         message_timestamp = _coerce_timestamp(msg.get("timestamp"), now_ts)
@@ -760,22 +764,6 @@ def _tail_rows_after_watermark(holder: StoreHolder, conn, sql: str, params) -> t
     return [int(r["id"]) for r in rows], sum(_tool_calls_len(r["tool_calls"]) for r in rows)
 
 
-def _clone_message_rows(holder: StoreHolder, conn, tail_ids: list[int], *, session_id: Optional[str] = None) -> None:
-    """Pure-SQL clone of *tail_ids* as fresh live rows (new id/display order, active=1, compacted=0;
-    message payload columns stay byte-exact and FTS triggers index the clones), into *session_id* when given."""
-    retarget = session_id is not None
-    # A clone is a newly positioned display generation. Copy its indexed
-    # identity, but let the insert trigger assign order from rows that are
-    # still display-visible (the source may just have become rewind-only).
-    skip = ("id", "active", "compacted", "display_order") + (("session_id",) if retarget else ())
-    col_list = ", ".join(c for c in _message_column_names(holder, conn) if c not in skip)
-    conn.execute(
-        f"INSERT INTO messages ({col_list}, {'session_id, ' if retarget else ''}active, compacted) "
-        f"SELECT {col_list}, {'?, ' if retarget else ''}1, 0 FROM messages "
-        f"WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id",
-        [session_id, *tail_ids] if retarget else tail_ids)
-
-
 def _archive_named_rows(
     holder: StoreHolder, conn, session_id: str, compacted_messages: list[dict[str, Any]], covered: list[int], *,
     tail_count: int, carried_messages: Optional[list[dict[str, Any]]], patched_model_config: Any,
@@ -804,6 +792,7 @@ def _archive_named_rows(
     rewind_ids = list(carried_ids)
     if tail_below > 0:
         rewind_ids += _tail_originals(covered_active, tail_below, merged_away)
+    copies = prepare_repaired_replies(conn, session_id, compacted_messages, tail_count, covered_set, rewind_ids)
     # A weak claim (a rewritten carry naming the row) is archived as compacted history, never rewound out of display.
     rewind_ids += [row_id for row_id in unseen if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
@@ -818,7 +807,7 @@ def _archive_named_rows(
     conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
     _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
-        holder, conn, session_id, compacted_messages, originals=originals)
+        holder, conn, session_id, compacted_messages, originals=originals, display_copies=copies)
     if clone_ids:
         _ids, unseen_tool_calls = _tail_rows_after_watermark(holder,
             conn,
@@ -949,6 +938,8 @@ def _archive_and_compact_on_conn(
             "ORDER BY id DESC LIMIT ?",
             (session_id, *((int(watermark),) if bound else ()),
              int(tail_below) + _uncounted_merged_rows(compacted_messages[-int(tail_count):]))).fetchall()]
+    # Without a coverage proof only the pre-existing rewind targets can supply a repaired reply.
+    copies = prepare_repaired_replies(conn, session_id, compacted_messages, tail_count, set(rewind_ids), rewind_ids)
     # A weak claim (a rewritten carry naming the row) is archived as compacted history, never rewound out of display.
     rewind_ids += [row_id for row_id in tail_ids if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
@@ -963,7 +954,7 @@ def _archive_and_compact_on_conn(
         conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
     _stamp_compaction_summary_timestamps(compacted_messages, last_summarised_ts, _min_timestamp(conn, clone_ids))
     inserted, tool_calls_total = _insert_message_rows(
-        holder, conn, session_id, compacted_messages, originals=originals)
+        holder, conn, session_id, compacted_messages, originals=originals, display_copies=copies)
     if clone_ids:
         _clone_message_rows(holder, conn, clone_ids)
         inserted += len(clone_ids)

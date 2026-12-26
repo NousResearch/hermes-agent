@@ -53,6 +53,7 @@ import {
   renameConnectionMetricsScope,
   setConnectionMetricsPermit
 } from './desktop-connection-metrics'
+import { createBackendDropRecorder } from './desktop-metrics-backend-drop'
 import { sendDesktopDaily } from './desktop-metrics-daily'
 import { type DesktopFrameConsent, DesktopFrameMetrics } from './desktop-metrics-frames'
 import {
@@ -427,7 +428,6 @@ const LONG_FRAME_BUCKETS: readonly LongFrameBucket[] = [
 
 const QUEUE_MAX = 50
 const PRE_CONSENT_MAX = 100
-const DROP_SETTLE_MS = 3000
 
 // ── state ─────────────────────────────────────────────────────────────────────
 
@@ -495,8 +495,6 @@ let botCount = 0
 let lastInteractionAt = 0
 const areaOpenedAt = new Map<string, number>()
 const openFlows = new Map<DesktopFlowId, boolean>()
-let pendingDrop: { detail: BackendDisconnectDetail; timer: ReturnType<typeof setTimeout> } | null = null
-let lastBackendExitAt = 0
 const recentClicks = new Map<string, number[]>()
 let visibleMaxSpanMs = 0
 let frameMetrics: DesktopFrameMetrics | null = null
@@ -1153,48 +1151,15 @@ export function completeFlow(flow: DesktopFlowId): void {
   }
 }
 
-/** The primary gateway socket dropped after a healthy boot. Classified a few
- *  seconds later: a backend process exit around it makes it `backend_exit`, a
- *  gateway switch starting in the window (Restart Hermes recycles the backend
- *  before the switch flag rises) cancels it. */
-export function noteBackendDrop(reason: 'timeout' | null, now = Date.now()): void {
-  if (pendingDrop || !desktopMetricsEnabled()) {
-    return
-  }
+const backendDrop = createBackendDropRecorder({
+  enabled: () => desktopMetricsEnabled(),
+  record: detail => void recordFriction('backend_disconnect', detail)
+})
 
-  const detail: BackendDisconnectDetail =
-    now - lastBackendExitAt < DROP_SETTLE_MS ? 'backend_exit' : (reason ?? 'network')
-
-  pendingDrop = {
-    detail,
-    timer: setTimeout(() => {
-      const settled = pendingDrop
-
-      pendingDrop = null
-
-      if (settled) {
-        recordFriction('backend_disconnect', settled.detail)
-      }
-    }, DROP_SETTLE_MS)
-  }
-}
-
-/** Main reported the local backend process exited (not during a switch). */
-export function noteBackendExited(now = Date.now()): void {
-  lastBackendExitAt = now
-
-  if (pendingDrop) {
-    pendingDrop.detail = 'backend_exit'
-  }
-}
-
-/** A deliberate gateway switch began: a drop still settling was part of it. */
-export function cancelPendingBackendDrop(): void {
-  if (pendingDrop) {
-    clearTimeout(pendingDrop.timer)
-    pendingDrop = null
-  }
-}
+export const noteBackendDrop = backendDrop.noteDrop
+export const noteBackendReady = backendDrop.noteReady
+export const noteBackendExited = backendDrop.noteExited
+export const cancelPendingBackendDrop = backendDrop.cancel
 
 export function recordFriction(
   kind: DesktopFrictionKind,
@@ -1717,7 +1682,7 @@ function forgetInMemory(): void {
   openFlows.clear()
   recentClicks.clear()
   lastInteractionAt = 0
-  cancelPendingBackendDrop()
+  backendDrop.discard()
 
   if (persistTimer !== null) {
     clearTimeout(persistTimer)
@@ -1985,8 +1950,7 @@ export function resetDesktopMetricsForTests(): void {
   areaOpenedAt.clear()
   openFlows.clear()
   recentClicks.clear()
-  cancelPendingBackendDrop()
-  lastBackendExitAt = 0
+  backendDrop.reset()
   $desktopMetricsGate.set(null)
 }
 

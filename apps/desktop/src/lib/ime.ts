@@ -67,14 +67,11 @@ export function installImeEscapeGuard(target: Window = window): () => void {
   return () => target.removeEventListener('keydown', onKeyDown, { capture: true })
 }
 
-const CHARACTER_KEY =
-  /^(Key[A-Y]|Digit\d|Comma|Period|Slash|Backslash|Semicolon|Quote|Bracket(Left|Right)|Backquote|Minus|Equal)$/
-
 const NATIVE_EDITS: Record<string, 'copy' | 'cut' | 'paste' | 'selectAll'> = {
-  KeyA: 'selectAll',
-  KeyC: 'copy',
-  KeyV: 'paste',
-  KeyX: 'cut'
+  a: 'selectAll',
+  c: 'copy',
+  v: 'paste',
+  x: 'cut'
 }
 
 /**
@@ -96,15 +93,19 @@ export function installImeShortcutReplay(target: Window = window): () => void {
   let held: KeyboardEvent | null = null
 
   const onKeyDown = (event: KeyboardEvent) => {
-    held = event.isComposing && event.metaKey && !event.repeat && CHARACTER_KEY.test(event.code) ? event : null
+    held =
+      event.isComposing && event.metaKey && !event.repeat && event.key.trim().length === 1 && event.key.toLowerCase() !== 'z'
+        ? event
+        : null
   }
 
-  const onCompositionEnd = () => {
+  const onCompositionEnd = (event: Event) => {
     const chord = held
     held = null
 
-    // The terminal handles ⌘V during a composition itself and cancels the event.
-    if (!chord || chord.defaultPrevented) {
+    // The terminal handles ⌘V during a composition itself and cancels the event. A
+    // composition that ends much later was ended by something else, maybe elsewhere.
+    if (!chord || chord.defaultPrevented || event.timeStamp - chord.timeStamp > 500) {
       return
     }
 
@@ -119,7 +120,7 @@ export function installImeShortcutReplay(target: Window = window): () => void {
 
       // A scripted keydown never triggers the browser's own editing, so run it.
       if (unclaimed && !altKey && !ctrlKey && !shiftKey) {
-        const edit = NATIVE_EDITS[code]
+        const edit = NATIVE_EDITS[key.toLowerCase()]
 
         if (edit) {
           void window.hermesDesktop?.contextMenuEdit?.(edit)

@@ -40,6 +40,7 @@ describe('installImeShortcutReplay', () => {
       editor.addEventListener('keydown', event => event.preventDefault(), { once: true })
       press(editor, { code: 'KeyV', key: 'v', metaKey: true })
       press(editor, { code: 'KeyZ', key: 'z', metaKey: true })
+      press(editor, { code: 'KeyY', key: 'z', metaKey: true }) // QWERTZ
       vi.runAllTimers()
       expect(contextMenuEdit.mock.calls).toEqual([['paste']])
       expect(log.filter(entry => /z$/.test(entry))).toEqual([])

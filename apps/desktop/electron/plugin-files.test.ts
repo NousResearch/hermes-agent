@@ -241,6 +241,17 @@ describe('path containment', () => {
     expect(fs.existsSync(path.join(vault, 'notes', 'b.md'))).toBe(true)
   })
 
+  // macOS and Windows disks: the new spelling finds the file being renamed, not another one.
+  it.runIf(fs.existsSync(os.tmpdir().toUpperCase()))('rename can change only the letter case', async () => {
+    const id = await grantVault()
+
+    expect(await files.run('plexus', { op: 'rename', folder: id, path: 'notes/a.md', name: 'A.md' })).toEqual({
+      ok: true,
+      path: 'notes/A.md'
+    })
+    expect(fs.readdirSync(path.join(vault, 'notes'))).toContain('A.md')
+  })
+
   it('never trashes or renames the granted folder itself', async () => {
     const id = await grantVault()
 

@@ -81,6 +81,7 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "todoist": frozenset({"todoist"}),
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -113,6 +114,7 @@ _SIGNED_DELIVERY_IDS = {
     "v2": lambda headers, body: _signed_content_id(headers["X-Webhook-Timestamp"].encode() + b"." + body),
     "github": lambda headers, body: _signed_content_id(body),
     "linear": lambda headers, body: _signed_content_id(body),
+    "todoist": lambda headers, body: _signed_content_id(body),
     "gitlab": lambda headers, body: _signed_content_id(body),
 }
 
@@ -1030,7 +1032,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
                             scheme: Optional[str] = None) -> Optional[str]:
-        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
+        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, Todoist, generic V2).
 
         ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
         family that authenticated the request (it picks the delivery identity), or None."""
@@ -1049,7 +1051,10 @@ class WebhookAdapter(BasePlatformAdapter):
             svix = [_header(name) for name in ("webhook-id", "webhook-timestamp", "webhook-signature")]
         # The first family present commits the request to that scheme. V2 ranks above V1 so a
         # captured mixed V1+V2 request with its timestamp stripped cannot downgrade to body-only V1.
+        # Todoist: X-Todoist-Hmac-SHA256 = base64 HMAC-SHA256 of the raw body, keyed with the app's client
+        # secret (developer.todoist.com, "Webhooks"); body-only, like GitHub and Linear.
         present = {"standard": any(svix), "linear": _header("linear-signature"),
+                   "todoist": _header("X-Todoist-Hmac-SHA256"),
                    "github": headers.get("X-Hub-Signature-256", ""), "gitlab": headers.get("X-Gitlab-Token", ""),
                    "v2": headers.get("X-Webhook-Signature-V2", ""), "v1": headers.get("X-Webhook-Signature", "")}
         family = next((name for name, value in present.items() if value), None)
@@ -1077,6 +1082,9 @@ class WebhookAdapter(BasePlatformAdapter):
             return family if _validate_svix_signature(body, secret, *svix) else None
         if family == "linear":
             return family if secrets_match(present["linear"], _hex_hmac(secret, body)) else None
+        if family == "todoist":
+            expected = base64.b64encode(hmac.new(secret.encode(), body, hashlib.sha256).digest()).decode()
+            return family if secrets_match(present["todoist"], expected) else None
         if family == "github":
             return family if secrets_match(present["github"], "sha256=" + _hex_hmac(secret, body)) else None
         if family == "gitlab":

@@ -258,7 +258,8 @@ export async function toggleAgentPlugin(
   key: string,
   enable: boolean,
   failMessage: string,
-  profile?: string | null
+  profile?: string | null,
+  options: { throwOnError?: boolean } = {}
 ): Promise<AgentPluginToggleResult> {
   $agentPluginBusy.set(key)
   const generation = loadGeneration
@@ -327,6 +328,10 @@ export async function toggleAgentPlugin(
 
     return outcome
   } catch (e) {
+    // Collection actions own their error/Retry UI and must stop a batch at the failed item.
+    if (options.throwOnError) {
+      throw e
+    }
     notifyError(e, failMessage)
 
     return { ok: false, restartRequired: false, restartPending: false }

@@ -296,6 +296,16 @@ class TestExtractReasoningFormats(unittest.TestCase):
         result = extract(None, msg)
         self.assertIn("Python lists", result)
 
+    def test_anthropic_thinking_blocks_kept_once(self):
+        """The transport joins the blocks into ``reasoning`` and also returns each as a detail."""
+        from agent.transports.anthropic import AnthropicTransport
+
+        blocks = [SimpleNamespace(type="thinking", thinking=text, signature="sig")
+                  for text in ("Read the config.", "Then compare both.")]
+        message = AnthropicTransport().normalize_response(
+            SimpleNamespace(content=blocks, stop_reason="end_turn", usage=None))
+        self.assertEqual(self._get_extractor()(None, message), "Read the config.\n\nThen compare both.")
+
     def test_moonshot_reasoning_content(self):
         extract = self._get_extractor()
         msg = SimpleNamespace(

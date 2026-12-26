@@ -1,0 +1,31 @@
+name: timeline-location-history
+title: Timeline Location History
+repo: https://github.com/marcelmarais/timeline-mcp
+sha: 1bf7c125ab2bf86ff36584c7e410fa26a8e9df98
+subdir: hermes-plugin
+version: "1.0.0"
+description: >-
+  Answers questions about where you've been from the location history the Timeline iPhone app records,
+  through Timeline's hosted MCP server (Streamable HTTP at https://timeline.place/mcp, OAuth). Bundles
+  one skill that covers which tool to use, how to treat guessed places and gaps, and how to react when
+  you arrive at or leave a place. Needs an iPhone and Timeline Pro, a paid subscription with a free
+  first week. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only.
+  Disclosure: made by the developer of Timeline. Every tool call goes to timeline.place, signed in as
+  the user; Hermes stores and refreshes the OAuth tokens. Results contain location history and reach
+  the user's model provider. Write-capable tools: add_note, choose_place (which can also remove a false
+  stop) and choose_travel. The server provides the tool list at run time, so the pinned commit doesn't
+  cover it.
+maintainer: Marcel Marais
+tier: community
+category: tools
+docs_url: https://github.com/marcelmarais/timeline-mcp/tree/main/hermes-plugin#readme
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+known_issues:
+  - "Sign in once after installing: hermes mcp login timeline"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

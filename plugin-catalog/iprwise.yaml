@@ -1,0 +1,18 @@
+name: iprwise
+title: "IPRwise: Trademark, Patent & WIPO"
+repo: https://github.com/asimokat/iprwise-eklenti
+sha: f8e2a8a83c3de7beba7ecc80c3739c5d819c76e1
+version: "1.5.0"
+description: "Trademark, patent and design research through IPRwise's hosted MCP server (Streamable HTTP at https://www.iprwise.com/mcp): IP rules for 191 countries with official sources, filing routes (Paris, PCT, Madrid, Hague), statutory deadlines with office closure days, official fees, WIPO Madrid provisional refusals, EPO and USPTO records, and IP attorney search. Bundles six skills: get-started, filing-strategy, foreign-associate, ip-watch-and-leads, pre-filing-check and refusal-triage. Agent Plugins v1 package (plugin.json + mcp.json + skills/). Disclosure: the connector is hosted and runs no code locally (the repository also holds optional installer scripts for the DeepSeek harness); every tool call goes to www.iprwise.com, which queries EPO and USPTO services for some tools. All 36 tools are read-only. A free IPRwise account is enough; `hermes mcp login iprwise` signs in with OAuth (dynamic client registration, PKCE) and Hermes stores the token. Reference information, not legal advice. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: asimokat
+tier: community
+category: tools
+docs_url: https://www.iprwise.com/ai
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

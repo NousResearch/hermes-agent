@@ -30,9 +30,9 @@ from hermes_cli import runtime_state
 pytestmark = pytest.mark.platforms("windows", "posix")
 
 
-def _track_long_root(monkeypatch, module, real_shutil_fn, attr_name: str):
-    """Wrap ``module.long_root`` and ``module.shutil.<attr_name>`` to prove the
-    exact Path instance returned by ``long_root`` reaches shutil."""
+def _track_long_root(monkeypatch, module, real_shutil_fn, attr_name: str, owner=None):
+    """Wrap ``module.long_root`` and ``<owner>.<attr_name>`` (``module.shutil`` by default) to
+    prove the exact Path instance returned by ``long_root`` reaches the copier/remover."""
     returned: list[Path] = []
     seen_args: list[tuple] = []
     depth = 0
@@ -54,7 +54,7 @@ def _track_long_root(monkeypatch, module, real_shutil_fn, attr_name: str):
             depth -= 1
 
     monkeypatch.setattr(module, "long_root", record_long_root, raising=False)
-    monkeypatch.setattr(module.shutil, attr_name, observe_shutil)
+    monkeypatch.setattr(module.shutil if owner is None else owner, attr_name, observe_shutil)
     return returned, seen_args
 
 
@@ -97,7 +97,7 @@ def test_copy_core_inputs_ignore_callback_works_through_long_root(tmp_path, monk
     nested_dist.mkdir(parents=True)
     (nested_dist / "index.html").write_text("ok", encoding="utf-8")
 
-    returned, seen = _track_long_root(monkeypatch, workspace, shutil.copytree, "copytree")
+    returned, seen = _track_long_root(monkeypatch, workspace, workspace._copy_tree, "_copy_tree", owner=workspace)
     workspace._copy_core_inputs(source, destination)
 
     assert len(seen) == 2
@@ -130,7 +130,7 @@ def test_workspace_member_and_replay_copy_and_members_stamp_use_long_root(tmp_pa
         walked_roots.append(top)
         return real_walk(top, *args, **kwargs)
 
-    returned, seen = _track_long_root(monkeypatch, workspace, shutil.copytree, "copytree")
+    returned, seen = _track_long_root(monkeypatch, workspace, workspace._copy_tree, "_copy_tree", owner=workspace)
     monkeypatch.setattr(workspace.os, "walk", observe_walk)
     assert workspace.members_stamp([plugin]) == plain_digest
     assert walked_roots and _was_long_rooted(walked_roots[0], returned)

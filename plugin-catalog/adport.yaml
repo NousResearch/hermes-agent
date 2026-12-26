@@ -1,0 +1,14 @@
+name: adport
+repo: https://github.com/ynnickw/adport
+sha: f520031bdfe7c1ed6808861d9347157074d8f9cb
+subdir: plugins/hermes
+description: Read advertising spend, conversions and return on ad spend grouped by currency.
+maintainer: ynnickw
+category: tools
+docs_url: https://adport.dev
+version: "1.0.0"
+capabilities:
+  provides_tools: [adport_report]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [ADPORT_API_KEY]

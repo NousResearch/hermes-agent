@@ -79,7 +79,12 @@ class CLITuiRuntimeMixin:
             self._drain_process_notifications("cli-idle")  # adopts the admission on its message.start
         item = hold.take_gateway_turn(self._pending_input)
         if item is not None:
-            return hold, item
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            if isinstance(hold.item, AutomaticPrompt):
+                return hold, item
+            # Back in line while that turn runs: what the user queues meanwhile must land behind it.
+            self._mutate_pending_input(lambda items: [hold.item, *items])
+            return None, item
         if hold.done():
             return None, hold.item
         time.sleep(0.05)
@@ -116,6 +121,8 @@ class CLITuiRuntimeMixin:
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        from hermes_cli.gateway_queue import join_queued_prompts
+        user_input = join_queued_prompts(self, user_input)
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None

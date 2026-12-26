@@ -26,6 +26,7 @@ from gateway.restart import (
     DEFAULT_GATEWAY_CRON_DRAIN_TIMEOUT, GATEWAY_SERVICE_RESTART_EXIT_CODE,
     effective_stop_drain_timeout, effective_stop_watchdog_delay, resolve_cron_drain_budget
 )
+from gateway.restart_when_idle import pending_message_count
 from gateway.run_common import _UNSET
 from gateway.run_runtime import interrupt_side_agents, managed_turn_count, stop_managed_turns
 from gateway.session_runtime_workers import uncounted_runtime_work_units, wedged_managed_turn_count
@@ -744,16 +745,15 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("%s resumed — retrying on next watcher tick", platform.value)
         return True
 
-    # Drain / interrupt
     def _drain_work_counts(self) -> tuple:
-        """``(agents, cron, api, deferred, delegations)`` the drain waits on; a managed-worker turn is a chat turn."""
+        """``(agents, cron, api, deferred, delegations)`` with chat turns counted through final delivery."""
         cron = self._active_cron_job_count()
         with suppress(Exception):  # restart: per profile; a scoped worker of any age outlives it
             from cron.scheduler import get_running_job_details
             if getattr(self, "_restart_requested", False):  # a fire being claimed has no worker yet
                 cron = sum(not run["restart_safe"] for run in get_running_job_details()) + self._cron_fire_admissions()
         return (
-            self._running_agent_count() + managed_turn_count(self), cron,
+            self._running_agent_count() + managed_turn_count(self) + pending_message_count(self), cron,
             self._active_api_run_count(), self._active_deferred_agent_worker_count(),
             _active_async_delegation_count(),
         )

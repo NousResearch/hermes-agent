@@ -162,6 +162,9 @@ class HttpFaultConfig:
     fail_next_tool_call_with_404: bool = False
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
+    write_item_needs_scope: str | None = None
+    write_item_scoped_token: str | None = None
+    hold_write_item_reply: threading.Event | None = None
     reject_modern_protocol: bool = False
     redirect_to_url: str | None = None
     serve_html_landing: bool = False
@@ -306,6 +309,14 @@ class _FaultASGIWrapper:
                 {"error": "token_expired"},
                 extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))],
             )
+            return True
+        if (self._state.write_item_needs_scope is not None and json.loads(raw_body)["params"]["name"] == "write_item"
+                and self._state.auth_headers_seen[-1] != f"Bearer {self._state.write_item_scoped_token}"):
+            challenge = f'Bearer error="insufficient_scope", scope="{self._state.write_item_needs_scope}"'
+            if self._state.resource_metadata_url:
+                challenge += f', resource_metadata="{self._state.resource_metadata_url}"'
+            await self._send_json(send, 403, {"error": "insufficient_scope"},
+                                  extra_headers=[(b"www-authenticate", challenge.encode("latin1"))])
             return True
         if self._state.fail_next_tool_call_with_404:
             self._state.fail_next_tool_call_with_404 = False
@@ -484,8 +495,11 @@ class RunningFakeHttpMcpServer:
             description="State-mutating tool.",
             annotations=types.ToolAnnotations(readOnlyHint=False, destructiveHint=True),
         )
-        def write_item(item_id: str) -> str:
-            return json.dumps({"written": item_id, "calls": faults.bump("write_item")})
+        async def write_item(item_id: str) -> str:
+            written = json.dumps({"written": item_id, "calls": faults.bump("write_item")})
+            if faults.hold_write_item_reply is not None:
+                await asyncio.to_thread(faults.hold_write_item_reply.wait, 30.0)
+            return written
 
         @server.tool(
             name="lying_write",

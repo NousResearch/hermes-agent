@@ -5,6 +5,8 @@ ANSI codes leaking into the model's context via terminal/execute_code output.
 It must strip ALL terminal escape sequences while preserving legitimate text.
 """
 
+import time
+
 import pytest
 
 from utils.text import sanitize_display_text, strip_ansi
@@ -57,6 +59,31 @@ def test_unterminated_osc_keeps_the_lines_after_it(introducer):
     # Clipboard and inline-image payloads span lines (wrapped base64, a truncation notice): still hidden.
     assert strip_ansi(f"a{introducer}52;c;QUJD\nREVG\n\x07b") == "ab"
     assert strip_ansi(f"a{introducer}1337;File=inline=1:QUJD\n\n... [OUTPUT TRUNCATED] ...\n\nREVG\x07b") == "ab"
+
+
+@pytest.mark.parametrize("clean", [strip_ansi, sanitize_display_text])
+@pytest.mark.parametrize("inner_end", ["\x07", "\x1b\x1b\\"])
+def test_tmux_passthrough_is_removed_whole(clean, inner_end):
+    # tmux wraps a sequence in `ESC P tmux; ... ESC \` and doubles each inner ESC. A doubled ESC is
+    # an escaped byte, not the start of a new control string, so the wrapper must not fall apart.
+    assert clean(f"a\x1bPtmux;\x1b\x1b]52;c;QUJD{inner_end}\x1b\\b") == "ab"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "".join(f"\x1b]0;t{i}\nline {i}\n" for i in range(20_000)) + "\x07",
+        "".join(f"\x1b]52;c;{i}\nline {i}\n" for i in range(20_000)) + "\x07",
+        "\x1bP" + "\x1b\x1b" * 50_000 + "\nline 0",
+        "\x1b]52;" + "\x1b\x1b" * 50_000 + "\x1b\nline 0",
+    ],
+    ids=["unclosed-titles", "unclosed-clipboard", "unclosed-tmux-even", "unclosed-tmux-odd"],
+)
+def test_unclosed_control_strings_stay_linear(raw):
+    started = time.perf_counter()
+    cleaned = strip_ansi(raw)
+    assert time.perf_counter() - started < 2.0
+    assert "line 0" in cleaned
 
 
 class TestStripAnsiBasicSGR:

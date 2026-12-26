@@ -897,6 +897,29 @@ not equate a consumed/dropped callback with acceptance. This receipt is separate
 from heartbeat execution accounting and does not bypass authorization, emergency
 stop, or later turn-preparation gates.
 
+### Adapter-selected profiles
+
+A primary direct adapter with an operator-enabled profile selector can implement
+`validate_native_profile_route(self, source) -> bool`. Native admission invokes
+this synchronous method only for a different served profile when no configured
+`profile_routes` match. Only a literal `True` accepts that selection. It is not
+called for relay-delivered events or secondary adapters. HTTP prefix producers
+retain their existing precedence. Adapters without this method keep the existing
+route policy.
+
+The method must recheck current sender trust and the operator's allowed-profile
+policy, without creating pairing approvals or trusting additional wire fields.
+It runs both when capturing input and when restoring durable provenance, under
+the routed profile's scope: bind any owner-specific authorization explicitly.
+A queued input retains its original profile, not the device's latest selection;
+revoking owner trust or removing its allowed target must refuse replay.
+
+This is a routing validation, not an authorization or session-authority bypass.
+The gateway still requires its process-local callback/adapter identity, a
+reserved target home with a built authority, unchanged provenance on replay,
+and ordinary sender authorization. A directory or a profile stamp alone is never
+enough. Hermes Gadget's opt-in device profile selector is a concrete consumer.
+
 ### Token Locks
 
 Adapters that connect with unique credentials call `acquire_scoped_lock()` in `connect()` and `release_scoped_lock()` in `disconnect()`. This prevents two agents from using the same bot token simultaneously.

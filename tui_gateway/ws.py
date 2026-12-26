@@ -21,7 +21,7 @@ from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import INPUT_METHODS, ClientPresence, receipt_time as presence_receipt_time
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
-from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
+from tui_gateway.transport import MAX_PENDING_BYTES, FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
@@ -243,6 +243,9 @@ class WSTransport:
         self._token_flush_handle: asyncio.TimerHandle | None = None
         self._token_flush_armed = False
         self._last_token_flush = float("-inf")
+        # ``post``: whether one of its batches is with the socket, and the bytes posted since that batch left.
+        self._post_in_flight = False
+        self._posted_bytes = 0
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
         self._abort_requested = False
@@ -302,6 +305,49 @@ class WSTransport:
             self._closed = True
             _log.warning("ws write failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
             return False
+
+    def post(self, obj: dict) -> bool:
+        """``write`` for a frame every client gets: queue it and return, from any thread. A client that stopped
+        reading (asleep, no signal) then delays nobody else. Order with this socket's other frames is kept. One
+        batch is with the socket at a time, so what waits is bounded; past the bound the socket closes, as for
+        session events (``FanoutTransport``), and the client reconnects and resyncs."""
+        if self._closed:
+            return False
+        line = serialize_frame(obj, self._peer, _log)
+        size = len(line.encode("utf-8", errors="surrogatepass"))
+        with self._token_lock:
+            full = self._posted_bytes > 0 and self._posted_bytes + size > MAX_PENDING_BYTES
+            if not full:
+                self._pending_tokens.append(line)
+                self._posted_bytes += size
+                if not self._post_in_flight:
+                    self._send_posted_locked(on_loop=self._on_loop())
+        if full:
+            _log.warning("ws broadcast backlog full peer=%s bytes=%d — closing", self._peer, self._posted_bytes)
+            self.abort()
+        return not self._closed
+
+    def _send_posted_locked(self, *, on_loop: bool) -> None:
+        """Hand everything buffered to the socket as one batch; the caller holds ``_token_lock``. *on_loop* picks
+        the way ``write`` schedules from that thread, so the two keep their order."""
+        from agent.async_utils import safe_schedule_threadsafe
+        batch, self._pending_tokens = self._pending_tokens, []
+        self._posted_bytes = 0
+        self._post_in_flight = bool(batch) and not self._closed
+        if not self._post_in_flight:
+            return
+        if on_loop:
+            self._loop.create_task(self._send_posted(batch))
+        elif safe_schedule_threadsafe(self._send_posted(batch), self._loop) is None:
+            self._closed = True
+
+    async def _send_posted(self, batch: list[str]) -> None:
+        try:
+            await self._safe_send_many(batch)
+        finally:
+            with self._token_lock:
+                # As from a worker: a worker's ``write`` may have taken earlier posts and still be on its way.
+                self._send_posted_locked(on_loop=False)
 
     def _arm_token_flush(self, delay: float) -> None:  # loop thread
         if not self._closed:

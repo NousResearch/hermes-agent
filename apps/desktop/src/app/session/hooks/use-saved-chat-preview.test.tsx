@@ -2,7 +2,17 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ChatMessage } from '@/lib/chat-messages'
-import { $messages, $selectedStoredSessionId, setMessages, setSelectedStoredSessionId, setSessions } from '@/store/session'
+import {
+  $messages,
+  $selectedStoredSessionId,
+  $sessionResumeRequest,
+  _resetSessionOwnerHintsForTests,
+  requestSessionResume,
+  setMessages,
+  setSelectedStoredSessionId,
+  setSessionOwnerHint,
+  setSessions
+} from '@/store/session'
 import { saveTranscriptTail } from '@/store/transcript-tail-cache'
 
 import { makeSessionInfo } from '../../../test/session-info'
@@ -35,6 +45,9 @@ afterEach(() => {
   setMessages([])
   setSelectedStoredSessionId(null)
   setSessions([])
+  $sessionResumeRequest.set(null)
+  _resetSessionOwnerHintsForTests({ storage: true })
+  window.history.replaceState(null, '', '/')
   vi.unstubAllGlobals()
 })
 
@@ -65,4 +78,32 @@ it('shows nothing for a window that opens on another machine', () => {
   launch(null)
   expect(shown()).toEqual([])
   expect($selectedStoredSessionId.get()).toBeNull()
+})
+
+const alpha = { connectionId: 'local', profile: 'alpha' }
+const beta = { connectionId: 'local', profile: 'beta' }
+
+it.each([
+  { expected: ['from beta'], name: 'the profile the launch reopens it through', open: () => requestSessionResume('twin', beta) },
+  {
+    expected: ['from beta'],
+    name: 'the profile its route names',
+    open: () => window.history.replaceState(null, '', '/#/twin?connection=local&profile=beta')
+  },
+  { expected: [], name: 'neither profile when nothing says which', open: () => undefined }
+])('shows a chat id two profiles share from $name', ({ expected, open }) => {
+  vi.stubGlobal('hermesDesktop', { localProfile: 'alpha' })
+  setSessions([
+    makeSessionInfo({ connection_id: 'local', id: 'twin', profile: 'alpha' }),
+    makeSessionInfo({ connection_id: 'local', id: 'twin', profile: 'beta' })
+  ])
+  saveTranscriptTail('twin', said('from alpha'), alpha)
+  saveTranscriptTail('twin', said('from beta'), beta)
+  setSessionOwnerHint('twin', alpha)
+  setSessionOwnerHint('twin', beta)
+
+  open()
+  showReopenedChat('twin')
+
+  expect(shown()).toEqual(expected)
 })

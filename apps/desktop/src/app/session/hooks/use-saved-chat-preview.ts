@@ -1,8 +1,11 @@
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useEffect, useRef } from 'react'
 
+import { routeSessionId, routeSessionOwnerFromHash } from '@/app/routes'
+import { normalizeProfileKey } from '@/store/profile'
 import { $remoteLaunchActive, $remoteLaunchPicture } from '@/store/remote-launch'
 import {
+  $sessionResumeRequest,
   ownerLookupSessionRows,
   sessionMatchesStoredId,
   setFreshDraftReady,
@@ -17,15 +20,34 @@ import { transcriptRestScope } from './use-session-actions/provisional-transcrip
 import { rememberedOwnerForResume } from './use-session-actions/remembered-owner'
 import { ambientResumeConnectionId } from './use-session-actions/resume-owner'
 
-/** Its saved messages, read under the owner the resume will ask. An unknown owner shows none. */
+/** The owner the resume of this chat will ask: the one it was opened through, else the route's, else its only hint. */
+function resumeOwner(storedSessionId: string) {
+  const request = $sessionResumeRequest.get()
+  const routed = routeSessionId(window.location.hash.replace(/^#/, '')) === storedSessionId
+
+  return (
+    (request?.sessionId === storedSessionId ? request.ownerRoute : undefined) ??
+    (routed ? routeSessionOwnerFromHash() : undefined) ??
+    rememberedOwnerForResume(storedSessionId)
+  )
+}
+
+/** Its saved messages, read under that owner. An unknown owner shows none, and so does an id two owners share. */
 function savedMessages(storedSessionId: string) {
   if ($remoteLaunchActive.get()) {
     const pic = $remoteLaunchPicture.get()
     return pic && pic.lastSessionId === storedSessionId ? pic.lastMessages : []
   }
 
-  const owner = rememberedOwnerForResume(storedSessionId)
-  const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
+  const owner = resumeOwner(storedSessionId)
+  const rows = ownerLookupSessionRows().filter(session => sessionMatchesStoredId(session, storedSessionId))
+  const owners = new Set(rows.map(row => `${row.connection_id?.trim() || 'local'}\0${normalizeProfileKey(row.profile)}`))
+
+  if (!owner && owners.size > 1) {
+    return []
+  }
+
+  const row = rows[0]
   const scope = owner || row?.profile ? transcriptRestScope(owner, row, ambientResumeConnectionId()) : undefined
 
   return (scope && loadTranscriptTail(storedSessionId, scope)) || []

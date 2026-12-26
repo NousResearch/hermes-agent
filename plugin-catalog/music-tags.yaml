@@ -1,0 +1,22 @@
+name: music-tags
+title: Music Tags
+repo: https://github.com/nftpoetrist/hermes-music-tags
+sha: 4020c2dac836202727242ccedb4c413944bcc47f
+description: "Lets the agent find tracks and albums in the user's own music files by their tags, offline and read-only. music_tags_search finds tracks or albums by words, artist, album, title, genre, composer, years, file type, a missing tag or folder, with track and disc numbers, date, genre, length and format, and for albums the years, discs, length, main genres, folder and any track numbers missing or repeated. music_tags_overview counts tracks, albums, artists, length, size, formats, genres and decades, lists the artists with the most tracks, how many tracks lack each main tag, and the files that cannot be read. Reads ID3 (MP3, WAV, AIFF, DSF), Vorbis comments (FLAC, Ogg, Opus), MP4 (M4A, ALAC), APEv2 (WavPack, Monkey's Audio, Musepack, TrueAudio) and ASF (WMA) tags into the same fields; agrees with ffprobe on all 341 tag values and 59 lengths of its comparison files. Not affiliated with mutagen or any music program or service. Disclosure — tag text is returned to the model; reads only the audio files in plugins.entries.music-tags.settings.paths (folders are listed to find audio files; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands. The mutagen dependency is GPL-2.0-or-later."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-music-tags#readme
+readme: true
+known_issues:
+  - "Read-only: it does not edit tags, play music or look anything up online."
+  - "RIFF INFO chunks in WAV files, lyrics, cover art and ratings are not read."
+capabilities:
+  provides_tools:
+    - music_tags_search
+    - music_tags_overview
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

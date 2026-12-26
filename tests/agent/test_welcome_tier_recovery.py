@@ -292,9 +292,9 @@ class TestFreeTierCooldownCutoff:
             monkeypatch.delenv(name, raising=False)
 
     def test_an_attended_desktop_session_ends_the_turn_and_names_the_reset(self):
-        from agent.turn_recovery import free_tier_cooldown_ends_turn, max_retries_exhausted_result
+        from agent.turn_recovery import long_cooldown_ends_turn, max_retries_exhausted_result
         err = _plain_429(90)
-        assert free_tier_cooldown_ends_turn(_agent(platform="desktop"), err, WELCOME) is True
+        assert long_cooldown_ends_turn(_agent(platform="desktop"), err, WELCOME) is True
         from agent.agent_runtime_helpers import extract_api_error_context
         agent = TestTerminalResultsCarryTheFreeTierBlock._terminal_agent()
         # The real reader turns the body's retry_after into the reset_at a limit line is built from.
@@ -312,28 +312,28 @@ class TestFreeTierCooldownCutoff:
 
     def test_a_subagent_of_a_desktop_session_keeps_waiting(self):
         """The child runs in a copy of the parent's context, so it reads the parent's source."""
-        from agent.turn_recovery import free_tier_cooldown_ends_turn
+        from agent.turn_recovery import long_cooldown_ends_turn
         from gateway.session_context import clear_session_vars, set_session_vars
         tokens = set_session_vars(source="desktop")
         try:
-            assert free_tier_cooldown_ends_turn(_agent(platform="subagent"), _plain_429(90), WELCOME) is False
+            assert long_cooldown_ends_turn(_agent(platform="subagent"), _plain_429(90), WELCOME) is False
         finally:
             clear_session_vars(tokens)
 
     def test_a_gateway_admitted_finite_cli_turn_keeps_waiting(self):
         """``hermes chat -q`` over the daemon carries its one-shot fact on the admission, not in env."""
-        from agent.turn_recovery import free_tier_cooldown_ends_turn
+        from agent.turn_recovery import long_cooldown_ends_turn
         from gateway.session_finite import finite_turn_scope
         with finite_turn_scope(True):
-            assert free_tier_cooldown_ends_turn(_agent(platform="cli"), _plain_429(90), WELCOME) is False
-        assert free_tier_cooldown_ends_turn(_agent(platform="cli"), _plain_429(90), WELCOME) is True
+            assert long_cooldown_ends_turn(_agent(platform="cli"), _plain_429(90), WELCOME) is False
+        assert long_cooldown_ends_turn(_agent(platform="cli"), _plain_429(90), WELCOME) is True
 
     @pytest.mark.parametrize("platform", ["cron", None])
     def test_an_unattended_run_keeps_waiting_and_is_told_the_reset(self, platform):
-        from agent.turn_recovery import compute_error_backoff, free_tier_cooldown_ends_turn
+        from agent.turn_recovery import compute_error_backoff, long_cooldown_ends_turn
         err = _plain_429(90)
         agent = _backoff_agent(platform=platform)
-        assert free_tier_cooldown_ends_turn(agent, err, WELCOME) is False
+        assert long_cooldown_ends_turn(agent, err, WELCOME) is False
         compute_error_backoff(agent, err, retry_count=1, max_retries=3, is_rate_limited=True,
                               is_zai_coding_overload=False, base_url=WELCOME, model="nous/welcome")
         assert "Resets in ~" in agent.buffered[0]

@@ -1483,6 +1483,7 @@ export interface DesktopRegistryConnection {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1542,6 +1543,7 @@ export interface DesktopRegistryConnectionInput {
   remoteHermesPath?: string
   remoteProfile?: string
   agentExec?: boolean
+  description?: string
 }
 
 // One agent in the union roster: a profile on a registered source, with the

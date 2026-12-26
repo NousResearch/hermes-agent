@@ -72,7 +72,8 @@ class TestGenericProviderLiveCuratedMerge:
             zai_result = set(provider_model_ids("zai"))
         assert {"a", "b", "c"} <= zai_result
 
-        # opencode-zen = live-first
+        # opencode-zen = live-first: live is authoritative, so the result is exactly the live
+        # rows (curated-only "c" is not resurrected — it would 400/403 on selection).
         with (
             patch("providers.get_provider_profile", return_value=self._make_profile(live)),
             patch(
@@ -82,7 +83,7 @@ class TestGenericProviderLiveCuratedMerge:
             patch.dict("hermes_cli.models._PROVIDER_MODELS", {"opencode-zen": ["c", "b"]}),
         ):
             zen_result = set(provider_model_ids("opencode-zen"))
-        assert {"a", "b", "c"} <= zen_result
+        assert zen_result == {"a", "b"}
 
     def test_opencode_go_merge_does_not_resurrect_delisted_model(self):
         """#95914 bug class, end-to-end through provider_model_ids with the REAL curated floor:

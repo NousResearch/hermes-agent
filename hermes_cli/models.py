@@ -1594,13 +1594,17 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
     picker will later show. Empty live → ``fallback_models`` (None when the profile has none)."""
     if not live:
         rows = CuratedFallbackModels(profile.fallback_models) if profile.fallback_models else None
+    elif normalized in _LIVE_FIRST_PICKER_PROVIDERS:
+        # Live is authoritative: curated extras the relay does not currently list return
+        # 400 'Model is unavailable' / 403 'Model access is disabled' when selected
+        # (verified against Zen's live catalog). Offer exactly the live rows.
+        rows = live
     else:
         curated = list(static_catalog(normalized)) or list(profile.fallback_models or ())
         if not curated:
             rows = live
         else:
-            primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
-            rows = _merge_unique(primary, secondary, key=_model_dedup_key)
+            rows = _merge_unique(curated, live, key=_model_dedup_key)
     return _drop_delisted_live_first_models(normalized, rows)
 
 

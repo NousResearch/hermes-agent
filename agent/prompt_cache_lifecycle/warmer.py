@@ -33,6 +33,7 @@ from agent.prompt_cache_lifecycle.replay import (
     replay_cap_honoured,
     replay_output_cap,
 )
+from persistence import PersistenceClosedError
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,7 @@ logger = logging.getLogger(__name__)
 WARM_BUDGET = 3
 #: Why a session warms no more after its keep-alives missed on its route.
 WARMING_DISABLED = "prompt cache warming disabled for session: keep-alive missed"
+_PERSISTENCE_CLOSED = "session persistence closed"
 #: Consecutive real misses (same upstream, nothing read back) that end warming for the session: the first
 #: is retried, since one stray miss is routing noise more often than a cache that dies early.
 REAL_MISSES_TO_STOP = 2
@@ -612,6 +614,12 @@ class PromptCacheWarmer:
             return decision.warm_cost
 
     def _refresh(self, run: _Run) -> None:
+        try:
+            self._refresh_run(run)
+        except PersistenceClosedError:
+            self._stop_if_current(run, _PERSISTENCE_CLOSED)
+
+    def _refresh_run(self, run: _Run) -> None:
         from hermes_logging import set_session_context
 
         set_session_context(run.billing.get("session_id") or "")  # the timer thread's log lines name the chat
@@ -928,6 +936,8 @@ class PromptCacheWarmer:
                 f"${amount:.4f}" if amount is not None else "?", decision.expected_savings,
                 time.strftime("%H:%M:%S", time.localtime(run.deadline_at)),
             )
+        except PersistenceClosedError:
+            return _PERSISTENCE_CLOSED
         except Exception:  # health: allow BLE001 -- unaccounted means stop warming; logged
             logger.debug("prompt cache warm accounting failed", exc_info=True)
             return "cache refresh usage unreadable"

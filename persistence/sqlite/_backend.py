@@ -31,8 +31,8 @@ from persistence.sqlite._state.errors import (
 )
 from persistence import (
     AwaitableStore, CorruptStoreError, DeletedWalGeneration, DiskFull, MalformedSchema,
-    PermanentStoreError, PersistenceCapabilities, PersistenceError, ProfileScope, SearchIndexCorrupt, StoreContention,
-    StoreQuarantined, StoreReplaced, StoreUnavailable, TransientStoreError,
+    PermanentStoreError, PersistenceCapabilities, PersistenceClosedError, PersistenceError, ProfileScope,
+    SearchIndexCorrupt, StoreContention, StoreQuarantined, StoreReplaced, StoreUnavailable, TransientStoreError,
 )
 from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, is_sqlite_lock_error
 from storage_space import release_reserve
@@ -238,7 +238,7 @@ class SQLiteBackend:
     def _require_open(self) -> None:
         with self._lock:
             if self._closed:
-                raise RuntimeError("SQLite backend used after close")
+                raise PersistenceClosedError("SQLite backend used after close")
 
     def _usable(self, holder: Optional[StoreHolder]) -> bool:
         # A registry sweep (profile delete) clears the ownership flag of the holders it closes.
@@ -255,7 +255,7 @@ class SQLiteBackend:
         path = self._stores[key]
         with self._lock:
             if self._closed:
-                raise RuntimeError("SQLite backend used after close")
+                raise PersistenceClosedError("SQLite backend used after close")
             if self._lent:
                 return self._holders[key]
             current = self._holders.get(key)
@@ -280,7 +280,7 @@ class SQLiteBackend:
                 return fresh
         _registry.release_or_close(fresh)
         if closed:
-            raise RuntimeError("SQLite backend used after close")
+            raise PersistenceClosedError("SQLite backend used after close")
         return current
 
     def _release_holders(self) -> None:

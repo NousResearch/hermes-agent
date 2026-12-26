@@ -147,6 +147,16 @@ _CAPACITY_RELEASABLE = frozenset({'compression.archive'})
 # answer to a sent publish, and any unknown outcome, stays sticky.
 _UNSENT_RELEASABLE = _CAPACITY_RELEASABLE | {'compression.publish'}
 
+#: An ``invalid_params`` the OWNER answered for a loss-tolerant operation releases the entry too
+#: (run 2014, t_aff21ae2): a guard refusal is a definite answer, not a lost ACK — the transaction
+#: rolled back, nothing committed, the sequence unconsumed, so resending or dropping it can never
+#: double-apply. A refused sidecar patch loses one bookkeeping field the next write re-records; a
+#: refused archive or publish keeps the original transcript (the compaction caller rolls its
+#: attempt back, cooldown armed). Latching those killed every later save of the worker, which is
+#: how a summary-model probe deadline ended a 28-call turn. ``transcript.append`` is NOT here:
+#: a lost append is lost transcript and stays sticky.
+_GUARD_REFUSAL_RELEASABLE = _CAPACITY_RELEASABLE | {'session.sidecars', 'compression.publish'}
+
 
 def _caller_summary(limit=8):
     """module:function:line of the frames above this store (its own frames skipped), never
@@ -338,13 +348,22 @@ class WorkerRPC:
             if 'error' in response:
                 error = response['error']
                 message = error.get('message', 'persistence_failed')
+                data = error.get('data') or {}
                 # The storage catch-all answers every storage failure with 5001
                 # 'storage_unavailable'; a busy writer's refusal carries the distinct
                 # data.reason 'storage_contention' so this store re-probes it (the owner is
                 # alive and nothing was committed) instead of latching a dead-store failure.
-                if (error.get('data') or {}).get('reason') == 'storage_contention':
+                if data.get('reason') == 'storage_contention':
                     raise WorkerStoreContention(message)
-                raise WorkerPersistenceError(message)
+                exc = WorkerPersistenceError(message)
+                # Carry the owner's refusal naming across the transport: run 2014 died over a bare
+                # 'invalid_params' because the frame's field/detail stopped here. The store's release
+                # decision and every later log line read these attributes.
+                exc.reason = data.get('reason') or message
+                for key in ('field', 'detail'):
+                    if isinstance(data.get(key), str) and data[key]:
+                        setattr(exc, key, data[key])
+                raise exc
             if method in ('worker.register', 'worker.adopt') and params.get('pid') == os.getpid():
                 global _worker_process
                 _worker_process = True
@@ -389,6 +408,9 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     rest of the turn (#139029). Neither is a busy-writer refusal (``WorkerStoreContention``):
     the owner is alive, committed nothing, and the same entry can be re-probed once the writer
     moves on — latching it killed live turns behind a transient compression commit (run 1031).
+    And a journal entry the owner answers with a guard refusal (``invalid_params``) is dropped,
+    not carried, when its operation is loss-tolerant (:data:`_GUARD_REFUSAL_RELEASABLE`): a stale
+    owner refusing one new sidecar key must not end the worker (run 2014).
     """
     # The process's async-delegation ledger belongs to the adopted execution, never a reserved child.
     binds_delegation_ledger = True
@@ -502,6 +524,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.failure = str(exc)
         from storage_errors import is_lock_contention
         self._failure_retryable = isinstance(exc, WorkerRPCRefused) or is_lock_contention(exc)
+        if getattr(exc, 'field', None) or getattr(exc, 'detail', None):
+            # Name the check that fired at the moment it fired: a bare code in the sticky failure
+            # string is what made run 2014's death unattributable for two days.
+            logger.warning('worker store write refused: %s field=%s detail=%s (%s)', self.failure,
+                           getattr(exc, 'field', None), getattr(exc, 'detail', None),
+                           'later writes re-probe' if self._failure_retryable else 'latched until retry or adopt')
 
     def _raise_if_failed(self):
         """Stop every later write on a failure, except one the store can re-derive (see class doc).
@@ -612,6 +640,32 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                         self.failure = None
                         self._failure_retryable = False
                         raise WorkerPersistenceError('receipt_result_too_large') from exc
+                if (getattr(exc, 'reason', None) == 'invalid_params' and len(self.journal['pending']) == 1
+                        and self.journal['pending'][0]['operation'] in _GUARD_REFUSAL_RELEASABLE):
+                    # An owner guard refusal (field/detail may name the check) of an operation whose
+                    # loss the caller already survives: the sequence is unconsumed, so the entry
+                    # leaves the journal and the store keeps taking writes (run 2014). The message
+                    # names the field, because it is what the compaction attempt logs verbatim.
+                    refused = self.journal['pending'][0]
+                    named = ' '.join(f'{key}={value}' for key, value in
+                                     (('field', getattr(exc, 'field', None)),
+                                      ('detail', getattr(exc, 'detail', None))) if value)
+                    candidate = dict(self.journal, pending=self.journal['pending'][1:],
+                                     next_sequence=refused['sequence'])
+                    self._save(candidate)
+                    self.journal = candidate
+                    self.failure = None
+                    self._failure_retryable = False
+                    logger.warning('worker store refused %s with invalid_params %s; the entry is dropped '
+                                   'and later writes continue', refused['operation'], named or '(un-named guard)')
+                    released = WorkerPersistenceError(
+                        f'invalid_params ({refused["operation"]} refused: {named})' if named
+                        else f'invalid_params ({refused["operation"]} refused)')
+                    released.reason = 'invalid_params'
+                    for key in ('field', 'detail'):
+                        if getattr(exc, key, None):
+                            setattr(released, key, getattr(exc, key))
+                    raise released from exc
                 self._record_failure(exc)
                 raise
             self.failure = None

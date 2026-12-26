@@ -829,6 +829,34 @@ class TestSendVoice:
         finally:
             _os.unlink(mp3_path)
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("suffix, is_voice, mime", [
+        (".ogg", False, None), (".ogg", True, None), (".mp3", False, "audio/mpeg"),
+    ])
+    async def test_live_send_message_media_keeps_plain_audio_plain(self, suffix, is_voice, mime):
+        """The in-gateway send_message / cron lane tells the adapter whether the file was tagged
+        ``[[audio_as_voice]]``, so untagged audio is neither converted nor flagged as a voice note."""
+        from gateway.outbound.send import _send_live_adapter_media
+
+        adapter = _make_adapter()
+        adapter._http_client = MagicMock()
+        adapter._http_client.post = AsyncMock(side_effect=[
+            _mock_upload_response("audio_id"),
+            _mock_message_response(),
+        ])
+        adapter._convert_to_opus = AsyncMock()
+        path = _tmpfile(suffix, content=b"OggS")
+        try:
+            result = await _send_live_adapter_media(adapter, "15551234567", "", [(path, is_voice)])
+            assert result["success"] is True
+            adapter._convert_to_opus.assert_not_called()
+            upload, message = adapter._http_client.post.call_args_list
+            assert message.kwargs["json"]["audio"].get("voice", False) is is_voice
+            if mime:
+                assert upload.kwargs["files"]["file"][2] == mime
+        finally:
+            _os.unlink(path)
+
 
 # ---------------------------------------------------------------------------
 # Inbound media — Graph two-step download (Phase 4)

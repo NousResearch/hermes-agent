@@ -27,7 +27,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home, hermes_home_key, secure_parent_dir
 
@@ -51,6 +51,10 @@ HUMAN_CONTROL_MESSAGE = (
 class ScreenBinding:
     provider: str
     screen: Optional[str]
+
+
+UNKNOWN_SCREEN = ScreenBinding("", None)  # the binding cannot be read; never equal to a real one or to None
+_ANY_SCREEN: Any = object()
 
 
 @dataclass(frozen=True)
@@ -103,7 +107,7 @@ def _read(path: Path) -> Lease:
         raw = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return Lease()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return Lease(holder=HUMAN, viewer_id="unreadable-lease", reason="lease file unreadable")
     try:
         data = json.loads(raw)
@@ -312,9 +316,11 @@ def same_screen(a: str, b: str) -> bool:
     return bool(left and right and left.screen and right.screen and left.screen == right.screen)
 
 
-def _records(profile_key: Optional[str], *, host: bool = False) -> tuple[Lease, dict[str, Lease]]:
-    """The profile's private record and the shared ones that apply (its screen's, then the host's when
-    ``host``), keyed by screen name. Raises RuntimeError when the binding is unknown or keeps changing.
+def _records(profile_key: Optional[str], *,
+             host: bool = False) -> tuple[Optional[ScreenBinding], Lease, dict[str, Lease]]:
+    """The profile's binding, its private record and the shared ones that apply (its screen's, then the
+    host's when ``host``), keyed by screen name, all from one moment. Raises RuntimeError when the
+    binding is unknown or keeps changing.
 
     Readers take no lock and create nothing, so this order is the safety argument; do not change it. Read
     the binding, then the private record, then the shared one, then the host one, then the binding again.
@@ -329,7 +335,7 @@ def _records(profile_key: Optional[str], *, host: bool = False) -> tuple[Lease, 
             names.append(HOST_SCREEN)
         shared = {name: _read(_shared_path(name)) for name in dict.fromkeys(names)}
         if binding(profile_key) == first:
-            return private, shared
+            return first, private, shared
     raise RuntimeError("screen binding changed repeatedly")
 
 
@@ -348,7 +354,7 @@ def _effective(private: Lease, shared: Optional[Lease]) -> Lease:
 def agent_admission(profile_key: Optional[str] = None, *, drives_host: bool) -> Admission:
     """Return stable epochs for all applicable records, or refuse human-held control."""
     try:
-        private, shared = _records(profile_key, host=drives_host)
+        _, private, shared = _records(profile_key, host=drives_host)
     except RuntimeError as exc:
         raise HumanHasControl(HUMAN_CONTROL_MESSAGE) from exc
     records = {"private:" + hermes_home_key(profile_key): private,
@@ -360,11 +366,17 @@ def agent_admission(profile_key: Optional[str] = None, *, drives_host: bool) -> 
 
 def get(profile_key: Optional[str] = None) -> Lease:
     """The lease that decides control for this profile, failing closed when its screen is unknown."""
+    return get_with_screen(profile_key)[0]
+
+
+def get_with_screen(profile_key: Optional[str] = None) -> tuple[Lease, Optional[ScreenBinding]]:
+    """``get()`` plus the screen that lease is about (``UNKNOWN_SCREEN`` when it cannot be read). A viewer
+    stream compares it with the screen it dialled: a profile can move while the stream stays open."""
     try:
-        private, shared = _records(profile_key)
+        bound, private, shared = _records(profile_key)
     except RuntimeError as exc:
-        return Lease(holder=HUMAN, viewer_id="unreadable-screen", reason=str(exc))
-    return _effective(private, next(iter(shared.values()), None))
+        return Lease(holder=HUMAN, viewer_id="unreadable-screen", reason=str(exc)), UNKNOWN_SCREEN
+    return _effective(private, next(iter(shared.values()), None)), bound
 
 
 def on_change(listener: Callable[[str, Lease], None]) -> Callable[[], None]:
@@ -403,10 +415,13 @@ def _mutate_record(path: Path, mutate: Callable[[Lease], bool]) -> tuple[Lease, 
 
 
 def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool], *,
-                clears_private: Optional[Callable[[Lease, bool], bool]] = None) -> Lease:
+                clears_private: Optional[Callable[[Lease, bool], bool]] = None,
+                on_screen: Any = _ANY_SCREEN) -> Lease:
     """Apply ``mutate`` to the record that decides control. On a shared screen a human-held private record
     may remain (crash, older process); ``clears_private(private, moved)`` says whether this call may clear
-    it, ``moved`` being whether ``mutate`` changed the shared record. Locks: private, then shared."""
+    it, ``moved`` being whether ``mutate`` changed the shared record. ``on_screen`` (a binding, or None for
+    an unbound profile) makes the call a no-op once the profile is on another screen. Locks: private, then
+    shared."""
     key = hermes_home_key(profile_key) if profile_key else hermes_home_key()
     private = _path(profile_key)
     with _locked(private):
@@ -415,6 +430,9 @@ def _transition(profile_key: Optional[str], mutate: Callable[[Lease], bool], *,
             current = binding(profile_key)
         except RuntimeError as exc:
             raise RuntimeError("screen binding is unknown") from exc
+        if on_screen is not _ANY_SCREEN and current != on_screen:
+            logger.info("bot-desktop lease: change ignored, the profile moved to another screen")
+            return get(profile_key)
         if current is None or current.screen is None:
             lease, changed = _mutate_record(private, mutate)
         else:
@@ -449,14 +467,15 @@ def acquire(viewer_id: str, *, profile_key: Optional[str] = None, reason: str = 
 
 
 def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = None,
-            unless_human: bool = False, epoch: Optional[int] = None) -> Lease:
+            unless_human: bool = False, epoch: Optional[int] = None, screen: Any = _ANY_SCREEN) -> Lease:
     """Return control to the agent. With ``viewer_id`` only that holder may release (a stale viewer
     closing its window must not yank control from the one who took over after it). ``unless_human``
     makes a bare release a no-op while any human holds: the decision is taken under the file lock,
     so a takeover racing a check-then-release cannot be silently revoked. ``epoch`` releases only the
     lease generation the caller judged: any transition since (a takeover, a hand-back and re-take by the
-    same viewer) keeps the lease. Callers read the returned lease's holder to learn whether anything
-    happened."""
+    same viewer) keeps the lease. ``screen`` releases only while the profile is still bound to it, so a
+    viewer closing its old stream does not hand back the screen the profile moved to. Callers read the
+    returned lease's holder to learn whether anything happened."""
     def _m(lease: Lease) -> bool:
         if epoch is not None and lease.epoch != epoch:
             logger.info("bot-desktop lease: release of epoch %d ignored, the lease changed since", epoch)
@@ -480,7 +499,7 @@ def release(viewer_id: Optional[str] = None, *, profile_key: Optional[str] = Non
         # Only a release entitled to the private takeover may clear it: one that just moved the shared
         # record, or a bare/own-viewer one with no epoch to judge (not `unless_human`) on an agent-held one.
         return moved or (epoch is None and not unless_human and viewer_id in (None, held.viewer_id))
-    return _transition(profile_key, _m, clears_private=_clears_private)
+    return _transition(profile_key, _m, clears_private=_clears_private, on_screen=screen)
 
 
 def human_holds(profile_key: Optional[str] = None) -> bool:

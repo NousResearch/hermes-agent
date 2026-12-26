@@ -1464,8 +1464,8 @@ def _session_info(agent, session: dict | None = None) -> dict:
     # The level the route's entry clamp actually sends (== reasoning_effort when verbatim), so the
     # Desktop can say "ultra sends max on this route" like `/reasoning` does instead of presenting a
     # Hermes-internal step (#61634) as a wire level the route does not have.
-    reasoning_effort_wire = session_effort_wire(
-        reasoning_effort, pending_provider or provider, model, getattr(agent, "api_mode", None), getattr(agent, "base_url", None))
+    reasoning_effort, reasoning_effort_wire = _pending_session_effort(  # ty: ignore[unresolved-reference]  # rebound from methods_config_set
+        reasoning_effort, pending_switch, pending_provider, provider, model, agent)
     info: dict = {
         "model": model,
         "provider": pending_provider or provider,

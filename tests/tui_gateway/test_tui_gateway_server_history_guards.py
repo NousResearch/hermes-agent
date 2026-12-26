@@ -20,6 +20,15 @@ _session = _base._session
 _written = _base._written
 
 
+@pytest.fixture(autouse=True)
+def _isolate_prompt_threads(monkeypatch):
+    # The inline Thread doubles below must only affect submit and turn workers.
+    # Running SQLite's macOS file descriptor scan inline deadlocks on its own lock.
+    workers = types.SimpleNamespace(**vars(threading))
+    monkeypatch.setattr(server, "threading", workers)
+    monkeypatch.setattr("agent.memory_provider.threading", workers)
+
+
 def test_session_undo_rejects_while_running():
     """Fix for TUI silent-drop #1: /undo must not mutate history
     while the agent is mid-turn — would either clobber the undo or
@@ -544,6 +553,8 @@ def test_prompt_submit_snapshots_history_after_pending_model_switch(monkeypatch)
             self._target()
 
     def _apply_pending(_sid, session):
+        if session.pop("pending_model_switch", None) is None:
+            return
         with session["history_lock"]:
             session["history"].append(marker)
             session["history_version"] += 1

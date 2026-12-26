@@ -4,8 +4,10 @@ are rebound onto server.py's globals (method_ctx.bind_module) and reference them
 Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOGGLE_KEYS``.
 """
 
+import contextlib
 import os
 
+from agent.reasoning_effort import session_effort_wire
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
 from speech.voice.live_engines import VOICE_CHAT_MODES
@@ -101,11 +103,82 @@ def _cfgset_model_ok(rid, key, value, warning="", confirm_message="", scope="ses
                confirm_message=confirm_message, scope=scope, **extra)
 
 
-def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
+def _normalize_display_reasoning_effort(raw_effort) -> str:
+    """Normalize a reasoning effort string or config dict into its ``session.info`` wire value
+    (``"none"``, a valid effort level, or ``""`` when unset/unrecognized)."""
+    from hermes_constants import parse_reasoning_effort
+    if isinstance(raw_effort, str) and raw_effort.strip().lower() == "off":
+        return "none"
+    parsed = parse_reasoning_effort(raw_effort)
+    if not isinstance(parsed, dict):
+        return ""
+    return "none" if parsed.get("enabled") is False else str(parsed.get("effort", "") or "")
+
+
+def _pending_session_effort(
+    reasoning_effort: str, pending_switch: dict, pending_provider: str,
+    provider: str, model: str, agent,
+) -> tuple[str, str]:
+    """Overlay a queued switch's ``display_reasoning_effort`` and compute ``reasoning_effort_wire``
+    for the effective route (dropping the old agent's api_mode/base_url when switching providers)."""
+    pending_effort = str(pending_switch.get("display_reasoning_effort") or "").strip().lower()
+    if pending_effort:
+        reasoning_effort = "none" if pending_effort in {"none", "off", "false", "disabled"} else pending_effort
+    effective_provider = pending_provider or provider
+    same_route = not pending_provider or pending_provider == provider
+    api_mode = getattr(agent, "api_mode", None) if same_route else None
+    base_url = getattr(agent, "base_url", None) if same_route else None
+    return reasoning_effort, session_effort_wire(reasoning_effort, effective_provider, model, api_mode, base_url)
+
+
+def _replace_or_append_reasoning_flag(raw: str, effort: str) -> str:
+    """Update ``--reasoning <level>`` in a stashed ``/model`` command string, or append it."""
+    tokens = str(raw or "").split()
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        is_reasoning_flag = tok == "--reasoning" or (
+            len(tok) == 10 and tok[0] in "\u2012\u2013\u2014\u2015" and tok[1:] == "reasoning")
+        if is_reasoning_flag and i + 1 < len(tokens):
+            i += 2
+            continue
+        out.append(tok)
+        i += 1
+    out.extend(["--reasoning", effort])
+    return " ".join(out)
+
+
+def _sync_pending_model_switch_reasoning(session: dict | None, parsed: dict) -> bool:
+    """Keep a queued mid-turn model switch in sync when the user adjusts reasoning effort afterwards.
+
+    Replaces the dict under ``history_lock`` rather than mutating in place so an in-flight
+    compute-host turn frame retains the snapshot it sent and ``_on_compute_host_turn_done``
+    preserves this updated pick (``is sent_switch`` is False)."""
+    if not isinstance(session, dict):
+        return False
+    effort = _normalize_display_reasoning_effort(parsed)
+    lock = session.get("history_lock") or contextlib.nullcontext()
+    with lock:
+        pending = session.get("pending_model_switch")
+        if not isinstance(pending, dict):
+            return False
+        updated = dict(pending)
+        updated["display_reasoning_effort"] = effort
+        raw = str(pending.get("raw") or "").strip()
+        if raw and effort:
+            from hermes_cli.model_switch import parse_model_switch_args
+            if not parse_model_switch_args(raw).is_reset:
+                updated["raw"] = _replace_or_append_reasoning_flag(raw, effort)
+        session["pending_model_switch"] = updated
+    return True
+
+
+def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed, sid=""):
     """No live swap while a turn streams (agent.switch_model() mutates fields the worker thread
-    reads every iteration): stash the pick for the NEXT turn start. Selection guards run HERE (the
-    only moment a confirm round-trip is possible; an unconfirmed stashed pick is dropped at turn
-    start) — on a warning nothing is stashed."""
+    reads every iteration): stash the pick so turn settle (or the next turn start) applies it.
+    Selection guards run HERE (the only moment a confirm round-trip is possible; an unconfirmed
+    stashed pick is dropped when applied) — on a warning nothing is stashed."""
     from hermes_cli.model_switch import resolve_persist_behavior
     # A persisting pick that writes a pinned key is refused NOW, not acked and dropped at turn start.
     # resolve_persist_behavior, not --global alone: persist_switch_by_default counts. Only the keys it
@@ -120,6 +193,7 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         pending_model = str(value)
     pending_provider = (getattr(parsed, "explicit_provider", "") or "").strip()
     is_reset = getattr(parsed, "is_reset", False)
+    pending_effort = "" if is_reset else _normalize_display_reasoning_effort(getattr(parsed, "reasoning_effort", ""))
     if is_reset:  # `/model reset` queued: show the default it adopts, not the word "reset"
         pending_model, pending_provider = _config_model_target()
         pending_model = pending_model or str(value)
@@ -132,9 +206,13 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         if pending_warning is not None:
             return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
     # display_*: _session_info shows the user's pick while pending, not the live old model.
-    session["pending_model_switch"] = {
-        "raw": value, "confirm_expensive_model": confirmed,
-        "display_model": pending_model, "display_provider": pending_provider}
+    with session.get("history_lock") or contextlib.nullcontext():
+        session["pending_model_switch"] = {
+            "raw": value, "confirm_expensive_model": confirmed,
+            "display_model": pending_model, "display_provider": pending_provider,
+            "display_reasoning_effort": pending_effort}
+    if sid:
+        _emit_session_info_for_session(sid, session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _cfgset_model_ok(rid, key, pending_model, deferred=True)
 
 
@@ -173,7 +251,7 @@ def _set_model(rid, params, key, value, session):
         # model. The stash crosses the boundary in the turn frame and the child's
         # turn thread applies it (_apply_pending_model_switch).
         if session.get("running") or session.get("_compute_host_active"):
-            return _stash_pending_model_switch(rid, key, value, session, confirmed, parsed_flags)
+            return _stash_pending_model_switch(rid, key, value, session, confirmed, parsed_flags, sid=sid)
         explicit_provider = parsed_flags.explicit_provider
         failed_agent_init = session.get("agent") is None and session.get("agent_error") is not None
         failed_ready = session.get("agent_ready") if failed_agent_init else None
@@ -417,10 +495,13 @@ def _set_reasoning(rid, params, key, value, session):
             session.pop("create_reasoning_override", None)
     else:  # session-scoped like the gateway's `/reasoning <level>`; a menu pick must not rewrite the global
         session["create_reasoning_override"] = parsed
+    pending_updated = _sync_pending_model_switch_reasoning(session, parsed)
     if session and session.get("agent") is not None:
         session["agent"].reasoning_config = parsed
         _persist_live_session_runtime(session)
         _emit_session_info(params.get("session_id", ""), session)
+    elif pending_updated and session:
+        _emit_session_info_for_session(params.get("session_id", ""), session)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     return _kv(rid, key, arg)
 
 

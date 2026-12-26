@@ -253,10 +253,43 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     return {"value": result.new_model, "warning": msg, "confirm_required": True, "confirm_message": msg}
 
 
-def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: str, snapshot):
+_CAPTURE_PENDING_SWITCH = object()
+
+
+def _capture_pending_model_switch(session):
+    """Snapshot the current ``pending_model_switch`` object identity under ``history_lock``."""
+    if not isinstance(session, dict):
+        return None
+    with session.get("history_lock") or contextlib.nullcontext():
+        return session.get("pending_model_switch")
+
+
+def _clear_pending_model_switch(session, expected) -> None:
+    """Clear ``pending_model_switch`` under ``history_lock`` only when it still references ``expected``."""
+    if not isinstance(session, dict) or expected is None:
+        return
+    with session.get("history_lock") or contextlib.nullcontext():
+        if session.get("pending_model_switch") is expected:
+            session.pop("pending_model_switch", None)
+
+
+def _emit_model_switch_info(sid: str, session: dict) -> None:
+    """A failed UI refresh must not interrupt a committed switch or report it as dropped."""
+    try:
+        _emit_session_info(sid, session)
+    except Exception:
+        logger.exception("Failed to refresh model switch info for session %s", sid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+
+
+def _commit_agent_switch(
+    sid: str, session: dict, agent, result, current_model: str, snapshot, *,
+    expected_pending_switch=_CAPTURE_PENDING_SWITCH,
+):
     """Swap the live agent in place, then restart/persist/mark/announce; a failed swap aborts. The transcript
     claim is held for the whole commit (the marker writes the chat's transcript), so the idle reaper cannot
     release the lease between the ownership check and the marker."""
+    if expected_pending_switch is _CAPTURE_PENDING_SWITCH:
+        expected_pending_switch = _capture_pending_model_switch(session)
     with _transcript_claim(session):
         try:
             agent.switch_model(
@@ -273,11 +306,14 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             logger.warning("In-place model switch failed for TUI agent: %s", exc)
             raise ValueError(f"Model switch to {result.new_model} failed ({exc}); "
                              f"staying on {getattr(agent, 'model', current_model)}.") from exc
+        # Clear only the stale mid-turn switch captured before this commit so a newer replacement
+        # pick stashed while this switch was in flight is never silently dropped.
+        _clear_pending_model_switch(session, expected_pending_switch)
         _restart_slash_worker(sid, session)
         _persist_live_session_runtime(session)
         _persist_live_session_system_prompt(session)
         _append_model_switch_marker(session, model=result.new_model, provider=result.target_provider)
-        _emit_session_info(sid, session)
+        _emit_model_switch_info(sid, session)
         if snapshot is not None:
             session["one_turn_model_restore"] = snapshot
         else:
@@ -287,14 +323,17 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
 def _apply_model_switch(
     sid: str, session: dict, raw_input: str, *, confirm_expensive_model: bool = False,
     pin_session_override: bool = True, parsed_flags: Any | None = None,
-    persist_override: bool | None = None, count_switch: bool = True) -> dict:
+    persist_override: bool | None = None, count_switch: bool = True,
+    expected_pending_switch=_CAPTURE_PENDING_SWITCH) -> dict:
     """``count_switch=False``: an internal swap (config adoption, MoA one-shot and its restore), not a
     user's /model pick, so it stays out of the shared-metrics switch count."""
     from hermes_cli.model_switch import parse_model_switch_args, switch_model
+    if expected_pending_switch is _CAPTURE_PENDING_SWITCH:
+        expected_pending_switch = _capture_pending_model_switch(session)
     if parsed_flags is None:
         parsed_flags = parse_model_switch_args(raw_input)
     if getattr(parsed_flags, "is_reset", False):
-        return _reset_session_model_override(sid, session)
+        return _reset_session_model_override(sid, session, expected_pending_switch=expected_pending_switch)
     model_input, explicit_provider, one_turn, persist_global, reasoning_effort = _switch_request(
         raw_input, parsed_flags, persist_override)
     if persist_global:  # refused before switch_model() touches the live session
@@ -340,7 +379,9 @@ def _apply_model_switch(
     try:
         if agent:
             # Provenance must exist before this transaction persists the switched runtime.
-            _commit_agent_switch(sid, session, agent, result, current_model, restore_snapshot)
+            _commit_agent_switch(
+                sid, session, agent, result, current_model, restore_snapshot,
+                expected_pending_switch=expected_pending_switch)
     except Exception:
         if records_composer_override:
             if had_composer_profile:
@@ -348,6 +389,7 @@ def _apply_model_switch(
             else:
                 session.pop("composer_override_profile", None)
         raise
+    _clear_pending_model_switch(session, expected_pending_switch)
     # PER-SESSION override so a rebuild of THIS session (/new, resume) re-derives the model.
     # Deliberately NOT written to process-global env (HERMES_MODEL & co.): the desktop hosts
     # every same-profile session in one process, so os.environ would leak the switch to all.
@@ -373,16 +415,21 @@ def _apply_model_switch(
         "scope": "once" if one_turn else ("global" if persist_global else "session")}
 
 
-def _reset_session_model_override(sid: str, session: dict) -> dict:
+def _reset_session_model_override(
+    sid: str, session: dict, *, expected_pending_switch=_CAPTURE_PENDING_SWITCH,
+) -> dict:
     """``/model reset`` (typed, ``config.set model``, Desktop's slash mirror, or a pick queued
     mid-turn): drop this session's pin and any armed ``--once`` restore, adopt config.yaml's model
     through the config-sync switch (no new pin, never written back), and persist the row so
     ``session.resume`` cannot restore the old pin. History is kept."""
     from agent.i18n import t
+    if expected_pending_switch is _CAPTURE_PENDING_SWITCH:
+        expected_pending_switch = _capture_pending_model_switch(session)
     # Gate first: a chat another surface took refuses with its pin, --once restore and composer profile intact.
     with _transcript_claim(session):
         had_override = bool(session.get("model_override"))
         session.pop("model_override", None)
+        _clear_pending_model_switch(session, expected_pending_switch)
         session.pop("one_turn_model_restore", None)
         session.pop("config_model_seen", None)  # the pinned sync recorded the target without adopting it
         if "composer_override_profile" in session:
@@ -394,9 +441,9 @@ def _reset_session_model_override(sid: str, session: dict) -> dict:
             _apply_model_switch(
                 sid, session, f"{model} --provider {provider}" if provider else model,
                 confirm_expensive_model=True, pin_session_override=False, persist_override=False,
-                count_switch=False)
+                count_switch=False, expected_pending_switch=expected_pending_switch)
         _persist_live_session_runtime(session)
-    _emit_session_info(sid, session)
+    _emit_model_switch_info(sid, session)
     shown = model or getattr(agent, "model", "") or t("gateway.shared.unknown_value")
     return {"value": shown, "warning": t("gateway.model.reset_done" if had_override else "gateway.model.reset_none",
                                          model=shown),
@@ -428,7 +475,7 @@ def _apply_switch_reasoning(sid: str, session, agent, effort: str, *, persist_gl
         session["create_reasoning_override"] = parsed
     if agent is not None:
         _persist_live_session_runtime(session)
-        _emit_session_info(sid, session)  # the switch's own emit predates the effort change
+        _emit_model_switch_info(sid, session)  # the switch's own emit predates the effort change
 
 
 def _sync_bot_capabilities(sid: str, session: dict) -> None:
@@ -515,7 +562,7 @@ def _sync_agent_model_with_config(sid: str, session: dict) -> None:
         # how `hermes --tui -m` once leaked into config.yaml).
         _apply_model_switch(
             sid, session, raw, confirm_expensive_model=True, pin_session_override=False,
-            persist_override=False, count_switch=False)
+            persist_override=False, count_switch=False, expected_pending_switch=None)
     except Exception as e:
         logger.warning("Configured model %s could not be adopted for session %s: %s", model, sid, e)
         from gateway.warning_notifications import render_notification

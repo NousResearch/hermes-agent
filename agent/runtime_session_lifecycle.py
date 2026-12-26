@@ -3,9 +3,15 @@
 The owner reserves identity before construction. Closing the local store remains
 separate from ending its session and settling execution (including deferred work).
 """
+from typing import Any
 
 
 class RuntimeSessionLifecycleMixin:
+    # Set by ``RuntimeSessionStore`` at construction and on each adoption.
+    rpc: Any
+    scope: dict[str, Any]
+    turn_clock: bool
+
     def create_session(self, session_id, source, *, model=None, model_config=None,
                        system_prompt=None, user_id=None, session_key=None, chat_id=None,
                        chat_type=None, thread_id=None, parent_session_id=None, cwd=None,
@@ -47,9 +53,14 @@ class RuntimeSessionLifecycleMixin:
     def get_next_title_in_lineage(self, base_title):
         return self._apply('session.next_title', {'base_title': base_title})['value']
 
-    def touch_session_activity(self, session_id, ts=None, *, description=None, provenance=None):
+    def touch_session_activity(self, session_id, ts=None, *, description=None, provenance=None, turn_started_at=None):
         self._session(session_id)
-        self._apply('session.activity', {'ts': ts, 'description': description, 'provenance': provenance})
+        clock = {'turn_started_at': turn_started_at} if turn_started_at is not None and self.owner_takes_turn_clock() else {}
+        self._apply('session.activity', {'ts': ts, 'description': description, 'provenance': provenance, **clock})
+
+    def owner_takes_turn_clock(self):
+        # As ``owner_takes_compaction_prompt``: a restarted owner this worker never adopted has advertised nothing.
+        return self.turn_clock and getattr(self.rpc, 'successor_epoch', None) in (None, self.scope.get('epoch'))
 
     def clear_session_activity_labels(self, session_id):
         self._session(session_id)

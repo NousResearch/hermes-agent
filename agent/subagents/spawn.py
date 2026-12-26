@@ -43,7 +43,6 @@ from agent.subagents.config import (
 from agent.subagents.batch import (
     _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch, _settle_refused_transcripts,
 )
-from agent.subagents.waves import WaveGate
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -325,7 +324,7 @@ def _build_child_agent(
         # Children run provider-less. Under compression.checkpoint_required the child arms the same gate
         # (read inside the delegated profile scope, as the child reads it) and would die at its first
         # compaction, so it inherits the provider, scoped as a fork. Cost: one initialize() per spawn.
-        from agent.conversation_compression_checkpoint import checkpoint_required_from_config
+        from agent.compaction.conversation_compression_checkpoint import checkpoint_required_from_config
 
         child_checkpoint_required = checkpoint_required_from_config()
         child_persistence = _open_child_persistence(child_session_db)
@@ -413,9 +412,8 @@ def _build_child_agent(
 
     _attach_child(parent_agent, child)  # interrupt propagation
     # spawn_requested now — the child may queue for seconds when the pool is
-    # saturated, or for a long while behind a fan-out's rolling window, so it is
-    # announced queued: only ``subagent.start`` makes it running. Then the
-    # subagent_start lifecycle hook.
+    # saturated, so it is announced queued: only ``subagent.start`` makes it
+    # running. Then the subagent_start lifecycle hook.
     _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal, status="queued")
     with _quiet("subagent_start hook invocation failed", exc_info=True):
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
@@ -429,7 +427,7 @@ def _build_child_agent(
 
 
 def _stopped_before_start(task_index: int, child: Any, parent_agent: Any,
-                          why: str = "Stopped before it started: it was still waiting for a free slot.") -> dict[str, Any]:
+                          why: str = "Stopped before it started.") -> dict[str, Any]:
     """A queued child stopped by id before it ran: it never starts (no workspace, no turn), and its card row and
     registration end like any other never-started child."""
     _release_unstarted_child(parent_agent, child, why)
@@ -601,6 +599,7 @@ def _build_children(
             if _task_schema is not None:
                 with _quiet("Could not attach output schema to child %d", i):
                     child._delegate_output_schema = _task_schema
+                    child._delegate_resume["output_schema"] = _task_schema
             # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
             _t_images = task_images[i] if task_images and i < len(task_images) else None
             if _t_images:
@@ -676,15 +675,14 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None, fail_fast: Optional[bool] = None,
-    request_id: Optional[str] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
-    (per-task beats top-level; capability is depth-derived). ``fail_fast``: a failed task cancels the rest of its
-    delivery group (agent/subagents/waves.py). Returns JSON with one results entry per task, or a dispatch handle
-    when running in the background. ``request_id`` is the caller's id for this call (the model's tool_call_id): a
-    resend of the same request returns the original receipt instead of spawning again (``dispatch_receipts``)."""
+    (per-task beats top-level; capability is depth-derived). Returns JSON with one results entry per task, or a
+    dispatch handle when running in the background. ``request_id`` is the caller's id for this call (the model's
+    tool_call_id): a resend of the same request returns the original receipt instead of spawning again
+    (``dispatch_receipts``)."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -708,16 +706,14 @@ def delegate_task(
         )
 
     payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
-               "images": images, "background": background, "credentials_cfg": credentials_cfg,
-               # Only a set fail_fast joins the identity: receipts digested without it still match their resend.
-               **({"fail_fast": fail_fast} if fail_fast is not None else {})}
+               "images": images, "background": background, "credentials_cfg": credentials_cfg}
     return admit(parent_agent, request_id, payload, lambda admission: _spawn(
         goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-        credentials_cfg, admission, fail_fast=fail_fast))
+        credentials_cfg, admission))
 
 
 def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
-           credentials_cfg, admission, *, fail_fast=None) -> str:
+           credentials_cfg, admission) -> str:
     """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
     claim, or None without a request id)."""
     top_role = _normalize_role(role)
@@ -745,12 +741,8 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             "delegate_task: ignoring caller-supplied max_iterations=%s; using delegation.max_iterations=%s from config",
             max_iterations, default_max_iter,
         )
-    # The lane width, length cap and queue spend ceiling all come from the ONE ``cfg`` read above: a config edit
-    # during the call yields one snapshot's decision, never a mix of two.
     max_children = delegate_tool_config._get_max_concurrent_children(cfg)
-    cost_cap = delegate_tool_config._get_max_cost_usd_per_call(cfg)
-    task_list, err = _normalize_task_list(
-        goal, context, tasks, output_schema, top_role, max_children, delegate_tool_config._get_max_tasks_per_call(cfg))
+    task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
     if task_list is None or err:
         return tool_error(err or "No tasks to delegate.")
     task_schemas, err = _coerce_task_schemas(task_list, output_schema)
@@ -770,8 +762,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
     runnable = [r for r in routes if not r.error]
     if not runnable:
         return tool_error(" ".join(dict.fromkeys(r.error for r in routes)))
-    refused = [{**r.refused_entry(i), **({"key": task_list[i]["key"]} if task_list[i].get("key") else {})}
-               for i, r in enumerate(routes) if r.error]
+    refused = [r.refused_entry(i) for i, r in enumerate(routes) if r.error]
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.
     creds = runnable[0].creds if all(r.creds == runnable[0].creds for r in runnable) else dict.fromkeys(runnable[0].creds)
@@ -825,7 +816,5 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
         live_home=_live_home, refused=refused, admission=admission,
-        waves=WaveGate.for_call(task_list, children, max_children, cost_cap,
-                                is_truthy_value(fail_fast, default=False)),
     )
     return _run_batch(batch, background)

@@ -23,7 +23,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -125,7 +125,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:

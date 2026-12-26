@@ -3970,7 +3970,7 @@ tips:
   t235: "A delegate_task az acp_command: 'claude' beállítással bármely platformról elindítja a Claude Code-ot gyermekügynökként."
   t236: "A delegálásnak szívverés-szála van – a gyermek aktivitása átjut a szülőhöz, így nem lép fel átjáró-időtúllépés."
   t237: "Ha egy szolgáltató HTTP 402-t ad (fizetés szükséges), a kiegészítő kliens automatikusan a következőre vált."
-  t238: "Az agent.tool_use_enforcement terelgeti azokat a modelleket, amelyek eszközhívás helyett leírják a műveletet – GPT/Codex esetén automatikus."
+  t238: "Az agent.tool_use_enforcement terelgeti azokat a modelleket, amelyek eszközhívás helyett leírják a műveletet – a legtöbb nagy modellcsalád esetén automatikus."
   t239: "Az agent.restart_after_turn_timeout megvárja a folyamatban lévő körök végét, mielőtt a /restart a stop()-ba lép; a restart_drain_timeout csak a kényszerített megszakítás kerete, miután a stop() elindult."
   t240: "Az agent.api_max_retries (alapértelmezés: 3) szabályozza, hányszor próbálja újra az ügynök a sikertelen API-hívást, mielőtt hibát jelez – csökkentsd a gyors tartalékváltáshoz."
   t241: "Az átjáró munkamenetenként gyorsítótárazza az AIAgent példányokat – e cache törlése elrontja az Anthropic prompt-gyorsítótárazást."

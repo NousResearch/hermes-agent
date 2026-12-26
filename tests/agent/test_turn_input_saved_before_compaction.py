@@ -263,7 +263,7 @@ def test_delivery_mirrored_during_compaction_reaches_the_live_chat_unsent(chat, 
         sessions.append(agent.session_id)
         return out
 
-    def tokens(*_a):
+    def tokens(*_a, **_kw):
         return 1_000 if len(sessions) >= passes else 200_000 - 15_000 * len(sessions)
 
     with patch.object(agent, "_compress_context", one_pass), \
@@ -333,7 +333,7 @@ def test_delivery_that_landed_before_the_early_save_stays_in_the_live_chat(chat,
         summaries.append(str(kw["messages"]))
         return _reply("## Goal\nSteps.")
 
-    def tokens(*_a):
+    def tokens(*_a, **_kw):
         return 1_000 if len(sessions) >= passes else 200_000 - 15_000 * len(sessions)
 
     with patch("hermes_cli.lifecycle.invoke_hook", side_effect=hook), \

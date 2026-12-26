@@ -106,6 +106,29 @@ describe('PendingApprovalStack', () => {
     expect(screen.queryByText(/plugin approval rule/)).toBeNull()
   })
 
+  it('shows a file write as its diff; without one (an older backend) the command text stays', () => {
+    const card = (file_diff: unknown) => {
+      cleanup()
+      clearAllPrompts()
+      $activeSessionId.set('sess-1')
+      const command = 'patch (replace) /repo/AGENTS.md'
+      setApprovalRequest({
+        command,
+        description: 'Write to protected agent-instruction file(s): AGENTS.md.',
+        sessionId: 'sess-1',
+        ...approvalKindFields(canonicalPromptParams('approval', 'sess-1', { command, file_diff, prompt_id: 'p1' }))
+      })
+
+      return render(<PendingApprovalStack />).container.textContent
+    }
+
+    const drawn = card({ diff: '@@ -1,2 +1,2 @@\n keep\n-old rule\n+new rule', partial: true, path: '/repo/AGENTS.md' })
+    expect(drawn).toContain('Allow this file change?')
+    expect(drawn).toMatch(/\/repo\/AGENTS\.md.*keep.*old rule.*new rule.*its middle is left out/s)
+    expect(drawn).not.toContain('patch (replace)')
+    expect(card(undefined)).toContain('patch (replace) /repo/AGENTS.md')
+  })
+
   it('says which machine a command runs on: your computer is never drawn like the agent’s sandbox', () => {
     const card = (runs_on: unknown) => {
       cleanup()

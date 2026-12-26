@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.prompt_commands import typed_prompt_command
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -685,9 +686,7 @@ def _is_actionable_user_turn(message: Any) -> bool:
 
 
 def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Drop stale handoff data while preserving merged prior-tail content.
-    Returns a copy for non-handoff rows, the unwrapped prior-tail content for merged handoffs
-    (delimiter form, or legacy end-marker form), and ``None`` for standalone ones."""
+    """Strip summary text, retaining prior content and any tool calls joined during reload."""
     if not isinstance(message, dict):
         return message
     if not _is_context_summary_message(message):
@@ -701,6 +700,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             unwrapped.pop("display_kind", None)
         return unwrapped
 
+    # A summary merged with the next assistant call must not orphan its results.
+    carrier = _unwrapped("") if message.get("role") == "assistant" and message.get("tool_calls") else None
     if isinstance(content, str):
         if _MERGED_SUMMARY_DELIMITER in content:
             prior = content.split(_MERGED_SUMMARY_DELIMITER, 1)[0].strip()
@@ -710,7 +711,7 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
             prior = content.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
         else:
             prior = ""
-        return _unwrapped(prior) if prior else None
+        return _unwrapped(prior) if prior else carrier
     if isinstance(content, list):
         prior_blocks: list[Any] = []
         found_delimiter = False
@@ -731,8 +732,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                     remainder = text.split(_SUMMARY_END_MARKER, 1)[1].lstrip()
                     legacy_blocks = [_with_part_text(item, remainder)] if remainder else []
                     legacy_blocks += [later.copy() if isinstance(later, dict) else later for later in content[index + 1:]]
-                    return _unwrapped(legacy_blocks) if legacy_blocks else None
-            return None
+                    return _unwrapped(legacy_blocks) if legacy_blocks else carrier
+            return carrier
 
         # Strip the PRIOR CONTEXT header from the first block that carries it.
         for index, item in enumerate(prior_blocks):
@@ -744,8 +745,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
                 else:
                     prior_blocks.pop(index)
                 break
-        return _unwrapped(prior_blocks) if prior_blocks else None
-    return None
+        return _unwrapped(prior_blocks) if prior_blocks else carrier
+    return carrier
 
 
 def _is_real_user_turn(message: dict[str, Any]) -> bool:
@@ -1936,7 +1937,7 @@ def describe_skill_invocation(content: Any, separator: str = " — ") -> Optiona
     if content.startswith(_AUTO_LOAD_PREFIX):
         return _describe_auto_loaded_skill_turn(content)
     if not content.startswith(_SKILL_INVOCATION_PREFIX):
-        return None
+        return typed_prompt_command(content)  # /plan, /learn, /init, /blueprint
     match = _SKILL_NAME_RE.match(content)
     name = (match.group(1) if match else "").strip()
     # Bundle headers already carry their typed "/a /b" keys; a single skill is a bare name.

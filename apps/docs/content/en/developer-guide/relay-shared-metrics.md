@@ -518,6 +518,27 @@ offline (no network call, no subprocess):
   the agents it runs); anything else, or nothing, reads `self_hosted`, and the variable's raw value is never
   recorded.
   It carries no account, agent or machine identifier.
+- `experiment_routine_offer` (`on`, `off`, `none`): which half of a feature test this install is in, see
+  [Feature tests](#feature-tests). Snapshots counted before this field existed carry no value for it.
+
+### Feature tests [#feature-tests]
+
+Some new features are first given to a random half of new installs, so the two halves can be compared. The
+only test so far is `routine_offer`: offering to repeat a finished task on a schedule.
+
+- **Who is in a test:** machines that share metrics and whose first session, in any profile, was less than a day
+  before. Everyone else, including anyone who answered "No thanks", is outside the test. For `routine_offer`
+  they do not get the offer until the result is known.
+- **Before you answer the metrics question**, nothing is drawn or written, and a machine in its first day does
+  not get the feature.
+- **The draw** is a random 50/50 choice made on your machine with no network request. It is not derived from
+  `install_id` or anything else. The word `on` or `off` is kept in `experiments.json` in the root Hermes home,
+  shared by every agent on the machine, and stays the same across restarts and updates. Turning sharing off later
+  does not change it. It ends when the test is removed from Hermes. An unreadable file means "not in the test".
+- **What is sent:** `on`, `off` or `none` on the daily snapshot. No new identifier, and no time of the draw.
+  Like any row of a package, it can be read together with that package's `install_id` (Appendix A.2).
+- `hermes.routine_offer.count` (event `shown`/`accepted`/`declined`, surface) counts the offers themselves.
+  The task, the job and its schedule are never included.
 
 ### Decision-data metrics
 
@@ -1042,7 +1063,8 @@ packages use v4, which adds `failure_class` to `hermes.compression.count` and
 `hermes.memory.op.count` and still accepts their v3 field sets (and, extended in place with additive values only, also after v4 shipped in a stable release,
 `failure_class` on `hermes.extension.install.count` / `hermes.update.run` plus `registry` on the
 former, still accepting their earlier v4 field sets; `hermes.prepared_compaction.count` and the
-snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts and `hosting` arrived the same way), as v3 accepted the v2
+snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts, `hosting` and
+`experiment_routine_offer`, and `hermes.routine_offer.count`, arrived the same way), as v3 accepted the v2
 field sets of `hermes.model_route.count`, `hermes.tool_call.count` and the task
 counters, so counters recorded before an upgrade drain safely.
 Vocabularies derived from in-repo registries (tool names, platforms, memory
@@ -1414,3 +1436,14 @@ For each layout share, divide by layout reports for the same day and shell,
 not by all connection reports or all active agents. Two apps reporting through
 the same agent on the same day can count only once, so these are reporting
 app-days, not distinct people.
+
+### A.12 Feature test groups
+
+The group is one of three words on a row that was already sent, so it adds no package, request or identifier.
+It does change one thing: sharing can now affect which features a new install gets in its first weeks. The
+consent copy says so on the terminal and in Desktop. Installs that agreed under the earlier copy are normally
+over a day old when they receive this version, so they are never drawn and report `none`. The exception is an
+install that agreed and updated within its first day.
+
+The names of tests are a closed list in `shared_metrics_experiments.py`, matched by the package schema, so a
+new test cannot send anything without a schema change and its privacy review.

@@ -83,7 +83,7 @@ def _corpus_turn(data: st.DataObject):
     from datetime import datetime
 
     from agent.completion_notices.rendering import format_process_notification
-    from agent.conversation_compression_scaffolding import close_todo_snapshot
+    from agent.compaction.conversation_compression_scaffolding import close_todo_snapshot
     from agent.prompt_builder import steer_user_row
     from gateway.run_inbound import GatewayInboundMixin, MessageEvent, Platform, SessionSource
     from gateway.run_turn_prepare import GatewayTurnPrepareMixin
@@ -152,7 +152,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     from agent.turn_context import (
         _bind_turn_identity, _reset_per_turn_agent_state, _stage_turn_user_message, export_current_turn_boundary,
     )
-    from agent.turn_context_compaction import _reanchor
+    from agent.compaction.turn_context_compaction import _reanchor
     from agent.turn_finalizer import _close_transcript_tail
     from agent.turn_identity_projection import compress_keeping_turn
     from agent.turn_iteration_prep import prepare_iteration
@@ -313,7 +313,7 @@ def test_run_conversation_keeps_history_when_the_turn_merges_after_a_notice(tmp_
     import functools
     import threading
 
-    from agent.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
+    from agent.compaction.compression_facade import _CommitFenceRegistration, _run_under_progress_timeout
     from agent.conversation_compression import CompressionCommitFence, compress_context
     from concurrent.futures import ThreadPoolExecutor
 

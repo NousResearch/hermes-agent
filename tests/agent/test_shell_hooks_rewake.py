@@ -18,7 +18,7 @@ import pytest
 
 from agent import shell_hooks
 from agent.completion_notices.rendering import format_process_notification
-from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
+from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 from agent.shell_hooks import rewake, spec
 from tests.waiting import wait_until
 
@@ -560,7 +560,7 @@ def test_events_outside_the_sessions_turn_refuse_async_rewake(event):
 def test_the_wake_never_counts_as_words_the_user_typed():
     """Every check that tells a person's row from Hermes' own recognises the wake notice."""
     from agent.context_compressor import ContextCompressor, _synthetic_user_row
-    from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+    from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
     from persistence.sqlite.conversation._store.timeline import _SYNTHETIC_PROMPT
     from agent.completion_notices.rendering import format_process_notification
     text = format_process_notification({"type": "hook_wake", "command": "agent-bus ready",

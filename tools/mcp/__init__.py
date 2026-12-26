@@ -46,7 +46,6 @@ _EXPORTS: dict[str, str] = {
     "shutdown_all_managers": "tools.mcp.manager",
     "capture_connected_servers": "tools.mcp.runtime",
     "connected_mcp_server_names": "tools.mcp.runtime",
-    "discovery_pass_lease_seconds": "tools.mcp.runtime",
     "filter_mcp_tools_for_servers": "tools.mcp.runtime",
     "get_live_mcp_server_if_idle": "tools.mcp.runtime",
     "live_mcp_server_names_in_scope": "tools.mcp.runtime",

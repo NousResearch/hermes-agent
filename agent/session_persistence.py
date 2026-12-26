@@ -305,7 +305,7 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
     try:
         with _persist_lock(agent):
             if store is not None:
-                from agent.conversation_compression_archive import held_message
+                from agent.compaction.conversation_compression_archive import held_message
                 from persistence.conversation.messages import PrunedRowChange
                 result = store.messages.rewrite_pruned_rows(session_id, [
                     PrunedRowChange(held_message(original), NewMessage.from_live(replacement),

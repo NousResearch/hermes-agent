@@ -2,7 +2,7 @@
 from threading import Event
 from unittest.mock import patch
 
-from agent.compression_lock_attestation import DeferredSession, deferred_session
+from agent.compaction.compression_lock_attestation import DeferredSession, deferred_session
 from tests.agent.test_413_compression import _make_413_error, _mock_response, _new_test_agent
 from tests.agent.test_post_tool_compression_attempt_cap import _tool_response
 

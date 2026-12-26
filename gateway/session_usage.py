@@ -359,7 +359,7 @@ def publish_compacted_context(runner, session_key, compacted_id, compacting_agen
     evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
     messaging-only chat); never raises into the compaction."""
     with contextlib.suppress(Exception):
-        from agent.conversation_compression_manual import estimate_request_tokens
+        from agent.compaction.conversation_compression_manual import estimate_request_tokens
         from gateway.session_contract import SessionRef
         from gateway.session_detached import _route_authority
         # The conversation that compacted (its id from before the commit), never the key's current

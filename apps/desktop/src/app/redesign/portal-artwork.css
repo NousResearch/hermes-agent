@@ -370,6 +370,15 @@
   background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background));
 }
 
+/* A pinned line-number gutter masks the code scrolling beneath it: the same layers, over their own opaque art. */
+:root[data-shell='portal']
+  [data-tree-group]:is([data-zone-pane='files'], [data-zone-pane='review'], [data-zone-pane^='preview-tile'])
+  [data-glass-opaque] {
+  background: var(--artwork-panel-noise), linear-gradient(var(--portal-sidebar-panel-background)), var(--artwork-paint);
+  background-color: var(--portal-surface-canvas);
+  background-blend-mode: normal, normal, var(--artwork-blend);
+}
+
 /* Page bodies, the docked composer's floor, and the sticky prompt fade carry the veiled artwork. */
 :root[data-shell='portal'] [data-overlay-surface][data-page-surface] [data-glass-raised],
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before,

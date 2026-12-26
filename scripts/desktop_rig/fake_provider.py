@@ -143,15 +143,27 @@ def _fanout_call(req: dict, msgs: list) -> dict | None:
             "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
 
 
+def _step_script(text: str) -> str | None:
+    """A turn's steps: written in its message, or kept by its exact text in the run's ``steps.json``."""
+    found = STEPS.search(text)
+    if found:
+        return found.group(1)
+    named = os.path.join(os.path.dirname(LOG), "steps.json")
+    if not os.path.exists(named):
+        return None
+    with open(named, encoding="utf-8-sig") as file:
+        return json.load(file).get(text.strip())
+
+
 def scripted_step(msgs: list) -> tuple[list[dict], str, str] | None:
     """The calls, text and thought of the ``[[steps: ...]]`` step this request is for, if the turn has one."""
     last_user = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=None)
     if last_user is None:
         return None
-    script = STEPS.search(_text(msgs[last_user]))
+    script = _step_script(_text(msgs[last_user]))
     if not script:
         return None
-    steps = script.group(1).split(" | ")
+    steps = script.split(" | ")
     done = sum(1 for m in msgs[last_user + 1:] if m.get("role") == "assistant")
     step = STEP.match(steps[min(done, len(steps) - 1)])
     if not step:

@@ -2385,7 +2385,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
 def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
     * ``api_content`` SUBSTITUTES ``content`` (mirrors ``turn_context.substitute_api_content`` exactly):
-      only a non-empty STRING sidecar on a user/assistant row displaces content; substituting any
+      only a non-empty STRING sidecar on a user/assistant row without parts displaces content; any
       other shape would UNDERcount — the dangerous direction.
     * Base64 images become a placeholder; ``_count_image_tokens`` charges them flat.
     * ``reasoning`` never ships as-is (request builds pop it after optionally promoting it into
@@ -2394,8 +2394,8 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
       ciphertext, never priced by bytes (a native compaction checkpoint alone can be 5M chars,
       #100611); replayed reasoning is priced at its provider-reported count by
       ``replayed_reasoning.codex_reasoning_replay_tokens``."""
-    sidecar = msg.get("api_content")
-    sidecar_wins = isinstance(sidecar, str) and bool(sidecar) and msg.get("role") in ("user", "assistant")
+    sidecar = msg.get("api_content") if isinstance(msg.get("api_content"), str) else ""
+    sidecar_wins = bool(sidecar) and msg.get("role") in ("user", "assistant") and not isinstance(msg.get("content"), list)
     drop_reasoning_dup = isinstance(_rc := msg.get("reasoning_content"), str) and bool(_rc.strip())
     unpriced = unpriced_replay_fields()
     shadow: dict[str, Any] = {}

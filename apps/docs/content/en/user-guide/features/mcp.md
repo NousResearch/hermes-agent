@@ -707,9 +707,10 @@ mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` r
 ```
 
 In an interactive session a server that misses that window still gets its tools registered and picked up
-between turns. A one-shot run has only one turn, so it waits longer by default. These keys bound only
-that startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call
-timeouts (`timeout`).
+between turns. A one-shot run has only one turn, so it waits longer by default. A gateway starts serving
+before its MCP servers have connected. A profile's first turns after a gateway start wait, whatever these
+keys say, until that profile's servers have connected or failed (`connect_timeout` bounds each one).
+Messaging chats, the TUI and API streams say that they are waiting; Desktop does not show it yet. These keys bound only the startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call timeouts (`timeout`).
 
 ### Lazy start
 

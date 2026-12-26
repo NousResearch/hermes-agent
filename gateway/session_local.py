@@ -13,6 +13,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.session import SessionSource
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL
+from gateway.session_live_listing import running_turn_started_at
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -483,8 +484,8 @@ def _session_provider(authority, agent, policy):
     from gateway.session_authorities import owner_scope
     scope = owner_scope(authority) if authority is not None and hasattr(authority, 'profile_id') else nullcontext()
     if agent is not None:
-        from agent.voice_turn_route import session_runtime_view
-        view = session_runtime_view(agent)
+        from agent.voice_turn_route import next_turn_view
+        view = next_turn_view(agent)
         config = policy.config(authority, secrets=False) if policy is not None and authority is not None else None
         with scope:
             return _resolved_provider_identity(
@@ -550,7 +551,7 @@ def _resolve_session_effort_fields(
     """Route-resolved effort/tier fields shared by ``local_session_info`` and ``service_tier_fast``.
 
     Handles cold messaging chats via ``messaging_route_info``, warm agents via
-    ``session_runtime_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
+    ``next_turn_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
     explicit ``tier_override`` is evaluated), and lazy LOCAL policies via ``policy.effective``.
     """
     if (agent is None and policy is None and live.source is not None
@@ -561,8 +562,8 @@ def _resolve_session_effort_fields(
         return messaging_route_info(authority.runner, live)
     use_agent = agent is not None and not (tier_override is not None and policy is not None and policy.follows_profile)
     if use_agent:
-        from agent.voice_turn_route import session_runtime_view
-        view = session_runtime_view(agent)
+        from agent.voice_turn_route import next_turn_view
+        view = next_turn_view(agent)
         config = None if tier_override is not None else getattr(view, 'reasoning_config', None)
         tier = (tier_override if tier_override is not None else getattr(view, 'service_tier', None)) or ''
         resolved_model = model or getattr(agent, 'model', None)
@@ -630,8 +631,9 @@ def local_session_info(authority, ref):
         source = authority_persistence(authority).sessions.get(ref.session_id).source
     else:
         source = policy.source if policy else live.source.platform.value
+    from agent.voice_turn_route import next_turn_view
     info = {'source': source,
-            'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
+            'model': (getattr(next_turn_view(agent), 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
             'provider': _session_provider(authority, agent, policy),
             'lazy': agent is None,
@@ -711,7 +713,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     tools = getattr(agent, 'tools', None) if agent is not None else None
     started = row.started_at if row is not None else None
     return {'title': row.title if row is not None else None, 'started_at': started,
-            'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
+            'last_active_at': (row.last_activity_at if row is not None else None) or started,
+            'turn_started_at': running_turn_started_at(authority._pending_rows(ref)), 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
             'credential_hint': hint}

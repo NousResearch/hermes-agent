@@ -19,7 +19,7 @@ from agent.conversation_compression import (
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out,
 )
-from agent.conversation_compression_image_shrink import (
+from agent.compaction.conversation_compression_image_shrink import (
     apply_cached_image_shrinks, compute_payload_image_target_bytes,
     has_cached_image_shrinks, parse_payload_limit_bytes,
     shrink_and_cache_image_parts,

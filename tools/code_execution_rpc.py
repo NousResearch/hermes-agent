@@ -112,6 +112,7 @@ class RpcLog(list):
     """Dispatch receipts only. Keep the first over-budget refusal separately per cell."""
 
     limit_error: dict[str, str] | None = None
+    in_flight: str | None = None  # dispatched, not yet answered: its effects may already exist
 
 
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
@@ -134,6 +135,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         for param in _TERMINAL_BLOCKED_PARAMS:
             tool_args.pop(param, None)
     # Silence handler status prints so they don't leak into the CLI spinner.
+    if isinstance(tool_call_log, RpcLog):
+        tool_call_log.in_flight = tool_name
     try:
         with thread_scoped_silence():
             result = dispatch(tool_name, tool_args)
@@ -147,6 +150,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     if error:
         entry["error"] = error
     tool_call_log.append(entry)
+    if isinstance(tool_call_log, RpcLog):
+        tool_call_log.in_flight = None  # after counting: a racing reader may see both, never neither
     return result
 
 
@@ -170,6 +175,16 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
     if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error:
         return errors[:4] + [tool_call_log.limit_error]
     return errors[:5]
+
+
+def in_flight_fields(tool_call_log: list) -> dict[str, str]:
+    """Name the call a killed cell left unanswered; ``tool_calls_made`` counts answered calls only."""
+    tool = getattr(tool_call_log, "in_flight", None)
+    if not tool:
+        return {}
+    return {"tool_in_flight": tool, "tool_in_flight_note": (
+        f"A {tool} call had not returned when this cell ended. It may have taken effect and may still be "
+        "running; check its effects before repeating it.")}
 
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,

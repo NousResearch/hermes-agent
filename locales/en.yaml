@@ -4064,7 +4064,7 @@ tips:
   t235: "delegate_task with acp_command: 'claude' spawns Claude Code as a child agent from any platform."
   t236: "Delegation has a heartbeat thread — child activity propagates to the parent, preventing gateway timeouts."
   t237: "When a provider returns HTTP 402 (payment required), the auxiliary client auto-falls back to the next one."
-  t238: "agent.tool_use_enforcement steers models that describe actions instead of calling tools — auto for GPT/Codex."
+  t238: "agent.tool_use_enforcement steers models that describe actions instead of calling tools — auto for most major model families."
   t239: "agent.restart_after_turn_timeout lets in-flight turns finish before /restart enters stop(); restart_drain_timeout is only the force-interrupt budget once stop() begins."
   t240: "agent.api_max_retries (default 3) controls how many times the agent retries a failed API call before surfacing the error — lower it for fast fallback."
   t241: "The gateway caches AIAgent instances per session — destroying this cache breaks Anthropic prompt caching."

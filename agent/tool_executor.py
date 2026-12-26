@@ -696,7 +696,7 @@ def _dispatch_authorized_once(
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
-    block_body = None if block_message is None else {"error": block_message}
+    block_body = None if block_message is None else {"error": block_message, **({"executed": False} if block_error_type == "plugin_block" else {})}
     if block_body is None and (receipt := (fenced_refusal(_sid, ref.name, original_args) if original_args is not None else None) or fenced_refusal(_sid, ref.name, raw_args) or fenced_refusal(_sid, ref.name, ref.args)):
         block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:
@@ -731,7 +731,7 @@ def _dispatch_authorized_once(
         if (dispatch_refusal := refuse_unrecorded_dispatch(agent, ref)) is not None:
             return _blocked(dispatch_refusal, dispatch_refusal["error"])
         if not _release_post_claim():
-            return _blocked({"error": DISPATCH_INTERRUPTED}, DISPATCH_INTERRUPTED)
+            return _blocked({"error": DISPATCH_INTERRUPTED, "executed": False}, DISPATCH_INTERRUPTED)
         if ref.name == "memory":
             agent._turns_since_memory = 0
         elif ref.name == "skill_manage":

@@ -70,7 +70,7 @@ import { hasInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
-import { WorkFoldAnchor } from './work-fold-anchor'
+import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -402,12 +402,22 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
 }
 
-function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: TranscriptRowKeys }) {
+function TranscriptRows({
+  children,
+  ledger,
+  onFoldToggle
+}: {
+  children: ReactNode
+  ledger: TranscriptRowKeys
+  onFoldToggle: (opening: boolean) => void
+}) {
   const [frames] = useState<ImageFrames>(() => new Map())
 
   return (
     <TranscriptRowKeysContext value={ledger}>
-      <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+      <FoldToggleContext value={onFoldToggle}>
+        <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+      </FoldToggleContext>
     </TranscriptRowKeysContext>
   )
 }
@@ -937,7 +947,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
+  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(
     isHistorical, resolveThreadScrollTarget, hasTranscriptTextSelection
   )
   const { contentRef, scrollRef, stopScroll } = stick
@@ -1154,8 +1164,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // background run, a restored position or a trip into history as a send.
     const el = scrollRef.current
     if (
-      paneVisible && !isHistorical && el && hold.readerScroll &&
-      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      paneVisible && !isHistorical && el &&
+      (hold.fold || (hold.readerScroll && shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop))) &&
       !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
     ) {
       startJump('instant')
@@ -1953,7 +1963,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             label={t.assistant.thread.showNewer}

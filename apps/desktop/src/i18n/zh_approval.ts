@@ -43,6 +43,10 @@ export const zhApproval: Partial<ApprovalCopy> = {
     deny: '不允许',
     askFailed: '无法保存你的选择'
   },
+  fileEdit: {
+    title: '允许此文件更改？',
+    partial: '此更改过长，无法完整显示：中间部分已省略。'
+  },
   schedule: {
     title: '安排此任务？',
     allowSession: '在此对话中允许',

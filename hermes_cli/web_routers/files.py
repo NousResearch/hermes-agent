@@ -6,7 +6,6 @@ reached through the late-binding seam (cycle-safe).
 
 import asyncio
 import base64
-import binascii
 import contextlib
 import hashlib
 import importlib
@@ -43,7 +42,10 @@ from hermes_cli.staged_uploads import (
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
-from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYTES
+from hermes_cli.web_upload_limit import CHAT_MEDIA_MAX_BYTES
+from hermes_cli.web_routers.chat_image_decode import (
+    _decode_chat_image_upload, _decode_data_url, _sanitize_chat_image_filename,
+)
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
@@ -55,7 +57,7 @@ from hermes_cli.web_models import (
     ManagedFileUpload,
 )
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
-from utils import atomic_write_bytes, atomic_write_text
+from utils import atomic_write_bytes
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
 # credential_locations existed.
@@ -703,108 +705,6 @@ async def proxy_remote_media(url: str, request: Request):
     return {"data_url": f"data:{content_type};base64,{encoded}"}
 
 
-def _decode_data_url(data_url: str) -> tuple[bytes, str]:
-    from hermes_cli.web_server import _MANAGED_FILE_MAX_BYTES
-    text = (data_url or "").strip()
-    if not text.startswith("data:") or "," not in text:
-        raise HTTPException(status_code=400, detail="Upload payload must be a data URL")
-    header, encoded = text.split(",", 1)
-    mime_type = header[5:].split(";", 1)[0] or "application/octet-stream"
-    if ";base64" not in header:
-        raise HTTPException(status_code=400, detail="Upload payload must be base64 encoded")
-    try:
-        data = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError):
-        raise HTTPException(status_code=400, detail="Upload payload is not valid base64")
-    if len(data) > _MANAGED_FILE_MAX_BYTES:
-        raise HTTPException(status_code=413, detail="File is too large")
-    return data, mime_type
-
-
-_CHAT_IMAGE_UPLOAD_MAX_BYTES = CHAT_IMAGE_MAX_BYTES
-_CHAT_IMAGE_ALLOWED_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
-_CHAT_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
-    (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"),
-    (b"GIF87a", ".gif"), (b"GIF89a", ".gif"), (b"BM", ".bmp"),
-)
-
-
-def _sanitize_chat_image_filename(filename: str | None) -> str:
-    candidate = Path(str(filename or "").strip()).name
-    candidate = re.sub(r"[\x00-\x1f]+", "_", candidate)
-    return candidate.strip().strip(".") or "pasted-image"
-
-
-def _chat_image_extension(data: bytes) -> str | None:
-    head = data[:16]
-    if head.startswith(b"RIFF") and head[8:12] == b"WEBP":
-        return ".webp"
-    for sig, ext in _CHAT_IMAGE_MAGIC:
-        if head.startswith(sig):
-            return ext
-    return None
-
-
-# HEIC/AVIF pastes (iPhone photos on macOS arrive as HEIC behind an image/png data URL) are
-# re-encoded to PNG. Dimensions are checked before decoding so a small file cannot claim a huge
-# canvas, and camera-sized photos shrink to a 2048 px long edge; screenshots keep every pixel.
-_HEIF_MAX_DECODE_PIXELS = 100_000_000
-_HEIF_DOWNSCALE_PIXELS = 4_000_000
-_HEIF_MAX_EDGE = 2048
-
-
-def _transcode_heif_to_png(data: bytes) -> bytes | None:
-    from io import BytesIO
-
-    try:
-        from PIL import Image
-    except ImportError:
-        return None
-    try:
-        import pillow_heif
-
-        pillow_heif.register_heif_opener()
-    except ImportError:  # Pillow still decodes AVIF natively
-        pass
-    try:
-        with Image.open(BytesIO(data)) as image:
-            if image.width * image.height > _HEIF_MAX_DECODE_PIXELS:
-                return None
-            if image.width * image.height > _HEIF_DOWNSCALE_PIXELS:
-                image.thumbnail((_HEIF_MAX_EDGE, _HEIF_MAX_EDGE), Image.Resampling.LANCZOS)
-            if image.mode not in {"RGB", "RGBA", "L"}:
-                image = image.convert("RGBA")
-            out = BytesIO()
-            image.save(out, format="PNG")
-            return out.getvalue()
-    except (OSError, ValueError, Image.DecompressionBombError) as exc:
-        logger.info("chat image upload: could not transcode HEIF to PNG: %s", exc)
-        return None
-
-
-def _decode_chat_image_upload(payload: ChatImageUpload) -> tuple[bytes, str, str]:
-    data, mime_type = _decode_data_url(payload.data_url)
-    if not mime_type.lower().startswith("image/"):
-        raise HTTPException(status_code=400, detail="Upload payload must be an image")
-    if len(data) > _CHAT_IMAGE_UPLOAD_MAX_BYTES:
-        mb = _CHAT_IMAGE_UPLOAD_MAX_BYTES // (1024 * 1024)
-        raise HTTPException(status_code=413, detail=f"Image is too large; cap is {mb} MB")
-    ext = _chat_image_extension(data)
-    if ext not in _CHAT_IMAGE_ALLOWED_EXTENSIONS:
-        from tools.vision_tools_image_prep import _detect_image_mime_type_from_bytes
-
-        heif_mime = _detect_image_mime_type_from_bytes(data[:64])
-        if heif_mime in {"image/heic", "image/avif"}:
-            png = _transcode_heif_to_png(data)
-            if png is None:
-                raise HTTPException(
-                    status_code=400, detail=f"Could not convert {heif_mime} image; save it as PNG or JPEG first",
-                )
-            return png, "image/png", ".png"
-        raise HTTPException(status_code=400, detail="Unsupported image type")
-    return data, mime_type, ext
-
-
 @router.post("/api/chat/image-upload")
 async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = None):
     """Persist a browser clipboard image where the embedded TUI can read it.
@@ -1373,6 +1273,7 @@ async def fs_read_text(
         return {
             "binary": _fs_looks_binary(data[:4096]),
             "byteSize": size,
+            "exactWrites": True,
             "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
             "mimeType": _fs_mime_type(type_path),
             "path": target,
@@ -1396,6 +1297,7 @@ async def fs_read_text(
     return {
         "binary": _fs_looks_binary(data[:4096]),
         "byteSize": st.st_size,
+        "exactWrites": True,  # write-text honours "exact"; Desktop falls back to LF when this is missing
         "language": _FS_PREVIEW_LANGUAGE_BY_EXT.get(type_path.suffix.lower(), "text"),
         "mimeType": _fs_mime_type(type_path),
         "path": str(target),
@@ -1513,8 +1415,10 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
     with _io_errors("File is not writable", "Could not write file"):
-        atomic_write_text(target, text, preserve_mode=True)
-    return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
+        # A Desktop that does not send "exact" dropped the file's CRs: end lines as text mode does on this host.
+        data = (text if payload.exact else text.replace("\n", os.linesep)).encode("utf-8")
+        atomic_write_bytes(target, data, preserve_owner=True)
+    return {"ok": True, "path": str(target), "byteSize": len(data)}
 
 
 def _configured_terminal_backend(profile: Optional[str] = None) -> str:

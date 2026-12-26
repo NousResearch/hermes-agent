@@ -44,7 +44,8 @@ from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_profiles import (
     _fallback_profile_dicts, _hub_action_name,
 )
-from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_count, _session_rows
+from hermes_cli.web_server_sessions import (
+    _open_session_db_at_path, _session_count, _session_rows, drop_dead_turn_clock)
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionQuery, SessionWindow
@@ -195,6 +196,7 @@ def _tag_rows(rows: list[dict[str, Any]], name: str, now: float) -> list[dict[st
         s["is_active"] = (
             s.get("ended_at") is None and (now - s.get("last_active", s.get("started_at", 0))) < 300
         )
+        drop_dead_turn_clock(s)
         s["archived"] = bool(s.get("archived"))
         s["pinned"] = bool(s.get("pinned"))
     return rows

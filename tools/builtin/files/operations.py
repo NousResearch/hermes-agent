@@ -1835,7 +1835,7 @@ class ShellFileOperations(FileOperations):
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
         from tools.builtin.files.fuzzy import format_no_match_hint, is_already_applied
-        if is_already_applied(content, old_string, new_string):
+        if is_already_applied(content, old_string, new_string, error):
             return PatchResult(
                 success=True, no_change=True,
                 note=(

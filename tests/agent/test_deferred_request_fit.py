@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent.compression_lock_attestation import DeferredSession, deferred_session
+from agent.compaction.compression_lock_attestation import DeferredSession, deferred_session
 from agent.turn_api_request import deferred_request_fits
 from run_agent import AIAgent
 from tests.agent.test_413_compression import _mock_response, _new_test_agent

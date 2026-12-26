@@ -340,7 +340,7 @@ describe('delegate card after its children are pruned', () => {
   })
 })
 
-// A fan-out wider than its running window: only the admitted children run.
+// A fan-out where only some children have started.
 // The waiting ones must read Queued, never Checking, and a child's start time
 // is when it started, not when it was queued.
 describe('delegate card with waiting children', () => {

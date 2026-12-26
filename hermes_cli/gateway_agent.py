@@ -241,6 +241,9 @@ class GatewayAgent:
         # Set by the CLI: puts the reply so far on screen before a job card opens, and when a streamed
         # reply's ``message.complete`` arrives (``_reply_before_card``).
         self.reply_before_card_callback = None
+        # Set by the CLI: prints a tool's ``inline_diff`` (``_print_inline_diff``), so a worker the CLI
+        # stopped waiting for paints none.
+        self.inline_diff_callback = None
         # Set by the CLI: repaints its bar once a usage frame is applied. The idle bar redraws only on
         # input or its cache timer, so a frame landing between turns (a background compaction's new
         # size and cold cache) otherwise stays unseen until the next keypress.
@@ -1285,11 +1288,8 @@ class GatewayAgent:
             self._todo_from_result(result)
         diff = payload.get("inline_diff")
         if isinstance(diff, str) and diff:
-            from cli import _cprint
-            from hermes_cli.cli_modern_layout import diff_printer
-            emit = diff_printer(_cprint)
-            for line in diff.rstrip("\n").splitlines():
-                emit(line)
+            if self.inline_diff_callback is not None:
+                self.inline_diff_callback(diff)
             if name == "delegate_task" and self.tool_complete_callback is not None:
                 self.tool_complete_callback(call_id, name, args, result)
         elif self.tool_complete_callback is not None:
@@ -1408,6 +1408,15 @@ class GatewayAgent:
         self.reply_before_card_callback(text)
         turn.shown_before_card = text or turn.shown_before_card
 
+    def _prompt_settled(self, prompt_id):
+        """The owner closed this prompt (withdrawn, or answered elsewhere): its frame waits behind the panel
+        this thread is blocked on."""
+        events = self.connection.events
+        with events.mutex:
+            frames = [f.get("params") or {} for f in events.queue if isinstance(f, dict)]
+        return any(p.get("type") == "approval.settled" and (p.get("payload") or {}).get("prompt_id") == prompt_id
+                   for p in frames)
+
     def _on_approval(self, payload, stream_callback, starts):
         if str(payload.get("approval_kind") or "").startswith("schedule"):
             self._reply_before_card()
@@ -1416,6 +1425,9 @@ class GatewayAgent:
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
         choice = "deny"
+
+        def settled():
+            return self._prompt_settled(payload.get("prompt_id"))
         if callback is not None:
             # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
             kind = payload.get("approval_kind")
@@ -1424,12 +1436,18 @@ class GatewayAgent:
                 extra["jobs"] = payload["jobs"]
             if payload.get("why") and callback_accepts(callback, "why"):
                 extra["why"] = payload["why"]
+            if payload.get("optional") and callback_accepts(callback, "optional"):
+                extra["optional"] = True
+            if callback_accepts(callback, "settled"):
+                extra["settled"] = settled
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
                                   smart_denied=False, **extra)
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
+        if settled():
+            return  # nothing is left to answer
         # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
         include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
             if payload.get("jobs") else None

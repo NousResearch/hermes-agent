@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.conversation_compression import finalize_context_engine_compression_notification
-from agent.conversation_compression_manual import CompressRequest, compress_now
+from agent.compaction.conversation_compression_manual import CompressRequest, compress_now
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 

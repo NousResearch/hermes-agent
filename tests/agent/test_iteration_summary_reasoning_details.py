@@ -272,7 +272,7 @@ class TestAnthropicSummaryThinkingBinding:
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}
 
     def test_summary_retry_keeps_ephemeral_max_tokens_and_applies_cached_image_shrinks(self, anthropic_agent, monkeypatch):
-        from agent import conversation_compression_image_shrink as img_shrink
+        from agent.compaction import conversation_compression_image_shrink as img_shrink
 
         shrink_calls = []
         monkeypatch.setattr(img_shrink, "apply_cached_image_shrinks", lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)

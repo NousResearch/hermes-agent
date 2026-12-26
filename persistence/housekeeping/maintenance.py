@@ -303,6 +303,7 @@ class SessionExportRow:
     last_activity_at: Optional[float]
     last_activity_description: Optional[str]
     last_activity_provenance: Optional[str]
+    turn_started_at: Optional[float]
     api_call_count: int
     handoff_state: Optional[str]
     handoff_platform: Optional[str]

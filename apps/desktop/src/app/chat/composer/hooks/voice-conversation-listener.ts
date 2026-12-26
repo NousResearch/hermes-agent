@@ -15,6 +15,7 @@ import { startUtteranceStream, type UtteranceStream } from '@/lib/voice-utteranc
 import { $voiceEndpointMaxMs, $voiceEndpointMs, $voiceSilenceMs, $voiceSilenceOverrideMs } from '@/store/voice-prefs'
 
 import { type MicRecorderErrorCopy, openSharedMic } from './use-mic-recorder'
+import { type BargeMonitorRetry, createBargeMonitorRetry } from './voice-barge-monitor-retry'
 
 /** One listening take (a normal turn or a barge capture). */
 export interface ListenTake {
@@ -33,6 +34,8 @@ export interface ListenTake {
 }
 
 export interface ConversationListener {
+  /** What happens when the barge-in monitor fails before it hears speech. */
+  bargeRetry: BargeMonitorRetry
   /** Partial transcript of the turn being spoken ('' between turns). */
   liveTranscript: WritableAtom<string>
   /** Resolve whether this conversation's owner has a live-STT wire. */
@@ -197,6 +200,7 @@ export function createConversationListener(voiceAudible: () => boolean): Convers
   }
 
   return {
+    bargeRetry: createBargeMonitorRetry(),
     beginTake,
     currentMic: () => mic,
     ensureMic,

@@ -161,21 +161,16 @@ function isTranscribable(result: MicRecording | null, forceTranscribe: boolean):
  *  stop and say so rather than re-arm forever. */
 const METER_FAILURE_LIMIT = 2
 
-/** How many times to retry a barge-in monitor that fails before detecting
- *  speech before warning that voice interruptions are unavailable. */
-const BARGE_MONITOR_MAX_RETRIES = 1
-
-/** Short delay before retrying a failed barge-in monitor so audio teardown
- *  or a transient device route change can settle first. */
-const BARGE_MONITOR_RETRY_DELAY_MS = 250
-
 /** Sustained-speech window for hands-free listening so steady background video
  *  or transient clicks do not latch speech on a single frame. */
 const HANDS_FREE_SUSTAINED_SPEECH_MS = 240
 
-function isIgnoredVoiceTranscript(transcript: string): boolean {
-  return !transcript || isRepetitiveTranscriptHallucination(transcript)
-}
+/** No words, or only a phrase looped by background audio. */
+const isBackgroundNoise = (transcript: string) => !transcript || isRepetitiveTranscriptHallucination(transcript)
+
+/** Speech the user did not say: the reply heard over speakers, or a phrase looped by background audio. */
+const isNotTheUser = (transcript: string, replyAudio: string) =>
+  isRepetitiveTranscriptHallucination(transcript) || isTtsEcho(transcript, replyAudio)
 
 /** After a bare stop phrase the loop listens this long for more words before
  *  ending the chat: "Stop. Actually, …" is an interruption plus a new request,
@@ -195,6 +190,15 @@ async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise
 }
 
 type VoiceCopy = ReturnType<typeof useI18n>['t']['notifications']['voice']
+
+/** The barge-in monitor keeps failing: say that talking over the reply will not stop it. */
+const warnBargeInUnavailable = (voiceCopy: VoiceCopy) =>
+  notify({
+    id: 'voice-barge-in-unavailable',
+    kind: 'warning',
+    title: voiceCopy.microphoneFailed,
+    message: voiceCopy.bargeInUnavailable
+  })
 
 /** The progress lines said while a long tool runs, by kind: its first line and the one after it. */
 const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
@@ -312,9 +316,6 @@ export function useVoiceConversation({
   const spokenSourceRef = useRef('')
   const speechSessionRef = useRef<null | SpeechStreamSession>(null)
   const stopBargeMonitorRef = useRef<(() => void) | null>(null)
-  const bargeMonitorRetryTimerRef = useRef<number | null>(null)
-  const bargeMonitorFailuresRef = useRef(0)
-  const bargeMonitorWarnedRef = useRef(false)
   const bargeCapturePendingRef = useRef(false)
   const bargedRef = useRef(false)
   // Reply text that was playing when the barge tripped ('' for a
@@ -419,20 +420,11 @@ export function useVoiceConversation({
   // outlive the hook (a stray tick hits a torn-down window, and an armed gate unmounted mid-turn
   // would still say "Checking that now." and later progress lines from a closed composer).
   const cancelFallbackPollRef = useRef<(() => void) | null>(null)
-  const bargeFallbackRef = useRef<(() => void) | null>(null)
-
-  const clearBargeMonitorRetry = () => {
-    if (bargeMonitorRetryTimerRef.current !== null) {
-      window.clearTimeout(bargeMonitorRetryTimerRef.current)
-      bargeMonitorRetryTimerRef.current = null
-    }
-  }
 
   useEffect(
     () => () => {
-      clearBargeMonitorRetry()
+      listener.bargeRetry.reset()
       cancelFallbackPollRef.current?.()
-      bargeFallbackRef.current = null
       stopBargeMonitorRef.current?.()
       stopBargeMonitorRef.current = null
       ackGate.reset()
@@ -483,11 +475,8 @@ export function useVoiceConversation({
   }, [handle, listener])
 
   const dropSpeechSession = () => {
-    clearBargeMonitorRetry()
-    bargeMonitorFailuresRef.current = 0
-    bargeMonitorWarnedRef.current = false
+    listenerRef.current?.bargeRetry.reset()
     cancelFallbackPollRef.current?.()
-    bargeFallbackRef.current = null
     stopBargeMonitorRef.current?.()
     stopBargeMonitorRef.current = null
     dropBargeTake()
@@ -652,7 +641,7 @@ export function useVoiceConversation({
           // Silence, or the reply's own tail heard by a take that opened right
           // after it finished playing over speakers (same echo guard as a barge
           // capture): re-listen instead of submitting.
-          if (isIgnoredVoiceTranscript(transcript) || heardOwnReply(transcript, result, takeEndedAt)) {
+          if (isBackgroundNoise(transcript) || heardOwnReply(transcript, result, takeEndedAt)) {
             resumeAfterEmptyTake(enabledRef.current)
 
             return
@@ -986,11 +975,7 @@ export function useVoiceConversation({
           return
         }
 
-        if (isIgnoredVoiceTranscript(transcript)) {
-          if (transcript) {
-            takeVoicePlaybackInterrupted()
-          }
-
+        if (!transcript) {
           resumeListening()
 
           return
@@ -1024,7 +1009,8 @@ export function useVoiceConversation({
         // phase trigger. A transcript matching what was being spoken is
         // Hermes hearing itself — treat it as silence: no submit, and clear
         // the interruption latch so a later real turn isn't annotated.
-        if (isTtsEcho(transcript, echoSource)) {
+        // The same goes for a phrase looped by background audio.
+        if (isNotTheUser(transcript, echoSource)) {
           takeVoicePlaybackInterrupted()
           resumeListening()
 
@@ -1135,11 +1121,7 @@ export function useVoiceConversation({
       return
     }
 
-    if (stopBargeMonitorRef.current || bargeMonitorRetryTimerRef.current !== null) {
-      return
-    }
-
-    if (bargeMonitorFailuresRef.current > BARGE_MONITOR_MAX_RETRIES) {
+    if (stopBargeMonitorRef.current || listener.bargeRetry.holdsMonitor()) {
       return
     }
 
@@ -1189,13 +1171,8 @@ export function useVoiceConversation({
             return
           }
 
-          bargeMonitorFailuresRef.current += 1
-
-          if (bargeMonitorFailuresRef.current <= BARGE_MONITOR_MAX_RETRIES) {
-            clearBargeMonitorRetry()
-            bargeMonitorRetryTimerRef.current = window.setTimeout(() => {
-              bargeMonitorRetryTimerRef.current = null
-
+          listener.bargeRetry.failed(
+            () => {
               if (
                 awaitingSpokenResponseRef.current ||
                 statusRef.current === 'thinking' ||
@@ -1203,20 +1180,9 @@ export function useVoiceConversation({
               ) {
                 arm()
               }
-            }, BARGE_MONITOR_RETRY_DELAY_MS)
-
-            return
-          }
-
-          if (!bargeMonitorWarnedRef.current) {
-            bargeMonitorWarnedRef.current = true
-            notify({
-              id: 'voice-barge-in-unavailable',
-              kind: 'warning',
-              title: voiceCopy.microphoneFailed,
-              message: voiceCopy.bargeInUnavailable || voiceCopy.microphoneFailed
-            })
-          }
+            },
+            () => warnBargeInUnavailable(voiceCopy)
+          )
         },
         onSpeech: duringPlayback => {
           // Snapshot what the capture can hold before playback is cut: the text
@@ -1231,15 +1197,12 @@ export function useVoiceConversation({
           const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
           const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
           bargeEchoTextRef.current = audible || wholeReply
-          clearBargeMonitorRetry()
-          bargeMonitorFailuresRef.current = 0
-          bargeMonitorWarnedRef.current = false
+          listener.bargeRetry.reset()
           bargeCapturePendingRef.current = true
           bargedRef.current = true
           ackGate.stopWatching()
           markVoicePlaybackInterrupted()
           stopVoicePlayback()
-          bargeFallbackRef.current?.()
 
           // Stream the interruption from its onset (the shared mic's pre-roll
           // holds the words that tripped the monitor).
@@ -1274,14 +1237,7 @@ export function useVoiceConversation({
     }
 
     arm()
-  }, [
-    ackGate,
-    listener,
-    pendingResponse,
-    submitCapturedUtterance,
-    voiceCopy.bargeInUnavailable,
-    voiceCopy.microphoneFailed
-  ])
+  }, [ackGate, listener, pendingResponse, submitCapturedUtterance, voiceCopy])
 
   // `voice.barge_in` flipping off MID-TURN disarms the live monitor too: the
   // gate above only covers creation, so a config refresh that says barge-in is
@@ -1296,9 +1252,7 @@ export function useVoiceConversation({
         return
       }
 
-      clearBargeMonitorRetry()
-      bargeMonitorFailuresRef.current = 0
-      bargeMonitorWarnedRef.current = false
+      listener.bargeRetry.reset()
       stopBargeMonitorRef.current?.()
       stopBargeMonitorRef.current = null
       dropBargeTake()
@@ -1317,7 +1271,7 @@ export function useVoiceConversation({
     })
 
     return unsubscribe
-  }, [])
+  }, [listener])
 
   const feedSpeechSession = useCallback(
     (responseId: string) =>
@@ -1363,11 +1317,9 @@ export function useVoiceConversation({
         if (cancelFallbackPollRef.current === cancelPoll) {
           cancelFallbackPollRef.current = null
         }
-
-        if (bargeFallbackRef.current === bargeFallback) {
-          bargeFallbackRef.current = null
-        }
       }
+
+      cancelFallbackPollRef.current = cancelPoll
 
       const finishFallback = (barged: boolean, stopped = false) => {
         if (settled) {
@@ -1378,11 +1330,6 @@ export function useVoiceConversation({
         awaitingSpokenResponseRef.current = false
         settleAfterSpeech(barged, stopped)
       }
-
-      const bargeFallback = () => finishFallback(true)
-
-      cancelFallbackPollRef.current = cancelPoll
-      bargeFallbackRef.current = bargeFallback
 
       const playNext = () => {
         if (settled || playing || responseIdRef.current !== responseId) {
@@ -1897,7 +1844,7 @@ export function useVoiceConversation({
         return
       }
 
-      if (response && !bargedRef.current && !bargeCapturePendingRef.current) {
+      if (response) {
         openLiveSpeech(response.id)
 
         return

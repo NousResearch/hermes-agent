@@ -374,6 +374,16 @@ class TestGenerateTitle:
             "Fix login button on desktop"
         )
 
+    @pytest.mark.parametrize("leak", ["<|channel|>final", "<|open|>response", "Fix login<|end|>",
+                                      '{"title": "<|im_start|>assistant"}'])
+    def test_rejects_leaked_control_token(self, fake_llm, leak):
+        """A title model that emits its chat-template token instead of a title is rejected (so the
+        next exchange retries); a token the user typed survives. Port of can1357/oh-my-pi#22502."""
+        fake_llm.push_aux(Text(leak))
+        assert generate_title("fix the login bug") is None
+        fake_llm.push_aux(Text("Explain <|endoftext|> token"))
+        assert generate_title("what does <|endoftext|> do?") == "Explain <|endoftext|> token"
+
     def test_invokes_failure_callback_on_exception(self, fake_llm):
         """failure_callback must fire so the user sees a warning (issue #15775)."""
         captured = []

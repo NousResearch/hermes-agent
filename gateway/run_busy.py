@@ -182,7 +182,8 @@ class GatewayBusySessionMixin:
         running = self._session_state(session_key).turn.running_event()
         actor = running if getattr(running, "user_id", None) is not None else getattr(running, "source", None)
         return MessageEvent(text=text, source=pinned_source, channel_prompt=prompt, allow_gateway_control=False,
-                            user_id=getattr(actor, "user_id", None), user_name=getattr(actor, "user_name", None))
+                            user_id=getattr(actor, "user_id", None), user_name=getattr(actor, "user_name", None),
+                            _pre_dispatch_hook_done=True)  # offered when the input arrived
 
     def _requeue_event_at_front(self, session_key: str, event: MessageEvent, adapter: Any) -> None:
         """Restore *event* at the FIFO head without dropping a staged next turn.
@@ -1211,9 +1212,11 @@ class GatewayBusySessionMixin:
                 return True
             return False  # base adapter queues silently behind the active turn
 
+        # ``_hm_admit_event`` never saw this arrival: run the plugin gate here, before auth as there (#140442).
+        if not event.internal and await self._hm_pre_gateway_dispatch_hook(event, event.source, in_place=True) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True
         # Same authorization gate as the cold path, else unauthorized users in shared threads
         # inject messages into a session they don't own.
-        from gateway.run import _AGENT_PENDING_SENTINEL
         # See #17775. A primary transport can route a turn into a secondary
         # profile, so authorize in the stamped transport scope.
         if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1265,10 +1268,7 @@ class GatewayBusySessionMixin:
         # the run and must NOT replay). FIFO gives each text its own turn (raw merge would join them).
         if not _steer.steered and not _steer.redirected:
             self._queue_or_replace_pending_event(session_key, event)
-        # Store the message so it's processed as the next turn after the current run finishes (or is
-        # interrupted). Skip this for a successful steer — the text already landed inside the run and must
-        # NOT also be replayed as a next-turn user message. Route through _queue_or_replace_pending_event
-        # (the same FIFO infrastructure used by busy queue-mode and /queue) rather than a raw
+        # Route through _queue_or_replace_pending_event (the FIFO of busy queue-mode and /queue), not a raw
         # merge_pending_message_event(merge_text=True). The raw merge newline-joins consecutive TEXT
         # follow-ups into a SINGLE pending turn, destroying message boundaries — so two separate user
         # messages sent while the agent was busy (interrupt mode, or a steer that fell back to queue)

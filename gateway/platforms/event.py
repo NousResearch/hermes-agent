@@ -224,6 +224,9 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    # ``pre_gateway_dispatch`` already let this input through: the busy handler offers it on arrival, so
+    # the dispatch of what that handler queued must not offer it again. An init field, so a copy keeps it.
+    _pre_dispatch_hook_done: bool = field(default=False, kw_only=True, repr=False, compare=False)
     # The runner's private-reply verdict on the turn a synthetic or chain-opening event stands for
     # (``base_delivery_ledger.reply_is_private``); None asks the adapter. An init field, so a copy
     # (``dataclasses.replace``) keeps it.
@@ -377,9 +380,11 @@ class MessageEvent:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only
         instead of to the first sender while it carries the second sender's text. Literal text from
-        either input (``allow_gateway_control`` off) keeps the merged turn literal."""
+        either input (``allow_gateway_control`` off) keeps the merged turn literal, and an input
+        ``pre_gateway_dispatch`` has not seen keeps the merged turn subject to it."""
         self.absorb_reply_expected(other)
         self.allow_gateway_control = self.allow_gateway_control and other.allow_gateway_control
+        self._pre_dispatch_hook_done = self._pre_dispatch_hook_done and other._pre_dispatch_hook_done
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""
         self._absorb_voice_consult(other)

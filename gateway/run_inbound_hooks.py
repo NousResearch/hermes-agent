@@ -132,7 +132,7 @@ class GatewayInboundHooksMixin:
         return False, None
 
     async def _hm_pre_gateway_dispatch_hook(
-        self, event: MessageEvent, source: SessionSource
+        self, event: MessageEvent, source: SessionSource, *, in_place: bool = False
     ) -> Optional[MessageEvent]:
         """Run the ``pre_gateway_dispatch`` plugin hook; None = drop, else the (maybe rewritten) event.
         Results: ``{"action": "skip"}`` → drop; ``{"action": "rewrite", "text"}`` → replace ``event.text``;
@@ -142,9 +142,12 @@ class GatewayInboundHooksMixin:
 
         Once per inbound message, at ingress (here, or ``admit_producer`` for webhook/relay), never
         while an admitted row EXECUTES: a messaging turn already passed it before its commit, and a
-        local CLI/TUI/Desktop turn never fired it on main, so a skip must not drop committed input."""
+        local CLI/TUI/Desktop turn never fired it on main, so a skip must not drop committed input.
+        The busy handler (``run_busy._handle_active_session_busy_message``) offers it on arrival, and
+        what it then queues is dispatched through here later: the event the hook let through is marked,
+        so that dispatch does not offer it again. ``in_place``: rewrite *event* itself, not a copy."""
         from gateway.session_ingress import executing_admission
-        if executing_admission.get():
+        if executing_admission.get() or getattr(event, "_pre_dispatch_hook_done", False):
             return event
         try:
             from hermes_cli.lifecycle import ainvoke_hook as _ainvoke_hook
@@ -172,9 +175,10 @@ class GatewayInboundHooksMixin:
                 _new_text = _result.get("text")
                 if isinstance(_new_text, str):
                     from gateway.session_ingress_context import carry_callback
-                    if getattr(event, '_busy_observed', False):
+                    if in_place or getattr(event, '_busy_observed', False):
                         # Its observer closes the hooks using this exact event. Replacing it loses
                         # the process-local admission handle assigned after this hook returns.
+                        # ``in_place``: the adapter may still queue the object it passed in.
                         _carry_replied_voice_answer(event, event, _new_text)
                         event.text = _new_text
                     else:
@@ -186,6 +190,7 @@ class GatewayInboundHooksMixin:
                 break
             if _action == "allow":
                 break
+        event._pre_dispatch_hook_done = True
         return event
 
     def _hm_quick_commands(self) -> dict:

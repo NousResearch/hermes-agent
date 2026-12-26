@@ -450,6 +450,31 @@ import { THEMES_AREA } from '@hermes/plugin-sdk'
 ctx.register({ id: 'noir', area: THEMES_AREA, data: myDesktopTheme })
 ```
 
+A theme can replace individual `PixelIcon` glyphs with `pixelIcons`. Keys are
+`PixelIconName` values from the SDK. Supply SVG **path data**, not markup, on a
+24 × 24 grid. A positive `strokeWidth` draws an outline; omit it for a solid
+shape. Both use the foreground color of the original control.
+
+```javascript
+ctx.register({
+  id: 'paper',
+  area: THEMES_AREA,
+  data: {
+    ...myDesktopTheme,
+    name: 'paper',
+    label: 'Paper',
+    pixelIcons: {
+      check: { path: 'M4 12L9 17L20 6', strokeWidth: 2 },
+      plus: { path: 'M10 3H14V10H21V14H14V21H10V14H3V10H10Z' }
+    }
+  }
+})
+```
+
+Overrides follow the painted theme, including previews. Unlisted glyphs keep
+their default artwork. The host still controls size, accessibility and RTL
+mirroring. Classic icons and images that do not use `PixelIcon` are unaffected.
+
 Registering a theme lists it; it does not select it. `useTheme()` reads the
 painted appearance (`theme`, `themeName`, `availableThemes`, `resolvedMode`) and
 changes it (`setTheme`, `setMode`, `previewTheme`) from a component:

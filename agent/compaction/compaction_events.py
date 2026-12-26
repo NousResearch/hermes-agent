@@ -18,6 +18,7 @@ import threading
 import uuid
 from typing import Any
 
+from agent.compaction.guard import Trigger, TriggerClass
 from agent.error_classifier import CONTEXT_PRESSURE_REASON_VALUES
 from agent.model_metadata import estimate_messages_tokens_rough
 
@@ -36,15 +37,16 @@ _SCOPES = frozenset({"history", "provider"})
 _METHODS = frozenset({
     "llm_summary", "aux_fallback_main", "deterministic_fallback", "deterministic_prune", "provider", "none",
 })
-_TRIGGERS = frozenset({
-    "manual", "turn_start_threshold", "pre_api", "post_tool", "idle", "engine_preflight", "overflow",
-    "gateway_hygiene", "cache_expiry", "between_turns", "proactive_prune", "provider", "unknown",
-})
+_TRIGGERS = frozenset(t.value for t in Trigger)
 # Every other known trigger is automatic; an unknown or unlisted one asserts nothing.
 _TRIGGER_CLASSES = {
-    "manual": "manual", "overflow": "overflow", "provider": "provider", "unknown": "unknown", "other": "unknown",
+    Trigger.MANUAL.value: TriggerClass.MANUAL.value,
+    Trigger.OVERFLOW.value: TriggerClass.OVERFLOW.value,
+    Trigger.PROVIDER.value: TriggerClass.PROVIDER.value,
+    Trigger.UNKNOWN.value: TriggerClass.UNKNOWN.value,
+    "other": TriggerClass.UNKNOWN.value,
 }
-_TRIGGER_CLASS_VALUES = frozenset({"auto", "manual", "overflow", "provider", "unknown"})
+_TRIGGER_CLASS_VALUES = frozenset(c.value for c in TriggerClass)
 # The error-classifier reasons whose recovery compresses with ``trigger="overflow"``.
 _OVERFLOW_REASONS = CONTEXT_PRESSURE_REASON_VALUES
 _OUTCOMES = frozenset({"committed", "aborted", "failed", "skipped", "blocked"})

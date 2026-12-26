@@ -22,7 +22,7 @@ from agent.compaction.prepared_compaction import (
     note_output_reserve,
     prefix_identities,
 )
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn_preflight import compress_after_tool_results
 from run_agent import AIAgent
 from tests.waiting import wait_until
 
@@ -418,7 +418,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
     try:
         with (
             patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
-            patch("agent.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+            patch("agent.compaction.turn_preflight._proactive_tool_result_prune") as proactive_prune,
         ):
             verdict = compress_after_tool_results(
                 agent,

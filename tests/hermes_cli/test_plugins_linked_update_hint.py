@@ -52,3 +52,26 @@ def test_named_verb_on_a_linked_plugin_says_where_to_update_it(tmp_path, monkeyp
 
     shown = capsys.readouterr().out
     assert str(checkout) in shown and "Pull updates in that checkout" in shown
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("action", ["dashboard_update_user_plugin", "dashboard_remove_user_plugin"])
+def test_dashboard_explains_how_to_manage_an_externally_linked_checkout(tmp_path, monkeypatch, action):
+    from hermes_cli import plugins_cmd
+
+    plugins = tmp_path / "home" / "plugins"
+    plugins.mkdir(parents=True)
+    checkout = _checkout(tmp_path / "src[bold]" / "plug")
+    link = plugins / "alias"
+    link.symlink_to(checkout, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(plugins.parent))
+
+    result = getattr(plugins_cmd, action)("alias")
+
+    assert result["ok"] is False
+    assert result["reason"] == "linked"
+    assert result["resolved"] == str(checkout.resolve())
+    assert str(checkout.resolve()) in result["error"]
+    assert "Pull updates in that checkout" in result["error"]
+    assert "delete the link" in result["error"]
+    assert link.is_symlink() and (checkout / ".git" / "config").is_file()

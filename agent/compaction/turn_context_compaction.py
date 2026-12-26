@@ -111,7 +111,9 @@ def _refund_api_call(agent: Any, api_call_count: int) -> int:
     # compression again on the same transcript with the wait budget already spent.
     api_call_count -= 1
     agent._api_call_count = api_call_count
-    agent.iteration_budget.refund()
+    # begin_iteration counted a grace call without charging the iteration budget.
+    if getattr(agent, "_current_call_is_grace", False) is not True:
+        agent.iteration_budget.refund()
     return api_call_count
 
 

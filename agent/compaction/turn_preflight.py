@@ -19,6 +19,7 @@ from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     PRE_API_COMPRESSION_STATUS_TEMPLATE, _reset_read_dedup_caches, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
+    request_exceeds_model_window,
 )
 from agent.compaction.conversation_compression_feasibility import ensure_compression_feasibility_checked
 from agent.compaction.prepared_compaction import defer_for_running_prepared
@@ -59,6 +60,14 @@ class PreflightGateVerdict:
     _provider_overflow_recovery_pending: Any
     _last_preflight_pressure: Any
     result: Optional[dict[str, Any]] = None
+
+
+def _refund_skipped_compression(v: PreflightGateVerdict, moa_prepared_request: Any) -> None:
+    """No summary committed: refund the attempt and leave the progress blocker unarmed."""
+    v.compression_attempts -= 1
+    v._last_preflight_pressure = None
+    if v.pending_moa_prepared_request is moa_prepared_request:
+        v.pending_moa_prepared_request = None
 
 
 def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any) -> bool:
@@ -115,7 +124,8 @@ def run_preflight_compression(
     call/budget in every branch (skip, re-run, timeout) so ``api_call_count`` never
     over-reports; a lock/transient skip, or a proactive pass that timed out on a request
     that fits the window (sent uncompressed), refunds the attempt and leaves the progress
-    blocker unarmed. A forced provider-overflow preflight that any gate blocks fails
+    blocker unarmed. A lock skip above a known window asks the user to retry once the
+    other pass finishes. A forced provider-overflow preflight that any gate blocks fails
     closed (llama.cpp may silently truncate). ``turn_compaction_guard`` may pause the elective
     pass for the rest of the turn (#163542); a provider-proven overflow pass never consults it."""
     from agent.conversation_loop import (
@@ -206,6 +216,7 @@ def run_preflight_compression(
         from agent.interrupt_control import (
             detach_undispatched_steer_rows,
             reattach_undispatched_steer_rows,
+            take_back_undispatched_steers,
         )
         _detached_steers = detach_undispatched_steer_rows(agent, v.messages)
         try:
@@ -240,15 +251,10 @@ def run_preflight_compression(
                 v._compression_timeout_exhausted = True
                 v._turn_exit_reason = "context_compression_timeout"
                 return _done("break")
-            if _send_uncompressed or (v.messages is _pre_api_input and (
-                compression_skipped_due_to_lock(agent) or compression_blocked_transiently(agent)
-            )):
-                # No summary committed (timed out on a fitting request, lock held, cooldown):
-                # refund the attempt and leave the progress blocker unarmed.
-                v.compression_attempts -= 1
-                v._last_preflight_pressure = None
-                if v.pending_moa_prepared_request is moa_prepared_request:
-                    v.pending_moa_prepared_request = None
+            _unchanged = v.messages is _pre_api_input
+            _lock_skipped = _unchanged and compression_skipped_due_to_lock(agent)
+            if _send_uncompressed or _lock_skipped or (_unchanged and compression_blocked_transiently(agent)):
+                _refund_skipped_compression(v, moa_prepared_request)
             else:
                 _reset_retry_state_after_compaction(agent)
                 turn_compaction_guard.note_compaction(
@@ -281,6 +287,17 @@ def run_preflight_compression(
                 return _done("continue")
         finally:
             reattach_undispatched_steer_rows(v.messages, _detached_steers)
+        if _lock_skipped and request_exceeds_model_window(agent, request_pressure_tokens) is True:
+            # This return bypasses finalize_turn. Hand back any staged correction
+            # before persisting the turn that never reached the provider.
+            from agent.turn_finalizer import _settle_leftover_steer
+
+            take_back_undispatched_steers(agent, v.messages)
+            v.api_call_count = _refund_api_call(agent, v.api_call_count)
+            agent._persist_session(v.messages, v.conversation_history)
+            result = _compression_deferred_result(agent, v.messages, v.api_call_count)
+            _settle_leftover_steer(agent, result)
+            return _done("return", result)
     elif provider_overflow_preflight and _compression_cooldown:
         # Provider proved the request cannot fit and the compressor is unavailable:
         # don't resend; let the next user turn retry after cooldown.

@@ -147,6 +147,9 @@ def test_quota_with_context_advice_is_not_a_window(unit):
 @pytest.mark.parametrize("message, expected", [
     ("Tokens per minute. Current context length is 36000 tokens. Maximum context length is 32768 tokens.", 32768),
     ("Prompt is too long: max_model_len=32768. Reduce context or output tokens.", 32768),
+    ("The prompt does not fit: it is 40000 tokens and the context is 32768. Reduce output tokens.", 32768),
+    ("The prompt does not fit: it is 40000 tokens and the context is 6000 tokens per minute.", None),
+    ("The prompt does not fit: it is 40000 tokens and the context is 6000 output tokens.", None),
     ("tokens /min: Limit 6000. Reduce context.", None),
     ("Request too large on tokens per minute. Current context window is 36000. Context limit: 32768.", 32768),
     ("TPM: Current context window is 36000.", None),

@@ -127,6 +127,45 @@ def test_correction_drained_after_the_interrupt_but_never_dispatched_stays_unrea
     assert not any(TRANSFER in text for text in transcript), transcript
 
 
+def test_over_window_lock_defer_returns_undispatched_correction(tmp_path):
+    """A preflight defer after a tool run must leave the queued correction unread."""
+    db = SessionDB(tmp_path / "state.db")
+    agent = _agent(db)
+    agent.compression_enabled = True
+    agent.context_compressor.context_length = 262_144
+    agent.context_compressor.threshold_tokens = 196_608
+    _DURING_TOOL.append(lambda: agent.steer("use yaml"))
+    _DURING_TOOL.append(lambda: agent.steer(TRANSFER, ticket="unsent"))
+    call = SimpleNamespace(id="c1", type="function", function=SimpleNamespace(name=_PROBE, arguments="{}"))
+    agent._interruptible_api_call = MagicMock(side_effect=[
+        _mock_response(content=None, finish_reason="tool_calls", tool_calls=[call]),
+        _mock_response(content="unexpected second call", finish_reason="stop"),
+    ])
+
+    def busy(messages, system_message, **kwargs):
+        assert kwargs["trigger"] == "pre_api"
+        agent._compression_skipped_due_to_lock = True
+        return messages, system_message
+
+    agent._compress_context = busy
+    try:
+        with patch("agent.turn_request_assembly.anchored_context_tokens", side_effect=[100, 264_936]):
+            result = agent.run_conversation("do the task")
+        agent._interruptible_api_call.assert_called_once()
+        assert result["compression_deferred"] is True
+        assert result["api_calls"] == agent.iteration_budget.used == 1
+        for rows in (result["messages"], db.get_messages(SESSION)):
+            assert any(row["role"] == "tool" for row in rows)
+            assert not any(TRANSFER in (row.get("content") or "") for row in rows)
+            assert not any("use yaml" in (row.get("content") or "") for row in rows)
+        assert result["pending_steer"] == "use yaml"
+        assert agent.withdraw_steer("unsent") is True
+        assert agent.withdraw_steer("unsent") is False
+        assert agent._drain_pending_steer() is None
+    finally:
+        db.close()
+
+
 def test_correction_dispatched_before_the_interrupt_is_never_handed_back(tmp_path):
     agent, result, calls, promises, _transcript = _run(tmp_path, interrupt_during_second_call=True)
     assert result["interrupted"] is True and len(calls) == 2

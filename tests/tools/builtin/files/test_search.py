@@ -504,6 +504,44 @@ def test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers(tmp_path):
     assert any("kept_dir" in f for f in r.files) and not any("ignored_dir" in f for f in r.files)
 
 
+def test_git_check_ignore_handles_non_ascii_paths(tmp_path):
+    if shutil.which("git") is None:
+        return
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("忽略/\n", encoding="utf-8")
+    (repo / "忽略").mkdir()
+    (repo / "kept.txt").write_text("hit\n", encoding="utf-8")
+    (repo / "忽略" / "hit.txt").write_text("hit\n", encoding="utf-8")
+
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(repo)), cwd=str(repo))
+    r = ops.search("hit", path=str(repo), target="content", output_mode="files_only")
+    assert r.error is None
+    assert any(f.endswith("kept.txt") for f in r.files)
+    assert not any("忽略" in f for f in r.files)
+
+
+def test_git_check_ignore_handles_non_ascii_paths_files_mode(tmp_path):
+    # Same shape as test_git_fsmonitor_hardening_hidden_dirs_and_permission_helpers:
+    # target="files" is the only mode that reaches _filter_gitignored_paths, so this
+    # is red before core.quotePath=false and green after it.
+    if shutil.which("git") is None:
+        return
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("忽略_dir/\n", encoding="utf-8")
+    (repo / "忽略_dir").mkdir()
+    (repo / "kept_dir").mkdir()
+
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(repo)), cwd=str(repo))
+    r = ops.search("*_dir", path=str(repo), target="files")
+    assert r.error is None
+    assert any("kept_dir" in f for f in r.files)
+    assert not any("忽略" in f for f in r.files)
+
+
 @pytest.mark.platforms("linux", "macos")
 def test_completeness_spaced_filenames_and_permission_degradation(tmp_path):
     if os.geteuid() == 0:

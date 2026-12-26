@@ -1110,7 +1110,7 @@ class Searcher:
             return paths
 
         result = self.shell.run(
-            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -C {escaped_root} -c core.quotePath=false check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
             stdin_data="\n".join(paths),
         )

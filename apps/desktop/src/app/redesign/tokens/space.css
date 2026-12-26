@@ -276,6 +276,15 @@
   :root[data-shell='portal'][data-developer-rail] [data-band-end='window'] {
     --portal-band-trail-inset: 0rem;
   }
+
+  /* Companion to portal-controls.css: when a desktop overlay page scroller starts below the 48px
+     self-drawn window controls, collapse its internal page top padding so titles stay at the same y. */
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-overlay-surface][data-page-surface]:not([data-in-tile])
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll) {
+    --portal-page-top: 0px;
+    --portal-page-top-breadcrumb: 0px;
+  }
 }
 
 /* Medium (breakpoints.ts: max-width 1023.98px). */

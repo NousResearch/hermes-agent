@@ -43,7 +43,7 @@ def _live_user_texts(db):
 
 @pytest.mark.parametrize("held_in_tail", [True, False])
 def test_concurrent_identical_user_append_survives_in_place_commit(tmp_path, held_in_tail):
-    from agent import compression_lock_attestation as attestation
+    from agent.compaction import compression_lock_attestation as attestation
     from agent.conversation_compression import compress_context
 
     db = storage_handle(tmp_path)

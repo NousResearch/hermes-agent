@@ -23,7 +23,7 @@ from agent.stream_single_writer import claim_stream_writer, stream_writer_is_cur
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
-from agent.usage_anchor import set_usage_anchor
+from agent.compaction.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
@@ -222,9 +222,10 @@ def _record_codex_app_server_usage(agent, turn, messages=None, *, adjudicate: bo
         except Exception:
             logger.debug("codex app-server usage update failed", exc_info=True)
     if adjudicate and isinstance(messages, list):
-        from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
+        from agent.compaction.usage_anchor import capture_usage_anchor, set_usage_anchor
 
-        anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
+        anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages,
+                                      previous=getattr(agent, "_usage_anchor", None))
         if anchor is not None:
             set_usage_anchor(agent, anchor)
     cost_result = usage_cost_or_unknown(
@@ -303,7 +304,7 @@ def _record_codex_app_server_compaction(agent, turn, *, approx_tokens: int | Non
                   }))
     if not force:
         # Hermes-forced compactions are recorded by their compress_context attempt; this one Codex ran alone.
-        from agent.compaction_events import publish_provider_native
+        from agent.compaction.compaction_events import publish_provider_native
         publish_provider_native(agent)
     return True
 
@@ -854,7 +855,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     # Defense in depth for compression.checkpoint_required: agent init refuses the combination, but
     # api_mode is mutable. Explicit-True check matches compress_context().
     if getattr(agent, "compression_checkpoint_required", False) is True:
-        from agent.conversation_compression_checkpoint import _checkpoint_blocked
+        from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked
         raise _checkpoint_blocked("codex_app_server owns the authoritative thread and compacts it "
                                   "without a truthful pre-compaction transcript boundary")
     _ensure_codex_session(agent, messages)

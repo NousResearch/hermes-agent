@@ -427,6 +427,11 @@ class MessageEvent:
         """
         return _ATTACHMENT_REF_RE.sub("", (self.text or "").lstrip()).lstrip()
 
+    def replace_command(self, prompt: str) -> None:
+        """Send *prompt* in place of the typed command, keeping the attachment refs ahead of it."""
+        text = (self.text or "").lstrip()
+        self.text = text[:len(text) - len(self._command_text())] + prompt
+
     def is_command(self) -> bool:
         """Check if this is a command message (e.g., /new, /reset)."""
         return self.allow_gateway_control and self._command_text().startswith("/")

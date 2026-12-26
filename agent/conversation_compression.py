@@ -27,30 +27,48 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from agent import compression_lock_attestation
+from agent.compaction import compression_lock_attestation
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
-from agent.context_compressor_summary import accepts_keyword_argument
+from agent.compaction.summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.context_engine.host import (
     PENDING_CONTEXT_ENGINE_NOTIFICATION, CompactionLifecycle, DeferredEngineNotice, start_engine_attempt,
 )
-from agent.conversation_compression_codex import _compress_context_via_codex_app_server
-from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.compaction.conversation_compression_codex import _compress_context_via_codex_app_server
+from agent.compaction.native_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
 from agent.tool_guardrails import _reset_read_dedup_caches
 from agent.turn_identity_projection import compress_keeping_turn, publish_selected_candidate, record_selection
-from agent.conversation_compression_deadline import (
+from agent.compaction.conversation_compression_deadline import (
     CompressionClock, _prior_timeout_failures, request_exceeds_model_window, resolve_context_compression_timeouts,
 )
-from agent.conversation_compression_scaffolding import (
+from agent.compaction.conversation_compression_attempt import (
+    _COMPRESSOR_ATTEMPT_STATE_FIELDS, _COMPRESSOR_COOLDOWN_STATE_FIELDS, _snapshot_compressor_attempt_state, _COMPRESSOR_ATTEMPT_LOCK, _COMPRESSOR_ATTEMPT_GENERATION, _compressor_attempt_serial_lock, _claim_compressor_attempt, _compressor_attempt_is_current, _mark_compressor_working_attempt, _raise_if_stale_attempt, _caller_attempt_is_current, _working_attempt_is_current, _install_compression_cancelled_check, _clear_compression_cancelled_check_if_owner, _restore_compressor_attempt_state,
+)
+from agent.compaction.conversation_compression_feasibility import (
+    _direct_messages_for_pre_compress_memory, _emit_feasibility_notice, _lower_threshold_to_aux_context, _aux_inherits_main_route, _configured_compression_context_length, _configured_custom_providers, check_compression_model_feasibility, replay_compression_warning,
+)
+from agent.compaction.conversation_compression_anchors import (
+    conversation_history_after_compression, _is_real_user_message, _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE, _steer_markers, _message_contains_busy_steer, _extract_steer_text_from_message, _compressed_has_busy_steer, _replace_message_content, _PRUNED_SKILL_RELOAD_NOTICE_HEADER, _pruned_skill_reload_notice, _merge_anchor_into_user_message, CompressedUserTurnOutcome, _insert_real_user_anchor, _ensure_compressed_has_user_turn, _messages_match_scoped_identity, _stamp_scoped_twins,
+)
+from agent.compaction.conversation_compression_fence import CompressionCommitFence
+from agent.compaction.conversation_compression_lease import (
+    _CompressionActivityHeartbeat,
+    _CompressionLease,
+    _CompressionLockLeaseRefresher,
+    _release_compression_lock,
+    _resolve_lock_api,
+)
+from agent.compaction.row_kinds import is_real_user_message as _row_is_real_user_message
+from agent.compaction.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
     strip_stale_todo_snapshot_from_merge_prefix,
 )
-from agent.conversation_compression_telemetry import (
+from agent.compaction.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
-from agent.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
+from agent.compaction.manual_compression_feedback import CompressionOutcome, compression_aborted_warning
 from agent.memory_delta import drop_superseded_notes
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
@@ -58,14 +76,12 @@ from agent.model_metadata import estimate_messages_tokens_rough, estimate_reques
 from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
-from agent.usage_anchor import set_usage_anchor
+from agent.compaction.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
-from session_rules.session_ids import new_session_id as mint_session_id
-from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
-from agent.conversation_compression_store import (
-    UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
-    _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
+from agent.compaction.conversation_compression_watermark import held_history_predates_commit, held_watermark
+from agent.compaction.conversation_compression_store import (
+    UNREAD_ROWS_BLOCK, _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows,
+    _read_conversation, _rollback_durable_cooldown,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,7 +104,7 @@ _TERMINAL_COMPRESSION_PROVENANCES = frozenset(
 
 # Split failures are usually transient lease/DB conditions, so use the FIRST
 # timeout-ladder rung (60s), not the 600s summary-provider cooldown.
-# Cooldown armed when a compression SPLIT fails (session_split_failed / rotation rollback, #97948 symptom B).
+# Cooldown armed when a compaction commit fails (session_split_failed, #97948 symptom B).
 _SPLIT_FAILURE_COOLDOWN_SECONDS = 60
 
 COMPACTION_STATUS_MARKER = "Compacting context"
@@ -192,499 +208,27 @@ def _refresh_agent_tool_definitions(agent, undo: Optional[dict] = None) -> bool:
     return bool(added)
 
 
-_COMPRESSOR_ATTEMPT_STATE_FIELDS = (
-    "_previous_summary", "_summary_has_user_turn", "compression_count", "_last_compression_savings_pct",
-    "_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
-    "_verify_compaction_cleared_threshold", "_last_compression_made_progress", "_summary_failure_cooldown_until",
-    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures",
-    "_last_summary_dropped_count",
-    "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
-    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
-    "_last_summary_overload_failure", "_last_summary_server_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
-    "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
-    "_summary_model_fallen_back", "summary_model",
-    "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
-    "_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit",
+# Host-side timeout orchestration and context-engine helpers live in sibling modules; re-exported here.
+from agent.compaction.conversation_compression_timeout import (
+    STALL_INTERRUPTED_FAILURE_CLASS, _COMMIT_OVERRUN_WAIT_SLICE_SECONDS,
+    _CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, _COMPRESS_EXECUTOR_MAX_WORKERS, _join_cancelled_worker,
+    _get_compress_timeout_executor, compression_attempt_stalled, _stall_source_fingerprint,
+    _record_stall_interrupted_backoff, resolve_compression_fallback_route, _stall_retry_routes,
+    _retry_compression_on_fallback_chain, _run_pinned_compression_retry, _await_worker_within_budget,
+    _await_in_flight_commit, _cancel_or_join_worker, _release_cancelled_worker,
+    run_compress_context_with_progress_timeout, _get_context_compression_timeout_state,
+    _set_context_compression_timeout_outcome, reset_context_compression_timeout_outcome,
+    mark_context_compression_timed_out, context_compression_timed_out,
 )
-
-_COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")
-
-
-def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
-    """Copy only the mutable bookkeeping owned by one compression attempt.
-    The allow-list avoids copying clients, DB handles, locks and plugin resources; missing fields are ignored
-    so legacy/third-party compressors keep working."""
-    try:
-        values = vars(compressor)
-    except TypeError:
-        return {}
-    selected = {name: values[name] for name in _COMPRESSOR_ATTEMPT_STATE_FIELDS if name in values}
-    # Copy the collection as one object so aliases between fields (notably
-    # _active_compression_telemetry and _last_compression_telemetry) survive.
-    return copy.deepcopy(selected)
-
-
-# Attempt ownership: stall-fallback detaches a timed-out worker and reuses the compressor, so its late unwind could
-# restore a stale snapshot or clear the fallback's cancel check. Generation guards ATTRIBUTE writes; fence, COMMITs.
-
-# --------------------------------------------------------------------------- Attempt ownership (#96634
-# follow-up). The stall-fallback path deliberately DETACHES a timed-out primary worker (fence cancel wins;
-# the future stays on the shared pool) and immediately starts a fallback attempt against the SAME
-# ContextCompressor. Two races follow from that overlap: 1. The late primary's unwind still calls
-# _restore_compressor_attempt_state with the PRIMARY's pre-attempt snapshot. Landing after the fallback's
-# commit, it rolls _previous_summary / cooldown / provenance / telemetry back to pre-primary values —
-# silently discarding fallback-owned state. 2. _compression_cancelled_check is one shared attribute: the
-# late primary's ``finally`` clears the callback the fallback just installed, so the fallback's F4
-# cancellation consult reads None. Both are fixed with a monotonic per-compressor attempt generation,
-# claimed under one module lock. Restores and callback set/clear are keyed to the claiming generation and
-# no-op when a newer attempt owns the compressor. The commit fence still owns COMMIT admission; the
-# generation owns compressor-ATTRIBUTE writes — two different boundaries.
-# ---------------------------------------------------------------------------
-_COMPRESSOR_ATTEMPT_LOCK = threading.Lock()
-
-# The calling attempt's generation rides a ContextVar (not a compressor attribute) so compressor code
-# deep in the call stack can tell ITS OWN attempt apart from whichever attempt currently owns the
-# compressor. A shared attribute can only answer "who owns now", never "am I stale". Set/reset inside
-# _run_summary_dispatch around compress_fn, which always runs in the calling attempt's own thread, so
-# worker and fallback threads each see their own generation. Callers outside the dispatch machinery
-# (manual compress, legacy paths) read None and keep unguarded historical behavior.
-_COMPRESSOR_ATTEMPT_GENERATION: contextvars.ContextVar[Any] = contextvars.ContextVar(
-    "hermes_compressor_attempt_generation", default=None
+from agent.compaction.conversation_compression_context_engine import (
+    context_engine_persistence, context_engine_session_db, close_context_engine_session_db,
+    _notify_context_engine_compression_complete, _queue_context_engine_compression_notification,
+    finalize_context_engine_compression_notification,
 )
-
-
-def _compressor_attempt_serial_lock(compressor: Any) -> Any:
-    """Per-compressor lock serializing the durable cooldown rollback against claims. The process-wide
-    claim lock must stay cheap (every compressor in a gateway shares it), so the slow SQLite write in
-    ``_restore_compressor_attempt_state`` is fenced by THIS lock instead; ``_claim_compressor_attempt``
-    takes it first so a claim on that compressor waits for the restore while other compressors proceed.
-    A slotted/frozen compressor that cannot hold the attribute gets a no-op (its guard is off anyway)."""
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        lock = getattr(compressor, "_compression_attempt_serial_lock", None)
-        if lock is None:
-            lock = threading.Lock()
-            try:
-                compressor._compression_attempt_serial_lock = lock
-            except Exception:
-                return contextlib.nullcontext()
-        return lock
-
-
-def _claim_compressor_attempt(compressor: Any) -> int:
-    """Claim the compressor for a new attempt; return its monotonic generation id.
-    Restores or cancelled-check mutations stamped with an OLDER generation no-op, so a detached late attempt
-    cannot clobber its successor's state."""
-    with _compressor_attempt_serial_lock(compressor), _COMPRESSOR_ATTEMPT_LOCK:
-        generation = int(getattr(compressor, "_compression_attempt_generation", 0) or 0) + 1
-        try:
-            compressor._compression_attempt_generation = generation
-        except Exception:
-            return 0  # slotted/frozen compressor: gen 0 disables the guard (per-instance, so never mixed)
-        return generation
-
-
-def _compressor_attempt_is_current(compressor: Any, generation: int) -> bool:
-    """True when *generation* still owns the compressor (or guard disabled)."""
-    if not generation:
-        return True
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        return int(getattr(compressor, "_compression_attempt_generation", 0) or 0) == generation
-
-
-def _mark_compressor_working_attempt(compressor: Any, generation: int) -> None:
-    """Publish the generation of the attempt that is ACTUALLY running summary work.
-
-    The entry claim is taken before the breaker gates and the per-session lock, so no-op
-    entries (lock sit-outs, transient gates) bump ``_compression_attempt_generation``
-    without doing any work. Candidate supersession must key on this separate marker,
-    published only when the summary dispatch begins, or those no-op claims discard a
-    completed candidate and compression livelocks. Slotted/frozen compressors that
-    cannot hold the attribute keep the entry-generation check as a conservative fallback.
-    """
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        with contextlib.suppress(Exception):
-            compressor._compression_working_attempt_generation = generation
-
-
-def _raise_if_stale_attempt(compressor: Any) -> None:
-    """Unwind the CALLING attempt (its generation rides the ContextVar) as a cancellation when a newer
-    attempt has since begun summary work on *compressor*, so none of the shared-state writes that
-    follow the call site can land."""
-    if not _caller_attempt_is_current(compressor):
-        raise AuxiliaryExplicitCancellation()
-
-
-def _caller_attempt_is_current(compressor: Any) -> bool:
-    """Working-attempt check for the calling attempt's own generation (ContextVar; None → unguarded)."""
-    return _working_attempt_is_current(compressor, _COMPRESSOR_ATTEMPT_GENERATION.get())
-
-
-def _working_attempt_is_current(compressor: Any, generation: Any) -> bool:
-    """True when *generation* is still the last attempt that began summary work.
-
-    Without a published marker (attribute-less compressor, or the attempt never reached
-    dispatch) supersession falls back to the entry-generation ownership check; a compressor
-    that no attempt has ever claimed cannot have been superseded."""
-    if not generation:
-        return True
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        marker = getattr(compressor, "_compression_working_attempt_generation", None)
-        if marker is None:
-            entry_generation = int(getattr(compressor, "_compression_attempt_generation", 0) or 0)
-            return not entry_generation or entry_generation == generation
-        return int(marker) == int(generation)
-
-
-def _install_compression_cancelled_check(compressor: Any, check: Any, generation: int) -> None:
-    """Install the F4 cancellation consult, stamped with its owner attempt."""
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        with contextlib.suppress(Exception):
-            compressor._compression_cancelled_check = check
-            compressor._compression_cancelled_check_owner = generation
-
-
-def _clear_compression_cancelled_check_if_owner(compressor: Any, generation: int) -> bool:
-    """Clear the cancellation consult only when *generation* installed it.
-    Prevents a detached late primary from tearing down a newer fallback's callback. Returns True when cleared."""
-    with _COMPRESSOR_ATTEMPT_LOCK:
-        owner = getattr(compressor, "_compression_cancelled_check_owner", None)
-        if owner is not None and generation and owner != generation:
-            return False
-        with contextlib.suppress(Exception):
-            compressor._compression_cancelled_check = None
-            compressor._compression_cancelled_check_owner = None
-        return True
-
-
-def _restore_compressor_attempt_state(
-    compressor: Any, snapshot: dict[str, Any], *, durable_cooldown_authoritative: Optional[bool] = None,
-    durable_cooldown_state: Optional[dict[str, Any]] = None, attempt_generation: Optional[int] = None,
-) -> None:
-    """Restore the per-attempt snapshot after a pre-commit hard cancel.
-    A restore stamped with a stale ``attempt_generation`` no-ops so a timed-out primary's late unwind cannot
-    roll back state owned by the fallback attempt.
-
-    ``attempt_generation`` (when provided) is the claim the calling attempt took via
-    :func:`_claim_compressor_attempt`. See #96634.
-    """
-    if attempt_generation is not None and not _compressor_attempt_is_current(compressor, attempt_generation):
-        logger.warning(
-            "Skipping stale compressor attempt-state restore: attempt "
-            "generation %s no longer owns the compressor (current: %s). A newer (stall-fallback) attempt's state is preserved.",
-            attempt_generation, getattr(compressor, "_compression_attempt_generation", None),
-        )
-        return
-    restored = copy.deepcopy(snapshot)
-    # Re-validate AND run the durable rollback under this compressor's serial lock: the slow DB
-    # write used to sit between the first ownership check and this re-check, so a fallback
-    # claiming mid-restore could have its freshly written cooldown row overwritten by this
-    # attempt's stale snapshot row. _claim_compressor_attempt takes the same per-compressor
-    # lock, so the write is serialized against claims on THIS compressor without stalling
-    # every other compressor behind the process-wide claim lock. The row still lands BEFORE
-    # the in-memory restore so the next refresh cannot overwrite the rollback.
-    with _compressor_attempt_serial_lock(compressor):
-        with _COMPRESSOR_ATTEMPT_LOCK:
-            lost = attempt_generation and int(getattr(compressor, "_compression_attempt_generation", 0) or 0) != attempt_generation
-        if lost:
-            logger.warning(
-                "Skipping stale compressor attempt-state restore at write "
-                "time: attempt generation %s lost the compressor mid-restore.", attempt_generation,
-            )
-            return
-        # Success clears the durable cooldown pre-commit; recreate/clear that row BEFORE
-        # restoring in-memory values or the next refresh overwrites the rollback. Never
-        # turn unknown durable state / unpersisted local cooldowns into DB writes.
-        if (
-            "_summary_failure_cooldown_until" in snapshot
-            and durable_cooldown_authoritative is not False
-            and (durable_cooldown_authoritative is True or not bool(snapshot.get("_cooldown_persist_failed", False)))
-        ):
-            _rollback_durable_cooldown(compressor, snapshot, durable_cooldown_authoritative, durable_cooldown_state)
-        for name, value in restored.items():
-            setattr(compressor, name, value)
-
-
-class CompressionCommitFence:
-    """Fence timeout cancellation against post-summary session mutation.
-    The sync worker thread cannot be killed; the fence makes the commit boundary deterministic: cancellation
-    wins before mutation starts, or waits for an already-started commit to finish completely."""
-
-    def __init__(self, total_ceiling_seconds: float | None = None) -> None:
-        self._lock = threading.Lock()
-        self._cancelled = False
-        self._commit_started = False
-        # Readable WITHOUT the lock (begin_commit holds it until finish_commit): hosts see a hung commit.
-        # Lock-free commit-phase marker (#76354 review F1). ``begin_commit`` RETAINS ``self._lock`` until
-        # ``finish_commit``, so any host-side observation that needs the lock (``try_cancel_before_commit``)
-        # blocks/space-outs for the whole commit. This Event is set inside ``begin_commit`` while the lock
-        # is held but is READABLE WITHOUT the lock, so a host can observe "a commit was admitted and may be
-        # in flight" even while the commit itself is hung — which is exactly when the overrun warning must
-        # be able to fire.
-        self._commit_phase = threading.Event()
-        # Set on ANY host unwind without the fence lock so FUTURE commits are blocked; bool store is atomic.
-        # Lock-free admission revocation (#76354 review F2). Set by :meth:`revoke_commit_admission` on ANY
-        # host unwind (KeyboardInterrupt, cancellation, unexpected exception) without touching the fence
-        # lock, so a host that cannot afford to block behind an in-flight commit can still guarantee no
-        # FUTURE commit is admitted.
-        self._admission_revoked = False
-        # Holder-scoped release published by the worker once it owns the durable lock (no ABA on a NEW holder).
-        # Holder-qualified durable-lock release hook (#76354 review F4; transplanted from PR #71569 by
-        # @ciabata-git). The worker publishes an idempotent, holder-scoped release callable once it owns the
-        # durable compression lock; a timed-out host invokes it to free the lease without racing a NEW
-        # holder (DB release is holder-qualified, so a stale release can never delete a replacement's row —
-        # no ABA).
-        self._lock_release_guard = threading.Lock()
-        self._cancelled_lock_release: Optional[Callable[[], None]] = None
-        self._cancelled_lock_release_requested = False
-        # Touched per streamed token so waiters tell SLOW-but-alive from HUNG (no fixed wall-clock kill).
-        self.clock = CompressionClock(time.monotonic)
-        self._last_progress = time.monotonic()
-        self._progress_observed = False
-        self._deadline: float | None = None
-        self._hard_deadline: float | None = None
-        self._retain_cancelled_lock_until_worker_done = False
-        # Set once the active-row watermark is captured: later rows survive as tail, so hosts may keep admission.
-        self._commit_watermark_fenced = False
-        if total_ceiling_seconds is not None:
-            self.set_total_ceiling_seconds(total_ceiling_seconds)
-
-    def set_total_ceiling_seconds(self, seconds: float) -> None:
-        """Arm the wall-clock deadline shared by the host and worker."""
-        seconds = float(seconds)
-        if seconds <= 0:
-            raise ValueError("total compression ceiling must be positive")
-        self._deadline = self._capped(time.monotonic() + seconds)
-
-    def set_precommit_deadline_monotonic(self, deadline: float) -> None:
-        """Arm one absolute pre-commit deadline shared across route attempts (primary + stall retry)."""
-        deadline = float(deadline)
-        if deadline <= 0:
-            raise ValueError("compression deadline must be positive")
-        self._deadline = self._capped(deadline)
-
-    def cap_deadline_monotonic(self, hard_deadline: float | None) -> None:
-        """Outer limit (``context_hard_ceiling_seconds``) that no arm or prompt-reading extension passes."""
-        with self._lock:
-            self._hard_deadline = hard_deadline
-            self._deadline = None if self._deadline is None else self._capped(self._deadline)
-
-    def _capped(self, deadline: float) -> float:
-        return deadline if self._hard_deadline is None else min(deadline, self._hard_deadline)
-
-    def extend_deadline(self, seconds: float) -> bool:
-        """Push the armed deadline back by *seconds* (time llama-server spent reading the prompt). A cancelled
-        attempt or a passed deadline stays final, so a late progress chunk can't revive it; while a commit or a
-        cancellation holds the lock there is nothing to extend."""
-        if seconds <= 0 or not self._lock.acquire(blocking=False):
-            return False
-        try:
-            alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
-            if alive:
-                self._deadline = self._capped(self._deadline + seconds)
-            return alive
-        finally:
-            self._lock.release()
-
-    def touch_progress(self) -> None:
-        """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
-        self._last_progress = time.monotonic() - self.clock.credit()
-        self._progress_observed = True
-
-    @property
-    def progress_observed(self) -> bool:
-        """Whether semantic provider progress was reported for this attempt."""
-        return self._progress_observed
-
-    @property
-    def deadline_exceeded(self) -> bool:
-        deadline = self.deadline_monotonic
-        return deadline is not None and time.monotonic() >= deadline
-
-    @property
-    def deadline_monotonic(self) -> float | None:
-        """Live absolute deadline, including prompt reading and loopback suspend credit."""
-        return None if self._deadline is None else self._deadline + self.clock.credit()
-
-    def seconds_since_progress(self) -> float:
-        """Seconds since the worker last reported forward progress."""
-        return max(0.0, time.monotonic() - self.clock.credit() - self._last_progress)
-
-    def cancel_before_commit(self, cancel_event: Any = None) -> bool:
-        """Cancel a pending commit (``True``), or block until an active commit finishes (``False``)."""
-        with self._lock:
-            if not self._commit_started:
-                self._cancelled = True
-            if cancel_event is not None:
-                cancel_event.set()
-            return not self._commit_started
-
-    def try_cancel_before_commit(self) -> Optional[bool]:
-        """Non-blocking :meth:`cancel_before_commit`; ``None`` while an active commit owns the fence."""
-        if not self._lock.acquire(blocking=False):
-            return None
-        try:
-            if not self._commit_started:
-                self._cancelled = True
-            return not self._commit_started
-        finally:
-            self._lock.release()
-
-    def begin_commit(self, cancel_event: Any = None) -> bool:
-        """Atomically admit commit unless a hard cancellation already won."""
-        self._lock.acquire()
-        if self.is_cancelled or self._admission_revoked or (cancel_event is not None and bool(cancel_event.is_set())):
-            self._cancelled = True
-            self._lock.release()
-            if self._admission_revoked:
-                # A revoke that lost the fence-lock race deferred its lease release; commit refused: release now.
-                self.release_cancelled_compression_lock()
-            return False
-        self._commit_started = True
-        # Set under the fence lock so commit_in_flight is never True for a commit that lost to cancellation.
-        self._commit_phase.set()
-        return True
-
-    def finish_commit(self) -> None:
-        """Leave a commit boundary entered by :meth:`begin_commit`."""
-        self._commit_phase.clear()
-        self._lock.release()
-        if self._admission_revoked:
-            # A revoke during THIS commit deferred its lease release (never free mid-mutation); release now.
-            self.release_cancelled_compression_lock()
-
-    @property
-    def commit_in_flight(self) -> bool:
-        """Lock-free read: an admitted commit is in progress (hosts reach the overrun loop on a hung commit)."""
-        return self._commit_phase.is_set()
-
-    @property
-    def is_cancelled(self) -> bool:
-        """True after cancellation won before the commit boundary."""
-        return self._cancelled or self._admission_revoked or self.deadline_exceeded
-
-    def retain_compression_lock_until_worker_done(self) -> None:
-        """Prevent a timed-out live worker from overlapping a retry."""
-        self._retain_cancelled_lock_until_worker_done = True
-
-    def mark_commit_watermark_fenced(self) -> None:
-        """Record a watermark-bounded commit (later rows survive as tail); a detached worker may keep admission.
-
-        Called by the compression worker right after it captures ``get_active_message_watermark()`` under
-        the durable compression lock (#75316/#87484). A watermark-fenced commit archives ONLY rows at or
-        below the watermark; rows appended later — e.g. the user turn the host released at the turn-hold
-        boundary (#97963) — are cloned as live concurrent tail. That is exactly the property a host needs
-        before letting a detached worker keep its commit admission.
-        """
-        self._commit_watermark_fenced = True
-
-    @property
-    def commit_watermark_fenced(self) -> bool:
-        """Lock-free read: the worker's commit is watermark-bounded."""
-        return self._commit_watermark_fenced
-
-    def allow_cancelled_lock_release(self) -> None:
-        """Undo :meth:`retain_compression_lock_until_worker_done` once a bounded join proved the worker exited."""
-        self._retain_cancelled_lock_until_worker_done = False
-
-    def revoke_commit_admission(self) -> None:
-        """Revoke FUTURE commit admission without blocking on the fence lock.
-        An in-flight commit is never abandoned (``begin_commit`` re-checks the flag under the lock). The lease
-        release must not run mid-commit: released now if the lock is free, else deferred to
-        ``finish_commit``/refusal (holder-qualified)."""
-        self._admission_revoked = True
-        if self._lock.acquire(blocking=False):
-            try:
-                self.release_cancelled_compression_lock()
-            finally:
-                self._lock.release()
-
-    # ── Holder-qualified durable-lease cancellation: release is DELETE WHERE
-    # holder = ?, so a stale release can never free a NEW holder's lease (no ABA).
-
-    # ── Holder-qualified durable-lease cancellation (#76354 F4) ────────── Transplanted from PR #71569
-    # (@ciabata-git): the worker publishes an idempotent, holder-scoped release hook once it owns the
-    # durable compression lock, and the host invokes it after winning cancellation. ABA safety comes from
-    # SessionDB.release_compression_lock being holder-qualified (DELETE ... WHERE holder = ?), so a stale
-    # release can never free a NEW holder's lease.
-    def begin_lock_setup(self) -> bool:
-        """Hold the fence across lock acquisition + release-hook publication so a timeout cannot win between."""
-        self._lock.acquire()
-        if self.is_cancelled or self._admission_revoked:
-            self._lock.release()
-            return False
-        return True
-
-    def finish_lock_setup(self) -> None:
-        """Leave a lock setup boundary entered by :meth:`begin_lock_setup`."""
-        self._lock.release()
-
-    def register_cancelled_lock_release(self, release: Callable[[], None]) -> bool:
-        """Publish the worker's holder-qualified release; if cleanup was already requested, run it and return True."""
-        with self._lock_release_guard:
-            self._cancelled_lock_release = release
-            requested = self._cancelled_lock_release_requested
-        if requested:
-            release()
-        return requested
-
-    def clear_cancelled_lock_release(self, release: Callable[[], None]) -> None:
-        """Forget ``release`` after the worker's normal cleanup finishes."""
-        with self._lock_release_guard:
-            if self._cancelled_lock_release is release:
-                self._cancelled_lock_release = None
-
-    def release_cancelled_compression_lock(self) -> None:
-        """After cancellation won: release the worker's lock (a request ahead of hook publication is retained)."""
-        if self._retain_cancelled_lock_until_worker_done:
-            return
-        with self._lock_release_guard:
-            self._cancelled_lock_release_requested = True
-            release = self._cancelled_lock_release
-        if release is not None:
-            release()
-
-
-# Unlike explicit_interrupt, a /stop after the stall window arms the durable backoff (no automatic re-entry).
-# Distinct from ``explicit_interrupt``: a /stop that arrived after the summary stream had already crossed
-# the no-progress stall window (#96775). Ordinary early /stop stays cooldown-neutral; this class arms the
-# durable backoff so the next automatic turn does not re-enter the same stalled strategy.
-STALL_INTERRUPTED_FAILURE_CLASS = "stall_interrupted"
-
-# Daemon pool so a fence-cancelled hung worker cannot block interpreter exit; never shut down per call.
-_compress_timeout_executor = None
-_compress_timeout_executor_lock = threading.Lock()
-
-# Overrun waits proceed in bounded slices so each window logs (escalating); clamped to ceiling for tiny values.
-_COMMIT_OVERRUN_WAIT_SLICE_SECONDS = 30.0
-
-# A worker exiting within the grace proves no provider call is in flight, so its lease may be released even
-# on the total-ceiling path; one that doesn't exit is orphaned behind the poison fence and keeps its lease.
-# Bounded grace given to a fence-cancelled compression worker to actually exit before the host moves on
-# (#97488).
-_CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS = 5.0
-
-
-def _join_cancelled_worker(future: Any, grace_seconds: float) -> bool:
-    """Best-effort bounded join of a fence-cancelled compression worker.
-    Returns True when the future settled within ``grace_seconds`` (thread provably exited); False for a
-    still-running worker, which the caller must treat as an orphan behind the poison fence."""
-    grace = 0.0
-    with contextlib.suppress(TypeError, ValueError):
-        grace = max(float(grace_seconds), 0.0)
-    try:
-        future.result(timeout=grace)
-        return True
-    except concurrent.futures.TimeoutError:
-        # Aliases builtin TimeoutError (3.11+): also raised when the worker DIED with a timeout-class
-        # error. That worker has exited, so report it settled or the caller orphans the lease (#63892).
-        return future.done()
-    except concurrent.futures.CancelledError:
-        # Never started; nothing can be in flight.
-        return True
-    except Exception:
-        # The host already chose the fallback result; the fence keeps the failed attempt from touching state.
-        logger.debug("cancelled compression worker exited with an exception", exc_info=True)
-        return True
+from agent.compaction.conversation_compression_recovery import (
+    _adopt_if_parent_rotated, _adopt_live_compression_child, _hand_off_session_segment, _rebind_session_context,
+    _reopen_orphaned_parent, _session_was_rotated_by_compression, recover_rotated_compression_session,
+)
 
 
 # The executor queue is unbounded and a queued job would run stale, so admission is capped at the worker
@@ -699,7 +243,6 @@ def _join_cancelled_worker(future: Any, grace_seconds: float) -> bool:
 # anything when they eventually return, and each recovery frees its admission slot via the future
 # done-callback, restoring normal service. If a worker NEVER returns, its slot is lost for the process
 # lifetime — bounded, observable degradation instead of an unbounded stale-job queue.
-_COMPRESS_EXECUTOR_MAX_WORKERS = 4
 _compress_admission_lock = threading.Lock()
 _compress_admitted_count = 0
 
@@ -722,603 +265,8 @@ def _release_compression_admission(_future=None) -> None:
             _compress_admitted_count -= 1
 
 
-def _get_compress_timeout_executor():
-    """Return the process-wide compress-timeout DaemonThreadPoolExecutor."""
-    global _compress_timeout_executor
-    executor = _compress_timeout_executor
-    if executor is not None:
-        return executor
-    from agent.daemon_pool import DaemonThreadPoolExecutor
-    with _compress_timeout_executor_lock:
-        if _compress_timeout_executor is None:
-            # Small pool sized for live compress + cancelled workers winding down, not asyncio's min(32, cpu+4).
-            _compress_timeout_executor = DaemonThreadPoolExecutor(
-                max_workers=_COMPRESS_EXECUTOR_MAX_WORKERS, thread_name_prefix="compress-ctx-timeout"
-            )
-        return _compress_timeout_executor
-
-
-def compression_attempt_stalled(
-    *, commit_fence: Optional[CompressionCommitFence], started_at: float, idle_timeout_seconds: Optional[float] = None
-) -> bool:
-    """Return whether a pre-commit cancel landed after the stall window.
-    An early ``/stop`` stays cooldown-neutral; an interrupt after the inactivity budget counts as a stall so
-    the next automatic turn does not blindly retry.
-
-    When the fence (or, without a fence, the attempt clock) has already sat idle for the configured
-    compression inactivity budget, the interrupt is a stalled attempt — the same condition the host timeout
-    uses — and the next automatic turn must not blindly retry that strategy (#96775).
-    """
-    idle = idle_timeout_seconds
-    if idle is None:
-        idle, _ceiling = resolve_context_compression_timeouts()
-    try:
-        idle = float(idle)
-    except (TypeError, ValueError):
-        return False
-    if idle <= 0:
-        return False
-    if commit_fence is not None:
-        try:
-            return float(commit_fence.seconds_since_progress()) >= idle
-        except Exception:
-            return False
-    try:
-        return (time.monotonic() - float(started_at)) >= idle
-    except (TypeError, ValueError):
-        return False
-
-
-def _stall_source_fingerprint(agent: Any, messages: Any, approx_tokens: Optional[int]) -> str:
-    """Identity of the stalled source context + summary strategy."""
-    compressor = getattr(agent, "context_compressor", None)
-    model = getattr(compressor, "summary_model", None) or getattr(agent, "model", None) or ""
-    n_messages = len(messages) if isinstance(messages, list) else 0
-    tokens = 0
-    with contextlib.suppress(TypeError, ValueError):
-        tokens = int(approx_tokens or 0)
-    return f"msgs={n_messages}:tokens={tokens}:model={model}"
-
-
-def _record_stall_interrupted_backoff(
-    agent: Any, *, commit_fence: Optional[CompressionCommitFence], started_at: float, messages: Any,
-    approx_tokens: Optional[int],
-) -> bool:
-    """Persist a stall-interrupted cooldown after snapshot restore.
-    Must run *after* ``_restore_compressor_attempt_state`` so rollback cannot wipe the new row. Returns True
-    when the backoff was recorded."""
-    if not compression_attempt_stalled(commit_fence=commit_fence, started_at=started_at):
-        return False
-    compressor = getattr(agent, "context_compressor", None)
-    # Same timeout cooldown ladder as summary-LLM timeouts (#62452): avoid re-burning the full idle budget
-    # every turn.
-    record = getattr(compressor, "record_timeout_failure", None)
-    if not callable(record):
-        return False
-    error = f"{STALL_INTERRUPTED_FAILURE_CLASS}:{_stall_source_fingerprint(agent, messages, approx_tokens)}"
-    try:
-        record(error, failure_kind="stall_interrupted")
-    except Exception:
-        logger.debug("stall-interrupted compression cooldown persist failed", exc_info=True)
-        return False
-    logger.info(
-        "Recorded stall-interrupted compression backoff (session=%s, %s)", getattr(agent, "session_id", None) or "none",
-        error,
-    )
-    return True
-
-
-def resolve_compression_fallback_route() -> Optional[dict]:
-    """Return the first usable ``auxiliary.compression.fallback_chain`` entry.
-    The aux client applies the chain only from its exception handler, so a silent stall never reaches it; this
-    pins the route onto one bounded retry instead. Only the first complete entry: if it errors, the aux
-    client's own exception path walks the rest. ``None`` when none is usable (skip compression)."""
-    try:
-        from agent.auxiliary_client import _fallback_entry_api_key, _get_auxiliary_task_config
-        chain = _get_auxiliary_task_config("compression").get("fallback_chain")
-    except Exception:
-        logger.debug("compression fallback_chain lookup failed", exc_info=True)
-        return None
-    if not isinstance(chain, list):
-        return None
-    for index, entry in enumerate(chain):
-        if not isinstance(entry, dict):
-            continue
-        provider = str(entry.get("provider") or "").strip()
-        model = str(entry.get("model") or "").strip()
-        # Both are required to name a route. _resolve_fallback_entry applies
-        # the same rule when the aux client walks this chain itself.
-        if not provider or not model:
-            continue
-        try:
-            api_key = _fallback_entry_api_key(entry)
-        except Exception:
-            logger.debug("compression fallback_chain[%d] api key resolution failed", index, exc_info=True)
-            api_key = None
-        from agent.auxiliary_client import _coerce_positive_timeout
-        timeout = _coerce_positive_timeout(entry.get("timeout"))
-        return {
-            "label": f"fallback_chain[{index}]({provider})",
-            "provider": provider,
-            "model": model,
-            "base_url": str(entry.get("base_url") or "").strip() or None,
-            "api_key": api_key or None,
-            "api_mode": str(entry.get("api_mode") or entry.get("transport") or "").strip() or None,
-            "timeout": timeout,
-        }
-    return None
-
-
-def _stall_retry_routes(escalate_deterministic: bool) -> list:
-    """Pinned routes for the stall retry, in order: the configured chain entry, then (only once a
-    stall-class backoff has already burned a window in this session) the deterministic fallback summary."""
-    routes = [route for route in (resolve_compression_fallback_route(),) if route is not None]
-    if escalate_deterministic:
-        from agent.context_compressor import DETERMINISTIC_SUMMARY_ROUTE
-        routes.append(dict(DETERMINISTIC_SUMMARY_ROUTE))
-    return routes
-
-
-def _retry_compression_on_fallback_chain(
-    *, worker: Callable[[CompressionCommitFence], tuple[list, str]], messages: list,
-    system_prompt_fallback: Any, idle_timeout_seconds: float, total_ceiling_seconds: float,
-    precommit_deadline_monotonic: float,
-    on_commit_overrun: Optional[Callable[[float, float], None]] = None,
-    on_timeout_cause: Optional[Callable[[bool, bool], None]] = None, telemetry_agent: Any = None,
-    new_fence: Optional[Callable[[], CompressionCommitFence]] = None, escalate_deterministic: bool = False,
-    hard_deadline_monotonic: Optional[float] = None,
-) -> Optional[tuple[list, str]]:
-    """Re-run an aborted compression with the summary route pinned: once on the configured chain entry,
-    then — when ``escalate_deterministic`` (a stall backoff already burned one idle window this session,
-    #112420) — once with the summary LLM skipped so compress() commits its deterministic fallback summary.
-    Returns ``(messages, system_prompt)`` on real compression, else ``None`` and the caller degrades as
-    before. The entry's ``timeout`` sets the idle window. Re-runs the whole worker, so pre-compression
-    callbacks must be idempotent.
-
-    A summary-model retry spends only the primary's REMAINING pre-commit budget
-    (``precommit_deadline_monotonic``, shared with the primary attempt), so a stalled primary plus a
-    stalled fallback cannot each burn a full ceiling; when the budget is spent the retry is skipped. The
-    entry's own ``timeout`` (when declared) still sets the retry's idle window (#62452), clamped to that
-    remaining budget. The deterministic route makes no provider call, so it keeps its own budget: it is
-    the over-window last resort (#114594) and must not be starved by the routes that stalled before it.
-    Known limitation (accepted, #96634 review): the retry re-runs the COMPLETE worker, which repeats
-    memory/plugin pre-compression callbacks. Built-in callbacks are idempotent (re-reads and overwrites of
-    attempt-scoped state); third-party plugin callbacks are advised to be. Splitting the worker to resume
-    mid-pipeline would couple this path to every host's callback ordering — deliberately out of scope.
-    """
-    # An explicit stop is not a stalled route. The retry worker would abort on
-    # the same event anyway, but starting one at all makes /stop look ignored.
-    hard_cancel = getattr(telemetry_agent, "_hard_interrupt_requested", None)
-    if callable(getattr(hard_cancel, "is_set", None)) and hard_cancel.is_set():
-        return None
-    for route in _stall_retry_routes(escalate_deterministic):
-        recovered = _run_pinned_compression_retry(
-            route, worker=worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
-            idle_timeout_seconds=idle_timeout_seconds, total_ceiling_seconds=total_ceiling_seconds,
-            precommit_deadline_monotonic=precommit_deadline_monotonic,
-            on_commit_overrun=on_commit_overrun, on_timeout_cause=on_timeout_cause, telemetry_agent=telemetry_agent,
-            new_fence=new_fence, hard_deadline_monotonic=hard_deadline_monotonic,
-        )
-        if recovered is not None:
-            return recovered
-    return None
-
-
-def _run_pinned_compression_retry(
-    route: dict, *, worker: Callable[[CompressionCommitFence], tuple[list, str]], messages: list,
-    system_prompt_fallback: Any, idle_timeout_seconds: float, total_ceiling_seconds: float,
-    precommit_deadline_monotonic: float,
-    on_commit_overrun: Optional[Callable[[float, float], None]], on_timeout_cause: Optional[Callable[[bool, bool], None]],
-    telemetry_agent: Any, new_fence: Optional[Callable[[], CompressionCommitFence]],
-    hard_deadline_monotonic: Optional[float] = None,
-) -> Optional[tuple[list, str]]:
-    """One bounded re-run of ``worker`` with ``route`` pinned; ``None`` when it produced no compression."""
-    deterministic = route.get("deterministic") is True
-    if not deterministic and time.monotonic() >= precommit_deadline_monotonic:
-        logger.info(
-            "Skipping compression stall fallback on %s: the shared pre-commit ceiling is spent", route["label"],
-        )
-        return None
-    # The aborted fence refuses all commits; mint a fresh one via the host factory
-    # so a /stop during the retry serializes against THIS attempt's commit boundary.
-    retry_fence = None
-    if new_fence is not None:
-        try:
-            retry_fence = new_fence()
-        except Exception:
-            logger.warning(
-                "compression stall-fallback fence factory failed; the retry "
-                "will run on an unpublished fence (a /stop mid-retry cannot serialize against its commit boundary)",
-                exc_info=True,
-            )
-    if not isinstance(retry_fence, CompressionCommitFence):
-        logger.warning(
-            "compression stall-fallback retry running on an unpublished fence; "
-            "hard-interrupt admission will read the aborted attempt's fence rather than the retry's commit boundary"
-        )
-        retry_fence = CompressionCommitFence()
-    idle = float(route.get("timeout") or idle_timeout_seconds)
-    if deterministic:
-        # No provider call to stall on: its own budget, not the leftover the stalled routes left.
-        ceiling, deadline = max(float(total_ceiling_seconds), idle), None
-    else:
-        ceiling, deadline = precommit_deadline_monotonic - time.monotonic(), precommit_deadline_monotonic
-        if ceiling <= 0:
-            retry_fence.revoke_commit_admission()
-            logger.info(
-                "Skipping compression stall fallback on %s: its setup spent the shared pre-commit ceiling",
-                route["label"],
-            )
-            return None
-        idle = min(idle, ceiling)
-    if deterministic:
-        logger.warning(
-            "Context compression stalled on every summary route — committing the %s (no summary model) "
-            "before continuing without compression", route["label"],
-        )
-    else:
-        logger.warning(
-            "Context compression stalled on the configured summary route — "
-            "retrying once on %s (%s) within %.1fs of the shared pre-commit budget before continuing "
-            "without compression", route["label"], route["model"], ceiling,
-        )
-    compressor = getattr(telemetry_agent, "context_compressor", None)
-    streak_before = getattr(compressor, "_fallback_compression_streak", 0)
-    try:
-        from agent.context_compressor import pin_summary_route
-        with pin_summary_route(route):
-            result_msgs, result_prompt = run_compress_context_with_progress_timeout(
-                worker=worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
-                idle_timeout_seconds=idle, total_ceiling_seconds=ceiling, on_commit_overrun=on_commit_overrun,
-                on_timeout_cause=on_timeout_cause, fence=retry_fence, telemetry_agent=telemetry_agent,
-                stall_fallback=False, precommit_deadline_monotonic=deadline,
-                hard_deadline_monotonic=None if deterministic else hard_deadline_monotonic,
-            )
-    except Exception:
-        # The primary already failed; a failing fallback must degrade, never
-        # turn "continue without compression" into a raised turn.
-        logger.warning("Context compression fallback attempt on %s failed", route["label"], exc_info=True)
-        return None
-    if result_msgs is messages:
-        # Aborted or no-op: the worker hands back the caller's own list.
-        logger.warning(
-            "Context compression fallback attempt on %s produced no compression; continuing without compression",
-            route["label"],
-        )
-        return None
-    # A pinned summary call that failed still commits (static fallback summary under the default
-    # abort_on_summary_failure=false); the streak bump is the post-commit tell. Never call that "recovered".
-    streak_after = getattr(compressor, "_fallback_compression_streak", 0)
-    if deterministic or (isinstance(streak_after, int) and isinstance(streak_before, int) and streak_after > streak_before):
-        logger.warning(
-            "Context compression committed a deterministic fallback summary on %s after the primary summary route "
-            "stalled (no summary model produced output)", route["label"],
-        )
-    else:
-        logger.info("Context compression recovered on %s after the primary summary route stalled", route["label"])
-    return result_msgs, result_prompt
-
-
-def _await_worker_within_budget(
-    future: Any, fence: CompressionCommitFence, *, idle: float, ceiling: float, wait_started: float
-) -> tuple[bool, Any]:
-    """Poll ``future`` under the idle budget + ceiling; ``(True, result)`` when it settled."""
-    while True:
-        # The fence deadline moves: prompt reading on llama-server pushes it back.
-        remaining_ceiling = (fence.deadline_monotonic or wait_started + ceiling) - time.monotonic()
-        if remaining_ceiling <= 0:
-            return False, None
-        # Charge idle budget from LAST PROGRESS, not slice start, or silence could approach 2x the budget.
-        since_progress = fence.seconds_since_progress()
-        wait_slice = min(max(idle - since_progress, 0.005), remaining_ceiling)
-        try:
-            return True, future.result(timeout=wait_slice)
-        except concurrent.futures.TimeoutError:
-            # Aliases builtin TimeoutError (3.11+): also fires when the WORKER died with one (#63892).
-            # A settled future never unsettles — re-waiting spun ~2k iter/s; take the stall path now.
-            if future.done():
-                exc = future.exception()
-                if exc is None:
-                    return True, future.result()
-                logger.info("Context compression worker exited with %r — taking the stall path", exc)
-                return False, None
-            waited = time.monotonic() - wait_started
-            since_progress = fence.seconds_since_progress()
-            if not fence.deadline_exceeded and since_progress < idle:
-                logger.info(
-                    "Context compression still streaming after %.0fs (last progress %.1fs ago) — extending wait (ceiling %.0fs)",
-                    waited, since_progress, ceiling,
-                )
-                continue
-            return False, None
-
-
-def _await_in_flight_commit(
-    future: Any, *, ceiling: float, wait_started: float, on_commit_overrun: Optional[Callable[[float, float], None]]
-) -> Any:
-    """begin_commit won the race: the SessionDB mutation cannot be fence-cancelled, so wait
-    in bounded slices, logging (escalating) + surfacing once via ``on_commit_overrun``
-    WHILE the commit hangs. Never silently hung or abandoned.
-    """
-    overrun_surfaced = False
-    overrun_reports = 0
-    while True:
-        waited = time.monotonic() - wait_started
-        remaining = ceiling - waited
-        if remaining <= 0:
-            # Bounded increments so each overrun window is visible in logs rather than one silent unbounded block.
-            remaining = min(_COMMIT_OVERRUN_WAIT_SLICE_SECONDS, max(ceiling, 0.05))
-            overrun_reports += 1
-            log = logger.warning if overrun_reports <= 2 else logger.error
-            log(
-                "Context compression SessionDB commit still running "
-                "%.1fs past the total ceiling (waited %.1fs, ceiling %.1fs); commit cannot be abandoned mid-flight — "
-                "continuing to wait (check SessionDB health if this persists)", waited - ceiling, waited,
-                ceiling,
-            )
-            if not overrun_surfaced and on_commit_overrun is not None:
-                overrun_surfaced = True
-                with _swallow('compress_context commit-overrun callback failed', exc_info=True):
-                    on_commit_overrun(waited, ceiling)
-        try:
-            return future.result(timeout=remaining)
-        except concurrent.futures.TimeoutError:
-            # Aliases builtin TimeoutError (3.11+): also fires when the commit worker died with one (#63892).
-            # A settled future never unsettles — this ceiling-less loop spun forever; re-raise the worker's error.
-            if future.done():
-                return future.result()
-            # Commit-phase progress is informative only — the commit must complete; loop
-            # and re-report with the updated overrun window.
-            continue
-
-
-def _cancel_or_join_worker(fence: CompressionCommitFence) -> bool:
-    """Cancel pre-commit; ``False`` when an admitted commit owns the fence (caller waits)."""
-    while True:
-        # begin_commit holds the fence lock until finish_commit, so try_cancel spins
-        # forever on a hung commit; lock-free marker makes the overrun loop reachable.
-        if fence.commit_in_flight:
-            return False
-        cancelled = fence.try_cancel_before_commit()
-        if cancelled is not None:
-            return cancelled
-        # Fence is held only transiently here, but that window rides SessionDB write
-        # patience (seconds). 25ms keeps sub-tick latency without a 1kHz spin.
-        time.sleep(0.025)
-
-
-def _release_cancelled_worker(
-    future: Any, fence: CompressionCommitFence, *, total_exhausted: bool, ceiling: float
-) -> None:
-    """Idle-timeout unwind: free the worker's durable lease via the holder-qualified hook.
-    Total-ceiling only: bounded grace for the worker to exit (it checks the fence between provider phases; an
-    uninterruptible call is orphaned). Idle-stall skips the join: the worker is hung, the fallback needs a
-    prompt return, the fence guards."""
-    if total_exhausted:
-        grace = min(_CANCELLED_WORKER_TEARDOWN_GRACE_SECONDS, ceiling)
-        if _join_cancelled_worker(future, grace):
-            # Worker provably exited: no provider call can outlive this attempt, so lease
-            # retention is unneeded and a retry cannot overlap.
-            fence.allow_cancelled_lock_release()
-        else:
-            logger.warning(
-                "Cancelled compression worker did not exit within %.1fs "
-                "grace — orphaning it behind the poison fence (late result will be discarded); retaining the session "
-                "compression lease until it exits so no new attempt overlaps it", grace,
-            )
-    fence.release_cancelled_compression_lock()
-
-
-def run_compress_context_with_progress_timeout(
-    *, worker: Callable[[CompressionCommitFence], tuple[list, str]], messages: list,
-    system_prompt_fallback: Any, idle_timeout_seconds: float, total_ceiling_seconds: float,
-    on_timeout: Optional[Callable[[float, float, float], None]] = None,
-    on_timeout_cause: Optional[Callable[[bool, bool], None]] = None,
-    on_commit_overrun: Optional[Callable[[float, float], None]] = None,
-    fence: Optional[CompressionCommitFence] = None, telemetry_agent: Any = None, stall_fallback: bool = True,
-    new_fence: Optional[Callable[[], CompressionCommitFence]] = None,
-    fallback_worker: Optional[Callable[[CompressionCommitFence], tuple[list, str]]] = None,
-    request_exceeds_window: bool = False,
-    precommit_deadline_monotonic: Optional[float] = None,
-    hard_deadline_monotonic: Optional[float] = None,
-) -> tuple[list, str]:
-    """Run ``worker(fence)`` under a sync progress-aware (idle + ceiling) timeout.
-    Budgets bound the PRE-commit phase only: an admitted commit always completes (overrun logged, surfaced
-    once via ``on_commit_overrun``). A pre-commit cancel returns ``(messages, system_prompt_fallback)`` (lazy
-    callable), detaching the worker; a stall first retries the chain once on ``new_fence``, then on_timeout.
-    ``request_exceeds_window``: the request this compaction must shrink is above the model's context
-    window, so "continue without compression" is not an option — a stall escalates to the deterministic
-    fallback summary on the FIRST timeout instead of waiting for a prior stall in the session (#114594).
-    ``precommit_deadline_monotonic``: an absolute deadline inherited from an earlier attempt (the stall
-    retry passes the primary's), clamping this attempt's ceiling so the attempts share one budget.
-    ``hard_deadline_monotonic``: an outer limit prompt reading cannot extend; the fallback retry inherits it."""
-    if idle_timeout_seconds <= 0:
-        raise ValueError(
-            "run_compress_context_with_progress_timeout requires "
-            "idle_timeout_seconds > 0; call compress_context directly to disable"
-        )
-
-    def _resolve_fallback_prompt() -> str:
-        return system_prompt_fallback() if callable(system_prompt_fallback) else system_prompt_fallback
-
-    ceiling = max(float(total_ceiling_seconds), float(idle_timeout_seconds))
-    idle = float(idle_timeout_seconds)
-    # An over-window request cannot be sent uncompressed, so a summary that keeps streaming while
-    # reclaiming nothing must not hold the host (and the Desktop UI) to the full ceiling: bound the
-    # pre-commit wait to one inactivity budget (``compression.context_timeout_seconds``) and let the
-    # first-stall deterministic fallback below carry the compaction (#116472: a 600s trickle froze
-    # the Desktop for 10 minutes per turn).
-    if request_exceeds_window:
-        ceiling = idle
-    unclamped_ceiling, unclamped_idle = ceiling, idle
-    wait_started = time.monotonic()
-    deadline = wait_started + ceiling if precommit_deadline_monotonic is None else precommit_deadline_monotonic
-    precommit_deadline_monotonic = min(deadline, hard_deadline_monotonic or float("inf"))
-    ceiling = min(ceiling, float(precommit_deadline_monotonic) - wait_started)
-    if ceiling <= 0:
-        if fence is not None:
-            fence.revoke_commit_admission()
-        return messages, _resolve_fallback_prompt()
-    idle = min(idle, ceiling)
-    fence = fence if fence is not None else CompressionCommitFence()
-    fence.cap_deadline_monotonic(hard_deadline_monotonic)
-    fence.set_precommit_deadline_monotonic(precommit_deadline_monotonic)
-    # Read BEFORE this attempt runs: the host's ``stalled`` record and the cancelled worker's
-    # ``stall_interrupted`` record both land during the unwind below, and this stall must not count as
-    # One prior timeout-class failure = the route already burned a full idle window. An over-window request
-    # cannot be sent unchanged, so it earns the deterministic fallback on its first stall (#114594).
-    escalate_deterministic = stall_fallback and (
-        request_exceeds_window or _prior_timeout_failures(telemetry_agent) >= 1
-    )
-    # Sync mirror of gateway hygiene's run_in_executor + wait_for loop: offload,
-    # poll idle budget + ceiling, fence-cancel on timeout so no late commit lands.
-    from tools.context import propagate_context_to_thread
-    executor = _get_compress_timeout_executor()
-    # Refuse rather than queue when the pool is full: a queued job would wait out
-    # its budget unstarted and run stale later. Skip compression this cycle.
-    # A queued job would silently wait out its whole budget without starting and stay eligible to run as a
-    # stale cancelled job when a worker recovers. Fail fast: continue without compression this cycle. See
-    # #76354.
-    if not _try_admit_compression_job():
-        logger.warning(
-            "Context compression pool saturated (%d workers busy) — refusing new compression this cycle and continuing without "
-            "compression. Wedged workers are fence-cancelled and free their "
-            "slot when they return; if this persists, check the summary provider health.",
-            _COMPRESS_EXECUTOR_MAX_WORKERS,
-        )
-        # Saturation refusals must hit the same telemetry stream as other failures, or
-        # a wedged pool looks like compression simply stopped being attempted.
-        if telemetry_agent is not None:
-            _emit_compression_attempt_telemetry(
-                telemetry_agent, started_at=time.monotonic(), commit_status="aborted", split_status="aborted",
-                failure_class="pool_saturated", include_last_telemetry=False,
-            )
-        return messages, _resolve_fallback_prompt()
-
-    def _fence_gated_worker(worker_fence: CompressionCommitFence):
-        # An admitted job may start after the host stopped waiting; check the fence
-        # BEFORE summary work so a stale job never burns an LLM call.
-        if worker_fence.deadline_exceeded:
-            raise concurrent.futures.TimeoutError("compression deadline expired before worker start")
-        if worker_fence.is_cancelled:
-            logger.info("Skipping stale compression job: fence cancelled before start")
-            return messages, ""
-        return worker(worker_fence)
-
-    # Bare pool workers start with an empty ContextVar map; propagate the
-    # parent conversation/approval context into the worker.
-    try:
-        future = executor.submit(propagate_context_to_thread(_fence_gated_worker), fence)
-    except BaseException:
-        _release_compression_admission()
-        raise
-    future.add_done_callback(_release_compression_admission)
-    # EVERY host unwind must revoke commit admission or a detached worker could
-    # later mutate durable state; handled_exit marks paths that settle it themselves
-    handled_exit = False
-
-    def _is_unchanged_snapshot(result: Any) -> bool:
-        # A worker that observed the deadline/cancel returns the SAME messages object it was handed.
-        return result[0] is messages
-
-    def _recover_from_stall() -> tuple[list[dict[str, Any]], str]:
-        """One stall-fallback ladder for every host-side stall exit (idle timeout, settled-at-deadline
-        no-op, post-cancel unchanged commit): retry chain, then on_timeout, then the degraded prompt."""
-        # Sample before the retry chain so the reported wait is the stall itself, not stall + retry.
-        # #76354 S3 analogue: silence is charged from the LAST PROGRESS event, not from the start of
-        # this wait slice, or progress early in a previous slice would let silence approach 2x idle.
-        waited = time.monotonic() - wait_started
-        since_progress = fence.seconds_since_progress()
-        # Lease is free, so run the fallback BEFORE on_timeout: that callback records
-        # the summary-failure cooldown, which would no-op the retry's summary call.
-        if stall_fallback:
-            recovered = _retry_compression_on_fallback_chain(
-                worker=fallback_worker or worker, messages=messages, system_prompt_fallback=system_prompt_fallback,
-                idle_timeout_seconds=unclamped_idle, total_ceiling_seconds=unclamped_ceiling,
-                # Prompt reading moves the fence deadline after the primary armed it.
-                precommit_deadline_monotonic=fence.deadline_monotonic or precommit_deadline_monotonic,
-                on_commit_overrun=on_commit_overrun,
-                on_timeout_cause=on_timeout_cause, telemetry_agent=telemetry_agent, new_fence=new_fence,
-                escalate_deterministic=escalate_deterministic, hard_deadline_monotonic=hard_deadline_monotonic,
-            )
-            if recovered is not None:
-                return recovered
-        if on_timeout is not None:
-            with _swallow('compress_context timeout callback failed', exc_info=True):
-                on_timeout(idle, waited, since_progress)
-        else:
-            logger.warning(
-                "Context compression made no progress for %.1fs (total wait %.1fs, ceiling %.1fs); continuing without "
-                "compression", since_progress, waited, ceiling,
-            )
-        return messages, _resolve_fallback_prompt()
-
-    try:
-        settled, result = _await_worker_within_budget(
-            future, fence, idle=idle, ceiling=ceiling, wait_started=wait_started
-        )
-        if settled:
-            handled_exit = True
-            # The deadline is visible to the worker as well as the host. A cooperative summary call can
-            # observe it, unwind, and return the unchanged snapshot just BEFORE future.result() times out.
-            # Treat that settled no-op exactly like the host-side stall path; otherwise whether the
-            # deterministic fallback runs depends on a thread-scheduling race at the deadline.
-            if stall_fallback and fence.deadline_exceeded and _is_unchanged_snapshot(result):
-                if on_timeout_cause is not None:
-                    with _swallow('compress_context timeout-cause callback failed', exc_info=True):
-                        on_timeout_cause(True, fence.progress_observed)
-                return _recover_from_stall()
-            return result
-
-        # F6: a not-yet-started future must not linger as a stale queued job.
-        # cancel() is a no-op for a running worker (fence handles that path).
-        future.cancel()
-        total_exhausted = fence.deadline_exceeded
-        # #97488 teardown (total-ceiling path only): give the cancelled worker a bounded grace to actually
-        # exit before this host moves on. The worker checks the poison fence between provider phases, so a
-        # cooperative worker exits quickly; an uninterruptible provider call is orphaned behind the fence
-        # after the grace elapses (its late result is discarded and cannot touch session state). The
-        # idle-stall path intentionally skips the join: its worker is by definition silent/hung, the
-        # stall-fallback retry below needs a prompt host return (pinned by the #76354 S3 latency contract),
-        # and the fence poison + attempt-generation supersession already protect state against its late
-        # unwind.
-        if total_exhausted:
-            # A total-ceiling candidate may be unwinding a healthy provider call; keep its
-            # lease until it exits so no other attempt overlaps the unchanged source.
-            fence.retain_compression_lock_until_worker_done()
-        if on_timeout_cause is not None:
-            with _swallow('compress_context timeout-cause callback failed', exc_info=True):
-                on_timeout_cause(total_exhausted, fence.progress_observed)
-        if not _cancel_or_join_worker(fence):
-            result = _await_in_flight_commit(
-                future, ceiling=max(ceiling, fence.deadline_monotonic - wait_started) if fence.deadline_monotonic is not None else ceiling, wait_started=wait_started,
-                on_commit_overrun=on_commit_overrun)
-            handled_exit = True
-            # The cancelled worker can race the host into its commit section while unwinding a stalled
-            # summary.  When that commit is only the unchanged snapshot, returning it here skips the
-            # stall-fallback ladder entirely (the over-window first-stall test then flakes).  The worker is
-            # settled and its lease is free at this point, so retry exactly as the pre-commit cancel path
-            # does.  A real compression result remains authoritative and returns immediately.
-            if stall_fallback and _is_unchanged_snapshot(result):
-                return _recover_from_stall()
-            return result
-
-        # Idle-timeout: cancel won pre-commit. Also free the worker's durable lease via
-        # the holder-qualified hook so a NEW compressor can acquire at once (no ABA).
-        handled_exit = True
-        _release_cancelled_worker(future, fence, total_exhausted=total_exhausted, ceiling=ceiling)
-        # Leave the future on the shared pool: fence cancel won, so a late
-        # commit cannot land (same detachment model as gateway hygiene).
-        return _recover_from_stall()
-    finally:
-        if not handled_exit:
-            # Any unwind while waiting: revoke commit admission and release the worker's
-            # lease before the host unwinds, so the detached worker can never publish.
-            fence.revoke_commit_admission()
-
-
-from agent.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
-from agent.conversation_compression_feasibility import lazy_compression_feasibility_check
+from agent.compaction.conversation_compression_checkpoint import _checkpoint_blocked, _checkpoint_incapable
+from agent.compaction.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
 def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: bool = True) -> None:
@@ -1362,59 +310,6 @@ def compression_skipped_due_to_lock(agent: Any) -> bool:
     the lock-skip branch."""
     _sig = getattr(agent, "_compression_skipped_due_to_lock", None)
     return _sig is True or isinstance(_sig, str)
-
-
-def _get_context_compression_timeout_state(
-    agent: Any, *, create: bool
-) -> Optional[tuple[Any, Optional[threading.local]]]:
-    """Return the stable lock and thread-local timeout state for an agent."""
-    try:
-        attributes = vars(agent)
-    except TypeError:
-        return None
-    lock = attributes.setdefault("_context_compression_timeout_state_lock", threading.Lock())
-    with lock:
-        state = attributes.get("_context_compression_timeout_state")
-        if create and not isinstance(state, threading.local):
-            state = threading.local()
-            attributes["_context_compression_timeout_state"] = state
-        return lock, state if isinstance(state, threading.local) else None
-
-
-def _set_context_compression_timeout_outcome(agent: Any, timed_out: bool) -> None:
-    """Write this thread's owned-compression timeout outcome.
-    The ``agent._last_compression_timed_out`` mirror stays authoritative for minimal agent doubles that do not
-    support ``vars()``."""
-    lock, state = _get_context_compression_timeout_state(agent, create=True) or (None, None)
-    if state is None:
-        agent._last_compression_timed_out = timed_out
-        return
-    with lock:
-        state.timed_out = timed_out
-        agent._last_compression_timed_out = timed_out
-
-
-def reset_context_compression_timeout_outcome(agent: Any) -> None:
-    """Clear the current thread's owned-compression timeout outcome."""
-    _set_context_compression_timeout_outcome(agent, False)
-
-
-def mark_context_compression_timed_out(agent: Any) -> None:
-    """Mark the current owned compression as host-timed-out."""
-    _set_context_compression_timeout_outcome(agent, True)
-
-
-def context_compression_timed_out(agent: Any) -> bool:
-    """Return whether this thread's owned compression hit its host timeout.
-    Thread-local so overlapping automatic/manual entrypoints cannot hide each other's timeout; attribute
-    fallback for minimal doubles; reads type-pinned."""
-    locked_state = _get_context_compression_timeout_state(agent, create=False)
-    if locked_state is not None:
-        lock, state = locked_state
-        with lock:
-            if isinstance(state, threading.local):
-                return getattr(state, "timed_out", None) is True
-    return getattr(agent, "_last_compression_timed_out", None) is True
 
 
 def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True) -> Optional[str]:
@@ -1475,167 +370,6 @@ def _mark_compression_blocked_transient(agent: Any, compressor: Any, reason: str
             agent._compression_blocked_transient = reason
 
 
-def _rebind_session_context(session_id: str) -> None:
-    """Point the worker thread's session ContextVar and log context at ``session_id``."""
-    try:
-        from gateway.session_context import set_current_session_id
-        set_current_session_id(session_id)
-    except Exception:
-        os.environ["HERMES_SESSION_ID"] = session_id
-    with contextlib.suppress(Exception):
-        from hermes_logging import set_session_context
-        set_session_context(session_id)
-
-
-def context_engine_persistence(hook, persistence):
-    """``{"persistence": persistence}`` for a context engine hook that accepts that keyword, else ``{}``."""
-    return {"persistence": persistence} if accepts_keyword_argument(hook, "persistence") else {}
-
-
-def context_engine_session_db(agent, session_db):
-    """The ``session_db`` the agent's context engine binds. The built-in compressor takes the agent's store; a plugin
-    engine is outside code written against ``SessionDB``, so over a storage interface handle it takes the deprecated
-    ``hermes_state.SessionDB`` on the same profile's store, one per agent (``close_context_engine_session_db``)."""
-    from agent.context_compressor import ContextCompressor
-    from persistence_assembly import Persistence
-
-    if type(agent.context_compressor) is ContextCompressor or not isinstance(session_db, Persistence):
-        return session_db
-    plugin_db = getattr(agent, "_context_engine_session_db", None)
-    if plugin_db is None:
-        import hermes_state
-
-        plugin_db = agent._context_engine_session_db = hermes_state._engine_session_db(
-            agent.context_compressor, session_db.scope.profile_dir / "state.db", read_only=session_db.read_only)
-    return plugin_db
-
-
-def close_context_engine_session_db(agent):
-    """Close the plugin context engine's ``SessionDB`` this agent opened, if any."""
-    plugin_db, agent._context_engine_session_db = getattr(agent, "_context_engine_session_db", None), None
-    if plugin_db is not None:
-        plugin_db.close()
-
-
-def _adopt_live_compression_child(
-    agent: Any, session_db: Any, parent_session_id: str, store: Any = None
-) -> Optional[list[dict[str, Any]]]:
-    """Move a stale compression contender onto the live continuation tip.
-    Resolve and load first, then mutate the agent, so ambiguous lineage or an unreadable handoff fails closed.
-    Uses the transitive ``get_compression_tip`` walk; a tip is adopted only while its row is still live.
-
-    Resolution uses the canonical transitive walk ``get_compression_tip`` so a lineage with >=2 compression
-    hops (root -> mid -> tip) recovers to the live tip — the depth-1 ``find_live_compression_child`` lookup
-    this used to call finds no live *direct* child in that shape and skipped recovery (#82001). The tip walk
-    returns the input id when no continuation exists, and a resolved tip is adopted only while its row is
-    still live — both cases fail closed exactly as before. ``store`` is the writer handle beside ``session_db``.
-    """
-    if store is not None:
-        def resolver(_db: Any, sid: str) -> str:
-            return store.lineage.tip(sid)
-
-        def row_getter(_db: Any, sid: str) -> Optional[dict[str, Any]]:
-            record = store.sessions.get(sid)
-            return None if record is None else {"ended_at": record.ended_at, "system_prompt": record.system_prompt}
-
-        def loader(_db: Any, sid: str) -> list[dict[str, Any]]:
-            return _read_conversation(store, sid)
-    else:
-        resolver = getattr(type(session_db), "get_compression_tip", None)
-        row_getter = getattr(type(session_db), "get_session", None)
-        loader = getattr(type(session_db), "get_messages_as_conversation", None)
-        if not callable(resolver) or not callable(row_getter) or not callable(loader):
-            return None
-    tip = resolver(session_db, parent_session_id)
-    if not tip or str(tip) == str(parent_session_id):
-        return None
-    child_session_id = str(tip)
-    child = row_getter(session_db, child_session_id)
-    if not isinstance(child, dict) or child.get("ended_at") is not None:
-        return None
-    recovered = loader(session_db, child_session_id)
-    if not (isinstance(recovered, list) and recovered):
-        return None
-    # Revalidate after loading: the tip may have rotated or a competing
-    # continuation may have appeared between the two DB reads.
-    confirmed = resolver(session_db, parent_session_id)
-    if not confirmed or str(confirmed) != child_session_id:
-        return None
-    agent.session_id = child_session_id
-    _rebind_session_context(child_session_id)
-    _hand_off_session_segment(parent_session_id, child_session_id)
-    agent._session_db_created = True
-    # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own
-    # prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
-    # Turn-start adoption runs before _restore_primary_runtime on purpose; a reject here is re-checked by the normal restore.
-    from agent.conversation_loop import _stored_prompt_matches_runtime
-    child_prompt = child.get("system_prompt")
-    agent._cached_system_prompt = (
-        child_prompt if child_prompt and _stored_prompt_matches_runtime(agent, child_prompt) else None
-    )
-    agent._last_flushed_db_idx = len(recovered)
-    agent._flushed_db_message_session_id = child_session_id
-    agent._flushed_db_message_ids = {id(message) for message in recovered if isinstance(message, dict)}
-    on_session_start = getattr(agent.context_compressor, "on_session_start", None)
-    if callable(on_session_start):
-        with _swallow('context engine compression-child adoption failed: %s'):
-            on_session_start(
-                child_session_id, boundary_reason="compression", old_session_id=parent_session_id,
-                session_db=context_engine_session_db(agent, session_db),
-                platform=getattr(agent, "platform", None) or "cli",
-                conversation_id=getattr(agent, "_gateway_session_key", None),
-                **context_engine_persistence(on_session_start, store),
-            )
-    else:
-        bind_state = getattr(agent.context_compressor, "bind_session_state", None)
-        if callable(bind_state):
-            with contextlib.suppress(Exception):
-                bind_state(session_db=context_engine_session_db(agent, session_db), session_id=child_session_id,
-                           **context_engine_persistence(bind_state, store))
-    with _swallow('memory manager compression-child adoption failed: %s'):
-        if agent._memory_manager:
-            agent._memory_manager.on_session_switch(
-                child_session_id, parent_session_id=parent_session_id, reset=False, reason="compression"
-            )
-    return recovered
-
-
-def recover_rotated_compression_session(agent: Any) -> Optional[list[dict[str, Any]]]:
-    """Recover a stale live agent before a new turn writes to its old parent."""
-    session_db = getattr(agent, "_session_db", None)
-    session_id = getattr(agent, "session_id", None) or ""
-    if session_db is None or not session_id:
-        return None
-    from agent.agent_init_session import agent_interface
-    store = agent_interface(agent)
-    try:
-        if not _session_was_rotated_by_compression(session_db, session_id, store):
-            return None
-        # Rotation holds the parent lease until the child handoff is durable; wait
-        # briefly rather than observe the parent-ended/child-empty intermediate state.
-        holder_getter = getattr(session_db, "get_compression_lock_holder", None)
-        for attempt in range(21):
-            recovered = _adopt_live_compression_child(agent, session_db, session_id, store)
-            if recovered is not None:
-                return recovered
-            if store is not None:
-                holder = store.coordination.get_compression_lock_holder(session_id=session_id)
-            else:
-                holder = holder_getter(session_id) if callable(holder_getter) else None
-            if not holder:
-                _reopen_orphaned_parent(session_db, session_id, store)
-                return None
-            if attempt == 20:
-                return None
-            time.sleep(0.05)
-        return None
-    except Exception as exc:
-        logger.warning(
-            "compression session recovery failed for session=%s (%s: %s)", session_id, error_type_name(exc), exc
-        )
-        return None
-
-
 def _compression_lock_holder(agent: Any) -> str:
     """Build a unique lock holder id: ``pid[:pidns]:tid:agent-instance:uuid`` (pidns: see ``process_identity.holder_namespace_token``).
     pid+tid tell crashed holders apart; instance id and per-acquire uuid disambiguate co-resident/pooled agents."""
@@ -1661,845 +395,6 @@ def _supported_compression_kwargs(
     if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
         return candidates
     return {name: value for name, value in candidates.items() if name in parameters}
-
-
-class _CompressionActivityHeartbeat:
-    """Refresh the agent inactivity tracker while compression blocks in an aux call."""
-
-    def __init__(
-        self, agent: Any, interval_seconds: float | None = None, *, emit_client_status: bool = False,
-        commit_fence: Optional[CompressionCommitFence] = None, persist_activity: bool = True,
-    ) -> None:
-        self._agent, self._commit_fence, self._persist_activity = agent, commit_fence, persist_activity
-        # Latched once host cancel/timeout wins or a terminal stamp is observed,
-        # so a later UNKNOWN rewrite cannot re-arm a detached zombie heartbeat.
-        self._suppressed = False
-        if interval_seconds is None:
-            interval_seconds = getattr(agent, "_compression_activity_heartbeat_interval", 60.0)
-        try:
-            interval_seconds = float(interval_seconds or 60.0)
-            if not math.isfinite(interval_seconds):
-                interval_seconds = 60.0
-        except (TypeError, ValueError):
-            interval_seconds = 60.0
-        self._interval_seconds = max(0.1, interval_seconds)
-        # Only a compression that opened a VISIBLE compaction phase (the
-        # routine start status was emitted) keeps it alive with heartbeats;
-        # quiet context engines emit neither (#98371 follow-up).
-        self._emit_client_status = emit_client_status
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="compression-activity-heartbeat", daemon=True)
-
-    def start(self) -> _CompressionActivityHeartbeat:
-        # A new compression episode always republishes agent.compression even
-        # if a prior timeout/cooldown stamp is still on the agent.
-        self._suppressed = False
-        self._touch("context compression started", allow_terminal_overwrite=True)
-        self._thread.start()
-        return self
-
-    def stop(self, desc: str = "context compression completed") -> None:
-        self._stop.set()
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
-            self._thread.join(timeout=1.0)
-        # Host timeout already owns the terminal stamp; a detached worker's
-        # late stop must not republish agent.compression / "completed".
-        if self._should_suppress():
-            return
-        # Force persist: /compress never hits run_conversation's turn-end clear, so
-        # durable labels would stay "in progress" for the 60s persist window.
-        self._touch(desc, force_persist=True)
-
-    def _should_suppress(self) -> bool:
-        if not self._suppressed and self._commit_fence is not None and self._commit_fence.is_cancelled:
-            self._suppressed = True
-        return self._suppressed
-
-    def _touch(self, desc: str, *, allow_terminal_overwrite: bool = False, force_persist: bool = False) -> None:
-        with _swallow('compression activity heartbeat touch failed', exc_info=True):
-            if not allow_terminal_overwrite:
-                if self._should_suppress():
-                    return
-                current = normalize_activity_provenance(getattr(self._agent, "_last_activity_provenance", None))
-                if current in _TERMINAL_COMPRESSION_PROVENANCES:
-                    self._suppressed = True
-                    return
-            touch = getattr(self._agent, "_touch_activity", None)
-            if callable(touch):
-                # Re-check after reading provenance: host may cancel/stamp
-                # TIMEOUT between the earlier guard and the write.
-                if not allow_terminal_overwrite and self._should_suppress():
-                    return
-                touch(desc, provenance=ActivityProvenance.AGENT_COMPRESSION, force_persist=force_persist,
-                      **({} if self._persist_activity else {"persist": False}))
-
-    def _emit_progress_status(self) -> None:
-        """Re-publish the compacting status so remote transports see progress.
-
-        Compression can stream for minutes with no deltas, tool events, or
-        status lines reaching remote transports. Idle-progress watchdogs on
-        those clients (e.g. the Android relay app's 180s turn watchdog)
-        treat the silence as a dead turn and fire ``session.interrupt`` —
-        killing a healthy compression mid-flight and rolling back its work,
-        which retriggers on the next prompt and loops forever on sessions
-        near the context ceiling (#98371).
-
-        Routed through ``agent._emit_status`` like every other compaction
-        status: same "lifecycle" key (gateways re-tag the marked text to
-        ``compacting``; Telegram edits one bubble per key), same chat-platform
-        filter, same CLI print path.
-        """
-        if not self._emit_client_status:
-            return
-        emit = getattr(self._agent, "_emit_status", None)
-        if not callable(emit):
-            return
-        try:
-            emit(COMPACTION_HEARTBEAT_STATUS)
-        except Exception:
-            logger.debug(
-                "status emit error in compression heartbeat", exc_info=True
-            )
-
-    def _run(self) -> None:
-        while not self._stop.wait(self._interval_seconds):
-            if self._should_suppress():
-                return
-            self._touch("context compression in progress")
-            self._emit_progress_status()
-
-
-def _direct_messages_for_pre_compress_memory(messages: Any) -> list[dict[str, Any]]:
-    """Return direct user/assistant evidence safe for memory checkpointing.
-    Summaries, tool rows and system messages are omitted; assistant prose is kept with ``tool_calls``
-    stripped, and pure tool-call wrappers are dropped."""
-    # Deferred import: context_compressor → turn_context → this module would form an import cycle.
-    from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
-    direct_messages: list[dict[str, Any]] = []
-    for message in messages or []:
-        if not isinstance(message, dict):
-            continue
-        role = message.get("role")
-        if role not in {"user", "assistant"} or message.get(COMPRESSED_SUMMARY_METADATA_KEY):
-            continue
-        if role == "assistant" and message.get("tool_calls"):
-            content = message.get("content")
-            has_prose = bool(content.strip() if isinstance(content, str) else content)
-            if not has_prose:
-                continue
-            message = {k: v for k, v in message.items() if k != "tool_calls"}
-        direct_messages.append(message)
-    return direct_messages
-
-
-class _CompressionLockLeaseRefresher:
-    def __init__(
-        self, db: Any, session_id: str, holder: str, ttl_seconds: float, refresh_interval_seconds: float | None = None,
-        store: Any = None,
-    ) -> None:
-        self._db = db
-        self._store = store  # the writer handle beside ``db``; the refresh goes through it when set
-        self._session_id = session_id
-        self._holder = holder
-        self._ttl_seconds = ttl_seconds
-        if refresh_interval_seconds is None:
-            refresh_interval_seconds = max(1.0, min(60.0, ttl_seconds / 2.0))
-        self._refresh_interval_seconds = max(0.1, float(refresh_interval_seconds))
-        # Tolerate transient refresh failures for at most one TTL so the lease cannot
-        # outlive its TTL; floor 1 so interval >= ttl still tolerates one blip.
-        self._max_consecutive_failures = max(1, int(self._ttl_seconds / self._refresh_interval_seconds))
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="compression-lock-refresh", daemon=True)
-
-    def start(self) -> _CompressionLockLeaseRefresher:
-        self._thread.start()
-        return self
-
-    def stop(self) -> None:
-        self._stop.set()
-        # join() timing out mid-UPDATE is safe: daemon thread, and a late refresh on a
-        # released lock is a rowcount-0 no-op. stop() does not guarantee quiescence.
-        if self._thread.is_alive() and threading.current_thread() is not self._thread:
-            self._thread.join(timeout=1.0)
-
-    def _run(self) -> None:
-        # A single falsy refresh (transient DB blip) must not kill the lease; only
-        # ttl/interval consecutive failures do, so a stuck refresher never outlives TTL.
-        consecutive_failures = 0
-        # Refresh immediately: work between try_acquire() and start() is charged to the
-        # first lease, so on a short TTL it could expire before tick #1.
-        first = True
-        while first or not self._stop.wait(self._refresh_interval_seconds):
-            if first:
-                first = False
-                if self._stop.is_set():
-                    break
-            refreshed = False
-            with _swallow("compression lock refresh raised: %s"):
-                if self._store is not None:
-                    refreshed = self._store.coordination.refresh_compression_lock(
-                        session_id=self._session_id, holder=self._holder, ttl_seconds=self._ttl_seconds)
-                else:
-                    refreshed = self._db.refresh_compression_lock(
-                        self._session_id, self._holder, ttl_seconds=self._ttl_seconds)
-            if refreshed:
-                consecutive_failures = 0
-                continue
-            consecutive_failures += 1
-            if consecutive_failures >= self._max_consecutive_failures:
-                logger.debug(
-                    "compression lock refresh failed %d times in a row; stopping lease refresher for session %s",
-                    consecutive_failures, self._session_id,
-                )
-                break
-
-
-def _emit_feasibility_notice(agent: Any, msg: str) -> None:
-    """Store + emit a feasibility verdict once per distinct text: every main-runtime change re-probes, and an
-    unchanged verdict must not re-warn on each `/model --once` restore or fallback cycle (#114707)."""
-    if getattr(agent, "_last_feasibility_notice", None) == msg:
-        return
-    agent._last_feasibility_notice = msg
-    agent._compression_warning = msg
-    agent._emit_warning(msg)
-
-
-def _lower_threshold_to_aux_context(
-    agent: Any, *, aux_model: str, aux_context: int, aux_provider: str, aux_base_url: str
-) -> None:
-    """Lower the live threshold to the aux model's window and tell the user how to fix config.
-    The summariser sends one user prompt (no system/tools), so threshold == aux_context is safe.
-    Retention is recalibrated through its selected policy: lean is window-relative;
-    only legacy follows the lowered threshold."""
-    compressor = agent.context_compressor
-    old_threshold = compressor.threshold_tokens
-    new_threshold = compressor.threshold_tokens = aux_context
-    # Durable ceiling: update_model() recomputes threshold_tokens from the main model on every window
-    # correction and re-applies this through _apply_threshold_tokens_cap() (#114707).
-    compressor._aux_context_ceiling = aux_context
-    summary_target_ratio = getattr(compressor, "summary_target_ratio", None)
-    if getattr(compressor, "tail_mode", None) == "lean":
-        # Keep the window-relative policy owned by the compressor property.
-        compressor._tail_token_budget = None
-    elif isinstance(summary_target_ratio, (int, float)):
-        compressor.tail_token_budget = int(new_threshold * summary_target_ratio)
-    main_ctx = compressor.context_length
-    if main_ctx:
-        compressor.threshold_percent = new_threshold / main_ctx
-    safe_pct = int((aux_context / main_ctx) * 100) if main_ctx else 50
-    # Mirror the compressor's threshold math (percent floor, output reservation, 64K floor): a suggestion it
-    # would override is silently ignored and this warning reappears every session. External engines: keep it plain.
-    # The "lower the threshold" suggestion must survive the built-in trigger recomputation (#67422):
-    # _effective_threshold_percent() raises sub-75% values back up for main windows under 512K, and
-    # _compute_threshold_tokens() further applies the output-token reservation, the 64K floor, and the
-    # degenerate-window guard. Recommending a value those would override is silently ignored and this
-    # warning would reappear every session — so mirror the compressor's own math and only offer the option
-    # when the recomputed trigger actually fits the auxiliary model's context.
-    from agent.context_compressor import ContextCompressor as _CC
-    recomputed_threshold = None
-    if main_ctx and isinstance(compressor, _CC):
-        recomputed_threshold = _CC._compute_threshold_tokens(
-            main_ctx, _CC._effective_threshold_percent(main_ctx, safe_pct / 100),
-            getattr(compressor, "max_tokens", None),
-        )
-    threshold_suggestion_viable = recomputed_threshold is None or recomputed_threshold <= aux_context
-    # "model (provider)" labels for both sides; empty/"auto" provider falls back to the client's base_url hostname.
-    _main_model = getattr(agent, "model", "") or "?"
-    _main_provider = getattr(agent, "provider", "") or ""
-    _aux_provider_label = aux_provider if aux_provider and aux_provider != "auto" else ""
-    if not _aux_provider_label:
-        try:
-            from urllib.parse import urlparse
-            _aux_provider_label = urlparse(aux_base_url).hostname or aux_base_url
-        except Exception:
-            _aux_provider_label = aux_base_url or "auto"
-    _main_label = f"{_main_model} ({_main_provider})" if _main_provider else _main_model
-    _aux_label = f"{aux_model} ({_aux_provider_label})"
-    msg = (
-        f"⚠ Compression model {_aux_label} context is {aux_context:,} tokens, but the main model "
-        f"{_main_label}'s compression threshold was {old_threshold:,} tokens. "
-        f"Auto-lowered this session's threshold to {new_threshold:,} tokens so compression can run.\n"
-    )
-    if threshold_suggestion_viable:
-        msg += (
-            f"  To make this permanent, edit config.yaml — either:\n  1. Use a larger compression model:\n"
-            f"       auxiliary:\n         compression:\n           model: <model-with-{old_threshold:,}+-context>\n"
-            f"  2. Lower the compression threshold:\n       compression:\n         threshold: 0.{safe_pct:02d}"
-        )
-    else:
-        msg += (
-            f"  To make this permanent, use a larger compression model in config.yaml:\n       auxiliary:\n"
-            f"         compression:\n           model: <model-with-{old_threshold:,}+-context>\n"
-            f"  (Lowering compression.threshold cannot help here — with {_main_label}'s {main_ctx:,}-token window, "
-            f"Hermes's small-context floor and output reservation would recompute the trigger to "
-            f"{recomputed_threshold:,} tokens, still above the compression model's {aux_context:,}.)"
-        )
-    _emit_feasibility_notice(agent, msg)
-    logger.warning(
-        "Auxiliary compression model %s has %d token context, below the main model's compression threshold of %d "
-        "tokens — auto-lowered session threshold to %d to keep compression working.", aux_model, aux_context,
-        old_threshold, new_threshold,
-    )
-
-
-def _aux_inherits_main_route(agent: Any, aux_model: str, aux_base_url: str) -> bool:
-    """True when the auxiliary compression client is the main model on the main endpoint."""
-    from hermes_cli.route_identity import normalize_route_base_url
-    if str(aux_model or "").strip().lower() != str(getattr(agent, "model", "") or "").strip().lower():
-        return False
-    main_base = normalize_route_base_url(str(getattr(agent, "base_url", "") or ""))
-    return not main_base or normalize_route_base_url(aux_base_url) == main_base
-
-
-def _configured_compression_context_length(agent: Any) -> Optional[int]:
-    """``auxiliary.compression.context_length`` as configured now (a session's side tasks follow its
-    profile, so the value captured at agent start can belong to an earlier summariser)."""
-    try:
-        from agent.auxiliary_task_config import _get_auxiliary_task_config
-        raw = _get_auxiliary_task_config("compression").get("context_length")
-    except Exception:
-        logger.debug("Compression context_length unreadable; using the value from agent start", exc_info=True)
-        return getattr(agent, "_aux_compression_context_length_config", None)
-    try:
-        return int(raw) if raw is not None else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _configured_custom_providers(agent: Any) -> Optional[list]:
-    """The provider entries as configured now, for measuring the compression model (a side task reads
-    them from config.yaml); the list captured at agent start inside a bypass session (its side tasks
-    never read the profile) or when config cannot be read."""
-    from agent.auxiliary_task_config import _SESSION_AUXILIARY
-    if _SESSION_AUXILIARY.get() is not None:
-        return getattr(agent, "_custom_providers", None)
-    try:
-        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
-        return get_compatible_custom_providers(load_config_readonly())
-    except Exception:
-        logger.debug("Provider entries unreadable; using the ones from agent start", exc_info=True)
-        return getattr(agent, "_custom_providers", None)
-
-
-def check_compression_model_feasibility(agent: Any) -> None:
-    """Warn at session start if the aux compression context is below the threshold.
-    Called from ``AIAgent.__init__`` (CLI sees it via ``_vprint``); the gateway wires ``status_callback``
-    later, so ``replay_compression_warning`` resends it."""
-    if not agent.compression_enabled:
-        return
-    try:
-        from agent.auxiliary_client import (
-            _resolve_task_provider_model, _try_configured_fallback_for_unavailable_client,
-            get_text_auxiliary_client,
-        )
-        from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, get_model_context_length
-        # Provider may be "auto"; fall back to the client's base_url hostname so the
-        # user can tell where the compression model is actually called.
-        try:
-            _aux_cfg_provider, _, _, _, _ = _resolve_task_provider_model("compression")
-        except Exception:
-            _aux_cfg_provider = ""
-        client, aux_model = get_text_auxiliary_client("compression", main_runtime=agent._current_main_runtime())
-        if client is None or not aux_model:
-            fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
-                "compression", _aux_cfg_provider
-            )
-            if fb_client is not None and fb_model:
-                client, aux_model = fb_client, fb_model
-                if "(" in fb_label and fb_label.endswith(")"):
-                    _aux_cfg_provider = fb_label.rsplit("(", 1)[1][:-1]
-        if client is None or not aux_model:
-            if _aux_cfg_provider and _aux_cfg_provider != "auto":
-                msg = (
-                    f"⚠ Configured auxiliary compression provider '{_aux_cfg_provider}' is unavailable, "
-                    "so older messages in long chats will be cut without a summary. Sign in to that "
-                    "provider again, or change auxiliary.compression in your config."
-                )
-            else:
-                msg = (
-                    "⚠ No auxiliary LLM provider configured: Hermes has no helper model for summarising "
-                    "long chats, so older messages will be cut without a summary. Run `hermes setup` to add one."
-                )
-            _emit_feasibility_notice(agent, msg)
-            logger.warning("No auxiliary LLM provider for compression — summaries will be unavailable.")
-            return
-        aux_base_url = str(getattr(client, "base_url", ""))
-        # client.api_key may be a callable (Entra bearer); the resolver only needs a key
-        # for live catalogue probes, so pass "" rather than mint a JWT for a lookup.
-        _raw_aux_key = getattr(client, "api_key", "")
-        aux_api_key = "" if (callable(_raw_aux_key) and not isinstance(_raw_aux_key, str)) else str(_raw_aux_key or "")
-        # Resolve each model with its own provider so provider-specific paths (Bedrock table, OpenRouter API)
-        # hit the correct client, not the main model's.
-        _aux_provider = (
-            _aux_cfg_provider if _aux_cfg_provider and _aux_cfg_provider != "auto" else getattr(agent, "provider", "")
-        )
-        _aux_cfg_ctx = _configured_compression_context_length(agent)
-        if _aux_cfg_ctx is None and _aux_inherits_main_route(agent, aux_model, aux_base_url):
-            # Same model on the same route: reuse the main model's already-resolved window (which honours
-            # model.context_length / provider pins). Re-resolving from scratch lost the pin and auto-lowered
-            # the session threshold to a catch-all catalog value (#89500, #45519).
-            aux_context = int(agent.context_compressor.context_length)
-        else:
-            aux_context = get_model_context_length(
-                aux_model, base_url=aux_base_url, api_key=aux_api_key, config_context_length=_aux_cfg_ctx,
-                provider=_aux_provider, custom_providers=_configured_custom_providers(agent),
-            )
-        # Aux model must meet MINIMUM_CONTEXT_LENGTH like the main model, else it cannot summarise a full window.
-        if aux_context and aux_context < MINIMUM_CONTEXT_LENGTH:
-            raise ValueError(
-                f"Auxiliary compression model {aux_model} has a context "
-                f"window of {aux_context:,} tokens, which is below the "
-                f"minimum {MINIMUM_CONTEXT_LENGTH:,} required by Hermes "
-                f"Agent.  Choose a compression model with at least "
-                f"{MINIMUM_CONTEXT_LENGTH // 1000}K context (set "
-                f"auxiliary.compression.model in config.yaml), or set "
-                f"auxiliary.compression.context_length to override the "
-                f"detected value if it is wrong."
-            )
-        if aux_context < agent.context_compressor.threshold_tokens:
-            _lower_threshold_to_aux_context(
-                agent, aux_model=aux_model, aux_context=aux_context, aux_provider=_aux_cfg_provider,
-                aux_base_url=aux_base_url,
-            )
-        elif getattr(agent, "_last_feasibility_notice", None) is not None:
-            # Symmetric un-clamp: the summariser fits again, so the stale "auto-lowered" notice must not be
-            # replayed (``replay_compression_warning``) for a session that is no longer clamped (#114707).
-            agent._last_feasibility_notice = None
-            agent._compression_warning = None
-    except ValueError:
-        # Hard rejections (aux below minimum context) must propagate so the session refuses to start.
-        raise
-    except Exception as exc:
-        logger.debug("Compression feasibility check failed (non-fatal): %s", exc)
-
-
-def replay_compression_warning(agent: Any) -> None:
-    """Re-send the stored compression warning through ``status_callback``.
-    Called once at the start of the first ``run_conversation()``, when the gateway callback (absent during
-    ``__init__``) is finally wired."""
-    msg = getattr(agent, "_compression_warning", None)
-    if msg and agent.status_callback:
-        # Replayed as a classified diagnostic so every sink applies its own policy snapshot.
-        from gateway.warning_notifications import DiagnosticText
-        with contextlib.suppress(Exception):
-            agent.status_callback("lifecycle", DiagnosticText(msg))
-
-
-def conversation_history_after_compression(
-    agent: Any, messages: list, previous_history: Optional[list] = None
-) -> Optional[list]:
-    """Return the correct flush baseline after a compression boundary.
-    Session rotation returns ``None`` so the child gets the full compacted list. In-place compaction returns a
-    shallow copy of the already-persisted rows (else the identity flush re-appends them). Aborted/no-op
-    attempts keep the baseline: marking all persisted drops unflushed turns; clearing re-appends rows."""
-    if bool(getattr(agent, "_last_compression_attempt_recorded", False)):
-        attempt_in_place = getattr(agent, "_last_compression_attempt_in_place", None)
-        if attempt_in_place is True:
-            return list(messages)
-        if attempt_in_place is False:
-            return None
-        return previous_history
-    if bool(getattr(agent, "_last_compaction_in_place", False)):
-        return list(messages)
-    return None
-
-
-def _is_real_user_message(message: Any) -> bool:
-    """Distinguish human intent from user-role runtime scaffolding.
-    A compaction summary flipped to ``role="user"`` for alternation is scaffolding and must not short-circuit
-    anchor restoration."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    if is_user_role_scaffolding(message) or not _message_text(message).strip():
-        return False
-    from agent.context_compressor import ContextCompressor
-    return not ContextCompressor._is_synthetic_compression_user_turn(message)
-
-
-_STEER_FALLBACK_OPEN = "[OUT-OF-BAND USER MESSAGE"
-_STEER_FALLBACK_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
-
-
-def _steer_markers() -> tuple[str, str]:
-    """``(open, close)`` steer markers from prompt_builder, or the stable fallback literals."""
-    try:
-        from agent.prompt_builder import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
-        return STEER_MARKER_OPEN, STEER_MARKER_CLOSE
-    except Exception:
-        return _STEER_FALLBACK_OPEN, _STEER_FALLBACK_CLOSE
-
-
-def _message_contains_busy_steer(message: Any) -> bool:
-    """Return whether *message* carries a busy-steer marker.
-    Steer follow-ups are now their own ``role=user`` rows (caught by ``_is_real_user_message``); in
-    transcripts persisted before that they ride inside ``role=tool`` results, so those still count."""
-    text = _message_text(message)
-    if not text:
-        return False
-    open_marker, close_marker = _steer_markers()
-    return open_marker in text and close_marker in text
-
-
-def _extract_steer_text_from_message(message: Any) -> Optional[str]:
-    """Extract the inner user text from a steer marker, or None."""
-    from session_rules.turns import steer_marker_text
-    return steer_marker_text(_message_text(message))
-
-
-def _compressed_has_busy_steer(messages: list) -> bool:
-    """Whether *messages* already carries a steer marker in a ``role=tool`` row.
-    Only tool rows count, so a summary merely quoting the marker text is not mistaken for live intent."""
-    return any(
-        isinstance(msg, dict) and msg.get("role") == "tool" and _message_contains_busy_steer(msg) for msg in messages
-    )
-
-
-def _replace_message_content(message: dict, content: Any) -> None:
-    """Rewrite message content without allowing an old API sidecar to replay."""
-    from session_rules.turn_spans import rewrite_user_content
-    rewrite_user_content(message, content)  # also keeps a merged row's constituent layout when it still holds
-
-
-# Compaction re-injects the todo list verbatim but prunes skills to markers, so
-# couple them: tell the model to reload pruned skills BEFORE acting on tasks.
-# Lives after TODO_INJECTION_HEADER so it strips with the snapshot next time.
-_PRUNED_SKILL_RELOAD_NOTICE_HEADER = "[Skills pruned during compression — reload before acting on these tasks]"
-
-
-def _pruned_skill_reload_notice(compressed: list) -> str:
-    """Reload notice for skills whose bodies were pruned, or ``""``.
-    Scans ``[SKILL_PRUNED: ...]`` markers in the post-compression transcript; first-seen order, deduplicated,
-    capped at ``_MAX_PRUNED_SKILL_MARKERS``."""
-    from agent.context_compressor import _MAX_PRUNED_SKILL_MARKERS, _extract_pruned_skill_names
-    names: list = []
-    for message in compressed:
-        if not isinstance(message, dict):
-            continue
-        for name in _extract_pruned_skill_names(_message_text(message)):
-            if name not in names:
-                names.append(name)
-    del names[_MAX_PRUNED_SKILL_MARKERS:]
-    if not names:
-        return ""
-    calls = "; ".join(f"skill_view(name='{name}')" for name in names)
-    return (
-        f"{_PRUNED_SKILL_RELOAD_NOTICE_HEADER}\n"
-        "The task list above crossed the compression boundary verbatim, but "
-        "the skill instructions that governed it were pruned. Before "
-        f"executing any preserved task that depends on these skills, reload "
-        f"them first: {calls}. After reloading, re-check that each pending "
-        "task is still justified — findings recorded before the boundary may have invalidated it."
-    )
-
-
-def _merge_anchor_into_user_message(target: dict, anchor: dict) -> None:
-    """Fold the human anchor into an existing user-role scaffolding turn.
-    Used only when any insertion would create consecutive user turns. Anchor text leads, scaffolding follows,
-    and synthetic flags are cleared."""
-    anchor_content = anchor.get("content")
-    target_content = target.get("content")
-    if isinstance(anchor_content, list) or isinstance(target_content, list):
-
-        def _parts(content: Any) -> list:
-            return list(content) if isinstance(content, list) else [{"type": "text", "text": str(content or "")}]
-
-        _replace_message_content(target, _parts(anchor_content) + _parts(target_content))
-    else:
-        merged = f"{anchor_content or ''}\n\n{target_content or ''}".strip()
-        _replace_message_content(target, merged)
-    for flag in _SYNTHETIC_USER_FLAGS:
-        target.pop(flag, None)
-    # The anchor's text leads the composite, so the fold keeps the anchor's uid and records the
-    # scaffolding turn's (merge witness).
-    from session_rules.turns import record_absorbed_message
-
-    record_absorbed_message(target, anchor, dropped_leads=True)
-
-
-CompressedUserTurnOutcome = Literal[
-    "inserted", "merged", "already_present", "nothing_in_flight", "placeholder_appended"]
-
-
-def _insert_real_user_anchor(messages: list, anchor: dict) -> CompressedUserTurnOutcome:
-    """Insert the latest human turn without breaking role alternation."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER, ContextCompressor
-
-    def _role(msg: Any) -> Optional[str]:
-        return msg.get("role") if isinstance(msg, dict) else None
-
-    def _place(index: int) -> CompressedUserTurnOutcome:
-        anchor[_DB_PERSISTED_MARKER] = True
-        messages.insert(index, anchor)
-        return "inserted"
-
-    # Preferred anchor: the summary boundary — first assistant message not preceded
-    # by a user turn. Left neighbour is then non-user, right is an assistant.
-    for index, message in enumerate(messages):
-        if _role(message) == "assistant" and (index == 0 or _role(messages[index - 1]) != "user"):
-            return _place(index)
-    # Every assistant is user-preceded (or there are none). Appending is safe whenever the transcript does not already
-    # end with a user turn. Never merge into a summary either: its prefix must stay at message start for summary
-    # detection; repair_message_sequence merges adjacent user turns summary-first.
-    if (
-        not messages
-        or _role(messages[-1]) != "user"
-        or ContextCompressor._is_context_summary_content(_message_text(messages[-1]))
-    ):
-        return _place(len(messages))
-    # Trailing user-role scaffolding (e.g. the todo snapshot): merge instead
-    # of inserting a consecutive same-role message (#55677 strict templates).
-    _merge_anchor_into_user_message(messages[-1], anchor)
-    messages[-1][_DB_PERSISTED_MARKER] = True
-    return "merged"
-
-
-def _ensure_compressed_has_user_turn(original_messages: list, compressed: list) -> CompressedUserTurnOutcome:
-    """Preserve human intent, not merely a synthetic user-role placeholder."""
-    if any(_is_real_user_message(message) for message in compressed) or _compressed_has_busy_steer(compressed):
-        return "already_present"
-    # Post-commit contract (#98450, mirrors _sync_micro_compact_to_db): archive_and_compact just durably
-    # wrote every dict in `compressed` as the new active set, but compress() returned marker-swept COPIES
-    # (_strip_persistence_markers, #57491). These exact dict instances become the live message list the
-    # caller keeps, so without the stamp the next _persist_session → _flush_messages_to_session_db_unlocked
-    # walk treats the whole compacted transcript as unpersisted and re-INSERTs it — the live set doubles on
-    # every compaction (~58K → ~512K tokens in production).
-    from agent.context_compressor import ContextCompressor, _fresh_compaction_message_copy
-    if any(ContextCompressor._has_merged_inflight_replay(message) for message in compressed):
-        # The in-flight request was restated onto the summary carrier (#100818); an anchor would duplicate it.
-        return "already_present"
-    # One reversed scan over BOTH kinds: scanning steer then user would let an older
-    # consumed steer outrank a newer real user request and replay it.
-    # One reversed positional scan: the anchor is whichever intent-bearing row is LAST in the original
-    # transcript — a real ``role=user`` turn or a steer marker riding inside a ``role=tool`` result. See
-    # #100053.
-    for message in reversed(original_messages):
-        if _is_real_user_message(message):
-            return _insert_real_user_anchor(compressed, _fresh_compaction_message_copy(message))
-        if not isinstance(message, dict) or message.get("role") != "tool":
-            continue
-        steer_text = _extract_steer_text_from_message(message)
-        if steer_text:
-            return _insert_real_user_anchor(compressed, {"role": "user", "content": steer_text})
-    from agent.conversation_compression_reply_anchor import _continuation_marker_outcome
-    return _continuation_marker_outcome(original_messages, compressed)
-
-
-def _messages_match_scoped_identity(left: Any, right: Any) -> bool:
-    """Compare the live turn identity we care about for rotation stamping."""
-    if (
-        not isinstance(left, dict)
-        or not isinstance(right, dict)
-        or left.get("role") != right.get("role")
-        or left.get("content") != right.get("content")
-    ):
-        return False
-    left_timestamp = left.get("timestamp")
-    right_timestamp = right.get("timestamp")
-    if left_timestamp is not None and right_timestamp is not None:
-        return left_timestamp == right_timestamp
-    return True
-
-
-def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bool = False) -> None:
-    """Stamp ``_db_persisted`` on every unstamped scoped twin of ``source`` in ``targets``.
-    Exact-timestamp twins are preferred: when the source carries a timestamp and any exact twin was stamped
-    (or, with ``exact_counts_stamped``, merely exists), the broad scoped pass is skipped so a content-equal
-    old duplicate is left alone."""
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-    source_timestamp = source.get("timestamp")
-    exact_hit = False
-    if source_timestamp is not None:
-        for target in targets:
-            if (
-                not isinstance(target, dict)
-                or target.get("timestamp") != source_timestamp
-                or not _messages_match_scoped_identity(target, source)
-            ):
-                continue
-            if target.get(_DB_PERSISTED_MARKER):
-                exact_hit = exact_hit or exact_counts_stamped
-                continue
-            target[_DB_PERSISTED_MARKER] = True
-            exact_hit = True
-        if exact_hit:
-            return
-    for target in targets:
-        if (
-            isinstance(target, dict)
-            and not target.get(_DB_PERSISTED_MARKER)
-            and _messages_match_scoped_identity(target, source)
-        ):
-            target[_DB_PERSISTED_MARKER] = True
-
-
-def _hand_off_session_segment(old_session_id: str, new_session_id: str) -> None:
-    """Transfer outstanding write restrictions and metrics to the compression successor."""
-    from agent.subagents.effect_fence import carry_fence
-    carry_fence(old_session_id, new_session_id)
-    with _swallow('shared-metrics segment hand-off failed', exc_info=True):
-        from hermes_cli.observability.relay_shared_metrics import rotate_segment
-        rotate_segment(old_session_id, new_session_id)
-
-
-def _notify_context_engine_compression_complete(agent: Any, *, new_session_id: str, old_session_id: str) -> bool:
-    """Notify observers after durable compression; relay failure must not undo the commit."""
-    with _swallow('relay segment rotation notification failed', exc_info=True):
-        from agent import relay_runtime
-        relay_runtime.SESSION_COORDINATOR.notify_session_compacted(
-            profile_key=relay_runtime.current_profile_key(), session_id=new_session_id, old_session_id=old_session_id
-        )
-    _hand_off_session_segment(old_session_id, new_session_id)
-    callback = getattr(agent.context_compressor, "on_session_start", None)
-    if not callable(callback):
-        return False
-    try:
-        callback(
-            new_session_id, boundary_reason="compression", old_session_id=old_session_id,
-            platform=getattr(agent, "platform", None) or "cli",
-            conversation_id=getattr(agent, "_gateway_session_key", None),
-        )
-        return True
-    except Exception:
-        # Context-engine hooks are observers. A callback failure must not undo
-        # history that the core or an outer host transaction already committed.
-        logger.debug("context engine on_session_start (compression) failed", exc_info=True)
-        return False
-
-
-def _queue_context_engine_compression_notification(agent: Any, *, new_session_id: str, old_session_id: str) -> None:
-    """Stage exactly one existing hook call for an outer host transaction."""
-    if isinstance(getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None), DeferredEngineNotice):
-        raise RuntimeError("a compression notification is already pending")
-    setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, DeferredEngineNotice(agent, lambda: _notify_context_engine_compression_complete(
-        agent, new_session_id=new_session_id, old_session_id=old_session_id)))
-
-
-def finalize_context_engine_compression_notification(agent: Any, *, committed: bool) -> bool:
-    """Emit or discard a deferred notification; repeated calls are no-ops."""
-    pending = getattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
-    setattr(agent, PENDING_CONTEXT_ENGINE_NOTIFICATION, None)
-    return pending.settle(committed) if isinstance(pending, DeferredEngineNotice) else False
-
-
-class _CompressionLease:
-    """Durable lock (holder=None if unlocked). Watermark advances from initial MAX(id) to the adopted
-    snapshot; None means archive everything, with no concurrent-tail protection."""
-
-    def __init__(
-        self, agent: Any, *, db: Any, sid: str, ttl: float, refresh_interval: Any,
-        commit_fence: Optional[CompressionCommitFence], lifecycle: CompactionLifecycle, store: Any = None,
-    ) -> None:
-        self._agent = agent
-        self.db = db
-        self.store = store  # the writer handle beside ``db``: the lock and reads go through it when set
-        self.sid = sid
-        self.ttl = ttl
-        self._refresh_interval = refresh_interval
-        self._commit_fence = commit_fence
-        self._lifecycle = lifecycle
-        self.holder: Optional[str] = None
-        self.watermark: Optional[int] = None
-        self.covered_ids: Optional[list[int]] = None  # exact rows to archive (``_cover_unseen_rows``)
-        self.attest_bound: Optional[compression_lock_attestation.LeaseBound] = None
-        self._refresher: Optional[_CompressionLockLeaseRefresher] = None
-        self._released = False
-        self._release_guard = threading.Lock()
-        # Fence acquisition through release-hook publication against host timeout.
-        self._lock_setup_entered = False
-
-    @property
-    def status_emitted(self) -> bool:
-        """True when the routine compaction start status was shown (heartbeats may follow it)."""
-        return self._lifecycle.status_emitted
-
-    def begin_lock_setup(self) -> bool:
-        if self._commit_fence is None:
-            return True
-        self._lock_setup_entered = self._commit_fence.begin_lock_setup()
-        return self._lock_setup_entered
-
-    def finish_lock_setup(self) -> None:
-        if not self._lock_setup_entered or self._commit_fence is None:
-            return
-        self._lock_setup_entered = False
-        self._commit_fence.finish_lock_setup()
-
-    def start_refresher(self) -> None:
-        if self.holder is None:
-            return
-        candidate = _CompressionLockLeaseRefresher(
-            self.db, self.sid, self.holder, self.ttl, self._refresh_interval, store=self.store)
-        # Serialize with cancellation so a released lock never starts a refresher.
-        with self._release_guard:
-            if not self._released:
-                self._refresher = candidate.start()
-
-    def attest_in_place_fenced(self) -> None:
-        """Register under the release guard so a concurrent release cannot leave stale credit."""
-        with self._release_guard:
-            bound = self.attest_bound  # None unless this lease claimed the lock itself
-            if not self._released and self.holder is not None and self.watermark is not None and bound is not None:
-                compression_lock_attestation.attest_in_place_fenced(self.holder, bound)
-
-    def release_holder_only(self) -> None:
-        """Stop this holder's refresher and release only its durable lock. Holder-qualified and idempotent:
-        safe for the host after a timeout, since a stale release can never delete a newer holder's lease."""
-        with self._release_guard:
-            if self._released:
-                return
-            self._released = True
-            if self.holder is not None:
-                compression_lock_attestation.withdraw(self.holder)
-            if getattr(self._agent, "_active_compression_lock_holder", None) == self.holder:
-                self._agent._active_compression_lock_holder = None
-            if self._refresher is not None:
-                with _swallow('compression lock refresher stop failed: %s'):
-                    self._refresher.stop()
-            if self.db is not None and self.sid and self.holder:
-                with _swallow('compression lock release failed: %s'):
-                    _release_compression_lock(self)
-
-    def release(self) -> None:
-        """Finish lifecycle cleanup and release the OLD session lock once."""
-        try:
-            self._lifecycle.complete()
-        finally:
-            try:
-                self.release_holder_only()
-            finally:
-                try:
-                    if self._commit_fence is not None:
-                        self._commit_fence.clear_cancelled_lock_release(self.release_holder_only)
-                finally:
-                    self.finish_lock_setup()
-
-
-def _release_compression_lock(lease: _CompressionLease) -> None:
-    """Release ``lease``'s holder-qualified durable lock, through the handle when it has one."""
-    if lease.store is not None:
-        lease.store.coordination.release_compression_lock(session_id=lease.sid, holder=lease.holder)
-    else:
-        lease.db.release_compression_lock(lease.sid, lease.holder)
-
-
-def _resolve_lock_api(lock_db: Any, store: Any = None) -> tuple[Any, Optional[Exception]]:
-    """Return ``(try_acquire_compression_lock, lookup_error)`` for ``lock_db`` (the handle's lock when ``store``,
-    the writer handle beside it, is given). ``(None, None)`` = no db (fail open); ``(None, exc)`` = lookup itself
-    failed (caller fails closed)."""
-    if lock_db is None:
-        return None, None
-    if store is not None:
-        def try_acquire(sid: str, holder: str, *, ttl_seconds: float) -> bool:
-            return store.coordination.try_acquire_compression_lock(session_id=sid, holder=holder, ttl_seconds=ttl_seconds)
-        return try_acquire, None
-    try:
-        try_acquire = lock_db.try_acquire_compression_lock
-    except Exception as exc:
-        return None, exc
-    if not callable(try_acquire):
-        return None, TypeError("compression lock API is present but not callable")
-    return try_acquire, None
-
 
 def _abort_lease(
     agent: Any, lifecycle: CompactionLifecycle, system_message: str, attempt: _Attempt,
@@ -2582,7 +477,7 @@ def _acquire_compression_lease(
     agent: Any, *, commit_fence: Optional[CompressionCommitFence], lifecycle: CompactionLifecycle,
     system_message: str, approx_tokens: Optional[int], attempt: _Attempt,
 ) -> tuple[Optional[_CompressionLease], Optional[str]]:
-    """Lock the original session ID so competing agents cannot rotate it twice. Losers return
+    """Lock the session ID so competing agents cannot compact it twice. Losers return
     (None, prompt) without changing messages. Only a missing lock API fails open; errors fail closed."""
     _lock_db = getattr(agent, "_session_db", None)
     from agent.agent_init_session import agent_interface
@@ -2641,101 +536,6 @@ def _acquire_compression_lease(
             lease.release()
             return None, _existing_sp
     return lease, None
-
-
-def _adopt_if_parent_rotated(
-    agent: Any, lease: _CompressionLease, messages: list, system_message: str, *, attempt: _Attempt,
-    approx_tokens: Optional[int],
-) -> Optional[tuple[list, str]]:
-    """Sit out (or adopt the live child) when the parent was already rotated.
-    A late contender can take the parent lock after the winner released it and rotated; holding the lock does
-    not prove this agent still owns a live parent. Returns the ``compress_context`` result to hand back, or
-    None to proceed. Each returning exit logs its own attempt record."""
-    if lease.db is None or not lease.sid:
-        return None
-    try:
-        _parent_already_rotated = _session_was_rotated_by_compression(lease.db, lease.sid, lease.store)
-    except Exception as _session_err:
-        logger.warning(
-            "compression session ownership lookup failed for session=%s (%s: %s) - skipping compression this cycle",
-            lease.sid, error_type_name(_session_err), _session_err,
-        )
-        lease.release()
-        _emit_bypassed_attempt_telemetry(
-            agent, attempt.started_at, commit_status="aborted", failure_class="session_ownership_unreadable",
-            approx_tokens=approx_tokens, attempt_seed=attempt.seed,
-        )
-        return messages, _existing_system_prompt(agent, system_message)
-    if not _parent_already_rotated:
-        return None
-    recovered_messages = _adopt_live_compression_child(agent, lease.db, lease.sid, lease.store)
-    lease.release()
-    _emit_bypassed_attempt_telemetry(
-        agent, attempt.started_at, commit_status="skipped", failure_class="session_ownership_lost",
-        approx_tokens=approx_tokens, attempt_seed=attempt.seed,
-    )
-    _existing_sp = _existing_system_prompt(agent, system_message)
-    if recovered_messages is not None:
-        logger.warning("compression recovery: stale session=%s adopted live child=%s", lease.sid, agent.session_id)
-        return recovered_messages, _existing_sp
-    logger.warning(
-        "compression skipped: session=%s was already rotated by "
-        "another compression path, but no unique live child could be adopted", lease.sid,
-    )
-    return messages, _existing_sp
-
-
-def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: list) -> Optional[list]:
-    """Return the durable parent transcript when it outgrew the in-memory snapshot.
-    Rotation only (in-place never loses rows). The snapshot predates the lease: if durable grew, a writer
-    committed a turn — ADOPT it (aborting wedged busy sessions forever). Length check only: in-memory edits of
-    past turns are legal. Adoption advances ``lease.watermark`` to the snapshot's newest row, so publication
-    clones only rows the snapshot does not already carry."""
-    if lease.db is None or not lease.sid:
-        return None
-    if lease.store is not None:
-        def durable_loader(_db: Any, sid: str, include_row_ids: bool = False) -> list[dict[str, Any]]:
-            return _read_conversation(lease.store, sid, include_row_ids=include_row_ids)
-    else:
-        durable_loader = getattr(type(lease.db), "get_messages_as_conversation", None)
-        if not callable(durable_loader):
-            return None
-    durable_parent, own = _held_rows(agent, lease, messages, durable_loader(lease.db, lease.sid, include_row_ids=True))
-    if not (isinstance(durable_parent, list) and len(durable_parent) - own > len(messages)):
-        return None
-    # The in-memory transcript carries the CURRENT turn's un-persisted user tail (anchored by
-    # _persist_user_message_idx) that the durable snapshot read above does not contain yet. Flush that tail
-    # through the normal rotation-boundary path (conversation_history = the already-durable prefix, #68196
-    # boundary) BEFORE adopting, then re-read the durable parent so the adopted snapshot includes the live
-    # input. If the flush fails (or the anchor is unknown), skip adoption entirely: replacing the in-memory
-    # transcript with a snapshot that lacks the user's input would silently drop it from the summarized and
-    # rotated history (#adopt-live-tail).
-    _preflush_idx = getattr(agent, "_persist_user_message_idx", None)
-    # No un-persisted tail means the transcript is fully durable: adopting the longer parent cannot drop input.
-    _preflush_ok = True
-    if isinstance(_preflush_idx, int) and 0 <= _preflush_idx < len(messages):
-        _preflush_ok = False
-        with contextlib.suppress(Exception):
-            _preflush_ok = agent._flush_messages_to_session_db(messages, conversation_history=messages[:_preflush_idx])
-    if not _preflush_ok:
-        logger.warning(
-            "compression: session=%s grew before lease (%d → %d msgs) but the pre-adoption flush of the "
-            "live tail failed; skipping durable-snapshot adoption so un-persisted user input is kept",
-            lease.sid, len(messages), len(durable_parent),
-        )
-        return None
-    # Re-read after the flush so the adopted snapshot carries the just-persisted tail.
-    durable_parent, _ = _held_rows(agent, lease, messages, durable_loader(lease.db, lease.sid, include_row_ids=True))
-    if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
-        return None
-    adopted_row_ids = [rid for m in durable_parent if isinstance(rid := m.pop("_row_id", None), int)]
-    if lease.watermark is not None and adopted_row_ids:
-        lease.watermark = max(lease.watermark, *adopted_row_ids)
-    logger.info(
-        "compression: session=%s grew before lease (%d → %d msgs); adopting durable snapshot", lease.sid, len(messages),
-        len(durable_parent),
-    )
-    return durable_parent
 
 
 def _pre_compress_memory_context(agent: Any, messages: list, checkpoint_required: bool) -> str:
@@ -2807,7 +607,7 @@ def _run_summary_dispatch(
     # flow. Any active hook (even no-op) selects the streamed path: the timeout is
     # inactivity-based and a byte-trickling provider hits the stream total ceiling.
     from agent.auxiliary_client import aux_interrupt_protection, aux_progress_hook
-    from agent.conversation_compression_deadline import compression_deadline_scope
+    from agent.compaction.conversation_compression_deadline import compression_deadline_scope
     _progress_hook = commit_fence.touch_progress if commit_fence is not None else (lambda: None)
     # Return leg: cancel frees the owner but the provider daemon streams on to its own larger
     # ceiling; share the host deadline (live: prompt reading pushes it back) so orphans stop with it.
@@ -3036,7 +836,7 @@ def _salvage_or_refuse_grown_transcript(
             f"{_rough_out:,}",
         )
         # Flag the refusal on compressor state so /compress feedback reports it instead
-        # of comparing list lengths (adoption can change the count), claiming success.
+        # of comparing list lengths and claiming success.
         with contextlib.suppress(Exception):
             agent.context_compressor._last_compress_refused_would_grow = True
         with contextlib.suppress(Exception):
@@ -3052,141 +852,6 @@ def _salvage_or_refuse_grown_transcript(
         _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
         return None, set()
     return compressed, tail_tagged_ids
-
-
-def _carry_session_state_to_child(agent: Any, old_session_id: str, old_title: Any) -> None:
-    """Migrate /goal, /heartbeat, /loop state, rejected-thinking fingerprints and the title from the parent to the child.
-    Each lookup is a flat per-session read with no parent walk, so state would silently die at the boundary. The title
-    is carried unchanged (renumbering per rotation made one session look like many); its provenance is read BEFORE the
-    transfer clears the ancestor's row, then restored so an inherited auto-title stays upgradeable.
-    """
-    # /goal, /heartbeat, /loop: carried locally, or atomically by the owner on a RuntimeSessionStore.
-    from agent.compression_automation import carry_compression_automation
-    carry_compression_automation(agent, old_session_id)
-    with _swallow('Could not carry rejected thinking on compression: %s'):
-        from agent.anthropic_thinking_replay import carry_rejected_thinking_to_session
-        carry_rejected_thinking_to_session(agent, old_session_id)
-    if not old_title:
-        return
-    from agent.agent_init_session import agent_interface
-    store = agent_interface(agent)
-    sessions = store.sessions if store is not None else None
-    _src = None
-    with _swallow('Could not read title provenance: %s'):
-        _src = (sessions.get_title_source(old_session_id) if sessions is not None
-                else agent._session_db.get_session_title_source(old_session_id))
-    try:
-        (sessions.set_title if sessions is not None else agent._session_db.set_session_title)(agent.session_id, old_title)
-    except Exception as e:
-        logger.debug("Could not propagate title on compression: %s", e)
-        return
-    # Setting the title records "user"; restore the original authority.
-    if _src is not None:
-        with _swallow('Could not propagate title provenance: %s'):
-            (sessions.set_title_source if sessions is not None
-             else agent._session_db.set_session_title_source)(agent.session_id, _src)
-
-
-def _compression_child_source(agent: Any, parent_session_id: str) -> str:
-    """The parent row's persisted source: a compression child is the same conversation, so a ``--source tool``,
-    ``oneshot`` or inherited ``kanban`` label must not degrade to the bare ``agent.platform`` (#112550)."""
-    from agent.agent_init_session import agent_interface
-    store = agent_interface(agent)
-    source = None
-    with contextlib.suppress(Exception):
-        if store is not None:
-            record = store.sessions.get(parent_session_id)
-            source = record.source if record is not None else None
-        else:
-            parent = agent._session_db.get_session(parent_session_id)
-            source = parent.get("source") if parent else None
-    if source:
-        return source
-    from agent.session_source import session_source_for
-    return session_source_for(getattr(agent, "platform", None))
-
-
-def _publish_rotated_compaction(
-    agent: Any, messages: list, compressed: list, *, new_system_prompt: str, lease: _CompressionLease,
-    old_session_id: str, compressed_user_turn_outcome: str,
-) -> None:
-    """Rotate the session: flush the parent, publish the child, re-point the agent.
-    Flushes current-turn msgs to the OLD session, passing the durable prefix (messages[:persist idx]) so
-    preflight, which runs before rows are marker-stamped, can't re-append them."""
-    current_idx = getattr(agent, "_persist_user_message_idx", None)
-    persisted_history = (
-        messages[:current_idx] if isinstance(current_idx, int) and 0 <= current_idx <= len(messages) else None
-    )
-    # The flush is durable and NOT rolled back on abort: a deliberately-ended parent
-    # fails publish forever, so check that before writing. Automatic end stamps are
-    # healed by publish (don't abort); the lease is re-acquirable (don't check it).
-    from agent.agent_init_session import agent_interface
-    store = agent_interface(agent)
-    if _parent_deliberately_ended(agent._session_db, old_session_id, store):
-        raise RuntimeError(f"Compression parent already ended: {old_session_id}")
-    from agent.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
-    supports_exclusions, own_uids, pre_flush_ceiling = prepare_rotation_tail(
-        messages, lambda: _active_watermark(store, agent._session_db, agent.session_id), agent._session_db)
-    with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
-        agent._flush_messages_to_session_db(messages, conversation_history=persisted_history)
-    # Publish closure + child + handoff in one transaction so no reader sees an empty child; child keeps parent profile and live /yolo.
-    _profile_for_child = None
-    with contextlib.suppress(Exception):
-        from hermes_cli.profiles import get_active_profile_name
-        _profile_for_child = get_active_profile_name()
-    _profile_for_child = None if _profile_for_child == "default" else _profile_for_child
-    old_title = (store.sessions.get_title(agent.session_id) if store is not None
-                 else agent._session_db.get_session_title(agent.session_id))
-    new_session_id = mint_session_id()
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-    from approval.yolo import with_session_yolo
-    child = dict(
-        source=_compression_child_source(agent, old_session_id), model=agent.model,
-        model_config=with_session_yolo(agent._session_init_model_config, old_session_id),
-        system_prompt=new_system_prompt, cwd=getattr(agent, "working_directory", None), profile_name=_profile_for_child,
-    )
-    lease_terms = dict(
-        compression_lock_holder=lease.holder, require_compression_lease=lease.holder is not None,
-        require_lease_refresh=lease.holder is not None, lease_ttl_seconds=lease.ttl,
-        **rotation_tail_terms(
-            messages, compressed, watermark=lease.watermark,
-            pre_flush_ceiling=pre_flush_ceiling, excluded_tail_uids=own_uids,
-            supports_exclusions=supports_exclusions,
-        ),
-    )
-    from session_rules.recovery import without_projected_orphans
-    durable = without_projected_orphans(compressed)
-    if store is not None:
-        from agent.conversation_compression_archive import post_commit_annotations
-        from persistence.conversation.lineage import CompressionChild
-        from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
-        stamps = store.lineage.publish_compression_child(
-            old_session_id, CompressionChild(session_id=new_session_id, **child),
-            [NewMessage.from_live(m) for m in durable], **lease_terms)
-        with post_commit_annotations():
-            stamp_live(durable, ReplaceResult(rows=stamps))
-    else:
-        agent._session_db.publish_compression_child(parent_session_id=old_session_id, child_session_id=new_session_id, messages=durable, **child, **lease_terms)
-    # The wrapper's _sync_persisted_markers handles `already_present`.
-    if compressed_user_turn_outcome in {"inserted", "merged"}:
-        # Stamp the anchor source: the persist index can drift, and a merged handoff row is a superset.
-        _compressed_anchor_source = next((m for m in reversed(messages) if _is_real_user_message(m)), None)
-        if isinstance(_compressed_anchor_source, dict):
-            _compressed_anchor_source[_DB_PERSISTED_MARKER] = True
-            _session_messages = getattr(agent, "_session_messages", None)
-            if isinstance(_session_messages, list) and _session_messages is not messages:
-                # Adoption may leave _session_messages on the pre-adoption list with an out-of-range idx; stamp every
-                # scoped twin against the ANCHOR SOURCE, as the wrapper. An already-stamped exact twin still
-                # suppresses the broad pass here, or a content-equal old duplicate would get stamped.
-                _stamp_scoped_twins(_session_messages, _compressed_anchor_source, exact_counts_stamped=True)
-    for _handoff_message in compressed:
-        if isinstance(_handoff_message, dict):
-            _handoff_message[_DB_PERSISTED_MARKER] = True
-    agent.session_id = new_session_id
-    agent._db_flush_scan_prefix = None
-    _rebind_session_context(agent.session_id)
-    agent._session_db_created = True
-    _carry_session_state_to_child(agent, old_session_id, old_title)
 
 
 def _warn_summary_or_aux_fallback(agent: Any) -> None:
@@ -3216,44 +881,30 @@ def _warn_summary_or_aux_fallback(agent: Any) -> None:
 
 
 def _finish_compaction_boundary(
-    agent: Any, compressed: list, *, new_system_prompt: str, old_session_id: Optional[str], in_place: bool,
-    compacted_in_place: bool, session_commit_succeeded: bool, defer_context_engine_notification: bool,
+    agent: Any, compressed: list, *, new_system_prompt: str, compacted_in_place: bool,
+    session_commit_succeeded: bool, defer_context_engine_notification: bool,
     compression_made_progress: bool, compression_used_fallback: bool, compression_feasibility_skip: bool,
 ) -> int:
     """Post-commit bookkeeping: notify engines/providers/hooks, re-arm usage tracking.
     Returns the rough post-compression token estimate (diagnostics only)."""
-    # old_session_id is bound only on rotation; _boundary_parent is the id the
-    # boundary notifications attribute prior state to (old id, or same id in-place).
-    _old_sid = old_session_id
-    _boundary_parent = _old_sid or agent.session_id or ""
+    # Compaction keeps the session id: boundary notifications name the same id as old and new.
+    _session_id = agent.session_id or ""
 
-    # The heartbeat's terminal stamp landed on the PARENT before the id re-pointed;
-    # clear labels (keep last_activity_at) so the archived row isn't falsely fresh.
-    if _old_sid and session_commit_succeeded:
-        with _swallow("failed to clear archived compression parent's activity labels (ignored)", exc_info=True):
-            _labels_db = getattr(agent, "_session_db", None)
-            from agent.agent_init_session import agent_interface
-            if (_labels_store := agent_interface(agent)) is not None:
-                _labels_store.sessions.clear_activity_labels(_old_sid)
-            elif callable(_clear_labels := getattr(type(_labels_db), "clear_session_activity_labels", None)):
-                _clear_labels(_labels_db, _old_sid)
-
-    # Plugin engines use boundary_reason="compression" to keep lineage/checkpoint
-    # state. Fires in BOTH modes: in-place passes the same id, the boundary is real.
-    if session_commit_succeeded and (bool(_old_sid) or compacted_in_place):
+    # Plugin engines use boundary_reason="compression" to keep lineage/checkpoint state.
+    if session_commit_succeeded and compacted_in_place:
         notify = (
             _queue_context_engine_compression_notification
             if defer_context_engine_notification
             else _notify_context_engine_compression_complete
         )
-        notify(agent, new_session_id=agent.session_id or "", old_session_id=_boundary_parent)
+        notify(agent, new_session_id=_session_id, old_session_id=_session_id)
 
-    # Providers refresh cached per-session state; reset=False, conversation goes on.
-    # Fires in BOTH modes so buffers don't double-count dropped turns in-place.
+    # Providers refresh cached per-session state; reset=False, conversation goes on, and
+    # buffers must not double-count the turns the compaction dropped.
     with _swallow('memory manager on_session_switch (compression): %s'):
-        if (bool(_old_sid) or in_place) and agent._memory_manager:
+        if agent._memory_manager:
             agent._memory_manager.on_session_switch(
-                agent.session_id or "", parent_session_id=_boundary_parent, reset=False, reason="compression"
+                _session_id, parent_session_id=_session_id, reset=False, reason="compression"
             )
 
     # A warning, not progress: store it on _compression_warning so a late-bound status_callback can replay it.
@@ -3266,21 +917,19 @@ def _finish_compaction_boundary(
         agent._compression_warning = _cc_msg
         agent._emit_warning(_cc_msg)
 
-    # session:compress lets hooks ingest the old session before it's lost;
-    # in_place=True tells them the same id was compacted rather than rotated.
+    # session:compress lets hooks ingest the compacted turns; in_place=True: the same id was compacted.
     if getattr(agent, "event_callback", None):
         with _swallow('event_callback error on session:compress: %s'):
             agent.event_callback(
                 "session:compress",
                 {
                     "platform": agent.platform or "", "session_id": agent.session_id,
-                    "old_session_id": _old_sid or "", "in_place": in_place,
+                    "old_session_id": "", "in_place": True,
                     "compression_count": compressor.compression_count,
                 },
             )
 
-    # Rotation-independent flag: the gateway uses it (not an id diff) to re-baseline
-    # transcript handling (history_offset=0 + rewrite on the same id) in-place.
+    # The gateway uses this flag to re-baseline transcript handling (history_offset=0 on the same id).
     agent._last_compression_attempt_in_place = compacted_in_place
     agent._last_compaction_in_place = compacted_in_place
 
@@ -3317,7 +966,7 @@ def _candidate_rejected(
     Order matters: compressor-reported abort, no progress, empty transcript, superseded attempt. Each branch surfaces
     its own warning/telemetry; the caller releases the lease and returns the input unchanged when True.
     """
-    # Aborted compression returns input unchanged: surface the error, skip rotation
+    # Aborted compression returns input unchanged: surface the error, skip the commit
     # (no session ended); auto-compress callers detect no-op via equal lengths.
     if getattr(agent.context_compressor, "_last_compress_aborted", False):
         _summary_error = getattr(agent.context_compressor, "_last_summary_error", None)
@@ -3332,7 +981,7 @@ def _candidate_rejected(
 
     # Compare semantic state, not identity: engines may return an equal copy or
     # mutate the live list. ``==`` first (subclass __eq__), then marker-insensitive.
-    # Neither case may rotate or rewrite the session. The raw ``==`` leg runs FIRST so a list subclass
+    # Neither case may rewrite the session. The raw ``==`` leg runs FIRST so a list subclass
     # returned by an engine keeps its ``__eq__`` semantics (tests seam on this); the marker-insensitive leg
     # (#92231) then covers the cold-resume shape where the stamped snapshot differs from the marker-swept
     # compress() output only by ``_db_persisted``.
@@ -3385,11 +1034,10 @@ def _candidate_rejected(
 
 @dataclasses.dataclass
 class _CommitOutcome:
-    """Result of the SessionDB commit phase (in-place or rotation)."""
+    """Result of the SessionDB in-place commit phase."""
 
     compressed: list
     commit_started_at: float
-    old_session_id: Optional[str] = None
     split_status: str = "not_applicable"
     session_commit_succeeded: bool = False
     compacted_in_place: bool = False
@@ -3415,21 +1063,20 @@ def _hold_attempt_telemetry(compressor: Any):
 
 
 def _commit_compaction(
-    agent: Any, messages: list, compressed: list, *, in_place: bool, lease: _CompressionLease,
-    new_system_prompt: str, tail_tagged_ids: set[int], compressed_user_turn_outcome: str,
+    agent: Any, messages: list, compressed: list, *, lease: _CompressionLease,
+    new_system_prompt: str, tail_tagged_ids: set[int],
     messages_before_compression: Optional[list], made_progress: bool, attempt: _Attempt,
     verbatim_tail: Optional[list] = None, carried_messages: Optional[list] = None,
 ) -> _CommitOutcome:
-    """Persist the admitted transcript: memory extraction, then the in-place archive or the parent->child rotation.
+    """Persist the admitted transcript: memory extraction, then the in-place archive on the same session id.
 
     Failures roll the live list back and arm the split-failure cooldown. ``verbatim_tail`` (``/compress here N``)
-    is re-inserted after the compacted head by either commit and stamped once durable.
+    is re-inserted after the compacted head and stamped once durable.
     """
     session_commit_succeeded = False
     compacted_in_place = False
     commit_started_at = time.monotonic()
     split_status = "not_applicable"
-    old_session_id: Optional[str] = None  # bound only once rotation begins
     rolled_back = False
     if agent._session_db:
         split_status = "pending"
@@ -3439,151 +1086,94 @@ def _commit_compaction(
             # The engine's session-end reset nulls the in-flight attempt telemetry the success emit
             # still needs (#118580), so hold it across the call.
             with _hold_attempt_telemetry(agent.context_compressor):
-                agent.commit_memory_session(RetainedTail.memory_input(original_messages, verbatim_tail))
+                agent.commit_memory_session(original_messages)
             from agent.context_compressor import PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, stamp_db_persisted_markers
             from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
-            if in_place:
-                # In-place compaction: same session_id; soft-archive old turns (active=0, still
-                # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
-                # Tail rows tagged by compress() are archived as superseded duplicates, not
-                # compacted=1. Count against the FINAL list — salvage may have dropped rows.
-                tail_count = sum(1 for m in compressed if id(m) in tail_tagged_ids)
-                _tail_held = messages[max(0, len(messages) - tail_count):]
-                # The rewind takes the newest `tail_count` durable rows as the tail's originals, so a tail row
-                # with none (this turn's user row, which the CLI and gateway persist after preflight; unflushed
-                # scaffolding) would flag a summarized row superseded instead: gone from display and search.
-                # Only while a turn holds the session: between turns (manual /compress, gateway hygiene) the
-                # anchor is the last turn's, and the rows it points at are durable, just unmarked.
-                _turn_idx = getattr(agent, "_persist_user_message_idx", None)
-                if (getattr(agent, "_active_session_turn_lease_holder", None) is not None
-                        and isinstance(_turn_idx, int) and 0 <= _turn_idx < len(messages)):
-                    from agent.context_compressor import _DB_PERSISTED_MARKER
-                    tail_count -= sum(
-                        1 for m in messages[max(_turn_idx, len(messages) - tail_count):]
-                        if isinstance(m, dict) and not m.get(_DB_PERSISTED_MARKER)
-                        and not isinstance(m.get("_row_id"), int))
-                # A tail dict stands for every row a repair retired into it (merged users, dropped orphan
-                # tool rows): counted once, the oldest carried original stays compacted=1 beside its live
-                # copy and is recalled twice. Only rows still active: a live list keeps the ids after an
-                # earlier compaction archived them.
-                from agent.agent_init_session import agent_interface
-                from agent.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
-                store = agent_interface(agent)
-                role_of = store.messages.message_role if store is not None else agent._session_db.get_message_role
-                tail_count += len({
-                    r for m in _tail_held if isinstance(m, dict)
-                    for r in map(_positive_id, m.get(ABSORBED_ROW_IDS) or ())
-                    if r is not None and role_of(agent.session_id, r) is not None})
-                persisted = compressed
-                if verbatim_tail:
-                    # The kept exchanges are durable rows under the watermark, so the archive below covers
-                    # them too. Store them after the head in the same transaction, with the seam the caller
-                    # would build, and count their originals as carried duplicates like compress()'s tail.
-                    persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
-                    tail_count += len(verbatim_tail)
-                from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
-                covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
-                    agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
-                commit_compaction(
-                    agent._session_db, store,
-                    agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
-                    watermark=held_watermark(agent, lease.watermark, messages, verbatim_tail),
-                    lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
-                    covered_ids=covered_ids, unresolved_held=unresolved_held,
-                    system_prompt=new_system_prompt,
-                )
-                compressed = persisted
-                split_status = "in_place_committed"
-                # Rotation-independent signal; the gateway reads this (not an id diff) to re-baseline transcript
-                # handling. Set with the commit, so a later bookkeeping failure cannot hide a stored rewrite.
-                compacted_in_place = True
-                # compress() returned marker-swept copies; stamp them as persisted or the next
-                # flush re-INSERTs the whole compacted transcript, doubling the live set. Reset
-                # the flush identity set so next turn diffs against the COMPACTED transcript.
-                # The verbatim tail is stamped as well: a seam fold drops its first row from
-                # `compressed`, and the stamps tell the caller the tail is already in the list.
-                stamp_db_persisted_markers([*compressed, *(verbatim_tail or ())])
-                agent._flushed_db_message_ids = set()
-                agent._last_flushed_db_idx = 0
-            else:
-                # Bind old_session_id first: it is the rollback key in the handler below.
-                # ── Rotation (legacy): end this session, fork a continuation ─ Flush any un-persisted
-                # current-turn messages to the OLD session before ending it, so they survive in the
-                # preserved parent transcript (#47202). (In-place skips this — see above.) Pass the
-                # already-durable prefix as conversation_history so the flush skips it by identity (#68196).
-                # Preflight compression runs BEFORE the normal turn flush has stamped the cold-resumed
-                # history dicts with _DB_PERSISTED_MARKER, so without a boundary
-                # _flush_messages_to_session_db treats every restored row as new and re-appends the whole
-                # transcript to the parent. turn_context anchors _persist_user_message_idx at the
-                # current-turn user message before preflight runs, so messages[:idx] is exactly the
-                # persisted prefix; only the current turn's new messages get written. Bound to
-                # old_session_id, hoisted above the flush: the ``except`` handler below keys its in-memory
-                # rollback off this name, so anything that fails from here on rolls the transcript back
-                # instead of leaving the failed attempt's compacted snapshot in place.
-                old_session_id = agent.session_id
-                if verbatim_tail:
-                    # Publish the kept exchanges with the head, as the in-place branch stores them: the
-                    # gateway no longer rewrites a published child, so a head-only handoff loses the tail.
-                    compressed = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
-                _publish_rotated_compaction(
-                    agent, messages, compressed, new_system_prompt=new_system_prompt, lease=lease,
-                    old_session_id=old_session_id, compressed_user_turn_outcome=compressed_user_turn_outcome,
-                )
-                if verbatim_tail:
-                    stamp_db_persisted_markers(verbatim_tail)
-                split_status = "rotated_committed"
-                agent._last_flushed_db_idx = len(compressed)
-                agent._flushed_db_message_session_id = agent.session_id
+            # In-place compaction: same session_id; soft-archive old turns (active=0, still
+            # searchable) + insert `compressed` atomically; no pre-flush (tail already in).
+            # Tail rows tagged by compress() are archived as superseded duplicates, not
+            # compacted=1. Count against the FINAL list — salvage may have dropped rows.
+            tail_count = sum(1 for m in compressed if id(m) in tail_tagged_ids)
+            _tail_held = messages[max(0, len(messages) - tail_count):]
+            # The rewind takes the newest `tail_count` durable rows as the tail's originals, so a tail row
+            # with none (this turn's user row, which the CLI and gateway persist after preflight; unflushed
+            # scaffolding) would flag a summarized row superseded instead: gone from display and search.
+            # Only while a turn holds the session: between turns (manual /compress, gateway hygiene) the
+            # anchor is the last turn's, and the rows it points at are durable, just unmarked.
+            _turn_idx = getattr(agent, "_persist_user_message_idx", None)
+            if (getattr(agent, "_active_session_turn_lease_holder", None) is not None
+                    and isinstance(_turn_idx, int) and 0 <= _turn_idx < len(messages)):
+                from agent.context_compressor import _DB_PERSISTED_MARKER
+                tail_count -= sum(
+                    1 for m in messages[max(_turn_idx, len(messages) - tail_count):]
+                    if isinstance(m, dict) and not m.get(_DB_PERSISTED_MARKER)
+                    and not isinstance(m.get("_row_id"), int))
+            # A tail dict stands for every row a repair retired into it (merged users, dropped orphan
+            # tool rows): counted once, the oldest carried original stays compacted=1 beside its live
+            # copy and is recalled twice. Only rows still active: a live list keeps the ids after an
+            # earlier compaction archived them.
+            from agent.agent_init_session import agent_interface
+            from agent.compaction.conversation_compression_archive import ABSORBED_ROW_IDS, _positive_id
+            store = agent_interface(agent)
+            role_of = store.messages.message_role if store is not None else agent._session_db.get_message_role
+            tail_count += len({
+                r for m in _tail_held if isinstance(m, dict)
+                for r in map(_positive_id, m.get(ABSORBED_ROW_IDS) or ())
+                if r is not None and role_of(agent.session_id, r) is not None})
+            persisted = compressed
+            if verbatim_tail:
+                # The kept exchanges are durable rows under the watermark, so the archive below covers
+                # them too. Store them after the head in the same transaction, with the seam the caller
+                # would build, and count their originals as carried duplicates like compress()'s tail.
+                persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
+                tail_count += len(verbatim_tail)
+            from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
+            covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
+                agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
+            commit_compaction(
+                agent._session_db, store,
+                agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
+                watermark=held_watermark(agent, lease.watermark, messages, verbatim_tail),
+                lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
+                covered_ids=covered_ids, unresolved_held=unresolved_held,
+                system_prompt=new_system_prompt,
+            )
+            compressed = persisted
+            split_status = "in_place_committed"
+            # The gateway reads this to re-baseline transcript handling. Set with the commit, so a later
+            # bookkeeping failure cannot hide a stored rewrite.
+            compacted_in_place = True
+            # compress() returned marker-swept copies; stamp them as persisted or the next
+            # flush re-INSERTs the whole compacted transcript, doubling the live set. Reset
+            # the flush identity set so next turn diffs against the COMPACTED transcript.
+            # The verbatim tail is stamped as well: a seam fold drops its first row from
+            # `compressed`, and the stamps tell the caller the tail is already in the list.
+            stamp_db_persisted_markers([*compressed, *(verbatim_tail or ())])
+            agent._flushed_db_message_ids = set()
+            agent._last_flushed_db_idx = 0
             session_commit_succeeded = True
         except Exception as e:
-            # Rotation: atomic publication failed (including lease loss) — keep the parent live and discard the stale
-            # compacted snapshot. In-place: archive_and_compact is atomic so old rows stay active, but marker-swept
-            # `compressed` would re-INSERT on top of them (doubling each try); gate on split_status (set right after
-            # commit). Either way the deepcopy keeps markers/identity and only the prune runway rolls back (the full
-            # snapshot restore is for pre-commit cancels; telemetry keeps the failed values). _db_flush_scan_prefix is
-            # intentionally NOT cleared: the scan is identity-based and the deepcopy replaces every row.
-            rotation_rollback = not in_place and old_session_id and agent.session_id == old_session_id
-            if rotation_rollback or (
-                in_place and split_status != "in_place_committed" and messages_before_compression is not None
-            ):
-                if rotation_rollback:
-                    old_session_id = None
-                # In-place sibling of the rotation rollback above (#99477). archive_and_compact() is atomic,
-                # so a raise before it returned means EVERY pre-compaction row is still ``active = 1`` in
-                # state.db — nothing was archived and the compacted set was never inserted. But
-                # ``compressed`` is the marker-swept output of compress() (_strip_persistence_markers,
-                # #57491) and the post-commit ``stamp_db_persisted_markers`` never ran, so handing it back
-                # makes the next append-only flush treat the whole compacted transcript as new and INSERT it
-                # ON TOP of the rows it was supposed to replace. The active set then holds the summary AND
-                # the turns it summarized; the next resume reloads both, the token count goes UP, preflight
-                # fires again, and each failed attempt appends another copy of the protected head + tail
-                # (#99477: ~15 real turns stored as 3,814 rows, the first user message repeated 893 times).
-                # split_status is set immediately after commit, so never undo a committed compaction.
-                # Deepcopy preserves _DB_PERSISTED_MARKER while breaking _db_flush_scan_prefix identity.
-                # A rotation may also have flushed rows since that snapshot.
-                flushed = messages[:]
-                messages[:] = copy.deepcopy(messages_before_compression) if messages_before_compression is not None else messages
-                if rotation_rollback:  # the rotation's own flush of the parent landed and stays
-                    from agent.transcript_repair import carry_flushed_identity
-                    carry_flushed_identity(messages, flushed)
+            # archive_and_compact is atomic, so a raise before it returned leaves EVERY pre-compaction row
+            # ``active = 1`` in state.db: nothing was archived and the compacted set was never inserted. But
+            # ``compressed`` is the marker-swept output of compress() (_strip_persistence_markers, #57491) and the
+            # post-commit ``stamp_db_persisted_markers`` never ran, so handing it back makes the next append-only
+            # flush treat the whole compacted transcript as new and INSERT it ON TOP of the rows it was supposed to
+            # replace (#99477: ~15 real turns stored as 3,814 rows). split_status is set immediately after commit,
+            # so a committed compaction is never undone. The deepcopy keeps markers/identity and only the prune
+            # runway rolls back (the full snapshot restore is for pre-commit cancels; telemetry keeps the failed
+            # values). _db_flush_scan_prefix is intentionally NOT cleared: the scan is identity-based and the
+            # deepcopy replaces every row.
+            if split_status != "in_place_committed" and messages_before_compression is not None:
+                messages[:] = copy.deepcopy(messages_before_compression)
                 compressed = messages
                 rolled_back = True
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
-            split_status = "aborted" if old_session_id is None and not in_place else "failed_not_indexed"
-            # If rotation rolled back to the parent, agent.session_id is the indexed parent
-            # and old_session_id was cleared: recovery, not an un-indexed orphan.
-            if old_session_id is None and not in_place:
-                logger.warning(
-                    "Compression rotation aborted and rolled back to the parent session (%s): %s",
-                    agent.session_id or "?", e,
-                )
-            else:
-                logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
+            split_status = "failed_not_indexed"
+            logger.warning("Session DB compaction commit failed: %s", e, exc_info=True)
             _arm_split_failure_cooldown(agent, e)
     return _CommitOutcome(
-        compressed=compressed, commit_started_at=commit_started_at, old_session_id=old_session_id,
-        split_status=split_status, session_commit_succeeded=session_commit_succeeded,
+        compressed=compressed, commit_started_at=commit_started_at, split_status=split_status, session_commit_succeeded=session_commit_succeeded,
         compacted_in_place=compacted_in_place, made_progress=made_progress, rolled_back=rolled_back,
     )
 
@@ -3601,12 +1191,12 @@ class _SummaryPhase:
 
 
 def _run_summary_phase(
-    agent: Any, messages: list, *, lease: _CompressionLease, in_place: bool, checkpoint_required: bool,
+    agent: Any, messages: list, *, lease: _CompressionLease, checkpoint_required: bool,
     approx_tokens: Optional[int], focus_topic: Optional[str], force: bool, bypass_cooldown: bool,
     commit_fence: Optional[CompressionCommitFence], hard_cancel_event: Any, system_message: str,
-    attempt: _Attempt, lifecycle: CompactionLifecycle, fresh_summary: bool = False, verbatim_tail: Optional[list] = None,
+    attempt: _Attempt, lifecycle: CompactionLifecycle, fresh_summary: bool = False,
 ) -> _SummaryPhase:
-    """Adopt a grown durable parent, gather memory context and run the summarizer.
+    """Gather memory context and run the summarizer.
     A hard cancel restores the compressor snapshot + live list, records a stall backoff while the lease is
     still held, and aborts; any other failure restores the live list, releases the lease and re-raises."""
     pre_msg_count = len(messages)
@@ -3621,16 +1211,6 @@ def _run_summary_phase(
 
     try:
         lease.start_refresher()
-        if not in_place:
-            _adopted_parent = _adopt_grown_durable_parent(agent, lease, messages)
-            if _adopted_parent is not None:
-                messages = _adopted_head(_adopted_parent, verbatim_tail, lease.sid)  # ``here N``: the kept tail is not head
-                pre_msg_count = len(messages)
-                # Estimate was for the stale snapshot; force re-derivation from adopted rows.
-                approx_tokens = 0
-                # Adopted list is fully durable: re-anchor persist idx at the end so the post-
-                # compression flush skips it; run_agent marker sync realigns _session_messages.
-                agent._persist_user_message_idx = len(messages)
         memory_context = _pre_compress_memory_context(agent, messages, checkpoint_required)
         compress_fn, compress_kwargs = _resolve_compress_call(
             agent, approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, memory_context=memory_context,
@@ -3880,9 +1460,6 @@ def compress_context(
         return messages, _existing_system_prompt(agent, system_message)
 
     _pre_msg_count = len(messages)
-    # In-place keeps the SAME session_id (no rotation/child/renumber/re-sync). A
-    # missing attribute must default True, not rotation, which can wedge sessions.
-    in_place = bool(getattr(agent, "compression_in_place", True))
     # Announce BEFORE the lazy feasibility probe: its live catalog / provider lookups are
     # network-bound (connect timeouts stack up through proxies), and until this status lands
     # the Desktop working row is a bare spinner with no "Summarizing thread" label (#111294).
@@ -3907,9 +1484,8 @@ def compress_context(
     )
     if lease is None:
         return messages, _abort_prompt if _abort_prompt is not None else system_message
-    in_place, _rows_known = _cover_unseen_rows(agent, lease, messages, in_place)
-    if in_place:  # this attempt's mode, fixed here; the commit below takes the same flag
-        lease.attest_in_place_fenced()
+    _rows_known = _cover_unseen_rows(agent, lease, messages)
+    lease.attest_in_place_fenced()
 
     # Publish the holder-qualified release hook before a timeout can win the
     # fence. If no durable lock was acquired there is no hook to publish.
@@ -3919,12 +1495,14 @@ def compress_context(
     except BaseException:
         lease.release()
         raise
-    # A rotated parent adopts its live child; a contender queued behind a committed compaction holds pre-commit history (#134239).
-    _adopted = current and _adopt_if_parent_rotated(agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
+    # A parent an older worker already closed by compression is never compacted: adopt its live continuation.
+    _adopted = current and _adopt_if_parent_rotated(
+        agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
         return _adopted
-    if not (current and _rows_known) or (in_place and held_history_predates_commit(
-            lease.sid, messages, verbatim_tail, persistence=lease.store)):
+    # A contender queued behind a committed compaction holds pre-commit history (#134239).
+    if not (current and _rows_known) or held_history_predates_commit(
+            lease.sid, messages, verbatim_tail, persistence=lease.store):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
         lease.release()
         return messages, _existing_system_prompt(agent, system_message)
@@ -3955,13 +1533,13 @@ def compress_context(
     # Stop and timeout must cancel the commit fence and free the pool slot even if the provider
     # stream outlives this call (#23975). Use the explicit event, not racy message fields.
     _hard_cancel_event = getattr(agent, "_hard_interrupt_requested", None)
-    # From here the returned list may be an adopted longer one: every exit but the commit's left the chat as it was.
+    # Every exit but the commit's leaves the chat as it was.
     agent._last_compression_outcome = CompressionOutcome("unchanged")
     phase = _run_summary_phase(
-        agent, messages, lease=lease, in_place=in_place, checkpoint_required=checkpoint_required,
+        agent, messages, lease=lease, checkpoint_required=checkpoint_required,
         approx_tokens=approx_tokens, focus_topic=focus_topic, force=force, bypass_cooldown=bypass_cooldown,
         commit_fence=commit_fence, hard_cancel_event=_hard_cancel_event, system_message=system_message, attempt=attempt,
-        lifecycle=lifecycle, verbatim_tail=verbatim_tail, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
+        lifecycle=lifecycle, fresh_summary=bool(verbatim_tail),  # ``here N`` picked its boundary: write its summary, splice no prepared one
     )
     if phase.abort_prompt is not None:
         return phase.messages, phase.abort_prompt
@@ -3971,7 +1549,7 @@ def compress_context(
     effect_messages_before = _snapshot_compression_effect_input(messages_before_compression, verbatim_tail)
     _commit_fence_entered = False
     try:
-        # Capture the verdict before rotation callbacks reset compressor fields on rebind.
+        # Capture the verdict before boundary callbacks reset compressor fields on rebind.
         _compression_made_progress, _compression_used_fallback, _compression_feasibility_skip = (
             bool(getattr(agent.context_compressor, name, False))
             for name in ("_last_compression_made_progress", "_last_summary_fallback_used", "_last_feasibility_skip")
@@ -4007,7 +1585,7 @@ def compress_context(
         # next render drops it from the surface (#118900). It runs FIRST: the
         # todo fold rewrites the trailing user row, and both later passes place themselves around the tail, so the
         # reply has to be back in its chronological slot before they look.
-        from agent.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
+        from agent.compaction.conversation_compression_reply_anchor import _ensure_compressed_keeps_last_assistant_reply
 
         # `/compress here N` hands only the HEAD in as `messages` and carries the kept tail
         # separately: the head's last assistant is an OLD reply the user explicitly asked to
@@ -4022,7 +1600,7 @@ def compress_context(
                 "active set (session=%s).", agent.session_id or "none",
             )
         _fold_todo_snapshot(agent, compressed)
-        compressed_user_turn_outcome = _ensure_compressed_has_user_turn(messages, compressed)
+        _ensure_compressed_has_user_turn(messages, compressed)
         # Admit BEFORE the rebuild: it reloads memory, tools and plugin sections, and a refusal persists none
         # of it, so the running prompt would change once and then revert when the session is reopened.
         compressed, tail_tagged_ids = _salvage_or_refuse_grown_transcript(
@@ -4034,9 +1612,8 @@ def compress_context(
         new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
         drop_superseded_notes(agent, compressed)
         commit = _commit_compaction(
-            agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
-            tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,
-            messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
+            agent, messages, compressed, lease=lease, new_system_prompt=new_system_prompt,
+            tail_tagged_ids=tail_tagged_ids, messages_before_compression=messages_before_compression, made_progress=_compression_made_progress,
             attempt=attempt, verbatim_tail=verbatim_tail,
             # The reinserted copy keeps the original's _row_id/timestamp (production flush stamps
             # both); carry exactly that one row so the commit rewinds the durable original instead
@@ -4048,8 +1625,7 @@ def compress_context(
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(
-            agent, compressed, new_system_prompt=new_system_prompt, old_session_id=commit.old_session_id,
-            in_place=in_place, compacted_in_place=commit.compacted_in_place,
+            agent, compressed, new_system_prompt=new_system_prompt, compacted_in_place=commit.compacted_in_place,
             session_commit_succeeded=commit.session_commit_succeeded,
             defer_context_engine_notification=defer_context_engine_notification,
             compression_made_progress=commit.made_progress, compression_used_fallback=_compression_used_fallback,
@@ -4060,14 +1636,13 @@ def compress_context(
             agent.session_id or "none", _pre_msg_count, len(compressed), f"{_compressed_est:,}",
         )
         lifecycle.commit_status = (
-            "committed" if split_status in {"not_applicable", "in_place_committed", "rotated_committed"} else "aborted"
+            "committed" if split_status in {"not_applicable", "in_place_committed"} else "aborted"
         )
         # A rewrite that survived a later bookkeeping failure is still what the model sees: count it as saved.
         rewritten = commit.compacted_in_place or compressed is not messages
         lifecycle.history_kept = bool(rewritten or lifecycle.commit_status == "committed")
-        # A rolled-back rotation cleared its old session id; one that failed after publishing moved the chat.
         agent._last_compression_outcome = (
-            committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
+            committed_outcome if lifecycle.history_kept else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             with contextlib.suppress(Exception):
@@ -4082,7 +1657,7 @@ def compress_context(
         )
         return compressed, new_system_prompt
     finally:
-        # Release the old lock after rotation bookkeeping so a waking contender sees the new session id.
+        # Release the lock after boundary bookkeeping so a waking contender sees the committed history.
         try:
             lease.release()
         finally:

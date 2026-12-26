@@ -20,6 +20,7 @@ from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS, SIDECAR_KEYS,
 from ..authority._runtime import _text, _worker_assignment
 from ..authority._runtime_guards import _ENDED_ROW_SQL, _ended_by_compression
 from ..conversation._store.sql_common import _PUBLISHED_CONTINUATION_SQL
+from ..conversation._store.turn_clock import restore_turn_clock
 from ._context import worker_context
 
 _LOCK_ROW_SQL = "SELECT holder, expires_at FROM compression_locks WHERE session_id = ?"
@@ -239,7 +240,7 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
         watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
         excluded_tail_uids=excluded_tail_uids)
-    # A worker's agent skips its own carry (agent/compression_automation.py): the rotation moves it.
+    # A worker's agent skips its own carry (agent/compaction/compression_automation.py): the rotation moves it.
     _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
 
@@ -462,6 +463,7 @@ def reopen_on_connection(holder, conn, session_id):
         if deleted.rowcount != 1:
             return False
     updated = conn.execute("UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = ? AND ended_at IS NOT NULL AND end_reason = 'compression'", (session_id,))
+    restore_turn_clock(conn, session_id)
     return updated.rowcount == 1
 
 

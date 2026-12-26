@@ -241,7 +241,7 @@ def _replace(value: Any, saved: list[dict]) -> Any:
 
 
 def save_outputs(client, result, dest: Destination | None, device, task: str):
-    if not isinstance(result, dict) or result.get("error") is not None:
+    if not isinstance(result, dict) or result.get("error") is not None or "notice" in result:
         return result
     items: list[wire.DeliveredFile] = result.get("files", [])
     data = result.get("data")

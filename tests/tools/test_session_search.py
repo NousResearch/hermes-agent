@@ -531,7 +531,7 @@ class TestCompactionRecoveryPointersRecover:
         """Lean demotion stubs a CARRIED-TAIL tool result: the live copy is the stub (same message_uid) and the
         only full text is the superseded original (active=0, compacted=0), not a compacted=1 row."""
         from agent.context_compressor import _rewritten
-        from agent.context_compressor_tail import _lean_recovery_stub
+        from agent.compaction.context_compressor_tail import _lean_recovery_stub
         from persistence.conversation.messages import ConversationRequest
 
         sid = "s_tail"

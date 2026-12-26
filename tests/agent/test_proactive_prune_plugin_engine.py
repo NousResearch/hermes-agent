@@ -5,7 +5,7 @@ it. Both real host routes are driven (after a tool round, and the cold-cache tur
 refactor of the dispatch gate cannot turn the prune on under a plugin engine without this test changing.
 """
 
-from agent.turn_compaction_guard import TurnCompactionGuard
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,9 +13,9 @@ from unittest.mock import patch
 import pytest
 
 from agent.context_engine import ContextEngine
-from agent.turn_context_compaction import CompactionOutcome
-from agent.turn_preflight import compress_after_tool_results
-from agent.turn_proactive_prune import turn_start_cold_prune
+from agent.compaction.turn_context_compaction import CompactionOutcome
+from agent.compaction.turn_preflight import compress_after_tool_results
+from agent.compaction.stubs import turn_start_cold_prune
 
 
 class _PluginEngine(ContextEngine):

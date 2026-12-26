@@ -18,7 +18,7 @@ from agent.conversation_compression import (
     _direct_messages_for_pre_compress_memory,
     _pre_compress_memory_context,
 )
-from agent.conversation_compression_checkpoint import (
+from agent.compaction.conversation_compression_checkpoint import (
     CompressionCheckpointUnavailable,
     _warn_checkpoint_required_without_capable_provider,
 )
@@ -370,7 +370,7 @@ def test_native_responses_compaction_is_suppressed_when_checkpoint_required():
     """
     from types import SimpleNamespace
 
-    from agent.native_compaction import native_compaction_context_management
+    from agent.compaction.native_compaction import native_compaction_context_management
 
     def agent(checkpoint_required):
         return SimpleNamespace(
@@ -430,7 +430,7 @@ def test_agent_init_refuses_checkpoint_required_on_codex_app_server():
     compaction, so the compress_context() guard alone cannot cover native
     turns — init_agent has to refuse before a turn exists.
     """
-    from agent.conversation_compression_checkpoint import (
+    from agent.compaction.conversation_compression_checkpoint import (
         _refuse_checkpoint_required_on_codex_app_server,
     )
 

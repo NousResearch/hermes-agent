@@ -283,7 +283,7 @@ SESSION_SEARCH_GUIDANCE = (
 # patch-it coaching that used to open this block duplicated the ## Skills section (which teaches both "offer
 # to save as a skill" and "fix it with skill_manage(action='patch')") and skill_manage's own schema. The
 # [SKILL_PRUNED] reload rule that followed moved to the compaction summary, the only place markers exist
-# (agent/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
+# (agent/compaction/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
 
 # cronjob_manage is deferred behind tool_search by default, so its schema is unseen until a model describes it;

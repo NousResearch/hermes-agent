@@ -28,7 +28,7 @@ APPROX_TOKENS = 20_000  # over the 12K trigger, under the 64K window (an over-wi
 
 
 def _record_attempts(monkeypatch) -> list:
-    import agent.conversation_compression_telemetry as tel
+    import agent.compaction.conversation_compression_telemetry as tel
 
     rows: list = []
     real = tel._log_attempt_record

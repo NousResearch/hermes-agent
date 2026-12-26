@@ -245,6 +245,7 @@ export const zhHantOverrides = {
   artifactPreview: zhHantArtifacts.artifactPreview,
   sidebar: zhHantChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `一則訊息最多可包含 ${limit} 張圖片。請移除多餘的圖片後重新傳送。`,
     ...portalComposerCopy.zhhant,
     ...zhHantChat.composer,
     redirect: '重新導向目前的執行',

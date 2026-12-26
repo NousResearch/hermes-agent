@@ -1328,7 +1328,7 @@ def _kept_jobs(result: dict, jobs: Optional[list], include) -> dict:
     return result
 
 
-def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **ask) -> dict:
+def _human_decision(spec: _GateSpec, *, command: str, description: str, pattern_key: str, preview=None, **ask) -> dict:
     """The shared decision point every gate reaches once a human would be asked: a detached fork
     (background review, side question, plugin fork) keeps the calling session's CLI/gateway
     context, but nobody watches it, so its request is denied here, before any transport, notifier,
@@ -1340,17 +1340,17 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
         return _denied(_FORK_DENIED.format(description=description), pattern_key=pattern_key,
                        description=description, outcome="blocked", noun=spec.noun)
     # A chat in preapproved-only mode never asks: anything not already granted is skipped and listed.
-    target = ask["command"] if spec.noun == "command" else description
-    if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun, target=target):
-        return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved",
-                       noun=spec.noun)
-    return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
+    if refusal := preapproved.refuse(ask["session_key"], kind=spec.noun,
+                                     target=command if spec.noun == "command" else description):
+        return _denied(refusal, pattern_key=pattern_key, description=description, outcome="preapproved", noun=spec.noun)
+    shown, file_diff = preview(command) if preview is not None else (command, None)
+    return _ask_human(spec, command=shown, file_diff=file_diff, description=description, pattern_key=pattern_key, **ask)
 
 
 def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
                             *, one_shot: bool, allow_permanent: bool, runs_on: str | None,
                             smart_denied: bool, why: str | None = None, boundary: dict | None = None,
-                            effect: dict | None = None) -> dict:
+                            effect: dict | None = None, file_diff: dict | None = None) -> dict:
     """Build display fields from already-redacted command and description."""
     # Smart DENY overrides are one-operation decisions, so the UI must not offer a
     # permanent or session scope.
@@ -1359,7 +1359,7 @@ def _gateway_command_prompt(command: str, description: str, pattern_key: str, pa
         "pattern_keys": pattern_keys, "description": description,
         "allow_permanent": allow_permanent,
         "allow_session": not one_shot,
-        "why": why, "effect": effect,  # effect: what a connector call will do (tools/connectors/effects.py)
+        "why": why, "effect": effect, **({"file_diff": file_diff} if file_diff else {}),
     }
     if runs_on:
         data["runs_on"] = runs_on
@@ -1375,7 +1375,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
                is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None,
                why=None, boundary=None, effect=None, once_only: bool = False,
-               kind: str = "command", jobs: Optional[list] = None) -> dict:
+               kind: str = "command", jobs: Optional[list] = None, file_diff: dict | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
 
     ``kind`` picks the card every surface draws (sent only when not ``command``); ``jobs`` (a batched schedule
@@ -1486,7 +1486,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 display_command, display_description, pattern_key, pattern_keys,
                 one_shot=one_shot, allow_permanent=allow_permanent, runs_on=runs_on, smart_denied=smart_denied,
                 boundary=boundary() if boundary and runs_on else None,
-                why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None,
+                why=redact_approval_display(why_text), effect=effect.to_wire() if effect is not None else None, file_diff=file_diff,
             )
             data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
                                              "summary": redact_approval_display(str(job.get("summary") or ""))}
@@ -1605,7 +1605,7 @@ def _run_approval_gate(
     advice: str = "Find an alternative approach that avoids this action.",
     cron_deny_message: str = "", single_query_deny_message: str = "", unattended_deny_message: str = "",
     autoapprove_log_prefix: str, fail_closed_when_no_human: bool = False, no_human_block_message: str = "",
-    pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False,
+    pattern_keys: list[str] | None = None, require_human: bool = False, effect=None, once_only=False, preview=None,
 ) -> dict:
     """Shared human-approval gate for a flagged action (tool call or write): decision core for
     :func:`request_tool_approval` and the file-tool write gates.
@@ -1622,7 +1622,7 @@ def _run_approval_gate(
     (default ``[pattern_key]``) are what a session/always answer persists. ``require_human`` (an
     explicit ``approvals.tools: ask`` rule): neither yolo / mode=off nor an unattended approve-mode
     answers it, nor an automated callback marked ``_is_auto_approve``; only a person does, else it blocks.
-    ``once_only`` skips the session-cache short-circuit and offers neither session nor always.
+    ``once_only`` offers neither session nor always. ``preview(display_target)`` -> ``(prompt text, file_diff)``.
     """
     # Hardline blocks are the caller's job BEFORE this gate, so yolo here only skips the recoverable approval layer.
     # ``approvals.mode: off`` is the third bypass source (the Desktop "Approvals: off" toggle writes it); the shell
@@ -1678,7 +1678,7 @@ def _run_approval_gate(
         return _approved()
 
     return _human_decision(
-        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
+        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key, preview=preview,
         pattern_keys=pattern_keys or [pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         effect=effect, once_only=once_only,

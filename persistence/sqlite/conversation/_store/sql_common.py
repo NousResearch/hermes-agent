@@ -3,7 +3,8 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import re
+from typing import Any, Optional
 
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.conversation.search import SenderScope
@@ -328,3 +329,19 @@ def _not_pinned_sql(alias: str = "s") -> str:
     """Predicate sparing pinned rows and the unpinned continuations a pinned segment covers: pinned is a
     durable keep flag, so every bulk prune, sweep and archive (``delete_empty_sessions`` too) applies it."""
     return f"COALESCE({alias}.pinned, 0) = 0 AND {alias}.id NOT IN ({_PINNED_TAIL_SQL})"
+
+
+def path_text(path: Any) -> Any:
+    """A folder path as a ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
+    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
+    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
+    if not isinstance(path, str) or path.isascii():
+        return path
+    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
+
+
+def repo_root_text(cwd: str, root: Optional[str]) -> str:
+    """The git root to record for *cwd*, or ``""``. Git probes decode with ``errors="replace"``, which merges
+    folder names that are not valid UTF-8, so such a root identifies no single repo."""
+    root = (root or "").strip()
+    return "" if "\ufffd" in root and path_text(cwd) != cwd else root

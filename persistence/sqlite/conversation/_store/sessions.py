@@ -20,7 +20,7 @@ from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
-    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
+    _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql, path_text, repo_root_text,
 )
 from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
@@ -78,15 +78,6 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
         except (json.JSONDecodeError, TypeError):
             return {}
     return dict(raw) if isinstance(raw, dict) else {}
-
-
-def path_text(path: Any) -> Any:
-    """A folder path as the ``sessions`` row stores it. A name that is not valid UTF-8 reaches Python as lone
-    surrogates, which SQLite cannot bind: each becomes U+FFFD plus its code (``caf\\udce9`` -> ``caf\ufffdDCE9``), so
-    two such folders never share one text (``-c`` and ``prune --cwd`` select by it). Any other path is unchanged."""
-    if not isinstance(path, str) or path.isascii():
-        return path
-    return re.sub("[\ud800-\udfff]", lambda m: f"\ufffd{ord(m[0]):04X}", path)
 
 
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
@@ -585,8 +576,7 @@ def update_session_cwd(
     if not session_id or not cwd:
         return None
     branch = (git_branch or "").strip()
-    # git probes decode with errors="replace", so a root above such a cwd is not a distinct key: record none.
-    repo_root = (git_repo_root or "").strip() if path_text(cwd) == cwd else ""
+    repo_root = repo_root_text(cwd, git_repo_root)
     cwd = path_text(cwd)
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
@@ -621,7 +611,7 @@ def publish_session_git_metadata(
     fields = [
         (col, val) for col, val in (
             ("git_branch", (git_branch or "").strip()),
-            ("git_repo_root", (git_repo_root or "").strip() if path_text(cwd) == cwd else ""),
+            ("git_repo_root", repo_root_text(cwd, git_repo_root)),
         ) if val
     ]
     if not fields:

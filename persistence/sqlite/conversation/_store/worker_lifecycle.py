@@ -6,6 +6,7 @@ import time
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.conversation._store.core import _delete_unreferenced_system_prompts
 from persistence.sqlite.conversation._store.sessions import _inherit_parent_session_metadata, _own_profile_name
+from persistence.sqlite.conversation._store.sql_common import path_text
 
 
 def insert_session_row_in_transaction(
@@ -86,7 +87,7 @@ def insert_session_row_in_transaction(
         (
             session_id, source, source, user_id, session_key, chat_id, chat_type, thread_id, model,
             json.dumps(model_config) if model_config else None, system_prompt_hash,
-            parent_session_id, cwd, profile_name, transport_profile, git_repo_root, origin_json,
+            parent_session_id, path_text(cwd), profile_name, transport_profile, git_repo_root, origin_json,
             display_name, time.time(),
         ),
     )

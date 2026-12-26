@@ -17,7 +17,7 @@ from persistence.sqlite.conversation._store.messages_sql import _min_timestamp, 
 from persistence.sqlite.conversation._store.uid_carry import _carry_parent_timestamps
 from persistence.sqlite.conversation._store.sql_common import (
     _COMPRESSION_LOCK_ROW_SQL as _LOCK_ROW_SQL, _ENDED_ROW_SQL, _PUBLISHED_CONTINUATION_SQL,
-    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active,
+    _SUBAGENT_CHILD_CLAUSE, _placeholders, _sql_session_last_active, path_text,
 )
 from persistence.sqlite._holder import ReadHolder, StoreHolder
 
@@ -330,7 +330,7 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
                 ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             child_session_id, source, created_source, model, json.dumps(model_config) if model_config else None,
-            system_prompt_hash, parent["tool_names"], parent_session_id, cwd or parent["cwd"], parent["git_branch"],
+            system_prompt_hash, parent["tool_names"], parent_session_id, path_text(cwd) or parent["cwd"], parent["git_branch"],
             parent["git_repo_root"],
             profile_name or parent["profile_name"] or _own_profile_name(holder),
             parent["user_id"], parent["session_key"], parent["chat_id"], parent["chat_type"],

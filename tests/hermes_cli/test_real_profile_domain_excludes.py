@@ -130,7 +130,7 @@ class TestScrub:
         p = dst / "Default" / "Cookies"
         p.parent.mkdir(parents=True)
         p.write_text("this is not sqlite")
-        removed, err = bc.scrub_snapshot_auth(str(dst), ("chase.com",))
+        _removed, err = bc.scrub_snapshot_auth(str(dst), ("chase.com",))
         assert err is not None and "Cookies" in err
 
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { SessionInfo } from '@/types/hermes'
 
-import { buildSessionByAnyId, resolvePinnedSessions } from './session-index'
+import { buildSessionByAnyId, collectSessionIdentities, resolvePinnedSessions } from './session-index'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -47,6 +47,14 @@ describe('buildSessionByAnyId', () => {
     const index = buildSessionByAnyId([row('root')], [], [row('tip', { _lineage_root_id: 'root' })])
 
     expect(index.get('root')?.id).toBe('root')
+  })
+})
+
+describe('collectSessionIdentities', () => {
+  it('includes the stored id and compression aliases', () => {
+    const tip = row('tip', { _lineage_root_id: 'root', _lineage_ids: ['root', 'middle', 'tip'] })
+
+    expect(collectSessionIdentities([tip])).toEqual(new Set(['tip', 'root', 'middle']))
   })
 })
 

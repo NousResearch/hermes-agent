@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new-session-drag'
 import { Codicon } from '@/components/ui/codicon'
@@ -33,6 +33,7 @@ import {
 import { shellOwnsPress } from '../reorderable-list'
 
 import { ownedNewSessionHandlers } from './gateway-project-rows'
+import { ProjectLiveRollup } from './live-rollup'
 import {
   expandedProjectSessions,
   latestProjectSessions,
@@ -105,6 +106,8 @@ interface ProjectOverviewRowProps {
   /** How many of the backend's `sessionCount` that predicate hides, so
    *  "Show all N" promises only rows the view will actually render. */
   hiddenSessionCount?: number
+  /** Exclude hidden or unverified backend members without changing project ownership. */
+  isRollupIdExcluded?: (projectId: string, id: string) => boolean
   reorderable?: boolean
   dragging?: boolean
   dragHandleProps?: React.HTMLAttributes<HTMLElement>
@@ -210,6 +213,7 @@ export function ProjectOverviewRow({
   previewSessions,
   isSessionHidden,
   hiddenSessionCount = 0,
+  isRollupIdExcluded,
   reorderable = false,
   dragging = false,
   dragHandleProps,
@@ -300,6 +304,40 @@ export function ProjectOverviewRow({
     </SidebarRowLink>
   )
 
+  // A collapsed project row mounts no session rows, so the only place a live
+  // turn can surface is the header itself. The id set comes from the backend
+  // tree's `sessionIds` (every session the project owns, not just the 3-row
+  // preview), with preview/shelf rows folded in for older backends; ids the
+  // view hides (pinned, filtered, just-deleted) drop out so the count never
+  // promises a row the project list will not show. The overview supplies the
+  // ID predicate because hidden rows may already be gone from the preview.
+  const rollupIds = useMemo(() => {
+    const members = new Set(project.sessionIds ?? [])
+    const rowVisibility = new Map<string, boolean>()
+    for (const session of [
+      ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
+      ...(previewSessions ?? [])
+    ]) {
+      rowVisibility.set(session.id, rowVisibility.get(session.id) === true || !isSessionHidden?.(session))
+    }
+
+    return [...new Set([...members, ...rowVisibility.keys()])].filter(id => {
+      if (members.has(id) && isRollupIdExcluded?.(project.id, id)) {
+        return false
+      }
+      return rowVisibility.get(id) !== false
+    })
+  }, [
+    project.id,
+    project.sessionIds,
+    project.previewSessions,
+    project.shelfSessions,
+    previewSessions,
+    isSessionHidden,
+    isRollupIdExcluded
+  ])
+
   const shell = (
     <SidebarGroupRow
       actions={
@@ -342,6 +380,7 @@ export function ProjectOverviewRow({
       data-glass-opaque={dragging ? '' : undefined}
       label={project.isAuto ? <Tip label={s.projects.autoDiscovered}>{labelLink}</Tip> : labelLink}
       lead={lead}
+      live={<ProjectLiveRollup ids={rollupIds} open={open} />}
       // The label is grab surface too, not just the lead's grabber — the
       // pointer activator only (the full handle stays on the grabber, see
       // useSortableBindings), minus the controls that keep their own gestures.

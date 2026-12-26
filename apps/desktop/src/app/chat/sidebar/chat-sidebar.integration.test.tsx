@@ -9,17 +9,20 @@ import { SidebarProvider } from '@/components/ui/sidebar'
 import { registry } from '@/contrib/registry'
 import * as hermesApi from '@/hermes'
 import { en } from '@/i18n/en'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
   $sidebarHideMessaging,
   $sidebarMessagingOpenIds,
+  $sidebarProfileFilter,
   $sidebarProjectFilter,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   setSidebarAgentsGrouped,
   setSidebarGrouping,
-  setSidebarHideMessaging
+  setSidebarHideMessaging,
+  setWorkspaceNodeOpen
 } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, setShowAllProfiles } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -35,6 +38,7 @@ import {
   $workspaceCwdOwner
 } from '@/store/session'
 import { $removedSessionIds } from '@/store/session-removal'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
@@ -291,6 +295,122 @@ describe('ChatSidebar pinned empty state under filters', () => {
 
     expect(screen.queryByText('Shift-click a chat to pin')).toBeNull()
     expect(screen.getAllByText('No sessions match these filters')).toHaveLength(2)
+  })
+})
+
+describe('ChatSidebar collapsed project live roll-up', () => {
+  beforeEach(() => {
+    clearAllSessionStates()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearAllSessionStates()
+    setWorkspaceNodeOpen('/repos/project', true)
+    setWorkspaceNodeOpen('/repos/personal', true)
+    setWorkspaceNodeOpen('/repos/work', true)
+    setWorkspaceNodeOpen('/repos/unloaded', true)
+    setSidebarAgentsGrouped(false)
+    setShowAllProfiles(false)
+    $profiles.set([])
+    $sidebarProfileFilter.set([])
+    $sidebarStatusFilter.set([])
+    $pinnedSessionIds.set([])
+    $projectTree.set([])
+    $sessions.set([])
+  })
+
+  it('counts visible live sessions but excludes unloaded project members only while filtered', () => {
+    setSidebarAgentsGrouped(true)
+    $sessions.set([
+      makeSessionInfo({
+        id: 'live-visible',
+        last_active: 20,
+        message_count: 1,
+        profile: 'default',
+        source: 'cli',
+        title: 'Live visible'
+      })
+    ])
+    $projectTree.set([
+      {
+        id: '/repos/project',
+        label: 'project',
+        path: '/repos/project',
+        sessionCount: 2,
+        sessionIds: ['live-visible', 'live-filtered-but-not-loaded'],
+        repos: [],
+        previewSessions: [
+          makeSessionInfo({
+            id: 'live-visible',
+            last_active: 20,
+            message_count: 1,
+            profile: 'default',
+            source: 'cli',
+            title: 'Live visible'
+          })
+        ]
+      }
+    ] as typeof $projectTree.value)
+    act(() => publishSessionState('rt-live-visible', { ...createClientSessionState('live-visible'), busy: true }))
+    act(() =>
+      publishSessionState('rt-filtered', { ...createClientSessionState('live-filtered-but-not-loaded'), busy: true })
+    )
+    setWorkspaceNodeOpen('/repos/project', false)
+    const { container } = renderSidebar('/', 'chat')
+    const rollup = () => container.querySelector('[data-slot="collapsed-live-rollup"]')
+
+    expect(screen.getByText('project')).toBeTruthy()
+    expect(rollup()?.textContent).toBe('2 working')
+
+    act(() => $sidebarStatusFilter.set(['working']))
+    expect(rollup()?.textContent).toBe('1 working')
+
+    act(() => $sidebarStatusFilter.set([]))
+    expect(rollup()?.textContent).toBe('2 working')
+
+    act(() => $pinnedSessionIds.set(['live-filtered-but-not-loaded']))
+    expect(rollup()?.textContent).toBe('1 working')
+  })
+
+  it('keeps a visible project member when another profile hides a conversation with the same id', () => {
+    $profiles.set([{ name: 'default', is_default: true }, { name: 'work' }] as typeof $profiles.value)
+    setShowAllProfiles(true)
+    setSidebarAgentsGrouped(true)
+    const id = 'shared-session'
+    const projects = [
+      ['personal', 'default'],
+      ['work', 'work']
+    ].map(([label, profile]) => {
+      const path = `/repos/${label}`
+      const session = makeSessionInfo({ cwd: path, id, message_count: 1, profile, title: `${label} chat` })
+      return { id: path, label, path, repos: [], sessionCount: 1, sessionIds: [id], previewSessions: [session] }
+    })
+    const unloaded = {
+      id: '/repos/unloaded',
+      label: 'unloaded',
+      path: '/repos/unloaded',
+      repos: [],
+      sessionCount: 1,
+      sessionIds: [id]
+    }
+    $projectTree.set([...projects, unloaded])
+    $sessions.set(projects.flatMap(project => project.previewSessions))
+    for (const project of [...projects, unloaded]) {
+      setWorkspaceNodeOpen(project.id, false)
+    }
+    publishSessionState('rt-shared', { ...createClientSessionState(id), busy: true })
+    const { container } = renderSidebar('/', 'chat')
+    const rollup = (label: string) =>
+      container.querySelector(`[data-sessions-project="/repos/${label}"] [data-slot="collapsed-live-rollup"]`)
+
+    expect(rollup('personal')?.textContent).toBe('1 working')
+    expect(rollup('work')?.textContent).toBe('1 working')
+
+    act(() => $sidebarProfileFilter.set(['work']))
+    expect(rollup('personal')).toBeNull()
+    expect(rollup('work')?.textContent).toBe('1 working')
+    expect(rollup('unloaded')).toBeNull()
   })
 })
 

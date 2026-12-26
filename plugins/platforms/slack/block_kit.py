@@ -31,6 +31,8 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.markdown_tables import split_table_row
+
 # Slack Block Kit hard limits (https://docs.slack.dev/reference/block-kit/blocks)
 MAX_BLOCKS = 50
 MAX_SECTION_TEXT = 3000
@@ -289,10 +291,8 @@ def _parse_alignment(sep_line: str) -> list[str]:
 
 def _split_row(row: str) -> list[str]:
     """Split a markdown table row into trimmed cell strings.
-    Respects backslash-escaped pipes (``\\|``) so they aren't treated as column separators."""
-    # Temporarily protect escaped pipes, split on real ones, then restore.
-    protected = row.strip().strip("|").replace(r"\|", "\x00PIPE\x00")
-    return [c.strip().replace("\x00PIPE\x00", "|") for c in protected.split("|")]
+    Escaped pipes (``\\|``) and pipes inside inline code stay in their cell; the escape is dropped."""
+    return [cell.replace(r"\|", "|") for cell in split_table_row(row)]
 
 
 def _rich_text_cell(text: str) -> dict[str, Any]:

@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 
 from gateway.config import PlatformConfig
-from plugins.platforms.slack.adapter import SlackAdapter
+from plugins.platforms.slack.adapter import SlackAdapter, _wrap_markdown_tables
 
 
 def _make_adapter(extra=None):
@@ -192,3 +192,19 @@ class TestMarkdownBlockMode:
         assert kwargs["blocks"][0]["text"] == RICH_TABLE_MD
 
 
+def test_monospace_table_keeps_pipes_inside_their_cell():
+    """Escaped pipes and pipes in inline code do not add columns to the text rendering."""
+    text = (
+        "| Command | Meaning |\n"
+        "|---|---|\n"
+        "| a \\| b | escaped |\n"
+        "| `ls | wc` | code |"
+    )
+    assert _wrap_markdown_tables(text) == (
+        "```\n"
+        "| Command   | Meaning |\n"
+        "| --------- | ------- |\n"
+        "| a | b     | escaped |\n"
+        "| `ls | wc` | code    |\n"
+        "```"
+    )

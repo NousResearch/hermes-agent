@@ -116,6 +116,10 @@ Within one authenticated gateway, resuming or activating a live session attaches
 
 `session.create` accepts per-session `model` / `provider` overrides. A pair the provider cannot serve (`model: gpt-5.5` with `provider: anthropic`, or with no `provider` when the agent's configured provider is Anthropic) is refused up front with JSON-RPC code `-32602` instead of minting a session whose first turn fails at the provider; `error.data` carries `model`, `provider` and up to five `suggestions` from that provider's catalog, and `error.message` repeats them. The check is offline and only refuses names Hermes knows belong elsewhere: custom endpoints (`custom`, `custom:<name>`), aggregators (OpenRouter, Nous, …), models in the provider's own family that the curated list has not caught up with, and names no catalog lists are all accepted as before.
 
+### Slash commands typed into `prompt.submit`
+
+A local session runs most slash commands a client submits as text (`/undo`, `/compress`, `/retry`, skills, plugin commands) as an ordinary turn. `/new` (`/reset`) and `/branch` (`/fork`), in any form that resolves to them (an alias, a `quick_commands` alias), move the conversation to another session, which cannot happen from inside one of its own turns: the turn answers with the `session.mutate` operation to call instead (`reset` or `branch`) and changes nothing. A destructive command that asks for confirmation (`/undo` under `approvals.destructive_slash_confirm`) is answered by the client's next submit: `/approve`, `/always` or `/cancel`, or the same words without the slash.
+
 ### Rewinding history on `prompt.submit`
 
 A rewind / edit / regenerate is a `prompt.submit` that drops part of the stored transcript before running the new turn. Because that write is a destructive rewrite of the session's durable rows, the gateway honors it only when the client states its intent:

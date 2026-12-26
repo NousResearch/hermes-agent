@@ -1151,7 +1151,7 @@ def _commit_tool_result(
         session_worktrees.note_tool_call(agent, function_name, function_args, effective_task_id, function_result)
     release_replaced_skill_view(effective_task_id, tool_call_id, persisted_result)
 
-    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args) or ""
+    subdir_hints = agent._subdirectory_hints.check_tool_call(function_name, function_args, persisted_result) or ""
     persisted_result, tool_message = _tool_result_row(agent, ref, persisted_result, subdir_hints, facts, effect_disposition)
     # A plugin that went live during this turn, and late LSP verdicts on this session's earlier edits,
     # are told on this new row (outside any untrusted-data wrapper).

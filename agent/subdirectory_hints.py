@@ -5,8 +5,10 @@ touching the system prompt (prompt caching preserved). Complements the startup
 CWD-only loading in ``prompt_builder.py``."""
 
 import hashlib
+import json
 import logging
 import os
+import re
 import shlex
 from pathlib import Path
 from typing import Dict, Any, Optional, Set
@@ -35,6 +37,24 @@ _EXCLUDED_DIR_NAMES = SEARCH_PRUNE_DIR_NAMES
 
 def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _shown_text(result: Any) -> str:
+    """The text a tool result shows the model, plain and without ``read_file``'s ``N|`` line numbers:
+    ``content`` (``read_file``) or ``output`` (``terminal``) of the JSON a guardrail note may follow."""
+    if not isinstance(result, str):
+        return ""
+    try:
+        data, _end = json.JSONDecoder().raw_decode(result)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    if isinstance(content := data.get("content"), str):
+        text = re.sub(r"^\d+\|", "", content, flags=re.MULTILINE)
+    else:
+        text = data.get("output")
+    return text.replace("\r\n", "\n") if isinstance(text, str) else ""
 
 
 def _containment_root(anchor: Path, directory: Path) -> Path:
@@ -205,8 +225,11 @@ class SubdirectoryHintTracker:
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
 
-    def check_tool_call(self, tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
-        """Return formatted hint text for newly visited directories, or None."""
+    def check_tool_call(self, tool_name: str, tool_args: dict[str, Any], result: Any = None) -> Optional[str]:
+        """Return formatted hint text for newly visited directories, or None. A hint file whose whole
+        text is already in *result* (the row the model gets) is not repeated: reading
+        ``apps/desktop/AGENTS.md`` doubled it. Judged by the text, never by the arguments, so a slice,
+        a patch, a cut, failed or background call still gets the hint."""
         from agent.safe_worker_policy import safe_worker_enabled
         from tools.context import host_feature_enabled
 
@@ -214,7 +237,9 @@ class SubdirectoryHintTracker:
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
         if self._home_is_working_dir:
             return None
-        all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]
+        directories = self._extract_directories(tool_name, tool_args)
+        shown = _shown_text(result) if directories else ""
+        all_hints = [h for d in directories if (h := self._load_hints_for_directory(d, shown))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
     def _extract_directories(self, tool_name: str, args: dict[str, Any]) -> list:
@@ -299,7 +324,7 @@ class SubdirectoryHintTracker:
             return True  # outside the tree — already rejected upstream
         return any(part in _EXCLUDED_DIR_NAMES for part in rel_parts)
 
-    def _load_hints_for_directory(self, directory: Path) -> Optional[str]:
+    def _load_hints_for_directory(self, directory: Path, shown: str = "") -> Optional[str]:
         """Load the first hint file in *directory*; formatted text or None."""
         self._loaded_dirs.add(directory)
         if self._home_is_working_dir or not self._within_working_dir(directory):
@@ -322,7 +347,10 @@ class SubdirectoryHintTracker:
                 if digest in self._loaded_digests:
                     logger.debug("Skipping duplicate hint content at %s (digest %s)", hint_path, digest[:12])
                     return None
-                self._loaded_digests.add(digest)
+                self._loaded_digests.add(digest)  # a later visit stays quiet: the model has the text either way
+                if content in shown:
+                    logger.debug("Skipping hint %s: the tool result shows the file itself", hint_path)
+                    return None
                 # Same security scan as startup context loading.
                 content = _scan_context_content(content, filename)
                 rel_path = self._display_path(hint_path)

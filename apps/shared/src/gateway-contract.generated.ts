@@ -1837,6 +1837,7 @@ export interface GroupsStateResult {
   room: Room
   driver_status?: RoomDriverStatus | null
   context?: RoomContext | null
+  workspace?: string | null
   change_events?: boolean | null
 }
 /** ``HostedRoomService.status(room_id)``; ``pending_actions`` rows are the exact attempt (``hosted_room_service.attempt_action``: ``kind`` + ``member_id``/``task_id``/``execution_generation``) or the driver's approval action (``kind: approval`` + run/session/approval context), or a stalled room preparation's Retry (``task_id`` ``prepare:<room_id>``, ``member_id`` the members not woken). ``member_activity`` lists live tasks in admission order (absent from older gateways). ``last_error`` is this room's last preparation failure, null once one succeeds. */
@@ -5295,6 +5296,15 @@ export interface ListedProfileRoom {
   event?: RoomEvent | null
   profile: string
 }
+export interface CanonicalRoomWorkspaceParams {
+  profile?: string | null
+  room_id: string
+  event_id: string
+  cwd: string
+}
+export interface CanonicalRoomWorkspaceResult {
+  workspace: string
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -7352,6 +7362,8 @@ export interface RpcMethods {
   'groups.state': { params: GroupsStateParams; result: GroupsStateResult }
   /** Durably cancel queued or running work for one hosted room. */
   'groups.stop': { params: GroupsStopParams; result: GroupsStopResult }
+  /** Forward a working directory change to the gateway that owns the group chat. */
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   /** Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher. */
   'handoff.fail': { params: HandoffFailParams; result: HandoffFailResult }
   /** Queue a handoff to a messaging platform's home channel; the gateway watcher claims it. */
@@ -7818,6 +7830,7 @@ export const RPC_METHODS = [
   'groups.send',
   'groups.state',
   'groups.stop',
+  'groups.workspace.set',
   'handoff.fail',
   'handoff.request',
   'handoff.state',
@@ -8051,6 +8064,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'groups.workspace.set': { params: CanonicalRoomWorkspaceParams; result: CanonicalRoomWorkspaceResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -8145,6 +8159,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.register',
   'groups.peer.revoke',
   'groups.retry',
+  'groups.workspace.set',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',

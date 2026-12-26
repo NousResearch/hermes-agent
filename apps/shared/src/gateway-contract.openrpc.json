@@ -1573,6 +1573,24 @@
       }
     },
     {
+      "name": "groups.workspace.set",
+      "summary": "Forward a working directory change to the gateway that owns the group chat.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
+        }
+      }
+    },
+    {
       "name": "handoff.fail",
       "summary": "Fail a not-yet-claimed handoff (client poll timeout); CAS against the watcher.",
       "params": [
@@ -11678,6 +11696,56 @@
           "members"
         ],
         "title": "CanonicalRoomCreateParams",
+        "type": "object"
+      },
+      "CanonicalRoomWorkspaceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "room_id": {
+            "title": "Room Id",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "room_id",
+          "event_id",
+          "cwd"
+        ],
+        "title": "CanonicalRoomWorkspaceParams",
+        "type": "object"
+      },
+      "CanonicalRoomWorkspaceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "workspace": {
+            "title": "Workspace",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace"
+        ],
+        "title": "CanonicalRoomWorkspaceResult",
         "type": "object"
       },
       "CanonicalSessionHandle": {
@@ -23956,6 +24024,18 @@
               }
             ],
             "default": null
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Workspace"
           },
           "change_events": {
             "anyOf": [
@@ -57349,6 +57429,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsRetryResult"
+        }
+      }
+    },
+    {
+      "name": "groups.workspace.set",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalRoomWorkspaceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalRoomWorkspaceResult"
         }
       }
     },

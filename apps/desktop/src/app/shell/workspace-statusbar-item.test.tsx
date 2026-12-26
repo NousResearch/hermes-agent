@@ -1,13 +1,17 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PortalStatusBarItems } from '@/app/redesign/portal-status-bar'
 import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
+import { group, split } from '@/components/pane-shell/tree/model'
+import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import { $overviewContributions, publishOverviewContribution } from '@/store/overview-contributions'
 import { $projectTree, $startWorkSessionRequest } from '@/store/projects'
 import { $gatewayState } from '@/store/session'
+import { $focusedTreePaneId } from '@/store/session-focus'
 
 const selectDesktopPaths = vi.hoisted(() => vi.fn<(options?: unknown) => Promise<string[]>>())
 const setActiveProject = vi.hoisted(() => vi.fn(async () => {}))
@@ -134,6 +138,152 @@ describe('useWorkspaceStatusbarItem', () => {
 
     await waitFor(() => expect(changeSessionCwd).toHaveBeenCalledWith('/work/docs-site', undefined))
     expect(setActiveProject).toHaveBeenCalledWith('proj-2')
+  })
+
+  it.each([
+    { chat: 'workspace', portal: false },
+    { chat: 'session-tile:bot', portal: true }
+  ])('keeps a group room from moving the remembered private chat ($chat)', async ({ chat, portal }) => {
+    const previousTree = $layoutTree.get()
+    const previousGroup = $activeTreeGroup.get()
+    const room = 'plugin-workspace:hermes-bots:group:game'
+    const notes = 'plugin-workspace:notes'
+    const primaryFocused = chat === 'workspace'
+    const front = (active: string) =>
+      $layoutTree.set(
+        split('row', [
+          group(['workspace', 'session-tile:bot', room, notes], { active, id: 'main' }),
+          group(['files'], { id: 'side' })
+        ])
+      )
+    const changeSessionCwd = vi.fn(async () => {})
+    const picker = Promise.withResolvers<string[]>()
+    selectDesktopPaths.mockReturnValueOnce(picker.promise)
+
+    try {
+      front(chat)
+      $activeTreeGroup.set('main')
+      render(
+        <WorkspaceBarHarness
+          changeSessionCwd={changeSessionCwd}
+          currentCwd="/work/private"
+          focusedRuntimeId="bot-runtime"
+          portal={portal}
+          primaryFocused={primaryFocused}
+        />
+      )
+      const folder = () => screen.queryByRole('button', { name: 'private' })
+      pressAndRelease(screen.getByRole('button', { name: 'private' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Change working directory' }))
+      expect(selectDesktopPaths).toHaveBeenCalledOnce()
+
+      act(() => front(room))
+      expect($focusedTreePaneId.get()).toBe(chat)
+      expect(folder()).toBeNull()
+      await act(async () => picker.resolve(['/work/game']))
+      expect(changeSessionCwd).not.toHaveBeenCalled()
+      act(() => $activeTreeGroup.set('side'))
+      expect(folder()).toBeNull()
+
+      // Other plugin workspaces keep the usual fallback to the remembered chat.
+      act(() => front(notes))
+      expect(folder()).toBeTruthy()
+      act(() => front(chat))
+      pressAndRelease(screen.getByRole('button', { name: 'private' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Docs Site' }))
+      expect(changeSessionCwd).toHaveBeenCalledExactlyOnceWith(
+        '/work/docs-site',
+        primaryFocused ? undefined : 'bot-runtime'
+      )
+    } finally {
+      cleanup()
+      $layoutTree.set(previousTree)
+      $activeTreeGroup.set(previousGroup)
+    }
+  })
+
+  it.each([false, true])('routes folder, project and reset only to the foreground group (portal=%s)', async portal => {
+    const previousTree = $layoutTree.get()
+    const previousGroup = $activeTreeGroup.get()
+    const previousEntries = $overviewContributions.get()
+    const room = 'plugin-workspace:hermes-bots:group:atlas'
+    const other = 'plugin-workspace:hermes-bots:group:other'
+    const front = (active: string) => $layoutTree.set(group(['workspace', room, other], { active, id: 'main' }))
+    const privateChange = vi.fn(async () => {})
+    const otherChange = vi.fn(async () => {})
+    const change = vi.fn(async (_cwd: string) => {})
+    const publish = (paneId: string, cwd: string, busy = false) =>
+      publishOverviewContribution({
+        key: paneId === room ? 'local:default:room-1' : 'local:default:room-2',
+        paneId,
+        render: () => null,
+        workspace: {
+          busy,
+          change: paneId === room ? change : otherChange,
+          connectionId: 'local',
+          cwd,
+          profile: 'default'
+        }
+      })
+    const openMenu = (name: string) => pressAndRelease(screen.getByRole('button', { name }))
+    const choose = async (name: string) => fireEvent.click(await screen.findByRole('menuitem', { name }))
+
+    try {
+      front(room)
+      $activeTreeGroup.set('main')
+      publish(other, '/work/unrelated')
+      publish(room, '')
+      render(<WorkspaceBarHarness busy changeSessionCwd={privateChange} currentCwd="/work/private" portal={portal} />)
+      openMenu('No workspace')
+      selectDesktopPaths.mockResolvedValueOnce(['/work/game'])
+      await choose('Change working directory')
+      expect(selectDesktopPaths).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: undefined }), {
+        owner: { connectionId: 'local', profile: 'default' }
+      })
+      await waitFor(() => expect(change).toHaveBeenCalledWith('/work/game'))
+
+      act(() => {
+        $projectTree.set([
+          ...$projectTree.get(),
+          ...Array.from({ length: 6 }, (_, i) => ({
+            id: `extra-${i}`,
+            label: `Extra ${i}`,
+            path: `/work/extra-${i}`,
+            repos: [],
+            sessionCount: 0
+          })),
+          { id: 'game', label: 'Game Project', path: '/work/game', repos: [], sessionCount: 0 }
+        ])
+        publish(room, '/work/game')
+      })
+      openMenu('game')
+      expect(await screen.findByRole('menuitem', { current: true, name: 'Game Project' })).toBeTruthy()
+      await choose('Docs Site')
+      expect(change).toHaveBeenLastCalledWith('/work/docs-site')
+      expect(setActiveProject).not.toHaveBeenCalled()
+      openMenu('game')
+      await choose('Reset to defaults')
+      expect(change).toHaveBeenLastCalledWith('')
+      expect($startWorkSessionRequest.get()).toBeNull()
+
+      const pending = Promise.withResolvers<string[]>()
+      selectDesktopPaths.mockReturnValueOnce(pending.promise)
+      openMenu('game')
+      await choose('Change working directory')
+      act(() => front(other))
+      await act(async () => pending.resolve(['/work/stale']))
+      expect(change).toHaveBeenCalledTimes(3)
+      expect(otherChange).not.toHaveBeenCalled()
+      expect(privateChange).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'unrelated' })).toBeTruthy()
+      act(() => front('workspace'))
+      expect(screen.getByRole('button', { name: 'private' })).toBeTruthy()
+    } finally {
+      cleanup()
+      $overviewContributions.set(previousEntries)
+      $layoutTree.set(previousTree)
+      $activeTreeGroup.set(previousGroup)
+    }
   })
 
   it('offers Home from a folder chat and starts a detached Home session', async () => {

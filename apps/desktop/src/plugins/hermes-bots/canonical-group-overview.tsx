@@ -41,6 +41,7 @@ export interface ActiveGroupOverview {
   key: string
   /** Main-tab workspace pane id when mounted as a main tab, omitted for in-panel fallback. */
   paneId?: string
+  workspace?: sdk.OverviewContribution['workspace']
   binding: CanonicalGroupBinding
   room: CanonicalRoom
   context?: CanonicalRoomContext | null
@@ -70,6 +71,7 @@ export function publishGroupOverview(entry: ActiveGroupOverview): void {
     sdk.publishOverviewContribution({
       key: entry.key,
       paneId: entry.paneId,
+      workspace: entry.workspace,
       render: () => <CanonicalGroupOverview group={entry} />
     })
   }

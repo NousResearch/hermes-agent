@@ -281,6 +281,7 @@ class GroupsStateResult(Result):
     room: Room
     driver_status: RoomDriverStatus | None = None
     context: RoomContext | None = None
+    workspace: str | None = None
     change_events: bool | None = None
 
 

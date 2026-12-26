@@ -16,6 +16,7 @@ and it is never the fix for an import cycle.
 | `spill_safety.py` | files and directories a caller creates for output it saves aside: exclusive create, no symlink followed, owner-only modes unless the caller asks otherwise |
 | `path_safety.py` | a path checked before use: resolves inside a root, holds a literal `..`, holds control characters or line separators |
 | `text.py` | characters that must not reach a terminal or a model: ANSI escapes, control characters, Unicode TAG and bidi controls; `strip_tool_metadata_text` predates test 3 and keeps its name |
+| `json_schema.py` | the `jsonschema` validator class for a schema, with exact decimal `multipleOf` |
 
 ## Before adding anything: three tests, all must pass
 

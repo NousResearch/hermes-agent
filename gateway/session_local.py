@@ -372,6 +372,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         if marks:
             import json
             policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), **marks}))
+        from gateway.session_follow_provider import follow_provider
+        policy = follow_provider(policy, config, launch_key=params.get('api_key'))
     request_id = params.get('request_id', uuid.uuid4().hex)
     if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
         raise AuthorityRefusal('invalid_params', field='request_id',

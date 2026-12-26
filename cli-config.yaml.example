@@ -1453,6 +1453,11 @@ gateway:
   # its stack; "raise" fails the call (CI / development). Off by default.
   # sessiondb_loop_guard: off
 
+  # Local chats (Desktop, TUI, CLI) keep the provider address and key they were
+  # created with. Set to true to have chats read both from this file at each
+  # turn. Applies to chats created or opened while it is on. Off by default.
+  # chats_follow_provider_config: false
+
   # Linux only: let a managed-worker turn (a Kanban task, a gateway.managed_workers
   # session) keep running through a gateway stop or restart; the next gateway of
   # this profile reattaches it. Under systemd it needs the user's session bus

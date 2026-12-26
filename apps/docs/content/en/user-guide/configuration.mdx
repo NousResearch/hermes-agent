@@ -1434,6 +1434,32 @@ gateway in the middle of its drain. launchd caps its stop timeout at 60 s, so on
 is limited to what fits inside that.
 :::
 
+### Chats and the provider settings
+
+A local chat (Desktop, TUI, CLI) keeps the provider settings it was created with: the address of the model
+server and the key. If the key in `config.yaml` changes later, also through another value of the variable
+behind `${NAME}`, the chat reports that its credentials are unavailable. If the address changes, the chat goes
+on calling the old one. To let chats read these settings from the profile at each turn:
+
+```yaml
+gateway:
+  chats_follow_provider_config: false   # default; true lets local chats follow
+```
+
+- It applies to chats created while it is on, and to existing chats when you open them. A chat that is working
+  when you open it is taken over at a later open.
+- **It stays with the chat.** Turning the setting off affects new chats only.
+- The chat follows the address, the key, `providers`, `custom_providers`, `fallback_providers` and the model
+  aliases. It keeps its own provider and model, also when the default model of the profile changes.
+- If the profile no longer has the chat's provider or address, the chat reports that its credentials are
+  unavailable until you pick a model in it. A chat on a server that needs no key stays on that server.
+- A chat that was given an address or a key of its own (`--api-key`, `--base-url`, a model alias that has one)
+  does not follow and runs as without the setting. Neither does a chat started with `--safe-mode` or
+  `--ignore-user-config`, or on a built-in provider that is not the profile's own.
+
+An administrator can set it in the [managed scope](./managed-scope.md), for example where a pinned
+`model.base_url` must reach the chats that exist.
+
 ### Detached managed workers
 
 With `gateway.managed_workers: true`, a CLI session on a custom OpenAI-compatible provider

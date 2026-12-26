@@ -1478,7 +1478,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     if is_gateway or is_ask:
         # Redacted copies for user-visible rendering only (the gateway paints them into Discord/Slack); the raw
         # command still executes after approval and persistence keys off pattern_key.
-        display_command = redact_approval_display(command)
+        display_command = redact_approval_display(command, notice=True)
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
@@ -1538,7 +1538,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
     # CLI interactive: single combined prompt, wrapped in the pre/post plugin hooks.
     prompt_command, prompt_description = command, description
     if spec.redact_cli:
-        prompt_command = redact_approval_display(command)
+        prompt_command = redact_approval_display(command, notice=True)
         prompt_description = redact_approval_display(description)
     hook_kwargs = dict(command=prompt_command, description=prompt_description, pattern_key=pattern_key,
                        pattern_keys=list(pattern_keys), session_key=session_key, surface="cli")
@@ -1991,7 +1991,7 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         pattern_keys=[pattern_key], session_key=session_key,
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
-        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script)}\n```",
+        pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(script, notice=True)}\n```",
         runs_on=env_type, boundary=lambda: card_boundary(env_type, has_host_access),
     )
 

@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agent.redact import redact_approval_display
+from agent.redact_approval_display import REDACTED_EXECUTION_NOTICE
 from approval.gate import _run_approval_gate
 from approval import context as approval_context
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -258,10 +259,15 @@ def _invocation_digest(tool_name: str, args: Any) -> str:
 
 def _display_invocation(tool_name: str, args: Any) -> str:
     # Redact the whole serialization first: a cut through a secret leaves a fragment the patterns miss.
-    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str), force=True)
+    shown = redact_approval_display(json.dumps(args, sort_keys=True, ensure_ascii=False, default=str),
+                                    force=True, notice=True)
+    notice_prefix = f"{REDACTED_EXECUTION_NOTICE}\n"
+    prefix = ""
+    if shown.startswith(notice_prefix):
+        prefix, shown = notice_prefix, shown[len(notice_prefix):]
     if len(shown) > _DISPLAY_ARGS_CHARS:
         shown = shown[:_DISPLAY_ARGS_CHARS] + f"… ({len(shown)} chars)"
-    return f"{tool_name} {shown}"
+    return f"{prefix}{tool_name} {shown}"
 
 
 def _unavailable_message(tool_name: str) -> str:

@@ -427,6 +427,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         with self._lock:
             return list(self._entries)
 
+    def peek_entry(self, entry_id: str) -> Optional[PooledCredential]:
+        """The entry with this id, read WITHOUT the pool lock, for display on an event loop: a token
+        refresh holds the lock across its network call. Reads a copy, so a concurrent change yields the
+        list from just before or after it; never decide a selection or a write from this."""
+        return next((e for e in tuple(self._entries) if e.id == entry_id), None)
+
     def _is_sole_credential(self) -> bool:
         return sole_credential(self._entries)
 

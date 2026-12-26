@@ -10148,6 +10148,31 @@
         "title": "CanonicalCreateParams",
         "type": "object"
       },
+      "CanonicalCredentialRef": {
+        "additionalProperties": false,
+        "description": "The credential-pool entry the session's agent is bound to: the fields ``hermes auth list``\nprints, never key material. A seeded row's ``id`` can change between loads: match it by ``source``.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "source"
+        ],
+        "title": "CanonicalCredentialRef",
+        "type": "object"
+      },
       "CanonicalDetachedHold": {
         "additionalProperties": false,
         "description": "Epoch seconds and time left on the owner clock. Expiry ends checks, not the hold.",
@@ -12254,6 +12279,17 @@
             "default": null,
             "title": "Credential Hint"
           },
+          "credential": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalCredentialRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "config_warning": {
             "anyOf": [
               {
@@ -13221,6 +13257,17 @@
             ],
             "default": null,
             "title": "Credential Hint"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalCredentialRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "config_warning": {
             "anyOf": [

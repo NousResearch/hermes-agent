@@ -453,6 +453,7 @@ def publish_settled_info(turn, agent) -> None:
                 logger.debug("one-turn policy route unavailable", exc_info=True)
                 policy = None
             if policy is not None:
+                info.pop("credential", None)  # the one-turn agent's account, not the policy route's
                 config, info["model"] = policy.effective(authority, secrets=False)
                 section = config.get("model")
                 provider = section.get("provider") if isinstance(section, dict) else None

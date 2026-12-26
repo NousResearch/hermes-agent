@@ -715,4 +715,29 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
             'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
-            'credential_hint': hint}
+            'credential_hint': hint, **({'credential': bound} if (bound := _credential_ref(agent)) else {})}
+
+
+def _credential_ref(agent):
+    """The pool entry the agent is bound to (id, label, source; never the key), or None.
+
+    Read from the entry id core binds on every swap, never from the pool cursor, which can point at
+    another entry than this session's. Mid voice turn the session's own pool is reported, like its
+    provider. Runs on the gateway loop, so the lookup must not wait for the pool lock (``peek_entry``).
+    """
+    if agent is None:
+        return None
+    state = getattr(agent, '_voice_route_state', None)
+    own = state if isinstance(state, dict) and '_credential_pool' in state else None
+    pool = own['_credential_pool'] if own else getattr(agent, '_credential_pool', None)
+    entry_id = own.get('_credential_pool_entry_id') if own else getattr(agent, '_credential_pool_entry_id', None)
+    if pool is None or not isinstance(entry_id, str) or not entry_id:
+        return None
+    try:
+        entry = pool.peek_entry(entry_id)
+    except Exception:  # health: allow BLE001 -- a display field: an unreadable pool reports no entry
+        return None
+    if entry is None:
+        return None
+    return {'id': entry_id, 'label': str(getattr(entry, 'label', '') or ''),
+            'source': str(getattr(entry, 'source', '') or '')}

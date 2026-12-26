@@ -10,8 +10,8 @@ from .base import JsonValue, Params, Result
 from .common import ApprovalFileDiff, ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
-from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
-                        SessionInventoryFields)
+from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalCredentialRef, CanonicalSessionRef,
+                        PromptResponseResult, SessionInventoryFields)
 from .registry import canonical_method
 
 
@@ -189,6 +189,7 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
+    credential: CanonicalCredentialRef | None = None
     # ``session.info``'s session-start notice: ``session.create`` returns the same projection.
     config_warning: str | None = None
 

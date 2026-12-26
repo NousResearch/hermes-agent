@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.compression_marker import elide
 from agent.compaction.context_compressor_budget import (
@@ -84,6 +84,16 @@ class _HandoffScan:
 
 class HandoffAndInflightMixin:
     """Summary-prefix, provenance, tool-pair sanitization, tail-cut, and in-flight replay methods."""
+
+    if TYPE_CHECKING:
+        quiet_mode: bool
+        protect_last_n: int
+        tail_token_budget: int
+        threshold_tokens: int
+        _tail_row_pricer: Any
+        _tail_soft_ceiling: Any
+        _walk_tail_budget: Any
+        _protect_head_size: Any
 
     @staticmethod
     def _strip_summary_prefix(summary: str) -> str:

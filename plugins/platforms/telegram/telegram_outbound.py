@@ -11,19 +11,6 @@ logger = logging.getLogger(__name__)
 
 _NOTIFICATION_MODES = ("all", "important")
 
-# Code points that render as nothing: zero-width space/non-joiner/joiner, word joiner, invisible
-# operators, BOM, soft hyphen, Mongolian vowel separator, and the bidi marks/embeddings/isolates.
-# A message made only of these (plus whitespace) passes ``str.strip()`` and lands as an empty bubble.
-_INVISIBLE = str.maketrans("", "", (
-    "\u200b\u200c\u200d\u2060\u2061\u2062\u2063\u2064\ufeff\u00ad\u180e"
-    "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
-
-
-def is_visually_empty(text: str | None) -> bool:
-    """True when ``text`` has no visible glyph (empty, whitespace, or invisible code points only)."""
-    return not text or not text.translate(_INVISIBLE).strip()
-
-
 def resolve_notifications_mode() -> str:
     """``all`` or ``important``: ``HERMES_TELEGRAM_NOTIFICATIONS``, else the active profile's
     ``display.platforms.telegram.notifications``; unknown values warn and use ``important``."""

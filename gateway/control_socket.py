@@ -204,15 +204,32 @@ def launch_supervisor(identity: dict[str, Any]) -> Optional[str]:
     return None
 
 
+# Profile label per recorded home string. The label for a given home cannot change while the process
+# runs, but computing it canonicalises the home up to five times (one realpath per path), and on
+# Windows each realpath can take seconds under filesystem-filter or GIL pressure — enough to blow the
+# client's 2 s identify deadline. None is never stored: it may come from a transient resolve failure.
+_IDENTIFY_PROFILE_LABELS: dict[str, str] = {}
+
+
+def _identify_profile_label(hermes_home: str) -> Optional[str]:
+    label = _IDENTIFY_PROFILE_LABELS.get(hermes_home)
+    if label is None:
+        from gateway.status import _profile_label_for_home
+        label = _profile_label_for_home(hermes_home)
+        if label is not None:
+            _IDENTIFY_PROFILE_LABELS[hermes_home] = label
+    return label
+
+
 def build_identify_payload() -> dict[str, Any]:
     """Default ``identify`` answer, built from gateway.status primitives."""
-    from gateway.status import _build_pid_record, _get_code_identity_fields, _profile_label_for_home, read_runtime_status
+    from gateway.status import _build_pid_record, _get_code_identity_fields, read_runtime_status
     record = _build_pid_record()
     supervisor = _detect_supervisor()
     payload: dict[str, Any] = {
         "protocol": CONTROL_PROTOCOL_VERSION,
         **{k: record.get(k) for k in ("kind", "pid", "start_time", "hermes_home")},
-        "profile": _profile_label_for_home(record.get("hermes_home") or ""),
+        "profile": _identify_profile_label(record.get("hermes_home") or ""),
         "supervisor": supervisor, "launch_supervisor": supervisor, **_get_code_identity_fields()}
     from gateway.run_sessions_only import identity_fields
     payload.update(identity_fields())  # ``sessions_only: true`` only on such a gateway

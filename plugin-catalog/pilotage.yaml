@@ -1,0 +1,33 @@
+# Community catalog entry — pilotage
+#
+# Owner-submitted: the PR author (`Zacaria`) owns and maintains the repo below.
+# Exact-SHA pin (40-hex) at Pilotage 3.43.2. No self-updating code: the desktop half is the
+# static `desktop/plugin.js` and never fetches, downloads or replaces plugin code; its
+# network calls are same-origin requests to its own backend under /api/plugins/pilotage/ and
+# gateway requests through the desktop SDK (sessions, its own Buffer sync, and the slots
+# controller plugin when the user names one).
+name: pilotage
+repo: https://github.com/Zacaria/hermes-pilotage
+sha: 4939d086d18297f157edf49aff47b69db372f74c   # Pilotage 3.43.2
+title: Pilotage
+description: "Project control page for the Hermes Kanban: what waits on you, what moves and what shipped, on one screen. Blocked cards to answer one at a time (Reply, Park, Abandon), the worker queue as one square per desk (Line) or as a house seen from above (Queue), indicators of how much runs without you, one page per native project, what changed since your last visit, and a quick search of projects and cards (⌥⌘K). English or French. Optional modules, off by default: a request form, a product board (Cloudflare Web Analytics and D1, Gatus, security headers) and a Buffer post planner. Disclosure — reads every board, the project list, assignee profiles' config.yaml, each project's README, pilotage.json and git remote, and every profile's session store read-only (times, tokens, tool names, and your messages to tell a new request from a follow-up or a correction; the text is never kept); three hooks record the date, rule and choice of questions and approvals, never the question or the command; writes the Kanban and the number of desks in config.yaml only on click; a slots controller plugin, only if you name one, can restart Hermes or the machine when you ask; the indicators run in a low-priority process while the page is open and may download a public model price list through Hermes; other network only for the modules you turn on (Cloudflare API with the token named in its settings, read through Hermes secrets; your Gatus; product sites, public http(s) addresses only; Buffer through ctx.call_mcp, refused until you add buffer to mcp_allowlist, checked hourly by a plugin idle task that calls it only when a change waits or the posts are six hours old). No telemetry."
+maintainer: Zacaria
+tier: community
+category: desktop
+docs_url: https://github.com/Zacaria/hermes-pilotage#readme
+version: "3.43.2"
+requires_hermes: ">=1.0.4"
+image: https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/overview-dark.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/overview-light.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/line.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/queue.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/project.png
+  - https://raw.githubusercontent.com/Zacaria/hermes-pilotage/4939d086d18297f157edf49aff47b69db372f74c/docs/screenshots/card-sheet.png
+platforms: [linux, macos]   # the API and Buffer sync lock files with fcntl
+capabilities:
+  provides_tools: []
+  provides_hooks: [on_human_input_request, on_human_input_resolved, post_approval_response]
+  provides_middleware: []
+  requires_env: []

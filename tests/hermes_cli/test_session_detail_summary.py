@@ -8,6 +8,7 @@ matching the list projection so new replies flip a read chat back to unread.
 from __future__ import annotations
 
 import asyncio
+import os
 import sqlite3
 import subprocess
 import time
@@ -165,5 +166,46 @@ def test_get_session_detail_handles_open_recovered_chat_with_untrusted_timestamp
     assert detail["id"] == "chat-recovered-untrusted"
     assert detail["last_active"] is None
     assert detail["is_active"] is False
+
+
+def test_get_session_detail_reports_live_is_running_distinct_from_is_active(tmp_path: Path, monkeypatch):
+    """GET /api/sessions/{id} reports truthful live is_running (active turn lease) vs 300s is_active (#175950)."""
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    sid = SessionId("chat-cli-lease-1")
+    holder = f"canonical:{os.getpid()}:test"
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(NewSession(session_id=sid, source="cli", model="test-model"))
+        store.messages.append(sid, NewMessage(role="user", content="hello", timestamp=time.time()))
+    finally:
+        store.close()
+
+    idle = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert idle["is_active"] is True
+    assert idle["is_running"] is False
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.coordination.try_acquire_turn_lease(session_id=sid, holder=holder, ttl_seconds=300.0)
+    finally:
+        store.close()
+
+    running = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert running["is_active"] is True
+    assert running["is_running"] is True
+
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.coordination.release_turn_lease(session_id=sid, holder=holder)
+    finally:
+        store.close()
+
+    finished = asyncio.run(sessions_router.get_session_detail("chat-cli-lease-1"))
+    assert finished["is_active"] is True
+    assert finished["is_running"] is False
 
 

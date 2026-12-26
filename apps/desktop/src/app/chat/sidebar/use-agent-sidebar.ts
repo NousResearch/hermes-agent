@@ -80,6 +80,44 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 /** Session ownership and writes for the normal agent sidebar. */
 const NO_DOT_STATES: Readonly<Record<string, SessionDotState>> = Object.freeze({})
 
+/** Preserve truthful `is_running: true` from `projects.tree` rows (e.g. a turn running in another
+ *  CLI process with an active turn lease) when a loaded `$sessions` row for the same chat replaces
+ *  it without carrying `is_running` (#175950). */
+export function mergeSidebarCandidateRows(
+  groups: readonly (readonly SessionInfo[])[],
+  runningTreeSources: readonly (readonly SessionInfo[])[],
+  keyFor: (row: SessionInfo) => string,
+  ownerKeyFor: (row: SessionInfo) => string
+): SessionInfo[] {
+  const runningKeys = new Set<string>()
+
+  for (const source of runningTreeSources) {
+    for (const row of source) {
+      if (row.is_running) {
+        runningKeys.add(ownerKeyFor(row))
+      }
+    }
+  }
+
+  const byKey = new Map<string, SessionInfo>()
+
+  for (const group of groups) {
+    for (const row of group) {
+      byKey.set(keyFor(row), row)
+    }
+  }
+
+  const values = [...byKey.values()]
+
+  if (runningKeys.size === 0) {
+    return values
+  }
+
+  return values.map(row =>
+    row.is_running === undefined && runningKeys.has(ownerKeyFor(row)) ? { ...row, is_running: true } : row
+  )
+}
+
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
@@ -205,23 +243,26 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       return !cid || cid === 'local' || liveConnectionIds.has(cid)
     }
     const shelfRows: SessionInfo[] = []
+    const projectPageRows: SessionInfo[] = []
 
     for (const entry of Object.values(portalProjectSessions)) {
-      if (entry.shelfSessions?.length) {
-        for (const row of entry.shelfSessions) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+      for (const row of entry.shelfSessions ?? []) {
+        if (shelfRowAllowed(row)) {
+          shelfRows.push(row)
+        }
+      }
+
+      for (const row of entry.sessions ?? []) {
+        if (shelfRowAllowed(row)) {
+          projectPageRows.push(row)
         }
       }
     }
 
     for (const rows of Object.values(portalNonExplicitShelf)) {
-      if (rows.length) {
-        for (const row of rows) {
-          if (shelfRowAllowed(row)) {
-            shelfRows.push(row)
-          }
+      for (const row of rows) {
+        if (shelfRowAllowed(row)) {
+          shelfRows.push(row)
         }
       }
     }
@@ -232,19 +273,20 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
     // Older chats this window moved or pinned/running/loose-preview rows come first, so a loaded row for the same chat replaces them.
     const pinned = withPortalCarriedMembership(pinWrites.rows, carriedRows, keyFor)
+    const ownerKeyFor = (row: SessionInfo) => sessionOwnerKey(row, sessionPinId(row), ambientOwner)
 
-    return [
-      ...new Map(
-        [...noProjectPreviewRows, ...shelfRows, ...carriedRows, ...pinned, ...cron, ...messaging, ...sessions].map(
-          row => [keyFor(row), row]
-        )
-      ).values()
-    ]
+    return mergeSidebarCandidateRows(
+      [noProjectPreviewRows, shelfRows, carriedRows, pinned, cron, messaging, sessions],
+      [noProjectPreviewRows, shelfRows, projectPageRows],
+      keyFor,
+      ownerKeyFor
+    )
       .filter(
         row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
       )
       .sort(byChatActivity(turnActivity))
   }, [
+    ambientOwner,
     carried,
     connectionsRegistry,
     portalNoProjectPreview,

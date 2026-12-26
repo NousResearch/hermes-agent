@@ -709,6 +709,12 @@ export interface SessionInfo {
   actual_cost_usd?: null | number
   estimated_cost_usd?: null | number
   is_active: boolean
+  /** True only when the backend reported a live running turn on this row
+   *  (stamped on `projects.tree` / `projects.project_sessions` rows from
+   *  in-process running sessions and active turn leases). Unlike
+   *  {@link is_active} (a 300s activity window), this is never true for a
+   *  finished chat (#175950). */
+  is_running?: boolean
   /** Cron run rows only (`source === 'cron'`): the scheduler still OWNS this
    *  never-closed run — its in-flight execution is held by a live process.
    *  Unlike {@link is_active} (a 300s activity window) it stays true through a

@@ -14,7 +14,8 @@ import {
   localFiledSessionIdsForProject,
   pruneRemovedPortalCarriedConnections,
   rekeyPortalCarriedSessions,
-  seedMergedLiveRows
+  seedMergedLiveRows,
+  tagPortalProjectTreeSession
 } from '@/store/portal-projects-carried'
 import {
   $removedSessionIds,
@@ -491,7 +492,7 @@ export const $portalNonExplicitShelfSessions = atom<Record<string, SessionInfo[]
 
 export function setPortalNonExplicitShelfSessions(owner: AgentSidebarOwner, rows: SessionInfo[]): void {
   const key = agentSidebarKey(owner)
-  const tagged = dedupeSessionsById(rows.map(row => tagOwnedSession(row, owner)))
+  const tagged = dedupeSessionsById(rows.map(row => tagPortalProjectTreeSession(row, owner)))
   const current = $portalNonExplicitShelfSessions.get()
 
   if (tagged.length === 0 && !(key in current)) {
@@ -726,17 +727,6 @@ function sameStringList(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
-function tagOwnedSession(session: SessionInfo, owner: AgentSidebarOwner): SessionInfo {
-  const profile = session.profile?.trim() || owner.profile || 'default'
-  const connectionId = session.connection_id?.trim() || owner.connectionId || undefined
-
-  return {
-    ...session,
-    profile,
-    ...(connectionId ? { connection_id: connectionId } : {})
-  }
-}
-
 function dedupeSessionsById(rows: readonly SessionInfo[]): SessionInfo[] {
   const seen = new Set<string>()
   const out: SessionInfo[] = []
@@ -866,8 +856,12 @@ function buildPagedPortalProjectEntry(
   sessionCount: number,
   removalSnapshot?: SessionTombstoneGenerationSnapshot
 ): PortalProjectBackendSessions {
-  const freshRows = dedupeSessionsById((node.previewSessions ?? []).map(row => tagOwnedSession(row, owner)))
-  const shelfSessions = dedupeSessionsById((node.shelfSessions ?? []).map(row => tagOwnedSession(row, owner)))
+  const freshRows = dedupeSessionsById(
+    (node.previewSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
+  const shelfSessions = dedupeSessionsById(
+    (node.shelfSessions ?? []).map(row => tagPortalProjectTreeSession(row, owner))
+  )
 
   return mergePagedPortalProjectHead(prev, {
     freshRows,

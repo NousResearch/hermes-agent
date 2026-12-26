@@ -136,7 +136,15 @@ function projectNodeMatchesOwner(
 }
 
 function mergePatchedRow(existing: SessionInfo, updated: SessionInfo): SessionInfo {
-  const merged: SessionInfo = { ...existing, ...updated }
+  const merged: SessionInfo = {
+    ...existing,
+    ...updated,
+    ...(updated.is_running !== undefined
+      ? { is_running: Boolean(updated.is_running) }
+      : updated.ended_at != null && existing.is_running
+        ? { is_running: false }
+        : {})
+  }
 
   if (!updated.preview?.trim() && existing.preview?.trim()) {
     merged.preview = existing.preview

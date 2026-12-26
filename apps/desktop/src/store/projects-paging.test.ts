@@ -525,4 +525,44 @@ describe('store/projects S4 capability gate and workspace paging', () => {
     const overviewOverlaid = overlayLiveLanes(overviewNode, [sameTsOlder])
     expect(overviewOverlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))).not.toContain('s-a')
   })
+
+  it('does not treat 300s is_active rows as running shelf or unclipped live rows (#175950)', () => {
+    const tailRow = makeSession('s-m', 1_700_001_000, { cwd: '/repo-a' })
+    const newerRow = makeSession('s-z', 1_700_002_000, { cwd: '/repo-a' })
+    const pinnedNotRunning = makeSession('s-pin-idle', 1_700_000_100, {
+      cwd: '/repo-a',
+      is_active: true,
+      is_running: false,
+      pinned: true
+    })
+    const olderFinishedActive = makeSession('s-old-finished', 1_700_000_500, {
+      cwd: '/repo-a',
+      is_active: true
+    })
+
+    const project: SidebarProjectTree = {
+      hasMore: true,
+      id: 'p_idle',
+      isAuto: false,
+      label: 'IdleShelf',
+      nextCursor: 'cur-1',
+      path: '/repo-a',
+      repos: [
+        {
+          groups: [{ id: '/repo-a::branch::main', isMain: true, label: 'main', path: '/repo-a', sessions: [newerRow, tailRow] }],
+          id: '/repo-a',
+          label: 'repo-a',
+          path: '/repo-a',
+          sessionCount: 40
+        }
+      ],
+      sessionCount: 40,
+      sessionIds: [newerRow.id, tailRow.id, pinnedNotRunning.id],
+      shelfSessions: [pinnedNotRunning]
+    }
+
+    const overlaid = overlayLiveLanes(project, [olderFinishedActive])
+    const ids = overlaid.repos[0].groups.flatMap(g => g.sessions.map(s => s.id))
+    expect(ids).toEqual(['s-z', 's-m'])
+  })
 })

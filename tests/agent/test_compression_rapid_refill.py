@@ -164,7 +164,7 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     """Prepare-ahead must not launch background summaries while rapid_refill pause is active, and
     resumes once genuine headroom clears the watch."""
     from types import SimpleNamespace
-    from agent.prepared_compaction import PreparedCompaction
+    from agent.compaction.prepared_compaction import PreparedCompaction
 
     cc = _compressor()
     for _ in range(3):

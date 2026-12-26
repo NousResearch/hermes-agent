@@ -34,12 +34,12 @@ from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.context_compressor_durable import DurableStateMixin
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
+from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
     ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.context_compressor_summary import (
+from agent.compaction.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.context_compressor_sampling import SummaryInputSamplingMixin
@@ -49,11 +49,15 @@ from agent.compaction.context_compressor_prompt_rules import (
 )
 from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
-from agent.context_compressor_tail import (
+from agent.compaction.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
 from agent.compaction.context_compressor_telemetry import CompressionTelemetryMixin
+from agent.compaction.guard import (
+    GuardSnapshot, block_reason as _guard_block_reason, evaluate_local as _guard_evaluate_local,
+    is_tripped as _guard_is_tripped,
+)
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.compaction.micro_compaction import MicroCompactionMixin
@@ -2735,26 +2739,26 @@ class ContextCompressor(
             return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
         return True, None
 
+    def _guard_snapshot(self) -> GuardSnapshot:
+        return GuardSnapshot(
+            summary_failure_cooldown_until=self._summary_failure_cooldown_until,
+            structural_no_op_backoff_until=self._structural_no_op_backoff_until,
+            ineffective_count=self._ineffective_compression_count,
+            anti_thrash_recovery_deadline=self._anti_thrash_recovery_deadline,
+            anti_thrash_recovery_seconds=self._ANTI_THRASH_RECOVERY_SECONDS,
+            refill_tripped=self._refill_watch.tripped,
+        )
+
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
         """Block reason: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``, ``"ineffective"``, or None (a cooldown the
         gate's ``ignore_cooldown`` bypassed is never the reason)."""
-        cooldown_until = 0.0 if ignore_cooldown else self._summary_failure_cooldown_until
-        for label, until in (("cooldown", cooldown_until), ("structural_backoff", self._structural_no_op_backoff_until)):
-            remaining = until - time.monotonic()
-            if remaining > 0:
-                return f"{label}:{remaining:.0f}"
-        if self._tripped():
-            return "ineffective"
-        return RAPID_REFILL_REASON if self._refill_watch.tripped and not ignore_cooldown else None
+        return _guard_block_reason(
+            self._guard_snapshot(), now_monotonic=time.monotonic(), ignore_cooldown=ignore_cooldown,
+        )
 
     def _tripped(self) -> bool:
-        """Only provider-confirmed ineffective compactions trip the breaker.
-
-        A static fallback still reclaims the window, so blocking on it lets the prompt run into the
-        provider's hard limit. The fallback streak instead benches the failing summary model
-        (``_fallback_streak_skip``), which is what stops a paid fallback loop (#63008).
-        """
-        return self._ineffective_compression_count >= 2
+        """Only provider-confirmed ineffective compactions trip the breaker."""
+        return _guard_is_tripped(self._ineffective_compression_count)
 
     def _refresh_durable_guards(self) -> None:
         """Re-read durable cooldown + breaker state; called only when a gate is about to block."""
@@ -2776,71 +2780,41 @@ class ContextCompressor(
         return self._automatic_compression_blocked_locally(ignore_cooldown=ignore_cooldown)
 
     def _automatic_compression_blocked_locally(self, *, ignore_cooldown: bool = False) -> bool:
-        """Evaluate the automatic-compaction gate on in-memory state only."""
-        # Summary-LLM cooldown: without this every turn re-fires and re-inserts the fallback marker (#11529).
-        # Manual /compress passes force=True, which clears the cooldown first. Structural no-op backoff is
-        # transient (in-memory, no strikes); auto-compaction resumes when it lapses.
-        for until, skip, what in (
-            (self._summary_failure_cooldown_until, ignore_cooldown, "summary LLM in cooldown"),
-            (self._structural_no_op_backoff_until, False, "structural no-op backoff"),
-        ):
-            remaining = until - time.monotonic()
-            if remaining > 0 and not skip:
-                if not self.quiet_mode:
-                    logger.debug("Compression deferred — %s for %.0fs more", what, remaining)
-                return True
-        if self._tripped():
-            # Wall clock, not monotonic: the deadline is persisted on the session row (#100185) so a fresh
-            # compressor bound to the same session — the gateway rebuilds the AIAgent on every cache
-            # eviction — resumes the SAME window instead of restarting it. Without that, a blocked messaging
-            # session never earned its probe and stayed blocked forever.
-            _now = time.time()
-            if self._anti_thrash_recovery_deadline <= 0.0 or (
-                # Clock jumped backwards: never wait longer than one window from now.
-                self._anti_thrash_recovery_deadline - _now > self._ANTI_THRASH_RECOVERY_SECONDS
-            ):
-                self._set_anti_thrash_recovery_deadline(_now + self._ANTI_THRASH_RECOVERY_SECONDS)
-            elif _now >= self._anti_thrash_recovery_deadline:
-                self._set_anti_thrash_recovery_deadline(0.0)
-                # Anti-thrashing: back off if recent compressions were ineffective. The back-off must not be
-                # permanent (#14694): the tripped state was judged against the transcript as it existed THEN
-                # (e.g. a middle region too small to matter), but the conversation keeps growing and can
-                # accumulate plenty of compressible material later. Without a recovery path the session
-                # never auto-compacts again and rides into the provider's hard context limit. Recovery is a
-                # probation probe: after _ANTI_THRASH_RECOVERY_SECONDS of continuous block, allow ONE
-                # attempt by dropping the ineffective counter to 1 strike (persisted, so sibling agents on
-                # the same session row unblock too). If the probe is ineffective again the very next verdict
-                # re-trips the guard, so the worst case in the truly-incompressible state is one compaction
-                # attempt per recovery window — bounded, not thrash. The clock is armed lazily on the first
-                # BLOCKED evaluation and persisted on the session row (#100185): a fresh process/compressor
-                # that loads a durable tripped counter (#69872) with no stored deadline starts a full window
-                # blocked, preserving the restart-must-not-disarm contract (#54923) — but one that loads an
-                # already-armed deadline resumes that window instead of restarting it.
-                if self._ineffective_compression_count >= 2:
-                    self._record_ineffective_compression_verdict(1)
-                if not self.quiet_mode:
-                    logger.info(
-                        "Anti-thrashing recovery: %.0fs elapsed since the guard tripped — allowing one "
-                        "compaction probe (ineffective=%d fallback=%d).",
-                        self._ANTI_THRASH_RECOVERY_SECONDS,
-                        self._ineffective_compression_count,
-                        self._fallback_compression_streak,
-                    )
-                return False
-            if not self.quiet_mode:
-                logger.warning(
-                    "Compression skipped — repeated compaction attempts did not restore healthy context. "
-                    "ineffective=%d fallback=%d. Auto-compaction will retry once in %.0fs. Consider /new "
-                    "to start fresh, or /compress <topic> for focused compression.",
+        """Evaluate the automatic-compaction gate on in-memory state via ``agent.compaction.guard``."""
+        decision = _guard_evaluate_local(
+            self._guard_snapshot(),
+            now_monotonic=time.monotonic(),
+            now_wall=time.time(),
+            ignore_cooldown=ignore_cooldown,
+        )
+        if decision.new_recovery_deadline is not None:
+            self._set_anti_thrash_recovery_deadline(decision.new_recovery_deadline)
+        if decision.new_ineffective_count is not None:
+            self._record_ineffective_compression_verdict(decision.new_ineffective_count)
+        if not self.quiet_mode:
+            if decision.probe_released:
+                logger.info(
+                    "Anti-thrashing recovery: %.0fs elapsed since the guard tripped — allowing one "
+                    "compaction probe (ineffective=%d fallback=%d).",
+                    self._ANTI_THRASH_RECOVERY_SECONDS,
                     self._ineffective_compression_count,
                     self._fallback_compression_streak,
-                    max(0.0, self._anti_thrash_recovery_deadline - _now),
                 )
-            return True
-        # Guard not tripped: disarm any pending clock so a later trip starts a full window.
-        self._set_anti_thrash_recovery_deadline(0.0)
-        # Rapid refill pauses only elective passes: overflow recovery passes ignore_cooldown=True.
-        return self._refill_watch.tripped and not ignore_cooldown
+            elif not decision.allow and decision.reason:
+                if decision.reason == "ineffective":
+                    logger.warning(
+                        "Compression skipped — repeated compaction attempts did not restore healthy context. "
+                        "ineffective=%d fallback=%d. Auto-compaction will retry once in %.0fs. Consider /new "
+                        "to start fresh, or /compress <topic> for focused compression.",
+                        self._ineffective_compression_count,
+                        self._fallback_compression_streak,
+                        decision.remaining_seconds,
+                    )
+                elif decision.reason.startswith("cooldown:"):
+                    logger.debug("Compression deferred — summary LLM in cooldown for %.0fs more", decision.remaining_seconds)
+                elif decision.reason.startswith("structural_backoff:"):
+                    logger.debug("Compression deferred — structural no-op backoff for %.0fs more", decision.remaining_seconds)
+        return not decision.allow
 
     def _walk_tail_budget(
         self, messages: list[dict[str, Any]], head_end: int, ceiling: int, min_tail: int, *, cut_at_break: bool,
@@ -4346,7 +4320,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _native_anthropic_budget(self):
         """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
-        from agent.context_compressor_tail import native_anthropic_tail_prices
+        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
         return native_anthropic_tail_prices(self)
 
     def _find_tail_cut_by_tokens(

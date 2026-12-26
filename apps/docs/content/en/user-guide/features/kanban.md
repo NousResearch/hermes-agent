@@ -203,6 +203,39 @@ chars, must start with alphanumeric. Uppercase input is auto-downcased.
 Anything else (slashes, spaces, dots, `..`) is rejected at the CLI layer
 so path-traversal tricks can't name a board.
 
+### Refusing cards that break a board's rules
+
+A board can carry a **create policy**: rules every new card must meet before
+it is written. Cards reach a board from several places (`hermes kanban
+create`, an agent's `kanban_create` call, the dashboard, `hermes kanban
+swarm`), and all of them go through the same check, so a rule set here
+applies everywhere.
+
+```bash
+# Every card on this board must go to one of these profiles.
+hermes kanban boards policy research --assignee analyst --assignee reviewer
+
+# ...and must say what it is about.
+hermes kanban boards policy research --require body
+
+# Show the rules and their revision; drop them with --clear.
+hermes kanban boards policy research
+hermes kanban boards policy research --clear
+```
+
+Fields a policy can require: `assignee`, `body`, `skills`, `tenant`,
+`max_runtime_seconds`. An assignee list also refuses unassigned cards, since
+an unassigned card would later pick up `kanban.default_assignee`.
+
+A refused card is never written: no task row and no event. The error names the
+board, the card, every rule it broke and the policy revision, for example
+`board 'research' refused card 'Scrape the dataset': assignee 'intern' is not
+one of analyst, reviewer (create policy rev-3f1c…)`. A swarm is built in one
+transaction, so if any of its cards is refused, none of them are created. Each
+admitted card records the policy revision on its `created` event. A
+`create_policy` entry with the wrong shape (an unknown field, a non-list)
+refuses every card until it is fixed, rather than letting everything through.
+
 ### Managing boards from the dashboard
 
 `hermes dashboard` → Kanban tab shows a board switcher at the top as soon
@@ -752,7 +785,7 @@ The judge gate on `kanban complete` / `kanban request-review` (and the matching 
 A goal-mode worker's **Worker log** (dashboard drawer, `hermes kanban log <id>`) carries the same live tool feed as any other worker's, plus one `kanban goal loop: turn N/M verdict=…` line per judged turn, so you can follow what the loop is doing while the card is running.
 
 :::note[Goal-mode cards borrow the `/goal` engine — they don't connect to it]
-`--goal` runs the continuation loop *inside that one card's worker session*. It shares the engine with the [`/goal` slash command](./goals), not the state: setting a `/goal` in a chat session never creates, claims, or moves a kanban card, and a goal-mode card's loop is invisible to any chat session's `/goal status`. If you want this conversation to keep iterating, use [`/goal`](./goals); if you want work on the board, create a card.
+`--goal` runs the continuation loop *inside that one card's worker session*. It shares the engine with the [`/goal` slash command](./goals), not the state: setting a `/goal` in a chat session never creates, claims, or moves a kanban card, and a goal-mode card's loop is invisible to any chat session's `/goal status`. If you want this conversation to keep iterating, use [`/goal`](./goals); if you want work on the board, create a card, or move a running chat goal onto one with the reviewed [`/goal handoff`](./goals#handing-a-goal-to-the-board-goal-handoff), which pauses the chat goal once the card exists.
 :::
 
 ### How the orchestrator behaves

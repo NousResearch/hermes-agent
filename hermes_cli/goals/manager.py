@@ -1180,6 +1180,8 @@ def _decision(status, should_continue: bool, prompt: Optional[str], verdict: str
 GOAL_RESUME_HINT = "/goal resume to continue"
 # A budget pause's paused_reason starts with this; Desktop's Continue button keys on it (goal-display-state.ts).
 BUDGET_PAUSE_PREFIX = "turn budget exhausted"
+# ``/goal handoff``: the card named after it now runs this goal (``hermes_cli.goals.board_handoff``).
+HANDOFF_PAUSE_PREFIX = "handed off to card "
 # A judge pause records why in paused_reason; Desktop's goal badge keys on both (goal-display-state.ts).
 UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
@@ -1280,8 +1282,9 @@ class GoalManager:
             # Nothing else restarts this pause: name the way out ahead of the (often long,
             # width-truncated) reason, or a judge pause reads as permanent.
             extra = f" — {s.paused_reason}" if s.paused_reason else ""
-            hint = (f"/goal continue for {s.max_turns} more turns"
-                    if (s.paused_reason or "").startswith(BUDGET_PAUSE_PREFIX) else GOAL_RESUME_HINT)
+            reason = s.paused_reason or ""
+            hint = (f"/goal continue for {s.max_turns} more turns" if reason.startswith(BUDGET_PAUSE_PREFIX)
+                    else "running on the board" if reason.startswith(HANDOFF_PAUSE_PREFIX) else GOAL_RESUME_HINT)
             return f"⏸ Goal (paused — {hint}, {meta}{extra}): {s.goal}"
         if s.status == "done":
             return f"✓ Goal done ({meta}): {s.goal}"

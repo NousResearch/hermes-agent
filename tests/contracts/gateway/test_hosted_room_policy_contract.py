@@ -136,13 +136,28 @@ def test_snapshot_watermarks_and_the_stop_fence(backend, scope_a):
     _append(store, "s1", "turn.settled", {"thread_id": "t1", "discussion_event_id": "u1", "member_id": "m1", "task_id": "task-1", "message_event_id": "m1", "seen_through_seq": 1})
     _append(store, "f1", "turn.failed", {"thread_id": "t1", "discussion_event_id": "u1", "member_id": "m2", "task_id": "task-2", "seen_through_seq": 2})
     snapshot = _snapshot(store, 4)
-    # CONTRACT: a settled turn's committed member message raises its member's watermark past the receipt's own seen_through_seq.
+    # A reply immediately following the input is already known to its author.
     assert snapshot.watermarks == {("t1", "m1"): member, ("t1", "m2"): 2}
     assert snapshot.events == _logged(store, 1, 2, 3, 4)
     stop = _append(store, "stop", "room.stop_requested", {"cancel_id": "c1"}, actor={"kind": "system", "id": "authority-control"})
     assert _snapshot(store, stop) == PolicySnapshot(through_seq=stop, stopped_through_seq=stop, events=(), watermarks={})
     _user(store, "u2")
     assert _snapshot(store, stop + 1).events == _logged(store, 1, 2, 3, 4, stop + 1)
+
+
+def test_late_reply_does_not_mark_an_intervening_peer_message_as_read(backend, scope_a):
+    store = backend.open(scope_a)
+    store.hosted_rooms.create_room(
+        placement="profile", room_id=ROOM, name="Room", authority_gateway_id="gw", now=100.0,
+        members=[*MEMBERS, {"member_id": "m2", "profile": "p2"}])
+    seen = _user(store, "u1")
+    for member in ("m2", "m1"):
+        coordinates = {"thread_id": "t1", "discussion_event_id": "u1", "member_id": member, "task_id": f"task-{member}"}
+        _append(store, member, "message.member", coordinates, actor={"kind": "member", "id": member})
+        last = _append(store, f"settled-{member}", "turn.settled",
+                       {**coordinates, "message_event_id": member, "seen_through_seq": seen},
+                       actor={"kind": "gateway", "id": "gw"})
+    assert _snapshot(store, last).watermarks[("t1", "m1")] == seen
 
 
 def test_snapshot_refuses_a_missing_room_a_stalled_cursor_and_an_overflowing_projection(backend, scope_a):

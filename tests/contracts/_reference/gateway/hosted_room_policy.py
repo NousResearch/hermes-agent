@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence import JsonValue
 from persistence.gateway.hosted_rooms import HostedPlacement, PolicyProjectionError, PolicySnapshot, RoomNotFoundError
-from session_rules.hosted_tasks import compact_json, validate_task_input
+from session_rules.hosted_tasks import compact_json, settled_member_watermark, validate_task_input
 
 from ..backend import register_repository
 from .hosted_room_tables import HostedTables, event_from_row, find_event, read_tables, room_events, write_tables
@@ -25,7 +25,7 @@ MAX_ACTIVE_POLICY_EVENTS = 64
 # Retry receipts (``turn.deferred``) are bounded apart from the discussion's other events.
 MAX_ACTIVE_RETRY_RECEIPTS = 64
 MAX_THREAD_TRANSCRIPT_EVENTS = 24
-_TRANSCRIPT_SCHEMA_VERSION = 5
+_TRANSCRIPT_SCHEMA_VERSION = 6
 _TERMINAL_KINDS = frozenset({"turn.settled", "turn.failed", "turn.cancelled", "turn.deferred"})
 # What a Continue restores into a reopened discussion's active projection (the cap's activity is not one).
 _REOPENED_KINDS = frozenset({*_TERMINAL_KINDS, "message.member", "room.assignment", "room.routed", "room.continued"})
@@ -140,7 +140,7 @@ def _apply_discussion_event(tables: HostedTables, event: Mapping[str, Any], payl
     if kind == "turn.settled" and payload.get("message_event_id"):
         committed = _settled_message(tables, room_id, discussion_event_id, payload["message_event_id"])
         if committed is not None:
-            seen_through_seq = max(seen_through_seq, int(committed["seq"]))
+            seen_through_seq = settled_member_watermark(seen_through_seq, int(committed["seq"]))
             _store_transcript_event(tables, event=committed, thread_id=thread_id, settled_seq=seq)
     else:
         _store_transcript_event(tables, event=event, thread_id=thread_id)

@@ -89,6 +89,7 @@ import {
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts,
   unstoredLiveRows,
+  withoutCarriedLocalTurnRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
@@ -99,6 +100,7 @@ import {
   transcriptRowIds
 } from './pending-turn-identity'
 import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
+import { carryRowIdentity } from './row-identity'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
 export {
@@ -128,27 +130,6 @@ function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
 /** Reasoning / tool-call parts that the gateway inflight dump cannot express. */
 function hasStructuralParts(message: ChatMessage): boolean {
   return message.parts.some(part => part.type === 'reasoning' || part.type === 'tool-call')
-}
-
-/**
- * Carry the durable row id and reactions from a same-turn `previous` row onto
- * `next` when it lacks them — reactions are keyed by row id, so they travel
- * together. Returns `next` itself when there is nothing to carry, else a NEW
- * object (the runtime repository caches normalized messages by identity).
- */
-function carryRowIdentity(next: ChatMessage, previous: ChatMessage): ChatMessage {
-  const rowId = next.rowId === undefined ? previous.rowId : undefined
-  const reactions = next.reactions === undefined && previous.reactions?.length ? previous.reactions : undefined
-
-  if (rowId === undefined && !reactions) {
-    return next
-  }
-
-  return {
-    ...next,
-    ...(rowId !== undefined ? { rowId } : {}),
-    ...(reactions ? { reactions: [...reactions] } : {})
-  }
 }
 
 /**
@@ -615,6 +596,8 @@ export function preserveLocalPendingTurnMessages(
   if (!previousMessages.length) {
     return nextMessages
   }
+
+  nextMessages = withoutCarriedLocalTurnRows(nextMessages, previousMessages)
 
   const acknowledged = acknowledgedTranscriptBoundary(nextMessages, previousMessages)
   const remainingNext = nextMessages.slice(acknowledged.storedIndex + 1)

@@ -49,8 +49,69 @@ def _usage_failure(provider: str, failures: list[BaseException]) -> str:
     return "no credential is configured for it"
 
 
+def _codex_login_document(login_id: str, row: dict) -> dict:
+    from agent.account_usage import _fetch_codex_account_usage_read_only
+    from hermes_cli.auth_codex import DEFAULT_CODEX_BASE_URL, _codex_pool_route_base_url
+
+    token = row.get("access_token")
+    unavailable = {"id": login_id, "status": "unavailable", "windows": [], "fetched_at": None}
+    # An empty key would trigger normal credential resolution and could select a different login.
+    if not isinstance(token, str) or not token.strip():
+        return unavailable
+    # A gateway credential belongs to its own host, never to the default Codex endpoint.
+    base = row.get("base_url") or DEFAULT_CODEX_BASE_URL
+    if not isinstance(base, str) or base.strip().rstrip("/") != DEFAULT_CODEX_BASE_URL:
+        return unavailable
+    try:
+        if _codex_pool_route_base_url(base) != DEFAULT_CODEX_BASE_URL:
+            return unavailable
+        snapshot = _fetch_codex_account_usage_read_only(base_url=DEFAULT_CODEX_BASE_URL, api_key=token.strip())
+    except Exception:  # health: allow BLE001 -- isolate failures; never expose transport details
+        return unavailable
+    if not snapshot:
+        return unavailable
+    windows = [w for w in snapshot.windows if w.used_percent is not None and 0 <= w.used_percent <= 100]
+    if not windows:
+        return unavailable
+    return {
+        "id": login_id,
+        "status": "ok",
+        "fetched_at": snapshot.fetched_at.isoformat(),
+        "windows": [
+            {"label": w.label, "used_percent": w.used_percent, "scope": w.scope,
+             "resets_at": w.reset_at.isoformat() if w.reset_at else None}
+            for w in windows
+        ],
+    }
+
+
+def _cmd_all_logins(args: argparse.Namespace) -> int:
+    if args.provider != "openai-codex" or not args.json:
+        print("--all-logins requires --provider openai-codex --json", file=sys.stderr)
+        return 2
+    # load_pool can seed/write credentials; read_credential_pool inherits global logins.
+    from hermes_cli.auth import _load_auth_store
+
+    try:
+        pool = _load_auth_store().get("credential_pool") or {}
+    except OSError:
+        print("Cannot read the profile credential pool.", file=sys.stderr)
+        return 1
+    rows = pool.get(args.provider) if isinstance(pool, dict) else None
+    accounts = []
+    for row in rows if isinstance(rows, list) else ():
+        login_id = row.get("id") if isinstance(row, dict) else None
+        if isinstance(login_id, str) and login_id.strip():
+            accounts.append(_codex_login_document(login_id, row))
+    print(json.dumps({"provider": args.provider, "accounts": accounts}, indent=2))
+    return 0 if any(row["status"] == "ok" for row in accounts) else 1
+
+
 def cmd_usage(args: argparse.Namespace) -> int:
     """Print the configured (or ``--provider``) account's usage windows; exit 1 when nothing could be fetched."""
+    if getattr(args, "all_logins", False):
+        return _cmd_all_logins(args)
+
     from agent.account_usage import fetch_account_usage, render_account_usage_lines
     from hermes_cli.runtime_provider import resolve_requested_provider
 
@@ -84,4 +145,7 @@ def build_usage_parser(subparsers) -> None:
         "--provider", default=None, help="Provider to query (default: the configured model provider)")
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of the human-readable block")
+    usage_parser.add_argument(
+        "--all-logins", action="store_true",
+        help="Read each profile pool login without refreshing (requires --provider openai-codex --json)")
     usage_parser.set_defaults(func=cmd_usage)

@@ -43,9 +43,37 @@ def _encode_status(status: dict[str, Any]) -> str:
     return json.dumps(status, sort_keys=True, separators=(",", ":"))
 
 
+def _decode_status(status_json: Any, *, run_id: str | None = None) -> dict[str, Any]:
+    fallback = {"run_id": run_id, "status": "unknown"} if run_id is not None else {"status": "unknown"}
+    try:
+        parsed = json.loads(status_json)
+    except (ValueError, TypeError):
+        logger.warning(
+            "Corrupted status_json in run_idempotency for run_id=%s; treating status as unknown",
+            run_id,
+        )
+        return fallback
+    if not isinstance(parsed, dict):
+        logger.warning(
+            "Non-object status_json in run_idempotency for run_id=%s; treating status as unknown",
+            run_id,
+        )
+        return fallback
+    if not isinstance(parsed.get("status"), str):
+        logger.warning(
+            "Non-string status field in run_idempotency status_json for run_id=%s; treating status as unknown",
+            run_id,
+        )
+        normalized = {**parsed, "status": "unknown"}
+        if run_id is not None:
+            normalized.setdefault("run_id", run_id)
+        return normalized
+    return parsed
+
+
 def _record(run_id, status_json, owner_pid, owner_started, updated_at) -> dict[str, Any]:
     return {
-        "run_id": run_id, "status": json.loads(status_json), "owner_pid": int(owner_pid or 0),
+        "run_id": run_id, "status": _decode_status(status_json, run_id=run_id), "owner_pid": int(owner_pid or 0),
         "owner_started": int(owner_started or 0), "updated_at": float(updated_at or 0)}
 
 
@@ -199,10 +227,24 @@ class RunIdempotencyStore:
         ).fetchall()
         for stale_scope, stale_key, stale_status in stale:
             try:
-                terminal = json.loads(stale_status).get("status") in TERMINAL_STATUSES
-            except Exception:
-                terminal = False
-            if terminal:
+                parsed = json.loads(stale_status)
+            except (ValueError, TypeError):
+                logger.warning(
+                    "Pruning stale run_idempotency row with corrupted status_json (scope=%s, key=%s)",
+                    stale_scope, stale_key,
+                )
+                prune = True
+            else:
+                status_value = parsed.get("status") if isinstance(parsed, dict) else None
+                if not isinstance(parsed, dict) or not isinstance(status_value, str):
+                    logger.warning(
+                        "Pruning stale run_idempotency row with malformed status_json (scope=%s, key=%s)",
+                        stale_scope, stale_key,
+                    )
+                    prune = True
+                else:
+                    prune = status_value in TERMINAL_STATUSES
+            if prune:
                 self._conn.execute(
                     "DELETE FROM run_idempotency WHERE scope=? AND idempotency_key=?", (stale_scope, stale_key))
 
@@ -219,7 +261,7 @@ class RunIdempotencyStore:
                 (scope, run_id)).fetchone()
         if row is None:
             return None
-        return {k: v for k, v in _record(None, *row).items() if k != "run_id"}
+        return {k: v for k, v in _record(run_id, *row).items() if k != "run_id"}
 
     def extend_retention(self, scope: str, run_id: str, until: float) -> bool:
         """Persist the latest verified recovery horizon for an active grant."""

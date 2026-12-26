@@ -6,6 +6,7 @@ import {
   planBlocks,
   planLimit,
   providerUsageBasis,
+  retirementDay,
   splitRecommended,
   type UsageBasis,
   usageBasis,
@@ -48,6 +49,7 @@ import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 import type { HermesGateway } from '../hermes'
 import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
+import { ModelRetirementTag } from './model-retirement-tag'
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
@@ -485,6 +487,7 @@ function ModelResults({
                 </span>
               )}
               {locked && <span className="shrink-0 text-[0.62rem] uppercase tracking-wide opacity-80">{copy.pro}</span>}
+              <ModelRetirementTag day={retirementDay(provider, model)} />
               {resetLabel && (
                 <Badge
                   className="font-sans tabular-nums"

@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.request
 from typing import Any, Optional
+from hermes_cli.catalog_retirement import retirement_day
 from hermes_cli.models_reasoning_caps import _seed_reasoning_caps
 
 
@@ -264,6 +265,8 @@ def fetch_models_with_pricing(
         mid, pricing = item.get("id"), item.get("pricing")
         if mid and isinstance(pricing, dict):
             entry = _pricing_entry(pricing)
+            if day := retirement_day(item):
+                entry["expiration_date"] = day
             # Sale chrome is Nous Portal-only; never copy pricing.original for other catalogs.
             original = pricing.get("original") if include_sale_original else None
             if isinstance(original, dict):

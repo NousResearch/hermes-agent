@@ -4,6 +4,7 @@ import { CANONICAL_REASONING_EFFORTS, TUI_SESSION_MODEL_FLAG } from '@hermes/sha
 
 import { introMsg, toTranscriptMessages } from '../../domain/messages.js'
 import { t } from '../../i18n/runtime.js'
+import { retirementText } from '../../lib/modelRetirement.js'
 import { asRpcResult, rpcErrorMessage } from '../../lib/rpc.js'
 import { patchOverlayState } from '../overlayStore.js'
 import { getUiState, patchUiState } from '../uiStore.js'
@@ -292,6 +293,12 @@ function applyModelResult(result: CanonicalControlResult, sys: (text: string) =>
   }))
   // `/model reset` on a session already on the configured default: the owner's note, nothing changed.
   sys(typeof result.note === 'string' ? result.note : t('session.main.modelSwitched', result.model))
+
+  const retires = retirementText(result.retires_on)
+
+  if (retires) {
+    sys(retires)
+  }
 
   if (typeof result.effort === 'string') {
     // The level committed in the same selection (a deferred result carries none yet).

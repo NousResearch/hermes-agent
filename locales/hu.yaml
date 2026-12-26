@@ -70,6 +70,8 @@ gateway:
     cost_label: "Költség: {cost}"
     capabilities_label: "Képességek: {capabilities}"
     prompt_caching_enabled: "Prompt-gyorsítótárazás: bekapcsolva"
+    retires: "Megszűnik: {date}"
+    retired: "Megszűnt: {date}"
     warning_prefix: "Figyelmeztetés: {warning}"
     saved_global: "Mentve a config.yaml fájlba (`--global`)"
     session_only_hint: "_(csak ehhez a munkamenethez — add hozzá a `--global` opciót a megőrzéshez)_"

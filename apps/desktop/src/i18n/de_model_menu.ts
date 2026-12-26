@@ -25,6 +25,10 @@ export const deModelMenu = {
     time
       ? `${provider} hat sein Nutzungslimit erreicht. Es wird um ${time} zurückgesetzt; du kannst schon jetzt ein Modell für danach wählen.`
       : `${provider} hat sein Nutzungslimit erreicht. Du kannst schon jetzt ein Modell für die Zeit nach dem Zurücksetzen wählen.`,
+  retiring: 'Läuft aus',
+  retired: 'Eingestellt',
+  retiresOn: (date: string) => `Wird am ${date} eingestellt`,
+  retiredOn: (date: string) => `Am ${date} eingestellt`,
   modelResets: (time: string) => `wieder ab ${time}`,
   modelLimitedTip: (time: string) =>
     `Dieses Modell hat sein eigenes Limit erreicht und ist ab ${time} wieder verfügbar. Andere Modelle hier funktionieren weiterhin.`,

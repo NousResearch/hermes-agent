@@ -70,6 +70,8 @@ gateway:
     cost_label: "Maliyet: {cost}"
     capabilities_label: "Yetenekler: {capabilities}"
     prompt_caching_enabled: "Prompt önbelleği: etkin"
+    retires: "{date} tarihinde kaldırılacak"
+    retired: "{date} tarihinde kaldırıldı"
     warning_prefix: "Uyarı: {warning}"
     saved_global: "config.yaml'a kaydedildi (`--global`)"
     session_only_hint: "_(yalnızca bu oturum — kalıcı yapmak için `--global` ekleyin)_"

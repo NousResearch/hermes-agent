@@ -28809,6 +28809,21 @@
             "default": null,
             "title": "Unavailable Models"
           },
+          "retiring": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retiring"
+          },
           "plan_usage": {
             "anyOf": [
               {

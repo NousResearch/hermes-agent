@@ -70,6 +70,8 @@ gateway:
     cost_label: "Koste: {cost}"
     capabilities_label: "Vermoëns: {capabilities}"
     prompt_caching_enabled: "Prompt-kasing: geaktiveer"
+    retires: "Word uitgefaseer op {date}"
+    retired: "Uitgefaseer op {date}"
     warning_prefix: "Waarskuwing: {warning}"
     saved_global: "Gestoor in config.yaml (`--global`)"
     session_only_hint: "_(slegs sessie — voeg `--global` by om permanent te stoor)_"

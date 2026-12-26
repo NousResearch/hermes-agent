@@ -25,6 +25,10 @@ export const zhModelMenu = {
     time
       ? `${provider} 已达到用量上限，将于 ${time} 重置；现在就可以先选好之后要用的模型。`
       : `${provider} 已达到用量上限；现在就可以先选好重置后要用的模型。`,
+  retiring: '即将停用',
+  retired: '已停用',
+  retiresOn: (date: string) => `将于 ${date} 停用`,
+  retiredOn: (date: string) => `已于 ${date} 停用`,
   modelResets: (time: string) => `${time} 恢复`,
   modelLimitedTip: (time: string) => `该模型已达到自身上限，将于 ${time} 恢复。这里的其他模型仍可使用。`,
   allowanceUsed: (percent: string) => `${percent}% 已用`,

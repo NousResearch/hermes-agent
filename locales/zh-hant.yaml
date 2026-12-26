@@ -70,6 +70,8 @@ gateway:
     cost_label: "費用：{cost}"
     capabilities_label: "能力：{capabilities}"
     prompt_caching_enabled: "提示快取：已啟用"
+    retires: "將於 {date} 停用"
+    retired: "已於 {date} 停用"
     warning_prefix: "警告：{warning}"
     saved_global: "已儲存到 config.yaml（`--global`）"
     session_only_hint: "_（僅本次工作階段有效 — 加上 `--global` 可永久儲存）_"

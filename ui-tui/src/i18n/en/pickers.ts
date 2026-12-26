@@ -30,6 +30,9 @@ export const pickersEn = {
         none: 'none (disable reasoning)',
         keepCurrent: 'Keep current effort'
       },
+      // {0} = the provider's published retirement day, already localised.
+      retired: (date: string) => `Retired ${date}`,
+      retires: (date: string) => `Retires ${date}`,
       key: {
         // {0} = provider display name.
         title: (providerName: string) => `Configure ${providerName}`,

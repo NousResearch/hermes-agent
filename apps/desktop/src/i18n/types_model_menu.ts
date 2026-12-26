@@ -18,6 +18,11 @@ export interface ModelMenuTranslations {
   limited: string
   limitedUntil: (time: string) => string
   limitedTip: (provider: string, time: null | string) => string
+  /** Row tag for a model whose provider published a retirement date still ahead / already past. */
+  retiring: string
+  retired: string
+  retiresOn: (date: string) => string
+  retiredOn: (date: string) => string
   modelResets: (time: string) => string
   modelLimitedTip: (time: string) => string
   allowanceUsed: (percent: string) => string

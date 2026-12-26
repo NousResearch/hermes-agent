@@ -75,6 +75,8 @@ async def _pick_model(authority, owner, live, payload, row):
     # next turn builds from, and the record step evicts the cached agent.
     await runner._record_model_switch(result, ctx, source=live.source, one_turn=False, picker=True)
     fields = {'model': result.new_model, 'provider': result.target_provider}
+    if result.retires_on:
+        fields['retires_on'] = result.retires_on
     if 'reasoning' in payload:
         _apply_reasoning(runner, live, payload['reasoning'])
         fields['effort'] = payload['reasoning']
@@ -110,13 +112,14 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
             fields = await _pick_model(authority, owner, live, payload, row)
     if fields.get('status') == 'confirmation_required':
         return {'session_id': ref.session_id, 'operation': operation, **fields}
+    retires_on = fields.pop('retires_on', None)  # for the reply only, never the stored receipt
     result = {'session_id': ref.session_id, 'operation': operation, 'revision': row.revision,
               'execution_generation': row.generation, **fields}
     result = await asyncio.to_thread(runtime.commit_chat_pick, authority.epoch, **fenced, result=result)
     from gateway.session_local import publish_local_session_info
     # Every viewer repaints its model and reasoning pill, as after a LOCAL pick.
     publish_local_session_info(authority, owner, live=live)
-    return result
+    return {**result, 'retires_on': retires_on} if retires_on else result
 
 
 def messaging_route_info(runner, live):

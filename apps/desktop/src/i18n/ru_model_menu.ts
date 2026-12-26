@@ -25,6 +25,10 @@ export const ruModelMenu = {
     time
       ? `${provider} исчерпал лимит использования. Он сбросится в ${time}; модель на потом можно выбрать уже сейчас.`
       : `${provider} исчерпал лимит использования. Модель на время после сброса можно выбрать уже сейчас.`,
+  retiring: 'Отключается',
+  retired: 'Отключена',
+  retiresOn: (date: string) => `Отключается ${date}`,
+  retiredOn: (date: string) => `Отключена ${date}`,
   modelResets: (time: string) => `снова в ${time}`,
   modelLimitedTip: (time: string) =>
     `Эта модель исчерпала собственный лимит и вернётся в ${time}. Остальные модели здесь работают.`,

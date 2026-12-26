@@ -25,6 +25,10 @@ export const esModelMenu = {
     time
       ? `${provider} alcanzó su límite de uso. Se restablece a las ${time}; ya puedes elegir un modelo para después.`
       : `${provider} alcanzó su límite de uso. Ya puedes elegir un modelo para cuando se restablezca.`,
+  retiring: 'Se retira',
+  retired: 'Retirado',
+  retiresOn: (date: string) => `Se retira el ${date}`,
+  retiredOn: (date: string) => `Retirado el ${date}`,
   modelResets: (time: string) => `vuelve a las ${time}`,
   modelLimitedTip: (time: string) =>
     `Este modelo alcanzó su propio límite y vuelve a las ${time}. Los demás modelos de aquí siguen funcionando.`,

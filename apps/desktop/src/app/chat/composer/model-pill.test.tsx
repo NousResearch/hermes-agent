@@ -466,3 +466,18 @@ function PaneHiddenModelPill() {
     </PaneVisibleContext.Provider>
   )
 }
+
+describe('ModelPill retirement notice', () => {
+  it('marks a model with a published date and names the day, and nothing else', () => {
+    const { rerender } = render(
+      <ModelPill disabled={false} model={modelState({ modelMenuContent: <div />, retiresOn: '2099-01-08' })} />
+    )
+
+    expect(screen.getByTestId('model-pill-retiring')).toBeTruthy()
+    expect(screen.getByTestId('model-pill').getAttribute('aria-label')).toContain('Retires Jan 8, 2099')
+
+    rerender(<ModelPill disabled={false} model={modelState({ modelMenuContent: <div /> })} />)
+    expect(screen.queryByTestId('model-pill-retiring')).toBeNull()
+    expect(screen.getByTestId('model-pill').getAttribute('aria-label')).not.toContain('Retire')
+  })
+})

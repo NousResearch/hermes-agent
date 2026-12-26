@@ -1,5 +1,6 @@
 import { Box, Text, useInput, useStdout } from '@hermes/ink'
 import type { ModelOptionProvider, ModelOptionsResult } from '@hermes/shared/gateway-events'
+import { retirementDay } from '@hermes/shared/model-retirement'
 import {
   formatUsageMultiplier,
   planBlocks,
@@ -15,6 +16,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { GatewayClient } from '../gatewayClient.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
+import { retirementText } from '../lib/modelRetirement.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import type { Theme } from '../theme.js'
 
@@ -858,6 +860,7 @@ export function ModelPicker({
         const chip = usageChip(provider, row)
         const level = !chip ? '' : chip.kind === 'free' ? M.plan.free : formatUsageMultiplier(chip.value)
         const blocked = levelled && planBlocks(provider, row)
+        const retires = retirementText(retirementDay(provider, row))
 
         if (section) {
           sectionLines += 1
@@ -873,6 +876,7 @@ export function ModelPicker({
             <Text color={t.color.muted} dimColor={blocked} {...chipRowProps(t, modelIdx === idx)} wrap="truncate-end">
               {prefix}
               {idx + 1}. {levelled ? `${row.padEnd(nameWidth)}  ${level}`.trimEnd() : row}
+              {retires && `  · ${retires}`}
             </Text>
           </Box>
         )

@@ -79,6 +79,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   relayOwnerId: () => ipcRenderer.invoke('hermes:relay-owner-id'),
   revalidateConnection: (opts?: { connectionId?: null | string; force?: boolean; primary?: boolean }) =>
     ipcRenderer.invoke('hermes:connection:revalidate', opts),
+  getBackendLiveness: profile => ipcRenderer.invoke('hermes:backend:liveness', profile),
   getGatewayWsUrl: (profile, options) =>
     ipcRenderer
       .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)

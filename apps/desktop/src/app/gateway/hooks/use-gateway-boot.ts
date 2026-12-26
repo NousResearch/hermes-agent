@@ -70,7 +70,6 @@ import {
 import { liveSecondaryConnectionIds, liveSecondaryGatewayScopes } from '@/store/gateway-live-secondaries'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
-  type GatewayReconnectOptions,
   reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
@@ -131,6 +130,7 @@ import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway
 import * as cloudPrimary from './cloud-primary'
 import { noteOpening } from './follow-saved-gateways'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { executeGatewayReconnect } from './gateway-manual-reconnect'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { createReconnectGate } from './reconnect-gate'
@@ -142,7 +142,6 @@ import { useLauncherTransitions } from './use-launcher-transitions'
 import {
   createPrimaryRecoveryHandler,
   createWakeRecovery,
-  joinInFlightPrimaryReconnect,
   type ReconnectAttemptSource,
   revalidateGatewayDescriptor,
   userWakeOpts,
@@ -676,7 +675,10 @@ export function useGatewayBoot({
               durationMs: 0,
               action: {
                 label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
+                onClick: () =>
+                  void reconnectGateway().catch(err =>
+                    notifyError(err, translateNow('shell.gatewayMenu.reconnectGateway'))
+                  )
               },
               secondaryAction: RECOVERY_ACTIONS.openGateways()
             })
@@ -1392,110 +1394,65 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
-      if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
-        return
-      }
-
-      // Explicit recovery targets the route the user is viewing, not every
-      // warm profile. A responsive ping does not prove delivery is unstuck.
-      if (!isActivePrimary()) {
-        if (options?.forceRevalidate) {
-          const epoch = gatewayActivationEpoch()
-          await withTimeout(
-            revalidateGatewayDescriptor(desktop.revalidateConnection, {
-              connectionId: activeGatewayConnectionId(),
-              force: true,
-              primary: false
-            }),
-            RECONNECT_ATTEMPT_TIMEOUT_MS,
-            'Timed out revalidating the gateway connection'
-          ).catch(() => undefined)
-
-          // The user switched machines while we waited: never close the newly selected socket.
-          if (cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch) {
-            return
-          }
-        }
-
-        activeGateway()?.close('manual reconnect: active route revalidated')
-
-        if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
-          throw new Error('Hermes gateway is not connected')
-        }
-
-        return
-      }
-
-      if (options?.source !== 'restart-followthrough') {
-        const manualTarget = {
-          profile: normalizeProfileKey($activeGatewayProfile.get()),
-          activationEpoch: gatewayActivationEpoch()
-        }
-        primaryReauth.clear()
-        clearReconnectTimer()
-        resetReconnectBackoff()
-
-        const next = await joinInFlightPrimaryReconnect(wakeRecovery, {
-          forceRevalidate: options?.forceRevalidate,
-          isCurrent: () =>
-            !cancelled &&
-            !$gatewaySwitching.get() &&
-            isActivePrimary() &&
-            gatewayActivationEpoch() === manualTarget.activationEpoch
-        })
-
-        if (next === 'done') {
-          return
-        }
-
-        ownCloseReason = 'manual'
-        gateway.close('manual reconnect')
-        clearReconnectTimer()
-        resetReconnectBackoff()
-        await attemptReconnect(manualTarget, 'manual', { forceRevalidate: options?.forceRevalidate })
-
-        return
-      }
-
-      if (gatewayOpen()) {
-        const outcome = await wakeRecovery.probeLiveness()
-
-        if (outcome.status !== 'dead') {
-          return
-        }
-
-        if (wakeRecovery.consumeForceClose(outcome.token)) {
-          ownCloseReason = 'manual'
-          gateway.close('manual reconnect: liveness force-close')
-        } else if (!wakeRecovery.isRouteCurrent(outcome.token) || gatewayOpen()) {
-          return
-        }
-      }
-
-      if (cancelled || $gatewaySwitching.get()) {
-        return
-      }
-
-      clearReconnectTimer()
-      resetReconnectBackoff()
-
-      if (wakeRecovery.isReconnecting()) {
-        const activeDial = wakeRecovery.awaitActiveDial()
-        wakeRecovery.noteWakeWhileReconnecting('manual')
-        await activeDial
-
-        return
-      }
-
-      await attemptReconnect(
+    const offGatewayReconnect = registerGatewayReconnect(options =>
+      executeGatewayReconnect(
         {
-          profile: normalizeProfileKey($activeGatewayProfile.get()),
-          activationEpoch: gatewayActivationEpoch()
+          activeProfile: () => normalizeProfileKey($activeGatewayProfile.get()),
+          attemptPrimaryManualReconnect: (profile, reconnectOpts) =>
+            attemptReconnect({ activationEpoch: gatewayActivationEpoch(), profile }, 'manual', reconnectOpts),
+          clearBootRetryTimer,
+          clearReconnectTimer,
+          closeActiveSecondary: () => activeGateway()?.close('manual reconnect: active route revalidated'),
+          closePrimaryManual: reason => {
+            ownCloseReason = 'manual'
+            gateway.close(reason)
+          },
+          ensureActiveSecondaryOpen: () => ensureActiveGatewayOpen({ explicit: true }),
+          gatewayActivationEpoch,
+          gatewayOpen,
+          isBootCompleted: () => bootCompleted,
+          isBootFailed: () => bootFailed,
+          isCancelled: () => cancelled,
+          isPrimaryActive: isActivePrimary,
+          isSwitching: () => $gatewaySwitching.get(),
+          resetBootstrap: desktop.resetBootstrap,
+          resetPrimaryReauth: primaryReauth.clear,
+          resetReconnectBackoff,
+          revalidateSecondaryForced: async () => {
+            const epoch = gatewayActivationEpoch()
+            await withTimeout(
+              revalidateGatewayDescriptor(desktop.revalidateConnection, {
+                connectionId: activeGatewayConnectionId(),
+                force: true,
+                primary: false
+              }),
+              RECONNECT_ATTEMPT_TIMEOUT_MS,
+              'Timed out revalidating the gateway connection'
+            ).catch(() => undefined)
+
+            // The user switched machines while we waited: never close the newly selected socket.
+            return !(cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch)
+          },
+          waitForActiveReconnect: async () => {
+            const dial = wakeRecovery.awaitActiveDial()
+
+            if (!dial) {
+              throw new Error('No active gateway reconnect dial')
+            }
+
+            const outcome = await dial
+
+            if (!outcome.connected) {
+              throw outcome.reauthError instanceof Error
+                ? outcome.reauthError
+                : new Error('Hermes gateway is not connected')
+            }
+          },
+          wakeRecovery
         },
-        'manual'
+        options
       )
-    })
+    )
 
     // Registry lifecycle: a removed connection's secondaries must close NOW
     // (remote/cloud have no local process whose death would drop the socket —

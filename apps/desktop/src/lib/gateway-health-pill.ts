@@ -4,6 +4,7 @@
  * names them so the painted label cannot be read as "Discord is up".
  */
 
+import type { DesktopBackendLiveness } from '@/global'
 import { runtimeReadinessDisplay, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
 
 export interface GatewayHealthPillCopy {
@@ -16,7 +17,10 @@ export interface GatewayHealthPillCopy {
   offline: string
   ready: string
   restarting: string
+  stopped?: string
   unavailable: string
+  unreachable?: string
+  unreachableTitle?: string
 }
 
 export interface GatewayHealthPlatform {
@@ -24,6 +28,8 @@ export interface GatewayHealthPlatform {
 }
 
 export interface GatewayHealthPillInput {
+  /** Out-of-band liveness of the local backend process when the socket is not open. */
+  backendLiveness?: DesktopBackendLiveness | null
   connectionState: string
   copy: GatewayHealthPillCopy
   inferenceStatus: RuntimeReadinessResult | null
@@ -84,7 +90,23 @@ function inferenceDetail(copy: GatewayHealthPillCopy, inferenceStatus: RuntimeRe
   }[runtimeReadinessDisplay(inferenceStatus)]
 }
 
+function disconnectedHealth(
+  copy: GatewayHealthPillCopy,
+  backendLiveness: DesktopBackendLiveness | null
+): { degraded: boolean; detail: string; title?: string } {
+  if (backendLiveness?.state === 'alive' && copy.unreachable) {
+    return { degraded: true, detail: copy.unreachable, title: copy.unreachableTitle }
+  }
+
+  if (backendLiveness?.state === 'stopped' && copy.stopped) {
+    return { degraded: false, detail: copy.stopped }
+  }
+
+  return { degraded: false, detail: copy.offline }
+}
+
 export function statusBarGatewayHealth({
+  backendLiveness = null,
   connectionState,
   copy,
   inferenceStatus,
@@ -101,24 +123,27 @@ export function statusBarGatewayHealth({
   const messagingDown =
     messagingWasConfigured(messagingState, platforms) && (messagingRunning === false || downNames.length > 0)
 
-  const connectionDetail = connectionOpen
-    ? inferenceDetail(copy, inferenceStatus)
-    : connectionConnecting
-      ? copy.connecting
-      : copy.offline
-
-  const detail = transition
-    ? transition
-    : restarting
-      ? copy.restarting
-      : messagingDown && connectionOpen
-        ? messagingDetail(copy, downNames)
-        : connectionDetail
-
-  return {
-    degraded: Boolean(messagingDown && connectionOpen),
-    detail,
-    label: copy.backend,
-    title: messagingDown && connectionOpen ? messagingDetail(copy, downNames) : undefined
+  if (transition) {
+    return { degraded: false, detail: transition, label: copy.backend }
   }
+
+  if (restarting) {
+    return { degraded: false, detail: copy.restarting, label: copy.backend }
+  }
+
+  if (connectionOpen) {
+    if (messagingDown) {
+      const detail = messagingDetail(copy, downNames)
+
+      return { degraded: true, detail, label: copy.backend, title: detail }
+    }
+
+    return { degraded: false, detail: inferenceDetail(copy, inferenceStatus), label: copy.backend }
+  }
+
+  if (connectionConnecting) {
+    return { degraded: false, detail: copy.connecting, label: copy.backend }
+  }
+
+  return { ...disconnectedHealth(copy, backendLiveness), label: copy.backend }
 }

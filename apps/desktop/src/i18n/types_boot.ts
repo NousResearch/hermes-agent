@@ -44,6 +44,7 @@ export interface BootTranslations {
     gatewaySignInRequiredDetail: string
     signInAgain: string
     ipcBridgeUnavailable: string
+    reconnectSwitchInFlight: string
   }
   causes: {
     exitedEarly: string

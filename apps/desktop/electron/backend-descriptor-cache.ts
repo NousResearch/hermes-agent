@@ -7,6 +7,8 @@
  * loser of that race can neither evict the winner nor resurrect itself.
  */
 
+import type { BackendConnectionState } from './backend-connection-state'
+
 export interface BackendDescriptorEntry {
   connectionPromise: Promise<unknown> | null
 }
@@ -104,4 +106,46 @@ export async function forgetStaleConnectionDescriptor<TEntry extends BackendDesc
   }
 
   return null
+}
+
+/**
+ * Retire the primary backend promise only when it currently resolves to `failed`
+ * (or when no `failed` descriptor was supplied and a promise is cached).
+ *
+ * When a newer `startHermes()` promise is already in flight (`getPendingPromise() === primary`),
+ * it cannot have produced the already-resolved `failed` descriptor — leave it intact so
+ * concurrent callers join the single-flight ensure instead of evicting it and spawning
+ * overlapping boot sequences (#164424).
+ */
+export async function forgetPrimaryStaleDescriptor<TConnection>(
+  state: Pick<
+    BackendConnectionState<unknown, TConnection>,
+    'clearPromiseForAttempt' | 'getPendingPromise' | 'getPromise' | 'startAttempt'
+  >,
+  failed?: unknown
+): Promise<boolean> {
+  const primary = state.getPromise()
+
+  if (!primary) {
+    return false
+  }
+
+  if (failed !== undefined) {
+    if (state.getPendingPromise() === primary) {
+      return false
+    }
+
+    if (!sameGatewayDescriptor(await primary.catch(() => null), failed)) {
+      return false
+    }
+
+    if (state.getPromise() !== primary) {
+      return false
+    }
+  }
+
+  const attempt = state.startAttempt()
+  attempt.promise = primary
+
+  return state.clearPromiseForAttempt(attempt)
 }

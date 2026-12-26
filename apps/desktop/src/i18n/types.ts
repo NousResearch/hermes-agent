@@ -4032,6 +4032,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       gatewayChecking: string
       gatewayConnecting: string
       gatewayOffline: string
+      backendUnreachable: string
+      backendUnreachableTitle: string
+      backendStopped: string
       gatewayRestarting: string
       gatewayTitle: string
       customizeTitle: string

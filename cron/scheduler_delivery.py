@@ -1111,17 +1111,6 @@ def _is_channel_dm_topic(runtime_adapter: Any, chat_id: Any, loop: Any, job_id: 
     return is_channel
 
 
-def _cron_delivery_notify_enabled(cfg: Optional[dict]) -> bool:
-    """Resolve ``cron.delivery.notify`` (default True). Only an explicit ``False`` disables; a
-    missing/malformed section keeps the default so a typo cannot silently mute briefs."""
-    try:
-        cron_cfg = (cfg or {}).get("cron")
-        delivery_cfg = cron_cfg.get("delivery") if isinstance(cron_cfg, dict) else None
-        return not isinstance(delivery_cfg, dict) or delivery_cfg.get("notify", True) is not False
-    except Exception:
-        return True
-
-
 def _record_delivery_verification(job: dict, unverified_targets: list) -> None:
     """Persist targets acked without evidence, queued Bot Chat receipts and which execution
     failed to reach any target, so a later manual run cannot inherit that result. Never raises."""
@@ -1191,12 +1180,6 @@ class _TargetDelivery:
         # A topic-routed target without its thread id names the wrong lane in failure reports.
         base = f"{self.platform_name}:{self.chat_id}"
         return f"{base}:{self.thread_id}" if self.thread_id else base
-
-
-def _note_target_error(job: dict, msg: str, errors: list) -> None:
-    """Log a per-target delivery failure as a WARNING and record it in ``errors``."""
-    logger.warning("Job '%s': %s", job["id"], msg)
-    errors.append(msg)
 
 
 def _warn_live_lane_failure(job: dict, msg: str, is_relay: bool) -> None:
@@ -1396,7 +1379,7 @@ def _live_send_text(
     except PartialDeliveryError as ex:
         # The head of a split send is already on screen: a standalone resend would duplicate it.
         raw = getattr(ex.result, "raw_response", None) or {}
-        _note_target_error(
+        _origin._note_target_error(
             job, f"live adapter send to {t.where} delivered {raw.get('delivered_chunks', '?')} of "
             f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
         return True, False, None
@@ -1437,12 +1420,7 @@ def _live_send_text(
         target_errors.append(msg)
         return False, False, None
     if send_raw_response and t.thread_id and send_raw_response.get("thread_fallback"):
-        requested_thread_id = send_raw_response.get("requested_thread_id") or t.thread_id
-        _note_target_error(
-            job,
-            f"configured thread_id {requested_thread_id} for "
-            f"{t.where} was not found; delivered without thread_id",
-            delivery_errors)
+        _origin._note_thread_fallback(t, send_raw_response, delivery_errors, delivered=not _evidence_gap)
     return True, False, delivered_message_id
 
 
@@ -1481,19 +1459,34 @@ def _live_send_media(
                 routed_media_metadata["user_id"] = logical_home.user_id
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
-    _media_errors = _send_media_via_adapter(
-        t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
-        platform=t.platform, force_document=t.force_document,
-    )
-    if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
-            and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
-                                        len(media_files), refresh=True)):
-        # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
+    _media_errors: list = []
+    media_delivered = False
+    try:
         _media_errors = _send_media_via_adapter(
-            t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
-            platform=t.platform, force_document=t.force_document)
-    if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
-        unverified_targets.append(t.where)
+            t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
+            platform=t.platform, force_document=t.force_document,
+        )
+        if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
+                and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
+                                            len(media_files), refresh=True)):
+            # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
+            _media_errors = _send_media_via_adapter(
+                t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
+                platform=t.platform, force_document=t.force_document)
+        media_delivered = (t.job.get("_media_thread_fallback_delivered", not _media_errors)
+                           and not t.job.get("_media_ack_lost"))
+    finally:
+        # The marker keys live on the job dict shared by every target in this fire: consume them
+        # on every exit path so a raising media send cannot attribute the dead topic to the next
+        # target (or leak a stale marker into its send).
+        t.job.pop("_media_thread_fallback_delivered", None)
+        if "_media_thread_fallback" in t.job:
+            requested = t.job.pop("_media_thread_fallback")
+            _origin._note_thread_fallback(
+                t, {"thread_fallback": True, "requested_thread_id": requested}, delivery_errors,
+                delivered=media_delivered)
+        if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
+            unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
     for _me in _media_errors:
         delivery_errors.append(f"{_me} (target {t.where})")
@@ -1566,7 +1559,7 @@ def _deliver_via_live_adapter(
         adapter_ok, timed_out, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
-            _note_target_error(
+            _origin._note_target_error(
                 job, f"live adapter send skipped (empty text and no media) for {t.where}",
                 target_errors)
             adapter_ok = False
@@ -1586,7 +1579,7 @@ def _deliver_via_live_adapter(
         if adapter_ok and not timed_out and media_files:
             _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
         elif timed_out and media_files:
-            _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
+            _origin._note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
 
         if adapter_ok:
@@ -1618,6 +1611,10 @@ def _deliver_standalone(
         delivery_errors.extend(target_errors)
         return
     result, err = _standalone_send(t, content, media_files)
+    if isinstance(result, dict):
+        _origin._note_thread_fallback(
+            t, result, delivery_errors,
+            delivered=not result.get("error") and result.get("delivery") != "uncertain")
     partial = False
     if err is None and result and result.get("error"):
         # Not inside an except block — the error comes from the result dict, no traceback.
@@ -1710,13 +1707,13 @@ def _prepare_target_delivery(
         platform = Platform(platform_name.lower())
     except (ValueError, KeyError):
         from gateway.outbound.targets import unknown_platform_error
-        _note_target_error(job, unknown_platform_error(platform_name), delivery_errors)
+        _origin._note_target_error(job, unknown_platform_error(platform_name), delivery_errors)
         return None
 
     resolved, resolve_err = _resolve_target_transport(
         job, platform, platform_name, target, adapters, config)
     if resolved is None:
-        _note_target_error(job, resolve_err, delivery_errors)
+        _origin._note_target_error(job, resolve_err, delivery_errors)
         return None
     transport, pconfig, runtime_adapter, target_adapters = resolved
 
@@ -1859,7 +1856,7 @@ def _deliver_result(
         user_cfg = _sched.load_config()
     wrap_response = _should_wrap_cron_response(job, user_cfg)
     # Mark live sends FINAL so the platform pushes them (Telegram "important" mode mutes otherwise).
-    notify_delivery = _cron_delivery_notify_enabled(user_cfg)
+    notify_delivery = _origin._cron_delivery_notify_enabled(user_cfg)
     # Targets acked with NO evidence (bare SendResult(success=True) — Slack/Matrix/Mattermost);
     # persisted as ``last_delivery_unverified`` so `hermes cron list` shows it.
     unverified_targets: list = []

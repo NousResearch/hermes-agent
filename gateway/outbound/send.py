@@ -441,32 +441,43 @@ def _bounded_send_error(detail, max_chars=900):
     return text if len(text) <= max_chars else f"{text[: max_chars - 3]}..."
 
 
+def _thread_fallback_fields(raw) -> dict:
+    """Dead-topic fallback marker from a sender's ``raw_response`` dict, or ``{}`` (cron clears origin)."""
+    if isinstance(raw, dict) and raw.get("thread_fallback"):
+        return {"thread_fallback": True, "requested_thread_id": raw.get("requested_thread_id")}
+    return {}
+
+
 async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, thread_id=None, metadata=None,
                                    force_document=False):
     """Deliver text and every media descriptor through adapter media APIs; adapters that only
     inherit the BasePlatformAdapter stub for a kind are unsupported, not no-op'd."""
     caption, separate_text = _media_caption_split(message, media_files, max_caption_len=_DEFAULT_CAPTION_LIMIT)
     last_result = None
+    fallback_fields: dict = {}
     if separate_text and separate_text.strip():
         last_result = await adapter.send(chat_id=chat_id, content=separate_text, metadata=metadata)
         if not last_result.success:
             return {"error": f"Adapter send failed: {_bounded_send_error(last_result.error)}"}
+        fallback_fields = _thread_fallback_fields(getattr(last_result, "raw_response", None))
     from gateway.platforms.base import BasePlatformAdapter
     total = len(media_files)
     unconfirmed = []
     for index, descriptor in enumerate(media_files):
         media_path = descriptor[0] if isinstance(descriptor, (list, tuple)) and descriptor else None
         if not isinstance(media_path, str) or not media_path:
-            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}"}
+            return {"error": f"Adapter media send failed: invalid media descriptor {index + 1}/{total}",
+                    **fallback_fields}
         is_voice = len(descriptor) > 1 and bool(descriptor[1])
         if not os.path.exists(media_path):
-            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found"}
+            return {"error": f"Adapter media send failed: media file {index + 1}/{total} was not found",
+                    **fallback_fields}
         ext = os.path.splitext(media_path)[1].lower()
         method_name, media_kind = _adapter_media_method(ext, is_voice or ext in _AUDIO_EXTS, force_document)
         adapter_method = getattr(type(adapter), method_name, None)
         if adapter_method is None or adapter_method is getattr(BasePlatformAdapter, method_name):
             return {"error": (f"Live adapter does not implement native {media_kind} delivery; "
-                              f"media file {index + 1}/{total} was not sent")}
+                              f"media file {index + 1}/{total} was not sent"), **fallback_fields}
         send_file = getattr(adapter, method_name)
         # Only an explicit request: without the flag each adapter keeps its own default for plain audio.
         voice = _optional_sender_kwargs(send_file, is_voice=True) if is_voice and method_name == "send_voice" else {}
@@ -478,16 +489,18 @@ async def _send_live_adapter_media(adapter, chat_id, message, media_files, *, th
         except Exception as exc:
             detail = _bounded_send_error(exc)
         else:
+            raw = getattr(last_result, "raw_response", None)
+            if isinstance(raw, dict) and raw.get("thread_fallback"):
+                fallback_fields = _thread_fallback_fields(raw)
             if last_result.success:
-                raw = last_result.raw_response
                 if isinstance(raw, dict) and raw.get("ambiguous"):
                     unconfirmed.append(index + 1)
                 continue
             detail = _bounded_send_error(last_result.error or "media send failed")
-        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}"}
+        return {"error": f"Adapter media send failed after {index}/{total} files: {detail}", **fallback_fields}
     if last_result is None:
         return {"error": _NO_DELIVERABLE}
-    result = {"success": True, "message_id": last_result.message_id, "media_delivered": True}
+    result = {"success": True, "message_id": last_result.message_id, "media_delivered": True, **fallback_fields}
     if unconfirmed:
         # Frame sent, ack lost: possibly delivered. A failure here would invite a duplicate re-send.
         result["delivery_unconfirmed"] = (
@@ -543,7 +556,8 @@ async def _send_via_adapter(platform, pconfig, chat_id, chunk, *, thread_id=None
         if isinstance(result, dict):
             return result
         if result.success:
-            return {"success": True, "message_id": result.message_id}
+            return {"success": True, "message_id": result.message_id,
+                    **_thread_fallback_fields(getattr(result, "raw_response", None))}
         return {"error": f"Adapter send failed: {_bounded_send_error(result.error)}"}
     try:
         # Discover first: a fresh process (cron/CLI) has not registered plugin platforms yet.

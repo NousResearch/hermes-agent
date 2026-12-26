@@ -17,7 +17,7 @@ def _send_media_via_adapter(
     _process_message_background). ``force_document`` (``[[as_document]]``) sends images as
     documents, unrecompressed, as the gateway does. Returns per-file error strings so a dropped
     attachment surfaces in run status, not just the gateway log."""
-    from cron.scheduler_delivery import _note_target_error
+    from cron.scheduler_delivery_origin import _note_target_error
     from cron import scheduler_script as _script
     from gateway.platforms.base import (
         BasePlatformAdapter, should_send_media_as_audio, validate_media_delivery_path)
@@ -67,10 +67,19 @@ def _send_media_via_adapter(
                 future.cancel()
                 raise
             raw = getattr(result, "raw_response", None)
-            if result and getattr(result, "success", False) and isinstance(raw, dict) and raw.get("ambiguous"):
-                # Sent but the ack was lost: possibly delivered, so never an error (a re-run
-                # would duplicate it); _live_send_media records the target as unverified.
-                job["_media_ack_lost"] = True
+            if result is not None and isinstance(raw, dict) and raw.get("thread_fallback"):
+                # The dead origin topic fell back to the chat root: surface it so cron clears
+                # the origin thread (the media twin of the text lane's thread_fallback). A
+                # confirmed dead route is true even when the chat-root retry itself failed.
+                job["_media_thread_fallback"] = raw.get("requested_thread_id")
+                job.setdefault("_media_thread_fallback_delivered", False)
+            if result and getattr(result, "success", False):
+                if isinstance(raw, dict) and raw.get("ambiguous"):
+                    # Sent but the ack was lost: possibly delivered, so never an error (a re-run
+                    # would duplicate it); _live_send_media records the target as unverified.
+                    job["_media_ack_lost"] = True
+                elif "_media_thread_fallback" in job:
+                    job["_media_thread_fallback_delivered"] = True
             elif result and not getattr(result, "success", True):
                 _note_target_error(
                     job_ref,

@@ -2,6 +2,10 @@ class EmptyStreamError(RuntimeError):
     """Raised when a provider closes a stream without yielding a response."""
 
 
+class MalformedToolInputError(EmptyStreamError):
+    """A completed provider stream contained invalid tool input."""
+
+
 class RedirectRefusedError(Exception):
     """The endpoint redirected the request to another origin and the client refused to follow. Deterministic for the
     configured endpoint: every resend meets the same redirect, so it is not a transport failure to retry."""

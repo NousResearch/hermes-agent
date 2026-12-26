@@ -20,6 +20,7 @@ export const frConnectorCard: TranslationOverrides['connectors'] = {
   refresh: "Actualiser l'état",
   connectError: "Impossible de démarrer l'autorisation. Réessayez.",
   connectErrorFor: app => `Impossible de démarrer l'autorisation pour ${app}.`,
+  signInTabBlocked: 'Votre navigateur a bloqué l’onglet de connexion. Autorisez les fenêtres contextuelles pour ce site, puis réessayez.',
   unavailable: 'Les connecteurs ne sont pas disponibles pour cette session.',
   ownerMissing: 'Rouvrez cette conversation pour gérer ses connexions.',
   search: 'Rechercher une application',

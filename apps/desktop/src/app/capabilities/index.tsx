@@ -31,6 +31,7 @@ import { type CapabilityCount, useConnectorsCount, useMessagingCount, usePlugins
 import { syncCatalogArcs } from './catalog/catalog-arc'
 import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
+import { useReadOnlyApps } from './connectors/access/read-only-apps'
 import { ConnectorsTab } from './connectors/connectors-tab'
 import { type ConnectionsCopy, useConnectionsCopy } from './connectors/redesign/connections-copy'
 import { useCapabilitiesPageCopy } from './page-copy'
@@ -129,6 +130,7 @@ export function CapabilitiesView({
   }, [mode])
 
   const scope = useCapabilityScope({ fixedConnection, fixedProfile })
+  const accountApps = useReadOnlyApps(scope.profile, mode === 'connectors')
 
   // A scope switch remounts the tab's browser: the shell must not keep hiding its header.
   useEffect(() => {
@@ -208,6 +210,7 @@ export function CapabilitiesView({
       // Connectors are switched here in both shells: in the redesign this page is the only place
       // they are managed (an agent's settings have no Connectors page), for the agent in its header.
       <ConnectorsTab
+        accountApps={accountApps}
         agentControls={!scope.resolving}
         agentLayout={presentation.agentLayout}
         gateway={scope.crossBackend || !reloadsOwnerChat ? null : gateway}

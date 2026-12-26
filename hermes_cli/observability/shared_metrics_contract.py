@@ -689,6 +689,10 @@ PREFIX_DIVERGENCE_POINTS = frozenset({
 # Desktop love/hate: which areas get used, what gets in the way, where first run stops. Every value
 # is a code-defined Desktop surface id (apps/desktop/src/store/desktop-metrics.ts mirrors these
 # sets); anything the client names outside them collapses to `other` before it is recorded.
+DESKTOP_GRANT_METRICS = frozenset(f"hermes.desktop.agents.grants.{event}" for event in (
+    "opened", "given", "changed", "taken_away", "followed",
+))
+DESKTOP_GRANT_LEVELS = frozenset({"none", "read", "read_write", "full", "custom", "mixed"})
 DESKTOP_FEATURE_USE_MARK = DESKTOP_FEATURE_USE_METRIC = "hermes.desktop.feature_use"
 DESKTOP_FRICTION_MARK = DESKTOP_FRICTION_METRIC = "hermes.desktop.friction"
 DESKTOP_ONBOARDING_MARK = DESKTOP_ONBOARDING_METRIC = "hermes.desktop.onboarding"
@@ -1048,6 +1052,8 @@ _COUNTER_DIMENSION_VALUES: dict[str, dict[str, frozenset[str] | _CatalogValues |
     MODEL_SWITCH_AFTER_METRIC: {"turns_before_switch_bucket": TURNS_BEFORE_SWITCH_BUCKETS},
     # ---- end v5 engagement ----
     # ---- v5 desktop ----
+    **{metric: {"surface": frozenset({"sheet", "agent"}), "level": DESKTOP_GRANT_LEVELS}
+       for metric in DESKTOP_GRANT_METRICS},
     DESKTOP_FEATURE_USE_METRIC: {"area": DESKTOP_FEATURE_AREAS},
     DESKTOP_FRICTION_METRIC: {"detail": DESKTOP_FRICTION_DETAIL_VALUES, "kind": DESKTOP_FRICTION_KINDS},
     DESKTOP_ONBOARDING_METRIC: {"event": DESKTOP_ONBOARDING_EVENTS, "step": DESKTOP_ONBOARDING_STEPS},
@@ -1242,6 +1248,7 @@ _DECISION_MARK_METRICS = {
     MODEL_SWITCH_AFTER_MARK: MODEL_SWITCH_AFTER_METRIC,
     # ---- end v5 engagement ----
     # ---- v5 desktop ----
+    **{metric: metric for metric in DESKTOP_GRANT_METRICS},
     DESKTOP_FEATURE_USE_MARK: DESKTOP_FEATURE_USE_METRIC, DESKTOP_FRICTION_MARK: DESKTOP_FRICTION_METRIC,
     DESKTOP_ONBOARDING_MARK: DESKTOP_ONBOARDING_METRIC, DESKTOP_MODE_USE_MARK: DESKTOP_MODE_USE_METRIC,
     DESKTOP_ACTION_USE_MARK: DESKTOP_ACTION_USE_METRIC, DESKTOP_DISLIKE_MARK: DESKTOP_DISLIKE_METRIC,

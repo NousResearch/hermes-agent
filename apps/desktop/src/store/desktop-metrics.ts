@@ -1082,6 +1082,12 @@ function takeCap(current: MetricsState, key: string, cap: number): boolean {
 
 // ── recording API (every entry point is a silent no-op unless on) ───────────
 
+type GrantEvent = 'opened' | 'given' | 'changed' | 'taken_away' | 'followed'
+type GrantLevel = 'none' | 'read' | 'read_write' | 'full' | 'custom' | 'mixed'
+export function recordGrant(event: GrantEvent, surface: 'sheet' | 'agent', level: GrantLevel): void {
+  send('shared_metrics.desktop_feature_use', { area: `desktop.agents.grants.${event}:${surface}:${level}` })
+}
+
 /** An area opened. Reported once per UTC day; the open time also arms quick_close. */
 export function recordFeatureUse(area: DesktopFeatureArea, now = Date.now()): void {
   if (!desktopMetricsEnabled() || !frameMetrics?.isCurrent()) {

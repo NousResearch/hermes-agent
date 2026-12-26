@@ -50,6 +50,7 @@ import type {
 } from '../types'
 import type { SaveResult } from '../use-tools-editor'
 
+import { useAgentAccessActive } from './agent-cluster'
 import type { DisconnectNotice } from './connection-sheet-removal'
 import { useConnectionsCopy } from './connections-copy'
 import { isKnownFacet, type ToolFacet } from './filter-logic'
@@ -477,6 +478,23 @@ export function AliasEditor({
   )
 }
 
+/** The way back for an app turned off with the switch that agent access replaces. */
+function TurnedOffCard({ byOrg, disabled, onTurnOn }: { byOrg: boolean; disabled: boolean; onTurnOn: () => void }) {
+  const copy = useConnectionsCopy()
+  const { t } = useI18n()
+
+  return (
+    <section className={cn(CARD, 'flex items-center gap-4 text-[length:var(--portal-type-ui-size)]')}>
+      <p className="min-w-0 flex-1">{byOrg ? copy.tools.lockedByOrg : t.connectors.access.turnedOff}</p>
+      {byOrg ? null : (
+        <Button disabled={disabled} onClick={onTurnOn} size="xs" variant="text">
+          {t.connectorsPage.card.verb.turnBackOn}
+        </Button>
+      )}
+    </section>
+  )
+}
+
 export interface AvailabilitySectionProps {
   agentControls: boolean
   hostedWay: ConnectorWayHosted | null
@@ -496,7 +514,19 @@ export function AvailabilitySection({
   plugin,
   togglePending
 }: AvailabilitySectionProps) {
+  const accessActive = useAgentAccessActive()
+
   if (hostedWay?.connected === true) {
+    if (accessActive) {
+      return hostedWay.state === 'off' ? (
+        <TurnedOffCard
+          byOrg={hostedWay.offBy === 'org'}
+          disabled={!agentControls || togglePending || !onToggleForMe}
+          onTurnOn={() => onToggleForMe?.(true)}
+        />
+      ) : null
+    }
+
     return (
       <AvailabilityCard
         checked={hostedWay.state !== 'off'}

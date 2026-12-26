@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
 import { capabilityScoped } from '@/api/client'
@@ -48,6 +48,8 @@ import type { AccountRow, ConnectorCardModel, ConnectorsFilter } from './types'
 const toolsListKey = (card: ConnectorCardModel) => (card.residency === 'local' ? localServerName(card) : card.slug)
 
 export interface ConnectorsTabProps {
+  /** Shown in place of the account's apps where they cannot be managed. Servers and providers stay. */
+  accountApps?: ReactNode
   gateway: HermesGateway | null
   profile: ProfileScope
   agentControls?: boolean
@@ -61,6 +63,7 @@ export interface ConnectorsTabProps {
 }
 
 export function ConnectorsTab({
+  accountApps,
   gateway,
   profile,
   agentControls = true,
@@ -124,16 +127,25 @@ export function ConnectorsTab({
     }
   }, [local, mcp.configLoading, profile])
 
+  const listsAccountApps = !accountApps
   const cards = useMemo(
     () => [
       ...deriveCards({
-        hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
+        hosted: listsAccountApps ? forgetAbandoned(hosted.rows, new Set(abandoned)) : [],
         local: servers,
         titles: hosted.titles
       }),
       ...providerApps.cards.map(card => ({ ...card, description: connectionsCopy.provider.descriptions[card.slug] }))
     ],
-    [abandoned, connectionsCopy.provider.descriptions, hosted.rows, hosted.titles, providerApps.cards, servers]
+    [
+      abandoned,
+      connectionsCopy.provider.descriptions,
+      hosted.rows,
+      hosted.titles,
+      listsAccountApps,
+      providerApps.cards,
+      servers
+    ]
   )
 
   useEffect(startConnectorPersistence, [])
@@ -186,7 +198,12 @@ export function ConnectorsTab({
   const busyKey = busySlug === null ? null : hostedCardKey(busySlug)
 
   const loading = (hosted.phase === 'loading' || mcp.configLoading) && cards.length === 0
-  const notices = <HostedNotice hasGuest={freeTier?.has_guest === true} phase={hosted.phase} />
+  const notices = (
+    <>
+      <HostedNotice hasGuest={freeTier?.has_guest === true} phase={hosted.phase} />
+      {accountApps}
+    </>
+  )
 
   const onServerToggle = agentControls
     ? (card: ConnectorCardModel, next: boolean) => {

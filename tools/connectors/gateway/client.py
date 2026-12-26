@@ -25,6 +25,7 @@ from pydantic import ValidationError
 
 from agent.redact import redact_sensitive_text
 from agent.retry_utils import parse_retry_after_seconds
+from gateway.session_surface import connector_return_to
 from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import load_config, session_platform
@@ -808,12 +809,13 @@ def return_to_args(*, op: Optional[str] = None) -> dict[str, Any]:
     """The ``returnTo`` / ``op`` arguments a connect or execute call carries so the vendor's done page
     can send the browser back to the app that asked for the connection.
 
-    Only the desktop registers a URL scheme for that return, so every other surface sends neither
-    field and keeps the vendor's own done page. The dev build registers ``hermes-dev://`` instead, and
-    announces itself to its backend with ``HERMES_DESKTOP_DEV_SERVER``."""
-    if session_platform() != "desktop":
+    A browser signs in through the same desktop session but has no native URL scheme."""
+    if connector_return_to() == "portal":
+        target = "portal"
+    elif session_platform() == "desktop":
+        target = "hermes-desktop-dev" if os.environ.get("HERMES_DESKTOP_DEV_SERVER") else "hermes-desktop"
+    else:
         return {}
-    target = "hermes-desktop-dev" if os.environ.get("HERMES_DESKTOP_DEV_SERVER") else "hermes-desktop"
     return {"return_to": target, "op": op} if op else {"return_to": target}
 
 

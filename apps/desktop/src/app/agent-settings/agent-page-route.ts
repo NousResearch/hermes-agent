@@ -18,7 +18,7 @@ export type AgentPageRoute =
   | { kind: 'overview'; choice: null | AgentChoiceSheet }
   /** The agent's routines live on the Routines page; an old section link redirects there. */
   | { kind: 'routines' }
-  /** An agent's connected apps live on the Connections page; the old Connected apps link redirects there. */
+  | { kind: 'apps' }
   | { kind: 'connections' }
   | { kind: 'instructions' }
   | { kind: 'collection'; collection: AgentCollection }
@@ -49,7 +49,7 @@ const COLLECTION_SECTIONS: Partial<Record<AgentSettingsSection, AgentCollection>
 /** The one route table: every URL the agent page accepts, old or new, resolves here. The Overview is
  *  the page; the old `?panel=settings&tab=…` links either open its matching choice sheet, a
  *  collection page, or the same editor page they named before. */
-export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
+export function agentSettingsPage(params: URLSearchParams, hasAgentAccess = false): AgentPageRoute {
   const panel = params.get('panel')
   const tab = params.get('tab') ?? ''
 
@@ -65,7 +65,7 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
   }
 
   if (tab === 'agent:apps') {
-    return { kind: 'connections' }
+    return hasAgentAccess ? { kind: 'apps' } : { kind: 'connections' }
   }
 
   if (tab === 'agent:name') {
@@ -140,6 +140,10 @@ export function agentPageHref(owner: AgentRouteOwner, route: AgentPageRoute): st
       break
     case 'routines':
       return CRON_ROUTE
+    case 'apps':
+      set('panel', 'settings')
+      set('tab', 'agent:apps')
+      break
     case 'connections':
       return agentConnectionsHref(owner)
     case 'instructions':

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import type { JsonCacheValue } from './api-transport'
 import { createElectronPortalClient, PortalRateLimitError } from './electron-portal-client'
 
 const REQUEST = {
@@ -9,6 +10,20 @@ const REQUEST = {
   permissions: { delete: false, read: true, watch: false, write: false },
   request_id: 'gr_1',
   status: 'pending'
+}
+
+const OVERVIEW = {
+  accounts: [{ connector: 'gmail', id: 'acct_1', label: 'Work', mailbox: 'sid@example.com', named: true, usable: true }],
+  agents: [
+    {
+      createdAt: '2026-12-24T00:00:00Z',
+      id: 'inst_1',
+      kind: 'install',
+      name: 'Laptop',
+      profiles: [{ accounts: { acct_1: REQUEST.permissions }, customized: true, profile: 'default' }],
+      revoked: false
+    }
+  ]
 }
 
 function portal({
@@ -34,11 +49,13 @@ function portal({
 
       return activeToken
     },
+    agentIdFor: url => (url === 'https://cloud.test' ? 'hosted_1' : null),
     now: () => Date.parse('2026-12-25T00:00:00Z'),
     openExternal: async url => void opened.push(url),
     portalBaseUrl: () => 'https://portal.test',
-    request: async (url, { bearer, body, method }) => {
-      calls.push(`${method} ${url.replace('https://portal.test/api/v1/grants/requests', '')} ${JSON.stringify(body)}`)
+    request: async (url, { bearer, body, method }): Promise<JsonCacheValue> => {
+      const path = url.replace('https://portal.test', '')
+      calls.push(`${method} ${path} ${JSON.stringify(body)}`)
 
       if (error) {
         throw error
@@ -52,6 +69,14 @@ function portal({
         throw Object.assign(new Error('403'), { statusCode: 403 })
       }
 
+      if (path === '/api/v1/grants') {
+        return OVERVIEW
+      }
+
+      if (path.startsWith('/api/v1/grants/agents/')) {
+        return { applied: 'now' }
+      }
+
       if (method === 'POST' && answered) {
         throw Object.assign(new Error('409'), { statusCode: 409 })
       }
@@ -62,7 +87,7 @@ function portal({
     }
   })
 
-  return { calls, grants: client.grants, opened }
+  return { agentAccess: client.agentAccess, calls, client, grants: client.grants, opened }
 }
 
 const approval = { accountId: 'acct_1', permissions: REQUEST.permissions, requestId: 'gr_1' }
@@ -76,7 +101,7 @@ describe('ElectronPortalClient', () => {
     })
     expect(await grants.approve(approval)).toBe('approved')
     expect(calls.at(-1)).toBe(
-      `POST /gr_1/approve ${JSON.stringify({ account_id: 'acct_1', permissions: REQUEST.permissions })}`
+      `POST /api/v1/grants/requests/gr_1/approve ${JSON.stringify({ account_id: 'acct_1', permissions: REQUEST.permissions })}`
     )
   })
 
@@ -103,6 +128,9 @@ describe('ElectronPortalClient', () => {
     const failed = await portal({ error: leaked }).grants.read('gr_1').catch(e => e)
     expect(failed.message).not.toContain('sid.secret@example.com')
 
+    const accessFailed = await portal({ error: leaked }).agentAccess.read().catch(e => e)
+    expect(accessFailed.message).not.toContain('sid.secret@example.com')
+
     const limited = Object.assign(new Error('429: {"mailbox":"sid.secret@example.com"}'), {
       retryAfter: '17',
       statusCode: 429
@@ -110,8 +138,34 @@ describe('ElectronPortalClient', () => {
     const rateErr = await portal({ error: limited }).grants.approve(approval).catch(e => e)
     expect(rateErr).toBeInstanceOf(PortalRateLimitError)
     expect(rateErr.retryAfterSeconds).toBe(17)
-    expect(rateErr.message).toContain('17 seconds')
+    expect(rateErr.message).toBe('Too many tries. Try again in 17s.')
     expect(rateErr.message).not.toContain('sid.secret@example.com')
+  })
+
+  it('reads agent access, updates, revokes an agent, and blocks path traversal', async () => {
+    const { agentAccess, calls, client } = portal()
+
+    expect(await agentAccess.read()).toMatchObject({ kind: 'access', agents: [{ id: 'inst_1' }] })
+    expect(client.hasCachedOwnedAgent('person', 'inst_1')).toBe(true)
+
+    expect(
+      await agentAccess.set({ accountId: 'acct_1', agentId: 'inst_1', permissions: REQUEST.permissions, profile: 'work' })
+    ).toBe('now')
+    expect(await agentAccess.followDefault('inst_1', 'work')).toBe('now')
+    expect(await agentAccess.revokeAgent!('inst_1')).toBe('now')
+    expect(client.hasCachedOwnedAgent('person', 'inst_1')).toBe(false)
+    expect(calls.at(-1)).toBe('DELETE /api/v1/grants/agents/inst_1 undefined')
+
+    await expect(agentAccess.followDefault('inst_1', 'default')).rejects.toThrow('Invalid agent access')
+    await expect(agentAccess.revokeAgent!('../other')).rejects.toThrow('Invalid agent access')
+    expect(await agentAccess.agentsAt(['https://cloud.test', 'https://other.test'])).toEqual(['hosted_1', null])
+
+    const answering = (statusCode: number) =>
+      portal({ error: Object.assign(new Error(String(statusCode)), { statusCode }) }).agentAccess.read()
+
+    expect(await answering(404)).toEqual({ kind: 'off' })
+    // The Portal could not tell whether limits are on. Saved as 'off', the controls would be hidden.
+    await expect(answering(503)).rejects.toThrow("Can't reach Nous Portal")
   })
 
   it('reports the answer that stands when someone else answered first', async () => {

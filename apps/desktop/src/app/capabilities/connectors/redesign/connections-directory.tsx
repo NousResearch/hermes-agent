@@ -14,6 +14,7 @@ import { PageCard, PageSection } from '../../../redesign/page-section'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel, ConnectorState } from '../types'
 
+import { AgentCluster } from './agent-cluster'
 import { type ConnectionsCopy, useConnectionsCopy } from './connections-copy'
 import { ConnectionsToolbar } from './connections-filter'
 import {
@@ -106,6 +107,7 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({
             {reason ?? description}
           </span>
         </span>
+        {card.ways.hosted?.connected && <AgentCluster slug={card.slug} />}
       </button>
       <Button
         className={cn('conn-cta-btn', kind === 'manage' && 'is-manage')}

@@ -9,6 +9,7 @@ import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
+import type { PortalAgentAccessBridge } from '../electron/portal-agent-access-types'
 import type {
   PortalGrantApproval,
   PortalGrantPage,
@@ -349,6 +350,8 @@ declare global {
         deny: (requestId: string) => Promise<PortalGrantStatus>
         openPage: (requestId: string, agentAddress?: string) => Promise<PortalGrantPage>
       }
+      /** What each of the person's agents may use, over the same login. Absent in the Webapp and older shells. */
+      portalAgentAccess?: PortalAgentAccessBridge
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>

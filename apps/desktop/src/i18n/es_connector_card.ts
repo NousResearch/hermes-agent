@@ -20,6 +20,7 @@ export const esConnectorCard: TranslationOverrides['connectors'] = {
   refresh: 'Actualizar estado',
   connectError: 'No se pudo iniciar la autorización. Inténtalo de nuevo.',
   connectErrorFor: (app: string) => `No se pudo iniciar la autorización para ${app}.`,
+  signInTabBlocked: 'El navegador bloqueó la pestaña de inicio de sesión. Permite las ventanas emergentes para este sitio e inténtalo de nuevo.',
   unavailable: 'Los conectores no están disponibles en esta sesión.',
   ownerMissing: 'Vuelve a abrir esta conversación para gestionar sus conexiones.',
   search: 'Buscar una app',

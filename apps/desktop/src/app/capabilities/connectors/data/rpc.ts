@@ -13,6 +13,10 @@ import { requestGatewayForAgent } from '@/store/gateway'
 
 export type { ConnectorErrorReason }
 
+// Main raises PortalRateLimitError, and IPC carries only its message, wrapped in words that are not for people.
+export const secondsToWait = (error: unknown): string | undefined =>
+  error instanceof Error ? /Try again in (\d+)s/.exec(error.message)?.[1] : undefined
+
 export class ConnectorRpcError extends Error {
   readonly code: number | undefined
   readonly reason: ConnectorErrorReason | undefined

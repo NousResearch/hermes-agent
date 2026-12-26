@@ -104,6 +104,20 @@ describe('HermesGateway offers this computer only to another machine', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
+  it('asks for the Nous Portal return page only in the Webapp, even on a remote connection', async () => {
+    const native = await dialWith({ mode: 'remote' })
+    FakeWebSocket.instances = []
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    try {
+      const web = await dialWith({ mode: 'remote' })
+
+      expect(web.requests()[0]).toMatchObject({ method: 'client.capabilities', params: { connector_return_to: 'portal' } })
+      expect(native.requests().some(r => r.params.connector_return_to)).toBe(false)
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+    }
+  })
+
   it('declares the descriptor on a remote connection before the first-use question', async () => {
     const socket = await dialWith({ connectionId: 'spark', mode: 'remote' })
 

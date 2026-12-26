@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.fixtures.storage_seed import seed_session
+from tests.waiting import async_wait_until
 
 DESKTOP = {'name': 'hermes-desktop', 'version': '2.1.0', 'kind': 'desktop'}
 
@@ -39,7 +40,8 @@ async def _authority(home, monkeypatch, answer):
     monkeypatch.setenv('HERMES_HOME', str(home))
     store = SessionStore(home / 'sessions', GatewayConfig())
     runner = SimpleNamespace(_session_db=store.persistence, session_store=store, _draining=False,
-                             _handle_message=answer, _adapter_for_source=lambda source: None)
+                             _handle_message=answer, _adapter_for_source=lambda source: None,
+                             _cached_agent_for=lambda *args, **kwargs: None, adapters={})
     authority = await initialize_session_authority(runner, profile_id=str(home), instance_id='owner')
     seed_session(authority.persistence, 's', 'telegram')
     authority.sessions['s'] = LiveSession(SessionSource(platform=Platform.TELEGRAM, chat_id='c'), 's')
@@ -98,6 +100,45 @@ async def test_an_announced_connection_stamps_its_turn_and_an_unannounced_one_co
     assert {key: value for key, value in rows['stamped'].items() if key != 'surface_v1'} == rows['typed']
     # The running turn reads the stamp; the model-bound note stays empty, as for a plain window turn.
     assert seen == [('same words', None, ''), ('same words', DESKTOP, '')]
+
+
+@pytest.mark.asyncio
+async def test_a_queued_turn_signs_in_back_to_the_window_that_sent_it(tmp_path, monkeypatch):
+    """The app and a browser on one chat queue behind a running turn. They are not joined into one turn, and a retry
+    from the other window changes nothing."""
+    from tools.connectors.gateway.client import return_to_args
+
+    seen, running, finish = [], asyncio.Event(), asyncio.Event()
+
+    async def answer(event):
+        if event.text == 'first':
+            running.set()
+            await finish.wait()
+        seen.append((event.text, return_to_args(op='sign-in')))
+        return 'ok'
+
+    authority = await _authority(tmp_path / 'home', monkeypatch, answer)
+    app, web = _Client(authority), _Client(authority)
+    try:
+        assert 'result' in await web.call('client.capabilities', connector_return_to='portal')
+        created = await app.call('session.create', request_id='new', source='gui', cwd=str(tmp_path))
+        chat = created['result']['session_id']
+        await web.call('session.resume', session_id=chat)
+        await app.call('prompt.submit', session_id=chat, submission_id='first', text='first')
+        await asyncio.wait_for(running.wait(), 5)
+        for window, name in ((app, 'app'), (web, 'browser')):
+            assert 'result' in await window.call('prompt.submit', session_id=chat, submission_id=name, text=f'from the {name}')
+        retry = await app.call('prompt.submit', session_id=chat, submission_id='browser', text='from the browser')
+        assert 'result' in retry, retry
+        finish.set()
+        await async_wait_until(lambda: len(seen) == 3, what='the three turns')
+        portal = {'return_to': 'portal', 'op': 'sign-in'}
+        assert [(text, back == portal) for text, back in seen] == [
+            ('first', False), ('from the app', False), ('from the browser', True)]
+    finally:
+        finish.set()
+        await app.connection.close()
+        await web.connection.close()
 
 
 @pytest.mark.asyncio

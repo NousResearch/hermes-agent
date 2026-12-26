@@ -62,6 +62,24 @@ def _assert_valid(rows) -> None:
         assert contract.counter_dimensions_are_valid(contract._DECISION_MARK_METRICS[mark], data), (mark, data)
 
 
+def test_grant_events_only_count_known_surfaces_and_levels_with_consent(marks):
+    def report(area):
+        _rpc("shared_metrics.desktop_feature_use", area=area)
+
+    report("desktop.agents.grants.opened:agent:read")
+    report("desktop.agents.grants.given:sheet:full")
+    report("desktop.agents.grants.given:sheet:a@example.org")
+    report("desktop.agents.grants.changed:private:read")
+    report("desktop.agents.grants.private:sheet:read")
+    marks.policy["on"] = False
+    report("desktop.agents.grants.changed:agent:full")
+    assert marks.rows == [
+        ("hermes.desktop.agents.grants.opened", {"surface": "agent", "level": "read"}),
+        ("hermes.desktop.agents.grants.given", {"surface": "sheet", "level": "full"}),
+    ]
+    _assert_valid(marks.rows)
+
+
 def test_feature_use_counts_each_area_once_per_day_and_collapses_unknown_areas(marks):
     for area in ("terminal_pane", "terminal_pane", "settings_config_voice", "settings_brand_new_tab", "/Users/x"):
         assert _rpc("shared_metrics.desktop_feature_use", area=area)["result"] == {"ok": True}
@@ -238,7 +256,7 @@ def test_v3_schema_accepts_exactly_the_desktop_contract_values():
 
     schema = json.loads((Path(observability.__file__).parent / "schemas/hermes.shared_metrics.v4.schema.json").read_text())
     by_name = {d["properties"]["name"]["const"]: d for d in schema["$defs"].values() if "properties" in d}
-    for metric in (contract.DESKTOP_FEATURE_USE_METRIC, contract.DESKTOP_FRICTION_METRIC,
+    for metric in (*contract.DESKTOP_GRANT_METRICS, contract.DESKTOP_FEATURE_USE_METRIC, contract.DESKTOP_FRICTION_METRIC,
                    contract.DESKTOP_ONBOARDING_METRIC, contract.DESKTOP_MODE_USE_METRIC,
                    contract.DESKTOP_ACTION_USE_METRIC, contract.DESKTOP_DISLIKE_METRIC,
                    contract.DESKTOP_LONG_FRAMES_METRIC, desktop.DESKTOP_CONNECTIONS_METRIC,

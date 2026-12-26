@@ -16,6 +16,7 @@ import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
+import { AgentAccessProvider } from './agent-cluster'
 import { ConnectionsCategoryDetail } from './category-detail'
 import { ConnectionSheet } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
@@ -218,7 +219,7 @@ export function ConnectionsView({
   const sheetProvider = activeSheet?.card.provider
 
   return (
-    <>
+    <AgentAccessProvider>
       {toolsCard !== null ? (
         <ConnectionToolsPage
           agentControls={agentControls}
@@ -316,6 +317,6 @@ export function ConnectionsView({
           togglePending={togglePendingKey === activeSheet.card.slug}
         />
       ) : null}
-    </>
+    </AgentAccessProvider>
   )
 }

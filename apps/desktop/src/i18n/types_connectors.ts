@@ -18,6 +18,7 @@ export interface ConnectorCardTranslations {
   timeout: string
   refresh: string
   connectError: string
+  signInTabBlocked: string
   connectErrorFor: (app: string) => string
   unavailable: string
   ownerMissing: string
@@ -33,6 +34,40 @@ export interface ConnectorCardTranslations {
   namedAccount: (app: string, alias: string) => string
   renameAccount: string
   directory: ConnectorDirectoryTranslations
+  access: {
+    readOnly: string
+    portal: string
+    appsDescription: string
+    addApp: string
+    connectApp: string
+    allApps: string
+    noApps: string
+    addAgent: string
+    give: string
+    all: string
+    local: string
+    other: string
+    added: (date: string) => string
+    cloud: string
+    same: (name: string) => string
+    follow: (name: string) => string
+    read: string
+    readWrite: string
+    full: string
+    turnedOff: string
+    switchOff: string
+    /** `cloud`: nobody can sign that agent in again from here. */
+    switchOffConfirm: (name: string, cloud: boolean) => string
+    tooMany: (seconds: string) => string
+    watch: string
+    write: string
+    delete: string
+    canDelete: string
+    applying: string
+    loadFailed: string
+    none: string
+    account: (name: string) => string
+  }
   grantCard: GrantCardTranslations
 }
 

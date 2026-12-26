@@ -2,6 +2,7 @@ import type { TranslationOverrides } from './define-locale'
 
 export const ruConnectors = {
   connectors: {
+    signInTabBlocked: 'Браузер заблокировал вкладку входа. Разрешите всплывающие окна для этого сайта и повторите попытку.',
     directory: {
       suggested: 'Рекомендуемые',
       allApps: 'Все приложения',

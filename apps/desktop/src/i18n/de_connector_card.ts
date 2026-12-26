@@ -20,6 +20,7 @@ export const deConnectorCard: TranslationOverrides['connectors'] = {
   refresh: 'Status aktualisieren',
   connectError: 'Freigabe konnte nicht gestartet werden. Versuchen Sie es erneut.',
   connectErrorFor: app => `Die Freigabe für ${app} konnte nicht gestartet werden.`,
+  signInTabBlocked: 'Ihr Browser hat den Anmelde-Tab blockiert. Erlauben Sie Pop-ups für diese Website und versuchen Sie es erneut.',
   unavailable: 'Verbindungen sind für diese Session nicht verfügbar.',
   ownerMissing: 'Öffnen Sie diese Konversation erneut, um ihre Verbindungen zu verwalten.',
   search: 'App finden',

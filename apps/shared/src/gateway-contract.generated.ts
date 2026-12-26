@@ -1317,6 +1317,8 @@ export interface ConnectorsListParams {
 export interface ConnectorsListResult {
   available: boolean
   connectors: ConnectorRow[]
+  agent?: ConnectorsAgent | null
+  profile_agents?: Record<string, string | null>
 }
 export interface ConnectorRow {
   connector: string
@@ -1325,6 +1327,11 @@ export interface ConnectorRow {
   connection_status: 'pending' | 'active' | 'failed' | 'expired' | 'revoked' | 'inactive' | null
   status_reason: string | null
   gateway_disabled_tools: string[]
+}
+/** The agent this gateway's own Portal login speaks for. */
+export interface ConnectorsAgent {
+  id: string
+  access_page: string
 }
 export interface ConnectorsConnectParams {
   profile?: string | null
@@ -2183,6 +2190,7 @@ export interface ClientCapabilitiesParams {
   server_requests?: boolean
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
+  connector_return_to?: 'portal' | null
   device?: UserDeviceDescriptor | UserDeviceOff | null
   cards?: boolean
 }

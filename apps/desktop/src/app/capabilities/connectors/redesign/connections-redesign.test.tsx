@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
+import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
 import { previewInterfaceMode } from '@/store/interface-mode'
 import { stubMenuDomApis } from '@/test/jsdom'
 
@@ -200,17 +202,19 @@ function baseViewProps(overrides: Partial<ConnectionsViewProps> = {}): Connectio
 function DirectoryHarness({
   cards = DIRECTORY_CARDS,
   onSubviewChange,
+  onToggleForMe,
   hosted = hostedView()
 }: {
   cards?: readonly ConnectorCardModel[]
   hosted?: HostedConnectorsView
   onSubviewChange?: (inSubview: boolean) => void
+  onToggleForMe?: ConnectionsViewProps['onToggleForMe']
 }) {
   const [open, setOpen] = useState<ConnectorCardModel | null>(null)
 
   return (
     <ConnectionsView
-      {...baseViewProps({ cards, hosted, onSubviewChange })}
+      {...baseViewProps({ cards, hosted, onSubviewChange, onToggleForMe })}
       onCloseCard={() => setOpen(null)}
       onOpenCard={setOpen}
       openCard={open}
@@ -243,6 +247,8 @@ afterEach(() => {
   cleanup()
   previewInterfaceMode(null)
   vi.clearAllMocks()
+  setPrimaryGateway(null)
+  vi.unstubAllGlobals()
 })
 
 describe('ConnectionsView directory', () => {
@@ -290,6 +296,79 @@ describe('ConnectionsView directory', () => {
     expect(screen.queryByRole('heading', { level: 1, name: 'Work & productivity' })).toBeNull()
     expect(screen.getByRole('heading', { level: 2, name: 'Connected' })).toBeTruthy()
     await waitFor(() => expect(onSubviewChange).toHaveBeenLastCalledWith(false))
+  })
+
+  /** The directory in the app, with what the Portal says agents may do. */
+  function renderWithAccess(answer: 'access' | 'failing' | 'off', slack = SLACK, onToggleForMe = vi.fn()) {
+    const read = { delete: false, read: true, watch: false, write: false }
+    const agent = { createdAt: '', kind: 'install', revoked: false }
+    const account = { connector: 'slack', mailbox: null, named: true, usable: true }
+    const own = { accounts: { home: read, work: read }, customized: true, profile: 'default' }
+    const access = {
+      accounts: ['home', 'work'].map(id => ({ ...account, id, label: id })),
+      agents: [
+        { ...agent, id: 'one', name: 'Studio', profiles: [own] },
+        { ...agent, id: 'two', name: 'Kiosk', profiles: [{ ...own, accounts: {} }] }
+      ],
+      kind: 'access'
+    }
+    const reader = {
+      access: async () => access,
+      failing: () => Promise.reject(new Error('down')),
+      off: async () => ({ kind: 'off' })
+    }
+    const reads = vi.fn(reader[answer])
+    vi.stubGlobal('hermesDesktop', {
+      portalAgentAccess: { agentsAt: async () => [], read: reads },
+      probeLocalBackend: async () => ({ bootstrapNeeded: false })
+    })
+    setPrimaryGateway({ request: async () => ({ agent: { id: 'one' }, profile_agents: { default: 'one' } }) } as never)
+    setPrimaryGatewayConnectionId('local')
+    const client = new QueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <I18nProvider>
+          <DirectoryHarness cards={[slack, ...DIRECTORY_CARDS.slice(1)]} onToggleForMe={onToggleForMe} />
+        </I18nProvider>
+      </QueryClientProvider>
+    )
+
+    return {
+      onToggleForMe,
+      openSlack: async () => {
+        await waitFor(() => expect(reads).toHaveBeenCalled())
+        await waitFor(() => expect(client.isFetching()).toBe(0))
+        fireEvent.click(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' }))
+        await screen.findByRole('heading', { level: 2, name: 'Slack' })
+        await waitFor(() => expect(client.isFetching()).toBe(0))
+      }
+    }
+  }
+
+  it.each([
+    ['access', 0],
+    ['off', 1]
+  ] as const)('with agent access %s, an app has %i on and off switches', async (answer, switches) => {
+    const { openSlack } = renderWithAccess(answer)
+    await openSlack()
+
+    expect(screen.queryAllByRole('switch', { name: 'Available to this agent' })).toHaveLength(switches)
+    expect(screen.queryByRole('button', { name: 'Turn back on' })).toBeNull()
+  })
+
+  it('lets a person turn an app back on that the hidden switch had turned off', async () => {
+    const hosted = { ...SLACK.ways.hosted!, offBy: 'me' as const, state: 'off' as const }
+    const { onToggleForMe, openSlack } = renderWithAccess('access', {
+      ...SLACK,
+      state: 'off',
+      ways: { hosted, local: null }
+    })
+    await openSlack()
+
+    expect(screen.getByText('Off for this agent.')).toBeTruthy()
+    expect(screen.queryByRole('switch', { name: 'Available to this agent' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Turn back on' }))
+    expect(onToggleForMe).toHaveBeenCalledWith(expect.objectContaining({ slug: 'slack' }), true)
   })
 
   it('stays on the tools page when its Disconnect confirmation is canceled', async () => {
@@ -797,9 +876,9 @@ describe('ConnectionSheet', () => {
     )
     const rows = () =>
       [
-        ...(screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement).querySelectorAll(
-          '.conn-account-row'
-        )
+        ...(
+          screen.getByRole('heading', { level: 3, name: 'Accounts' }).closest('section') as HTMLElement
+        ).querySelectorAll('.conn-account-row')
       ].map(row => row.querySelector('p')?.textContent)
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }))
 
@@ -1022,7 +1101,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
     expect(screen.getByText('The authorization window expired')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: 'Add another account' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '+ Add account' })).toBeNull()
   })
 
   it('shows a failed Add another account above the accounts an already-connected app keeps', () => {
@@ -1041,12 +1120,12 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
     expect(screen.getByText('Shop domain is required')).toBeTruthy()
     expect(screen.getByText('Work')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add account/ })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     expect(onRetry).toHaveBeenCalledTimes(1)
   })
 
-  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+  it("shows a failed Reconnect alongside the app's other working account", () => {
     const work = shopifyAccount({})
     const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
     const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })
@@ -1080,7 +1159,7 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
     expect(screen.getByText('Original')).toBeTruthy()
     expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add account/ })).toBeTruthy()
   })
 
   it.each(['expired', 'failed'] as const)(

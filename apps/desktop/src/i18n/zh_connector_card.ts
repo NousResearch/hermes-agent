@@ -19,6 +19,7 @@ export const zhConnectorCard: TranslationOverrides['connectors'] = {
   refresh: '刷新状态',
   connectError: '无法开始授权，请重试。',
   connectErrorFor: app => `无法为 ${app} 开始授权。`,
+  signInTabBlocked: '浏览器阻止了登录标签页。请允许此网站打开弹出窗口，然后重试。',
   unavailable: '此会话暂时无法使用连接器。',
   ownerMissing: '请重新打开此对话以管理连接。',
   search: '查找应用',

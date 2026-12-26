@@ -253,6 +253,21 @@
             "$ref": "#/$defs/desktop_feature_use_counter"
           },
           {
+            "$ref": "#/$defs/desktop_grants_opened_counter"
+          },
+          {
+            "$ref": "#/$defs/desktop_grants_given_counter"
+          },
+          {
+            "$ref": "#/$defs/desktop_grants_changed_counter"
+          },
+          {
+            "$ref": "#/$defs/desktop_grants_taken_away_counter"
+          },
+          {
+            "$ref": "#/$defs/desktop_grants_followed_counter"
+          },
+          {
             "$ref": "#/$defs/desktop_friction_counter"
           },
           {
@@ -4225,6 +4240,101 @@
           "type": "integer",
           "minimum": 1
         }
+      }
+    },
+    "desktop_grants_opened_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "dimensions", "value"],
+      "properties": {
+        "name": {"const": "hermes.desktop.agents.grants.opened"},
+        "type": {"const": "counter"},
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surface", "level"],
+          "properties": {
+            "surface": {"enum": ["agent", "sheet"]},
+            "level": {"enum": ["custom", "full", "mixed", "none", "read", "read_write"]}
+          }
+        },
+        "value": {"type": "integer", "minimum": 1}
+      }
+    },
+    "desktop_grants_given_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "dimensions", "value"],
+      "properties": {
+        "name": {"const": "hermes.desktop.agents.grants.given"},
+        "type": {"const": "counter"},
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surface", "level"],
+          "properties": {
+            "surface": {"enum": ["agent", "sheet"]},
+            "level": {"enum": ["custom", "full", "mixed", "none", "read", "read_write"]}
+          }
+        },
+        "value": {"type": "integer", "minimum": 1}
+      }
+    },
+    "desktop_grants_changed_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "dimensions", "value"],
+      "properties": {
+        "name": {"const": "hermes.desktop.agents.grants.changed"},
+        "type": {"const": "counter"},
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surface", "level"],
+          "properties": {
+            "surface": {"enum": ["agent", "sheet"]},
+            "level": {"enum": ["custom", "full", "mixed", "none", "read", "read_write"]}
+          }
+        },
+        "value": {"type": "integer", "minimum": 1}
+      }
+    },
+    "desktop_grants_taken_away_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "dimensions", "value"],
+      "properties": {
+        "name": {"const": "hermes.desktop.agents.grants.taken_away"},
+        "type": {"const": "counter"},
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surface", "level"],
+          "properties": {
+            "surface": {"enum": ["agent", "sheet"]},
+            "level": {"enum": ["custom", "full", "mixed", "none", "read", "read_write"]}
+          }
+        },
+        "value": {"type": "integer", "minimum": 1}
+      }
+    },
+    "desktop_grants_followed_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "dimensions", "value"],
+      "properties": {
+        "name": {"const": "hermes.desktop.agents.grants.followed"},
+        "type": {"const": "counter"},
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["surface", "level"],
+          "properties": {
+            "surface": {"enum": ["agent", "sheet"]},
+            "level": {"enum": ["custom", "full", "mixed", "none", "read", "read_write"]}
+          }
+        },
+        "value": {"type": "integer", "minimum": 1}
       }
     },
     "desktop_friction_counter": {

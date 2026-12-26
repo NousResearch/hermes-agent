@@ -4,9 +4,9 @@
 // a music track if given.
 //
 //   node sims/capture.mjs <name> [--config post.json] [--out teardown-out/x.mp4]
-//        [--size 1080x1350] [--dpr 1.3333] [--fps 60] [--from 0] [--to <duration>]
-//        (--size is the layout in CSS px; --dpr multiplies the output: 1080x1350
-//         at the default 4/3 gives a 1440x1800 video. Default 60 fps, crf 16.)
+//        [--size 1600x900] [--dpr 1.2] [--fps 60] [--from 0] [--to <duration>]
+//        (--size is the layout in CSS px; --dpr multiplies the output: 1600x900
+//         at the default 1.2 gives a 1920x1080 video. Default 60 fps, crf 16.)
 //        [--music music/track.mp3 [--music-start auto|SEC] [--no-sync] [--lufs -21]] [--crf 21]
 //        [--still 12.5]   (--still: one PNG, no video)
 //        [--stills 0,4,9,14 --cols 3]               (tiled review sheet, every tile labelled t=)
@@ -43,7 +43,7 @@ if (!fs.existsSync(html)) {
   console.error(SEEK ? `missing ${html}` : `missing ${html}; run node sims/build.mjs ${name}`);
   process.exit(1);
 }
-const [W, H] = opt('size', '1080x1350').split('x').map(Number);
+const [W, H] = opt('size', '1600x900').split('x').map(Number);
 const config = opt('config') ? JSON.parse(fs.readFileSync(opt('config'), 'utf8')) : {};
 // --music <file> [--music-start auto|SECONDS]: analyse the track (sims/beats.py),
 // cut the window so the drop lands ~40% in, and give the beat map to the director.
@@ -74,7 +74,7 @@ const browser = await chromium.launch({
   channel: exe ? undefined : 'chromium',
   args: CHROMIUM_ARGS,
 });
-const dpr = Number(opt('dpr', 4 / 3));
+const dpr = Number(opt('dpr', 1.2));
 const page = await browser.newPage({viewport: {width: W, height: H}, deviceScaleFactor: dpr});
 page.on('console', (m) => m.type() === 'error' && console.error('[page]', m.text()));
 page.on('pageerror', (e) => console.error('[page error]', e.message));

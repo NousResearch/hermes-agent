@@ -94,6 +94,16 @@ def _looks_like_stream_drop(message: str) -> bool:
     return any(fragment in message.lower() for fragment in _STREAM_DROP_FRAGMENTS)
 
 
+def _unclassified_result_surface(result: dict, error_text: str, provider: str, model: str) -> dict:
+    if result.get("compression_deferred"):
+        surface = _surface(LAYER_GATEWAY, "compression_deferred", True, provider, model)
+        if error_text:
+            surface["message"] = error_text
+        return surface
+    drop = _looks_like_stream_drop(error_text)
+    return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
+
+
 def _surface(layer: str, code: str, retryable: bool, provider: str = "", model: str = "") -> dict:
     if code == CLAUDE_CODE_REFRESH_BLOCKED:
         provider = "anthropic"
@@ -237,8 +247,7 @@ def _build_result_surface(result: dict, provider: str, model: str) -> Optional[d
             and primary.get("provider")):
         return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
     if not reason:  # failed result without a classified reason (legacy paths)
-        drop = _looks_like_stream_drop(error_text)
-        return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)
+        return _unclassified_result_surface(result, error_text, provider, model)
     # Prefer the classifier's own verdict (``failure_retryable``); the
     # reason-set fallback covers older results.
     retryable = result.get("failure_retryable")

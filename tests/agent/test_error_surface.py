@@ -505,3 +505,40 @@ def test_turn_tool_tally_keeps_retryable_when_all_calls_were_not_started_or_expl
     assert explicit_false["tools_may_have_run"] is False
 
 
+def test_compression_deferred_survives_worker_framing_and_maps_to_gateway_surface():
+    """Soft compression_deferred turns keep their deferral message on the gateway layer."""
+    deferred_msg = (
+        "Context compression is already running for this session. Please retry in a moment - "
+        "your next message will be processed once the concurrent compression finishes."
+    )
+    deferred = {
+        "final_response": deferred_msg,
+        "error": deferred_msg,
+        "completed": False,
+        "partial": True,
+        "failed": False,
+        "compression_deferred": True,
+    }
+    accepted, _ = accept_result(result_frame(deferred))
+    assert accepted["compression_deferred"] is True
+
+    surface = build_error_surface_from_result(accepted, provider="openai-codex", model="gpt-5.4")
+    assert surface is not None
+    assert surface["layer"] == LAYER_GATEWAY
+    assert surface["code"] == "compression_deferred"
+    assert surface["retryable"] is True
+    assert surface["message"] == deferred_msg
+
+    # When tools already ran before deferral, effect evidence still suppresses blind retry.
+    after_tools = build_error_surface_from_result(
+        {**accepted, "tools_may_have_run": True}, provider="openai-codex", model="gpt-5.4"
+    )
+    assert after_tools is not None
+    assert after_tools["layer"] == LAYER_GATEWAY
+    assert after_tools["code"] == "compression_deferred"
+    assert after_tools["retryable"] is False
+    assert after_tools["tools_may_have_run"] is True
+    assert after_tools["message"] == deferred_msg
+
+
+

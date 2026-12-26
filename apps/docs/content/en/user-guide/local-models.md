@@ -43,6 +43,14 @@ support restart the current file. Completed files are reused.
 
 ## Getting started
 
+Already using a server such as Ollama? If you saved models for a local
+address (for example, `http://127.0.0.1:11434/v1`) in **Custom Endpoints**,
+**Local Models** lists them by endpoint for the selected agent. This is a
+list of saved model IDs, not a check that the server is running. You can
+choose a model in chat without installing the Hermes-managed runtime.
+
+To have Hermes manage the runtime and downloads instead:
+
 1. Open **Settings → Providers → Local Models** (or choose **Run models
    locally** during onboarding).
 2. Click **Install runtime**. Hermes downloads the official llama.cpp

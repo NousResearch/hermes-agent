@@ -9,6 +9,7 @@ import type { LocalCatalogModel, LocalModelsStatus, LocalRuntimeJob } from '@/ty
 
 vi.mock('@/hermes', async (): Promise<object> => ({
   ...(await import('@/api/local-models')),
+  getCustomEndpoints: (await import('@/api/config')).getCustomEndpoints,
   getHermesConfigRecord: async (): Promise<object> => ({}),
   getGlobalModelOptions: async (): Promise<ModelOptionsResult> => ({ providers: [] })
 }))
@@ -106,6 +107,12 @@ const model: LocalCatalogModel = {
 const api = vi.fn(async (request: HermesApiRequest): Promise<unknown> => {
   if (request.path.endsWith('/status')) {
     return structuredClone(status)
+  }
+
+  if (request.path === '/api/providers/custom-endpoints') {
+    const id = `endpoint:${request.connectionId}/${request.profile}`
+
+    return { endpoints: [{ id, name: 'Local', base_url: 'http://localhost:8080', model: id, models: [] }] }
   }
 
   if (request.path.endsWith('/catalog')) {
@@ -290,6 +297,9 @@ it.each(['connection', 'profile'] as const)(
 
     const expected =
       change === 'connection' ? { connectionId: 'B', profile: 'work' } : { connectionId: 'A', profile: 'personal' }
+
+    expect(settings.container.textContent).toContain(`endpoint:${expected.connectionId}/${expected.profile}`)
+    expect(settings.container.textContent).not.toContain('endpoint:A/work')
 
     expect(
       api.mock.calls.some(

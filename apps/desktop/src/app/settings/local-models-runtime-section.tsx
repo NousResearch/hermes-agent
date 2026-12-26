@@ -16,6 +16,18 @@ export interface LocalModelsRuntimeSectionProps {
   status: LocalModelsStatus
   jobs: readonly LocalRuntimeJob[]
   lastError: LocalRuntimeJob | undefined
+  hasLocalEndpoints: boolean
+}
+
+function runtimeTitle(
+  copy: LocalModelsActionScope['copy'],
+  status: LocalModelsStatus,
+  hasLocalEndpoints: boolean
+): string {
+  const optional =
+    hasLocalEndpoints && status.models.length === 0 && !status.runtime_installed && !status.server_running
+
+  return optional ? copy.optionalRuntimeTitle : copy.runtimeTitle
 }
 
 // A repin under the same tag (a runtime library joining the archive set) is not "a newer build".
@@ -69,7 +81,12 @@ function ServerRow({ scope, status }: ServerRowProps): ReactElement {
   )
 }
 
-export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalModelsRuntimeSectionProps): ReactElement {
+export function LocalModelsRuntimeSection({
+  status,
+  jobs,
+  lastError,
+  hasLocalEndpoints
+}: LocalModelsRuntimeSectionProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { client, copy, owner } = scope
   const installStarting: boolean = useIsMutating({ mutationKey: localModelsKey(owner, 'install') }) > 0
@@ -90,7 +107,7 @@ export function LocalModelsRuntimeSection({ status, jobs, lastError }: LocalMode
       }
       icon={Zap}
       meta={status.tag}
-      title={copy.runtimeTitle}
+      title={runtimeTitle(copy, status, hasLocalEndpoints)}
     >
       {/* The shared server can be running on another profile's engine. */}
       {(status.runtime_installed || status.server_running) && <ServerRow scope={scope} status={status} />}

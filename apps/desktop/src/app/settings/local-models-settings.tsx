@@ -17,6 +17,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { isActiveStatus } from './local-models-actions'
 import { LocalModelsBrowseSection } from './local-models-browse'
+import { LocalModelsEndpointsSection, useLocalEndpointModels } from './local-models-endpoints'
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
 import { LocalModelsModelsSection } from './local-models-models-section'
 import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-models-owner'
@@ -48,6 +49,8 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   const { data: status } = useLocalModelsStatus(owner, true, true)
   const { data: hardware } = useQuery(localModelsHardwareOptions(owner))
   const { data: catalog } = useQuery(localModelsCatalogOptions(owner))
+  const { data: endpoints = [], isPending: checkingEndpoints } = useLocalEndpointModels()
+  const registered = endpoints.length > 0 ? <LocalModelsEndpointsSection endpoints={endpoints} /> : null
   // Quickstart escape hatch: true once the user asks for the full pane
   // (model list, HF browser) instead of the one-button setup card.
   const [configure, setConfigure] = useState<boolean>(false)
@@ -88,7 +91,13 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   }, [jobs, navigate])
 
   if (!status || !catalog) {
-    return <SettingsSkeleton sections={[{ rows: 2 }, { rows: 4 }]} />
+    return (
+      <SettingsContent>
+        {header}
+        {registered}
+        <SettingsSkeleton inline sections={[{ rows: 2 }, { rows: 4 }]} />
+      </SettingsContent>
+    )
   }
 
   const lastError = jobs.find(j => j.status === 'error')
@@ -97,7 +106,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
 
-  const needsSetup = status.models.length === 0
+  const needsSetup = status.models.length === 0 && endpoints.length === 0
   // The setup hero is reserved for an automatic recommendation. A
   // spilled model remains visible below, but setup must not silently choose it.
   const heroModel = catalog.find(c => c.recommended && c.fits) ?? null
@@ -114,6 +123,12 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   )
 
   if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
+    // Don't flash the install offer before the endpoint read settles. An
+    // existing job must always retain its progress and pause/resume controls.
+    if (!qJob && checkingEndpoints) {
+      return <SettingsSkeleton sections={[{ rows: 2 }, { rows: 4 }]} />
+    }
+
     return (
       <LocalModelsQuickstart
         header={header}
@@ -127,7 +142,13 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   const sections = (
     <>
-      <LocalModelsRuntimeSection jobs={jobs} lastError={lastError} status={status} />
+      {registered}
+      <LocalModelsRuntimeSection
+        hasLocalEndpoints={endpoints.length > 0}
+        jobs={jobs}
+        lastError={lastError}
+        status={status}
+      />
       <LocalModelsHardwareSection hardware={hardware} />
       <LocalModelsModelsSection catalog={catalog} jobs={jobs} lastError={lastError} status={status} />
       <LocalModelsBrowseSection />

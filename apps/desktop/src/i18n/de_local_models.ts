@@ -5,6 +5,10 @@ import type { Translations } from './types'
 export const deLocalModels: TranslationOverride<Translations['settings']['localModels']> = {
   connectionChanged: 'Verbindung für lokale Modelle geändert',
   title: 'Lokale Modelle',
+  endpointsTitle: 'Modelle über lokale Endpunkte',
+  endpointsDetail:
+    'Unter „Benutzerdefinierte Endpunkte“ gespeicherte Modelle erscheinen hier auch dann, wenn der Server offline ist. Wähle ein Modell im Chat aus.',
+  optionalRuntimeTitle: 'Optionale llama.cpp-Laufzeit',
   runtimeTitle: 'Lokale Laufzeit',
   runtimeReady: backend => `Bereit · ${backend}`,
   serverRunning: 'Läuft',

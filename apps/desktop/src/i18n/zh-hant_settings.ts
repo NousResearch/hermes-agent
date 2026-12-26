@@ -1350,6 +1350,9 @@ export const zhHantSettings = {
     localModels: {
       connectionChanged: '本地模型連線已變更',
       title: '本地模型',
+      endpointsTitle: '本地端點的模型',
+      endpointsDetail: '即使伺服器離線，這裡仍會列出在「自訂端點」中儲存的模型。請在聊天中選擇模型。',
+      optionalRuntimeTitle: 'llama.cpp 執行環境（選用）',
       runtimeTitle: '本地執行環境',
       runtimeReady: backend => `就緒 · ${backend}`,
       serverRunning: '執行中',

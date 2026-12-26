@@ -3,6 +3,10 @@ import type { Translations } from './types'
 export const enLocalModels: Translations['settings']['localModels'] = {
   connectionChanged: 'Local models connection changed',
   title: 'Local Models',
+  endpointsTitle: 'Models from local endpoints',
+  endpointsDetail:
+    'Models saved in Custom Endpoints appear here even when the server is offline. Choose a model in chat.',
+  optionalRuntimeTitle: 'Optional llama.cpp runtime',
   runtimeTitle: 'Local runtime',
   runtimeReady: backend => `Ready · ${backend}`,
   serverRunning: 'Running',

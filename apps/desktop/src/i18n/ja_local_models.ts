@@ -5,6 +5,10 @@ import type { Translations } from './types'
 export const jaLocalModels: TranslationOverride<Translations['settings']['localModels']> = {
   connectionChanged: 'ローカルモデルの接続が変更されました',
   title: 'ローカルモデル',
+  endpointsTitle: 'ローカルエンドポイントのモデル',
+  endpointsDetail:
+    '「カスタムエンドポイント」に保存したモデルは、サーバーがオフラインでもここに表示されます。チャットでモデルを選択してください。',
+  optionalRuntimeTitle: 'llama.cpp ランタイム（任意）',
   runtimeTitle: 'ローカルランタイム',
   runtimeReady: backend => `準備完了 · ${backend}`,
   serverRunning: '実行中',

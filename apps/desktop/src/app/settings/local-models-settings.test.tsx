@@ -21,7 +21,13 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vite
 import { I18nProvider } from '@/i18n'
 import { queryClient } from '@/lib/query-client'
 import { localModelsKey, localModelsOwner, watchLocalRuntimeJobs } from '@/store/local-runtime-jobs'
-import type { LocalCatalogModel, LocalHardware, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
+import type {
+  CustomEndpoint,
+  LocalCatalogModel,
+  LocalHardware,
+  LocalModelsStatus,
+  LocalRuntimeJob
+} from '@/types/hermes'
 
 import { LocalModelsSettings } from './local-models-settings'
 
@@ -33,6 +39,7 @@ vi.mock('@/hermes', () => ({
   downloadBrowsedModel: vi.fn(),
   downloadLocalModel: vi.fn(),
   ejectLocalModel: vi.fn(),
+  getCustomEndpoints: vi.fn(),
   getLocalCatalog: vi.fn(),
   getLocalHardware: vi.fn(),
   getLocalModelsJobs: vi.fn(),
@@ -55,6 +62,18 @@ vi.mock('@/hermes', () => ({
 import * as hermes from '@/hermes'
 
 const mocked = vi.mocked(hermes)
+
+const LOCAL_ENDPOINT: CustomEndpoint = {
+  id: 'local',
+  name: 'Ollama',
+  base_url: 'http://127.0.0.1:11434/v1',
+  model: 'coder:small',
+  models: ['coder:small', 'chat:latest'],
+  discover_models: true,
+  has_api_key: false
+}
+
+const CURRENT = { provider: 'cloud', model: 'main', base_url: 'https://example.com/v1' }
 
 const BASE_STATUS: LocalModelsStatus = {
   enabled: true,
@@ -179,6 +198,7 @@ async function renderFullPane(): Promise<ReturnType<typeof renderPane>> {
 beforeEach((): void => {
   queryClient.clear()
   queryClient.setDefaultOptions({ queries: { ...queryClient.getDefaultOptions().queries, retry: false } })
+  mocked.getCustomEndpoints.mockResolvedValue({ current: CURRENT, endpoints: [] })
   mocked.getLocalModelsStatus.mockResolvedValue(BASE_STATUS)
   mocked.getLocalHardware.mockResolvedValue(BASE_HARDWARE)
   mocked.getLocalCatalog.mockResolvedValue({ models: [FITTING_MODEL, SPILLED_MODEL, REFUSED_MODEL] })
@@ -204,6 +224,52 @@ afterEach(async () => {
 })
 
 describe('LocalModelsSettings', () => {
+  it('shows saved local models once per endpoint without requiring a managed install', async () => {
+    mocked.getCustomEndpoints.mockResolvedValue({
+      current: CURRENT,
+      endpoints: [
+        LOCAL_ENDPOINT,
+        { ...LOCAL_ENDPOINT, id: 'other', name: 'Other', base_url: 'https://[::1]:8080', model: 'extra', models: [] },
+        { ...LOCAL_ENDPOINT, id: 'remote', name: 'Remote', base_url: 'https://localhost.example.com/v1' }
+      ]
+    })
+    renderPane()
+
+    expect(await screen.findByText('Ollama')).toBeTruthy()
+    expect(screen.getAllByText('coder:small')).toHaveLength(1)
+    expect(screen.getByText('chat:latest')).toBeTruthy()
+    expect(screen.getByText('extra')).toBeTruthy()
+    expect(screen.queryByText('Remote')).toBeNull()
+    expect(await screen.findByText('Optional llama.cpp runtime')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /install runtime/i })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /set up for me/i })).toBeNull()
+    expect(mocked.installLocalRuntime).not.toHaveBeenCalled()
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
+  it('keeps quickstart when there are no saved local model IDs', async () => {
+    mocked.getCustomEndpoints.mockResolvedValue({
+      current: CURRENT,
+      endpoints: [
+        { ...LOCAL_ENDPOINT, model: '', models: [] },
+        { ...LOCAL_ENDPOINT, id: 'bad', base_url: 'not a URL' },
+        { ...LOCAL_ENDPOINT, id: 'remote', base_url: 'https://example.com/v1' }
+      ]
+    })
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
+    expect(screen.queryByText('Ollama')).toBeNull()
+  })
+
+  it('keeps managed setup available if the endpoint list cannot be read', async () => {
+    mocked.getCustomEndpoints.mockRejectedValue(new Error('Unavailable'))
+    renderPane()
+
+    expect(await screen.findByRole('button', { name: /set up for me/i })).toBeTruthy()
+    expect(mocked.quickstartLocalModels).not.toHaveBeenCalled()
+  })
+
   it('can stop a shared server while the selected engine is missing', async () => {
     mocked.getLocalModelsStatus.mockResolvedValue({
       ...BASE_STATUS,
@@ -487,7 +553,8 @@ describe('quickstart', () => {
     })
   })
 
-  it('pins the quickstart progress view while the job runs', async () => {
+  it('pins quickstart progress even with saved local models', async () => {
+    mocked.getCustomEndpoints.mockResolvedValue({ current: CURRENT, endpoints: [LOCAL_ENDPOINT] })
     queryClient.setQueryData(localModelsKey(localModelsOwner(), 'jobs'), [
       {
         job_id: 'q1',

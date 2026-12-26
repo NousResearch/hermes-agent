@@ -31,6 +31,8 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
         # A hosted scope's events carry the tenant's payload; a shell hook is a process on this host.
         if safe_worker_enabled() or not host_feature_enabled("shell_hooks"):
             return None
+        # Keep a single settings snapshot for both the launch and its eventual result.
+        spec = _callback.shell_hook_spec  # type: ignore[attr-defined]
         if spec.event in _TOOL_EVENTS and not spec.matches_tool(kwargs.get("tool_name")):
             return None
         if spec.async_rewake:  # never waits, never directs: the event goes on at once
@@ -38,6 +40,7 @@ def _make_callback(spec: ShellHookSpec) -> Callable[..., Optional[dict[str, Any]
             return None
         return _evaluate_result(spec, spawn_hook(spec, _serialize_payload(spec.event, kwargs)))
 
+    _callback.shell_hook_spec = spec  # type: ignore[attr-defined]
     _callback.__name__ = _callback.__qualname__ = f"shell_hook[{spec.event}:{spec.command}]"
     return _callback
 

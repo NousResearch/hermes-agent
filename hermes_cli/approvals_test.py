@@ -85,9 +85,9 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
             "normalized_variants": variants,
         }
 
-    def ask_result(ask_pattern: str) -> dict:
+    def ask_result(ask_rules: list[str]) -> dict:
         return result(
-            "ask-approval", rule=f"approvals.ask: {ask_pattern}",
+            "ask-approval", rule=f"approvals.ask: {', '.join(ask_rules)}",
             detail="matches a user-defined approvals.ask rule in config.yaml; the runtime "
                    "prompts even under --yolo / approvals.mode=off (and blocks where nobody can answer)",
         )
@@ -102,8 +102,8 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
                 "user-deny", rule=deny_pattern,
                 detail=_user_deny_detail(deny_pattern, "even in an isolated container, under --yolo / mode=off"),
             )
-        if (ask_pattern := approval_floors._match_user_ask_rule(command)) is not None:
-            return ask_result(ask_pattern)
+        if ask_rules := approval_floors._match_user_ask_rules(command):
+            return ask_result(ask_rules)
         return result(
             "allow",
             detail=(f"env_type '{env_type}' is an isolated container backend; "
@@ -132,8 +132,8 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
         )
 
     # 4b. User-defined approvals.ask rules — prompt before yolo/off.
-    if (ask_pattern := approval_floors._match_user_ask_rule(command)) is not None:
-        return ask_result(ask_pattern)
+    if ask_rules := approval_floors._match_user_ask_rules(command):
+        return ask_result(ask_rules)
 
     # 5. Yolo / approvals.mode=off bypass. A command the hardline scan could not finish is
     #    human-only, so the bypass refuses it instead (as the runtime does).

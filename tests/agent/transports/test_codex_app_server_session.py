@@ -796,6 +796,14 @@ class TestServerRequestRouting:
         s.run_turn("hi", turn_timeout=0.2)
         assert ("r1", {"decision": "accept"}) in client.responses
 
+    def test_ask_rule_outranks_auto_approve(self, monkeypatch):
+        """``approvals.ask`` under mode=off: nobody to answer declines; other commands stay auto-approved."""
+        from approval import context
+        monkeypatch.setattr(context, "_get_approval_config", lambda: {"mode": "off", "ask": ["ssh *"]})
+        s = make_session(FakeClient(), request_routing=_ServerRequestRouting(auto_approve_exec=True))
+        assert s._decide_exec_approval({"command": "ssh prod uptime"}) == "decline"
+        assert s._decide_exec_approval({"command": "ls"}) == "accept"
+
 
 
 # ---- enriched approval prompts ----

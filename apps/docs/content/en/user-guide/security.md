@@ -228,7 +228,8 @@ approvals:
 - `deny` wins when a command matches both lists; the hardline floor runs before either.
 - The prompt is the normal approval prompt (CLI, TUI, Desktop, gateway `/approve`). When the command also trips a dangerous-pattern finding, one prompt lists every reason. `[s]ession` and `[a]lways` persist per rule (`ask_rule:<glob>`), so answering "always" to `ssh *` never blankets `scp *`. Smart mode's guardian never answers an ask rule for you.
 - Where nobody can answer — cron jobs, `hermes chat -q`, unattended platforms — a match is **blocked** even with `cron_mode` / `single_query_mode` / `unattended_mode: approve`: those modes waive the heuristic prompt, not a rule whose only purpose is to force a human. Remove the rule if the command is safe unattended.
-- `hermes approvals test "<command>"` reports a match as `ask-approval` (exit 2).
+- `hermes approvals test "<command>"` reports a match as `ask-approval` (exit 2), including for a rule you already answered "always".
+- With the `codex_app_server` runtime, a rule applies to the commands Codex asks Hermes to approve. A command Codex runs inside its own sandbox without asking never reaches the rule.
 
 The same threat-model note as deny applies: an ask rule is a shell-command policy, not a sandbox.
 

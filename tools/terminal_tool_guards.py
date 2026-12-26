@@ -476,7 +476,8 @@ def _approval_identity(command: str) -> tuple:
     key/description (what session/permanent approvals are stored under), the sudo-stdin floor,
     runtime self-delete, the user's deny and ask rules and the permanent allowlist."""
     from agent.runtime_self_protection import command_deletes_runtime
-    from approval.gate import _command_matches_permanent_allowlist, _match_user_ask_rule, _match_user_deny_rule
+    # health: allow PLC0415 -- as on main: approval.gate reaches back into the terminal tool
+    from approval.gate import _command_matches_permanent_allowlist, _match_user_ask_rules, _match_user_deny_rule
     from approval.detection.patterns import (
         _check_sudo_stdin_guard, detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete)
     return (
@@ -486,7 +487,7 @@ def _approval_identity(command: str) -> tuple:
         tuple(_check_sudo_stdin_guard(command)),
         command_deletes_runtime(command),
         _match_user_deny_rule(command),
-        _match_user_ask_rule(command),
+        tuple(_match_user_ask_rules(command)),
         bool(_command_matches_permanent_allowlist(command)),
     )
 

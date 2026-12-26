@@ -28,26 +28,27 @@ logger = logging.getLogger("approval.gate")
 _POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
 
 
-def _match_user_rule(command: str, key: str) -> str | None:
-    """Return the first ``approvals.<key>`` glob matching ``command``, or None. Case-insensitive
+def _matching_user_rules(command: str, key: str, *, first: bool = False) -> list[str]:
+    """The ``approvals.<key>`` globs matching ``command`` (``first``: stop at one). Case-insensitive
     fnmatch over the same normalized/deobfuscated variants the dangerous-pattern detector uses, so
     quoting tricks (``r\\m``, ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
     read match every command (:func:`approval.context._get_approval_config`)."""
     approvals = _ctx._get_approval_config()
     if isinstance(approvals, FailedConfigRead):
-        return _POLICY_UNVERIFIED_DESCRIPTION
+        return [_POLICY_UNVERIFIED_DESCRIPTION]
     try:
         patterns = approvals.get(key) or []
-    except Exception:
-        return _POLICY_UNVERIFIED_DESCRIPTION
-    globs = [p.strip() for p in patterns if isinstance(p, str) and p.strip()]
+    except AttributeError:  # ``approvals`` is not a mapping
+        return [_POLICY_UNVERIFIED_DESCRIPTION]
+    globs = list(dict.fromkeys(p.strip() for p in patterns if isinstance(p, str) and p.strip()))
     if not globs:
-        return None
+        return []
     # Two reads of the command: the floors' detection variants (the walk the hardline scan runs under an
     # equal budget) and the deny projections. Each gets its own budget: sharing one left the projections
     # only what the first read had not spent, refusing benign commands the hardline scan reads in full.
     # Code a read did not inspect (eval nested past the limit, a spent budget) refuses, not "no rule matched".
     capped: list[str] = []
+    matched: list[str] = []
     walks = (lambda: _command_detection_variants(command, floors=True, capped=capped),
              lambda: _deny_projection_variants(command, capped))
     try:
@@ -55,26 +56,27 @@ def _match_user_rule(command: str, key: str) -> str | None:
             with _parser_budget.parser_budget(command):
                 for command_variant in walk():
                     candidate = command_variant.lower().strip()
-                    for pattern in globs:
-                        if fnmatch.fnmatchcase(candidate, pattern.lower()):
-                            return pattern
+                    matched += [glob for glob in globs
+                                if glob not in matched and fnmatch.fnmatchcase(candidate, glob.lower())]
+                    if first and matched:
+                        return matched[:1]
     except (_parser_budget.ParserBudgetExceeded, RecursionError):
-        return _PARSER_LIMIT_DESCRIPTION
-    return _PARSER_LIMIT_DESCRIPTION if capped else None
+        return [*matched, _PARSER_LIMIT_DESCRIPTION]
+    return [*matched, _PARSER_LIMIT_DESCRIPTION] if capped else matched
 
 
 def _match_user_deny_rule(command: str) -> str | None:
     """``approvals.deny``: like the hardline floor, a match (or rules that could not be read) blocks
     BEFORE the yolo / mode=off bypass ("never let the agent run this, even under yolo")."""
-    return _match_user_rule(command, "deny")
+    return next(iter(_matching_user_rules(command, "deny", first=True)), None)
 
 
-def _match_user_ask_rule(command: str) -> str | None:
-    """``approvals.ask``: the tier between ``deny`` and the allowlist. A match does not block; it
+def _match_user_ask_rules(command: str) -> list[str]:
+    """Every matching ``approvals.ask`` glob (a saved answer covers one rule only): the tier between ``deny`` and the allowlist. A match does not block; it
     forces the human prompt even under yolo / mode=off ("always show me this one"), and fails
     closed where nobody can answer. Inspired by Claude Cowork, whose per-tool "Restrict to Ask"
     policy keeps prompting inside "Skip all approvals" mode."""
-    return _match_user_rule(command, "ask")
+    return _matching_user_rules(command, "ask")
 
 
 def _ask_rule_finding(pattern: str) -> tuple[str, str]:

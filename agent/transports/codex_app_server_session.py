@@ -778,7 +778,10 @@ class CodexAppServerSession:
                 description += f" — {params['reason']}"
             return params.get("command") or "", description
 
-        return self._run_approval_callback(self._routing.auto_approve_exec, prompt, "exec request")
+        # An ``approvals.ask`` match reaches the human (or is declined) even where a bypass auto-approves.
+        from approval.floors import _match_user_ask_rules
+        auto_approve = self._routing.auto_approve_exec and not _match_user_ask_rules(params.get("command") or "")
+        return self._run_approval_callback(auto_approve, prompt, "exec request")
 
     def _decide_apply_patch_approval(self, params: dict) -> str:
         def prompt() -> tuple[str, str]:

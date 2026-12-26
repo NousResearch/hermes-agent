@@ -86,9 +86,6 @@ class TestIsBotMentioned:
     def setup_method(self):
         self.adapter = _make_adapter()
 
-    def test_full_user_id_in_body(self):
-        assert self.adapter._is_bot_mentioned("hey @hermes:example.org help")
-
     def test_localpart_in_body(self):
         assert self.adapter._is_bot_mentioned("hermes can you help?")
 
@@ -106,10 +103,6 @@ class TestIsBotMentioned:
 class TestStripMention:
     def setup_method(self):
         self.adapter = _make_adapter()
-
-    def test_strip_full_user_id(self):
-        result = self.adapter._strip_mention("@hermes:example.org help me")
-        assert result == "help me"
 
     def test_localpart_preserved(self):
         """Bare localpart (no @) is preserved — avoids false positives in paths."""

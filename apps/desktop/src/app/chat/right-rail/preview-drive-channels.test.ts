@@ -50,6 +50,54 @@ describe('preview script wake scope', () => {
     expect(view.executeJavaScript).not.toHaveBeenCalled()
   })
 
+  it('waits for a guest that has not attached yet, and wakes it once it has', async () => {
+    const view = guest()
+    let attached = false
+
+    view.getWebContentsId = () => {
+      if (!attached) {
+        throw new Error('The WebView must be attached to the DOM')
+      }
+
+      return 42
+    }
+
+    const running = runPreviewGuestScript(view, 'early script')
+    await Promise.resolve()
+    expect(begin).not.toHaveBeenCalled()
+
+    attached = true
+    view.dispatchEvent(new Event('dom-ready'))
+    await expect(running).resolves.toBe('answer')
+    expect(begin).toHaveBeenCalledWith(42)
+    expect(end).toHaveBeenLastCalledWith(17)
+  })
+
+  it('gives up on a guest that never attaches when the action is cancelled', async () => {
+    const view = guest()
+    let attached = false
+
+    view.getWebContentsId = () => {
+      if (!attached) {
+        throw new Error('The WebView must be attached to the DOM')
+      }
+
+      return 42
+    }
+
+    const controller = new AbortController()
+    const rejected = expect(runPreviewGuestScript(view, 'early script', controller.signal)).rejects.toBe('interrupted')
+    controller.abort('interrupted')
+    await rejected
+
+    // Attaching later must not wake the page for a call that is gone.
+    attached = true
+    view.dispatchEvent(new Event('dom-ready'))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(begin).not.toHaveBeenCalled()
+  })
+
   it('holds the lease through the real script promise, releasing on both answers and failures', async () => {
     const view = guest()
     const result = deferred<unknown>()

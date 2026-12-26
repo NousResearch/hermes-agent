@@ -678,6 +678,40 @@ def _check_plugins_in_both_lists(should_fix: bool, f: Finding) -> None:
                                f"memory.provider set), or keep it off with `hermes plugins disable {name}`")
 
 
+@doctor_check("")  # best-effort: an unreadable plugin tree is discovery's finding
+def _check_shadowed_bundled_plugins(should_fix: bool, f: Finding) -> None:
+    """Every copy that discovery accepts as overriding a bundled plugin in the ACTIVE profile (#125437 R),
+    matched by its path as discovered under the profile's plugin root (a linked checkout counts). Agent plugins
+    are loaded here, and one that fails says so with the remedy; dashboard overrides are listed neutrally."""
+    from hermes_cli import plugins_overrides
+    from hermes_cli.plugins import discover_plugins, get_plugin_manager
+    from hermes_constants import get_hermes_home
+
+    root = get_hermes_home() / "plugins"
+    agents = plugins_overrides.agent_overrides(root)
+    dashboards = plugins_overrides.dashboard_overrides(root)
+    if not agents and not dashboards:
+        return
+    _section("Bundled Plugins With an Override")
+    if agents:
+        try:
+            discover_plugins()  # the load is attempted here, as at a start
+        except Exception as exc:  # health: allow BLE001 -- doctor reports; a plugin loader crash must not end the run
+            check_warn("Plugin discovery failed while checking overrides", f"({exc})")
+    manager = get_plugin_manager()
+    for key, path in agents:
+        plugin = manager._plugins.get(key)
+        if plugin is not None and getattr(plugin, "load_failed", False) \
+                and os.path.normcase(os.path.abspath(str(plugin.manifest.path or ""))) == os.path.normcase(os.path.abspath(path)):
+            check_warn(f"{key}: your copy at {path} failed to load", f"({plugin.error})")
+            f.manual_issues.append(plugins_overrides.message(key, path, plugin.error or "unknown error"))
+        else:
+            check_ok(f"{key}: your copy at {path} overrides the built-in copy")
+    for name, path in dashboards:
+        check_ok(f"{name} (dashboard): your copy at {path} overrides the built-in copy",
+                 "(its load errors show in the dashboard log)")
+
+
 @doctor_check("")  # best-effort: profile enumeration must never break doctor
 def _check_profiles(should_fix: bool, f: Finding) -> None:
     from hermes_constants import PROFILE_ID_RE

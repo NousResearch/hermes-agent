@@ -358,8 +358,15 @@ class FallbackSection(SectionSchema):
             min_value=0,
             hint="Set fallback.min_switch_reset_seconds to a non-negative number (0 disables).",
         ),
+        FieldSpec(
+            "on_usage_window",
+            False,
+            FieldKind.BOOL,
+            hint="Set fallback.on_usage_window to true or false.",
+        ),
     )
     min_switch_reset_seconds: float
+    on_usage_window: bool
 
 
 class DatabaseSection(SectionSchema):

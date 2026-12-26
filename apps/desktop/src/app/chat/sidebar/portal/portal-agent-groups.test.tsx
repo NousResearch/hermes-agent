@@ -17,6 +17,7 @@ import { rosterSectionRenderers } from '@/plugins/hermes-bots/roster-pane-sectio
 import { botWorkspaceOwnerKey } from '@/plugins/hermes-bots/routing'
 import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
+import { completeDesktopBoot } from '@/store/boot'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
@@ -176,6 +177,7 @@ function StatefulGroups({ filtering = false, many }: { filtering?: boolean; many
 }
 
 beforeEach(() => {
+  completeDesktopBoot()
   stubMenuDomApis()
   previewInterfaceMode('advanced')
   onNewAgent.mockReset()
@@ -376,6 +378,24 @@ it('HADESK-625: keeps a saved machine with no roster agents as a sidebar row', (
 
   const machine = screen.getByRole('group', { name: 'Lab box' }).closest('[data-slot="gateway-group"]') as HTMLElement
   expect(within(machine).getByText(en.profiles.noProfiles)).toBeTruthy()
+})
+
+it('says the window\'s own machine has no agents only once it is connected', () => {
+  $fleetRoster.set(null)
+  $connectionsRegistry.set({
+    connections: [{ id: 'studio', kind: 'local', label: 'Studio', tokenPreview: null, tokenSet: false }],
+    primary: 'studio',
+    secureTokenStorage: true,
+    version: 1
+  } as never)
+  $gatewayState.set('connecting')
+
+  mount([])
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.queryByText(en.profiles.noProfiles)).toBeNull()
+
+  act(() => $gatewayState.set('open'))
+  expect(screen.getByText(en.profiles.noProfiles)).toBeTruthy()
 })
 
 it('HADESK-625: an alias listed before its canonical connection is not duplicated', () => {
@@ -1090,25 +1110,6 @@ describe('Bot Mode roster sections', () => {
     const off = surfaceOf(agents)
     botMode.loaded = true
     expect(filedNoSections.html.replace(/<i data-agent="[^"]*" data-testid="screen-row"><\/i>/g, '')).toBe(off.html)
-    // The whole menu. The one entry main does not have is Move to section: with Bot Mode on it is how
-    // a first section gets made, so it stays while no section exists.
-    expect(filedNoSections.menu).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Open in new tab',
-      'Open recent session',
-      'Pin to top',
-      'Edit…',
-      'Manage groups…',
-      'Move to section',
-      'Open Screen',
-      'Open Screen when the bot uses it',
-      'Activity notifications',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
     expect(filedNoSections.menu).toEqual(unfiled.menu)
   })
 

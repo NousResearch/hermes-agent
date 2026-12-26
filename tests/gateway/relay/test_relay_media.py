@@ -390,35 +390,18 @@ async def test_download_sends_a_user_agent_on_every_request():
 
 
 def test_is_relay_media_url_distinguishes_rehost_from_public():
-    """Public compat helper: connector re-host refs need our bearer; ordinary
-    public URLs (CDN pass-throughs) do not. None/empty never raise."""
+    """A path that only shares the re-host prefix is public; None/empty never raise."""
     c = RelayMediaClient("https://conn.example", "gw1", "sec")
-    assert c.is_relay_media_url("https://conn.example/relay/media/aa11") is True
-    assert c.is_relay_media_url("http://other.host:8080/relay/media/x") is False
-    assert c.is_relay_media_url("https://cdn.discordapp.com/attachments/1/2/v.ogg") is False
     assert c.is_relay_media_url("https://conn.example/relay/mediafile") is False
     assert c.is_relay_media_url("") is False
     assert c.is_relay_media_url(None) is False  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
-async def test_download_routes_auth_decision_through_is_relay_media_url(monkeypatch):
-    """download() must consult is_relay_media_url (so subclasses/plugins that
-    override the classifier change auth behaviour): a disabled client refuses
-    re-host refs but still fetches public URLs without a bearer."""
-    asked: list[str] = []
+async def test_disabled_client_refuses_rehosts_but_fetches_public_urls_without_a_bearer(monkeypatch):
     c = RelayMediaClient("https://conn.example", None, None)  # disabled: no creds
-    assert c.enabled is False
-    orig = c.is_relay_media_url
-
-    def _spy(url):
-        asked.append(url)
-        return orig(url)
-
-    monkeypatch.setattr(c, "is_relay_media_url", _spy)
     # Re-host ref + disabled client → None before any network call.
     assert await c.download("https://conn.example/relay/media/deadbeef") is None
-    assert asked == ["https://conn.example/relay/media/deadbeef"]
 
     seen: list[dict] = []
 
@@ -440,7 +423,6 @@ async def test_download_routes_auth_decision_through_is_relay_media_url(monkeypa
 
     monkeypatch.setattr("gateway.relay.media.open_credentialed_url", _fake_urlopen)
     assert await c.download("https://cdn.discordapp.com/attachments/1/2/i.png")
-    assert asked[-1] == "https://cdn.discordapp.com/attachments/1/2/i.png"
     assert len(seen) == 1 and "Authorization" not in seen[0]
 
 

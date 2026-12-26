@@ -278,3 +278,15 @@ export function shouldHoldBootProgressForReauth(
 
   return update.error !== latchedMessage
 }
+
+// Main owns Cloud-down classification. Keep structured metadata in boot
+// progress so the renderer need not infer provider state from error text.
+export function cloudBootFailureMetadata(error: unknown) {
+  const failure = error as { isCloudBackendDown?: unknown; statusCode?: unknown } | null
+  const statusCode = failure?.statusCode
+
+  return {
+    isCloudBackendDown: failure?.isCloudBackendDown === true || undefined,
+    statusCode: typeof statusCode === 'number' && Number.isInteger(statusCode) ? statusCode : undefined
+  }
+}

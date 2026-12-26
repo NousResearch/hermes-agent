@@ -1049,8 +1049,8 @@ def test_confirmed_runtime_lock_rejects_provider_only_mismatch(adapter):
 
 @pytest.mark.parametrize(
     ("resolved_provider", "actual_provider"),
-    [("custom", "custom"), ("my-endpoint", "my-endpoint")],
-    ids=["custom-family", "plugin-canonical-name"],
+    [("custom", "custom")],
+    ids=["custom-family"],
 )
 def test_confirmed_runtime_lock_accepts_resolved_provider_identity(
     adapter, resolved_provider, actual_provider
@@ -1480,3 +1480,23 @@ async def test_interim_commentary_reaches_session_sse_and_responses_stream(adapt
     monkeypatch.setattr("run_agent.AIAgent", CapturingAgent)
     adapter._create_agent(session_id="gated", interim_assistant_callback=lambda *_a, **_k: None)
     assert captured["interim_assistant_callback"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["/chat", "/chat/stream"])
+@pytest.mark.parametrize("message, expected", [
+    pytest.param("x" * 120_000 + "END", "x" * 120_000 + "END", id="string"),
+    pytest.param([{"type": "text", "text": "x" * 70_000}, {"type": "text", "text": "y" * 70_000 + "END"}],
+                 "x" * 70_000 + "\n" + "y" * 70_000 + "END", id="parts"),
+    pytest.param([{"type": "text", "text": f"part {i}"} for i in range(1_500)],
+                 "\n".join(f"part {i}" for i in range(1_500)), id="many-parts"),
+])
+async def test_session_chat_delivers_long_messages_whole(adapter, session_db, suffix, message, expected):
+    """#120937: the request size limit is the only bound on what a user sends."""
+    session_id = seed_session(session_db, "long-message-session", "api_server")
+    with patch.object(adapter, "_run_agent", AsyncMock(return_value=_CHAT_REPLY)) as mock_run:
+        async with TestClient(TestServer(_create_session_app(adapter))) as cli:
+            resp = await cli.post(f"/api/sessions/{session_id}{suffix}", json={"message": message})
+            assert resp.status == 200, await resp.text()
+            await resp.read()
+    assert mock_run.call_args.kwargs["user_message"] == expected

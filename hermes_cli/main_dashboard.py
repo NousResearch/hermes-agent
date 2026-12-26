@@ -1259,6 +1259,8 @@ def _resolve_dashboard_web_dist(args, _headless_backend: bool) -> None:
     """
     from hermes_cli.main import PROJECT_ROOT
     from hermes_cli.main_web_build import _build_web_ui
+    from hermes_cli.process_identity import mark_serve_backend
+    mark_serve_backend()  # every backend passes here before its plugins load, whose setup may ask for the role
     skip_build = getattr(args, "skip_build", False)
     if _headless_backend:
         os.environ["HERMES_SERVE_HEADLESS"] = "1"  # set before web_server import

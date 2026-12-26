@@ -68,7 +68,7 @@ def test_managed_install_mode_is_left_alone(config_path, monkeypatch):
 
 
 def test_xai_migration_drops_world_access(config_path):
-    config_path.write_text("principal:\n  provider: xai\n  model: grok-code-fast-1\n", encoding="utf-8")
+    config_path.write_text("model:\n  provider: xai\n  default: grok-code-fast-1\n", encoding="utf-8")
     os.chmod(config_path, 0o666)
     from hermes_cli.config import read_user_config_raw
     issues = find_retired_xai_refs(read_user_config_raw(config_path))

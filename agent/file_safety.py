@@ -96,6 +96,20 @@ def deny_path_under(resolved: str | Path, base: str | Path) -> bool:
     return target == root or target.startswith(root.rstrip(os.sep) + os.sep)
 
 
+def stores_near(stores: tuple[set[str], list[str], list[str]], base: str) -> tuple[set[str], list[str], list[str]]:
+    """*stores* without the directories that can match no direct child of *base* (a resolved directory):
+    a child is in or under a store only when *base* is, or when the store itself lies below *base*. For
+    an entry whose realpath is ``base/name`` only; a link's can be anywhere and needs all of *stores*."""
+    def related(store: str, folded_base: str) -> bool:
+        return (folded_base == store or folded_base.startswith(store.rstrip(os.sep) + os.sep)
+                or store.startswith(folded_base.rstrip(os.sep) + os.sep))
+
+    files, dirs, anchored = stores
+    base_key, base_folded = deny_key(base), base.casefold()
+    return (files, [d for d in dirs if related(deny_key(d), base_key)],
+            [store for store in anchored if related(store, base_folded)])
+
+
 _PSEUDO_FILESYSTEM_WRITE_ROOTS = ("/dev", "/proc", "/sys")
 # Ordinary tmpfs scratch under /dev that programs legitimately write files into.
 _DEV_SCRATCH_ROOT = "/dev/shm"
@@ -324,7 +338,7 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 
 # Home-relative credential directories (POSIX paths). Also dropped from profile exports (hermes_cli.profiles)
 # and hidden by the dashboard Files API.
-HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".config/gcloud")
+HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".codex", ".config/gh", ".config/gcloud")
 
 
 # Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads

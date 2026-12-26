@@ -23,7 +23,7 @@ def check_paths(root: Path, paths: Iterable[str]) -> list[str]:
         if path.is_symlink() or not path.is_file():
             continue
         data = path.read_bytes()
-        if b"\0" in data:
+        if b"\0" in data or b"/bin/bash" not in data:
             continue
         for number, line in enumerate(data.splitlines(), 1):
             if FIXED_BASH.search(line):

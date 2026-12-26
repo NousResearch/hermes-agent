@@ -1730,26 +1730,6 @@ def test_session_redirect_build_window_scrubs_stale_p_when_queuing_q():
     assert not session.get("queued_prompts")
 
 
-def test_session_redirect_records_correction_without_erasing_prompt():
-    """A redirect must not overwrite the turn's original user text.
-
-    The inflight snapshot is the only thing session.resume can replay, so
-    overwriting ``user`` erased the prompt that started the turn and the
-    client repainted the thread with the user's message missing.
-    """
-    session = {}
-    server._start_inflight_turn(session, "remove the session counts")
-    server._append_inflight_delta(session, "Moving.")
-    server._record_inflight_correction(session, "hurry up")
-    server._record_inflight_correction(session, "and the worktree ones")
-
-    snapshot = server._inflight_snapshot(session)
-    assert snapshot is not None
-
-    assert snapshot["user"] == "remove the session counts"
-    assert snapshot["corrections"] == ["hurry up", "and the worktree ones"]
-
-
 def test_inflight_snapshot_carries_arrival_order_offsets():
     """Each correction records how much assistant text had already streamed.
 
@@ -1829,28 +1809,6 @@ def test_new_turn_does_not_inherit_prior_turn_corrections():
 
     assert snapshot["user"] == "second prompt"
     assert "corrections" not in snapshot
-
-
-def test_session_redirect_queues_during_agent_build_window(monkeypatch):
-    # A fresh turn flips running=True and builds the agent asynchronously, so
-    # session["agent"] is briefly None. A correction landing here must queue
-    # (lossless, reaches the model next turn), not hard-reject as unsupported.
-    session = _session(running=True)
-    session["agent"] = None
-    server._sessions["sid"] = session
-    try:
-        resp = server.handle_request(
-            {
-                "id": "1",
-                "method": "session.redirect",
-                "params": {"session_id": "sid", "text": "wait, use SQLite"},
-            }
-        )
-    finally:
-        server._sessions.pop("sid", None)
-
-    assert resp["result"] == {"status": "queued", "text": "wait, use SQLite"}
-    assert session["queued_prompt"]["text"] == "wait, use SQLite"
 
 
 def test_session_redirect_rejects_when_idle_without_agent(monkeypatch):

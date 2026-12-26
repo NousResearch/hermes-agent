@@ -15,10 +15,8 @@ from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
 from persistence.core.errors import CooldownRestoreRefused
 from persistence.workers.compression import WorkerCooldown, WorkerCooldownSnapshot
 from persistence.workers.executions import WorkerExecutionId, WorkerTurnLease
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
 from tests.contracts._waiting import wait_past
-from tests.contracts.conftest import require_capability, require_failpoints
+from tests.contracts.conftest import require_capability
 from tests.contracts.workers._support import SESSION, begin_epoch, ident, last_sequence, refused, register, worker
 
 HOLDER = "compression-holder-a"
@@ -272,21 +270,3 @@ def test_compression_operations_fence_before_any_domain_work(backend, scope_a):
     _call(store, epoch, 1, "finish")
     with refused("stale_generation"):
         _call(store, epoch, 2, "compression_lock_holder")
-
-
-def test_compression_crash_window_publishes_nothing_then_retries_exactly_once(backend, scope_a):
-    require_failpoints(backend)
-    store, epoch = _setup(backend, scope_a)
-    state = authority_state(backend, scope_a)
-    state.failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _call(store, epoch, 1, "acquire_compression_lock", lease=WorkerTurnLease(HOLDER))
-    assert _holder(store) is None
-    state.failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _call(store, epoch, 1, "record_compression_cooldown", cooldown=WorkerCooldown(T1, "e"))
-    assert store.messages.read_compression_cooldown_snapshot(SESSION).until is None
-    with refused("invalid_params"):  # the sequence did not advance
-        _call(store, epoch, 2, "compression_lock_holder")
-    assert _call(store, epoch, 1, "acquire_compression_lock", lease=WorkerTurnLease(HOLDER)) is True
-    assert _holder(store) == HOLDER

@@ -208,6 +208,26 @@ describe('attachPresenceSource', () => {
     expect(presence.get().locked).toBe(false)
   })
 
+  it('holds locked=false during the unlock-screen grace window when the OS still lags behind, then re-locks after PRESENCE_POLL_MS', () => {
+    const window = new FakeWindow()
+    const presence = harness({ platform: 'darwin', windows: [window] })
+
+    presence.osState('locked')
+    presence.power.emit('lock-screen')
+    expect(window.sent.at(-1)).toMatchObject({ locked: true })
+
+    // OS emits unlock-screen while getSystemIdleState still briefly reports 'locked'.
+    presence.power.emit('unlock-screen')
+    expect(window.sent.at(-1)).toMatchObject({ locked: false })
+
+    vi.advanceTimersByTime(PRESENCE_POLL_MS - 1)
+    expect(presence.get().locked).toBe(false)
+
+    // Once a full poll interval has elapsed and the OS still reports locked, reconcile re-locks.
+    vi.advanceTimersByTime(1)
+    expect(presence.get().locked).toBe(true)
+  })
+
   it('keeps the lock event where the OS cannot report a lock screen', () => {
     const presence = harness({ platform: 'linux' })
 

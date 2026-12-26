@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
+from agent import turn_tool_tally
 from agent.error_surface import (
     LAYER_AUTH,
     LAYER_BILLING,
@@ -15,6 +18,8 @@ from agent.error_surface import (
     build_error_surface_from_exception,
     build_error_surface_from_result,
 )
+from agent.managed_worker import accept_result, result_frame
+from gateway.run_turn_runner import _FAILURE_DESCRIPTOR_KEYS
 
 
 # ── build_error_surface_from_result ──────────────────────────────────────
@@ -434,5 +439,69 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
     )
     assert nous_429_surface["provider"] == "nous" and "auth_kind" not in nous_429_surface
     assert before + 40 <= nous_429_surface["resets_at"] <= time.time() + 50
+
+
+@pytest.mark.parametrize(
+    "result_kwargs",
+    [
+        {"reason": "rate_limit", "failure_retryable": True, "failure_resets_at": 1900000000.0},
+        {"reason": "", "error": "stream ended prematurely"},
+        {"reason": "billing", "billing_block": True, "usage_window_message": "Window limit reached.",
+         "failure_resets_at": 1900000000.0},
+        {"reason": "rate_limit", "free_tier": {"kind": "rate_limited", "message": "Slow down"}},
+    ],
+    ids=["rate_limit", "stream_drop", "usage_window", "free_tier_retryable"],
+)
+def test_tools_may_have_run_clears_retryable_on_every_error_surface_branch(result_kwargs):
+    clean = build_error_surface_from_result(_failed_result(**result_kwargs), provider="nous", model="m")
+    assert clean is not None and clean["retryable"] is True
+    assert "tools_may_have_run" not in clean
+
+    after_tools = build_error_surface_from_result(
+        _failed_result(**result_kwargs, tools_may_have_run=True), provider="nous", model="m",
+    )
+    assert after_tools is not None
+    assert after_tools["retryable"] is False
+    assert after_tools["tools_may_have_run"] is True
+    assert "resets_at" not in after_tools
+
+
+def test_turn_tool_tally_exports_tools_may_have_run_through_worker_and_gateway_projection():
+    agent = SimpleNamespace()
+    turn_tool_tally.reset(agent)
+    turn_tool_tally.count_attempt(agent)
+    result = _failed_result("rate_limit", failure_retryable=True, final_response="")
+    turn_tool_tally.export(agent, result)
+    assert result["tools_may_have_run"] is True
+
+    # Full worker-to-owner round trip preserves tools_may_have_run.
+    accepted, _ = accept_result(result_frame(result))
+    assert accepted["tools_may_have_run"] is True
+    # Gateway authority projection keeps every _FAILURE_DESCRIPTOR_KEYS field for error_surface.
+    projected = {k: accepted[k] for k in _FAILURE_DESCRIPTOR_KEYS if k in accepted}
+    projected.update(error=accepted["error"], failure_reason=accepted["failure_reason"])
+    surface = build_error_surface_from_result(projected, provider="nous", model="m")
+    assert surface is not None and surface["retryable"] is False and surface["tools_may_have_run"] is True
+
+
+def test_turn_tool_tally_keeps_retryable_when_all_calls_were_not_started_or_explicitly_false():
+    # All attempted calls stopped before handler -> tools_may_have_run is False, retry stays allowed.
+    agent = SimpleNamespace()
+    turn_tool_tally.reset(agent)
+    tally = turn_tool_tally.count_attempt(agent)
+    turn_tool_tally.count_not_started(tally)
+    not_started = _failed_result("rate_limit", failure_retryable=True)
+    turn_tool_tally.export(agent, not_started)
+    assert not_started["tools_may_have_run"] is False
+    surface = build_error_surface_from_result(not_started, provider="nous", model="m")
+    assert surface is not None and surface["retryable"] is True
+
+    # An explicit False from session_persistence_failed is never overwritten by export even when tally > 0.
+    ran_agent = SimpleNamespace()
+    turn_tool_tally.reset(ran_agent)
+    turn_tool_tally.count_attempt(ran_agent)
+    explicit_false = _failed_result("session_persistence_failed:locked", tools_may_have_run=False)
+    turn_tool_tally.export(ran_agent, explicit_false)
+    assert explicit_false["tools_may_have_run"] is False
 
 

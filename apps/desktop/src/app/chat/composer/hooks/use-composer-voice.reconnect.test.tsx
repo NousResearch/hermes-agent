@@ -80,7 +80,8 @@ vi.mock('@/store/voice-live', () => ({
     return mode !== 'chained' && status?.engines[mode]?.available ? mode : null
   },
   refreshVoiceLiveStatus: vi.fn(async () => mocks.status),
-  selectedVoiceChatMode: (status: null | VoiceLiveStatus) => status?.mode ?? 'chained'
+  selectedVoiceChatMode: (status: null | VoiceLiveStatus) => status?.mode ?? 'chained',
+  voiceLiveStatusFor: () => mocks.status
 }))
 
 vi.mock('@/store/voice-prefs', () => ({

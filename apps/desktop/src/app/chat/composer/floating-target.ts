@@ -78,7 +78,15 @@ const releasePointer = () => {
 function selectionOutsideComposer(): boolean {
   const selection = window.getSelection()
 
-  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+  if (!selection || selection.rangeCount === 0) {
+    return false
+  }
+
+  if (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) {
+    return false
+  }
+
+  if (selection.isCollapsed) {
     return false
   }
 
@@ -228,7 +236,23 @@ function trackPointer(event: PointerEvent) {
     focusSelectedComposer()
   }
 }
+/** Keys the timeline rail moves its roving focus with (timeline-rail.tsx): focus they land on a tick is
+ * the user's keyboard navigation, kept on the tick, never handed to the composer. */
+const TIMELINE_NAVIGATION_KEYS = new Set(['ArrowUp', 'ArrowDown', 'Home', 'End'])
+
+const isTimelineNavigation = (event: KeyboardEvent) =>
+  TIMELINE_NAVIGATION_KEYS.has(event.key) &&
+  event.target instanceof Element &&
+  Boolean(event.target.closest('[data-timeline-index]'))
+
 function trackKey(event: KeyboardEvent) {
+  if (isTimelineNavigation(event)) {
+    // The rail may focus the destination tick after a re-render (virtualized rows), past the keyup.
+    keyboardNavigation = true
+
+    return
+  }
+
   keyboardNavigation = event.type === 'keydown' && event.key === 'Tab' && !event.ctrlKey && !event.metaKey
 }
 

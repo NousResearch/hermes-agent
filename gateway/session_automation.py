@@ -318,6 +318,21 @@ def _queued_tick(row, process, route):
                for identity in _identities([row.request_id]))
 
 
+async def withdraw_read_completions(authority, rows):
+    """Cancel each queued completion whose every process the agent has read since the watcher queued its
+    exit: its turn could only repeat them. True when one was withdrawn, so the caller re-reads the queue."""
+    from terminal_backends.process_registry import process_registry
+    withdrawn = False
+    for row in rows:
+        descriptor = _descriptor(row.payload) if row.status == 'queued' else None
+        raws = descriptor and (descriptor.get('identities') or [descriptor['identity']])
+        if raws and sum(len(identity) > 1 and identity[0] == 'completion'
+                        and process_registry.is_completion_consumed(identity[1])
+                        for identity in _identities(raws)) == len(raws):
+            withdrawn |= await withdraw_queued(authority, row)
+    return withdrawn
+
+
 async def withdraw_queued(authority, row):
     """Cancel a queued *row* the gateway admitted on its own behalf (an automation tick, a Grok Voice
     hand-off the voice cancelled); False when it was claimed or settled first."""
@@ -374,11 +389,14 @@ def _owner(runner, event, authority):
 
 
 def automation_notification_metadata(metadata):
-    """Validate trusted producer category; omit the default from old fingerprints."""
+    """Validate trusted producer category and presentation; omit the defaults from old fingerprints.
+    ``presentation='notice'`` is a Bot Chat producer's (cron's) declaration that its delivery is a
+    background result; a peer DM declares none and paints as the person's words."""
     category = metadata.get('notification_category', 'result')
-    if category not in ('result', 'diagnostic'):
+    if category not in ('result', 'diagnostic') or metadata.get('presentation', 'user') not in ('user', 'notice'):
         raise AuthorityRefusal('invalid_params')
-    return {'notification_category': category} if category == 'diagnostic' else {}
+    return ({'notification_category': category} if category == 'diagnostic' else {}) | (
+        {'presentation': metadata['presentation']} if 'presentation' in metadata else {})
 
 
 _DISPLAY_TEXT_LIMIT = 2000
@@ -413,7 +431,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
 
 
 def admission_display(payload):
@@ -617,10 +635,10 @@ def goal_wake_round(request_id):
     return True, head if sep else None
 
 
-def queued_goal_wakes(rows, route):
+def queued_goal_wakes(rows, route, round_key=None):
     """The route's still-queued /goal continuation rows (never a user's input or another producer's)."""
     return [row for row in rows if row.status == 'queued' and row.principal_id == 'automation:' + route
-            and goal_wake_round(row.request_id) == (True, None)]
+            and goal_wake_round(row.request_id) == (True, round_key)]
 
 
 def restore_origin(event, descriptor):

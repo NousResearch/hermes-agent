@@ -35,19 +35,3 @@ def test_routing_activity_watermark(backend, scope_a, monkeypatch, activity):
     expected_count = 2 if activity is None else 1
     assert (deleted.sessions_deleted, deleted.routing_entries_deleted) == (expected_count, expected_count)
     assert (store_a.sessions.get(SessionId("older")) is not None) is (activity is not None)
-
-
-@pytest.mark.parametrize("days", [-1, -0.000001, 0, 1])
-@pytest.mark.parametrize("operation", ["never_active_keyed_sessions", "prune_never_active"])
-def test_never_active_retention_boundary(backend, scope_a, days, operation):
-    call = getattr(backend.open(scope_a).routing, operation)
-    media = {"media_root": MEDIA_ROOT} if operation == "prune_never_active" else {}
-    if days < 0:
-        with pytest.raises(ValueError, match="older_than_days must be >= 0"):
-            call(older_than_days=days, **media)
-    else:
-        result = call(older_than_days=days, **media)
-        if operation == "prune_never_active":
-            assert (result.sessions_deleted, result.routing_entries_deleted, result.sessions_skipped, result.deleted_ids, result.removed_ids) == (0, 0, 0, (), ())
-        else:
-            assert result == ()

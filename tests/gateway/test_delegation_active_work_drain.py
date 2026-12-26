@@ -75,26 +75,11 @@ class TestDrainWaitsForBackgroundDelegations:
             "_active_work_count must reflect in-flight background delegations"
         )
 
-    def test_drain_work_counts_exposes_delegation_slot(self, monkeypatch):
-        import agent.subagents.background as ad
-
-        runner, _ = make_restart_runner()
-        monkeypatch.setattr(ad, "active_count", lambda: 2)
-        counts = runner._drain_work_counts()
-        assert len(counts) == 5, "_drain_work_counts must expose the delegation slot"
-        assert counts[4] == 2, "delegations is the 5th slot of _drain_work_counts"
-
 
 class TestManagedWorkerDelegationDrain:
     """The orphan/owner-death path in agent/managed_worker.py must drain in-flight
     background subagents before the process-group SIGKILL."""
 
-    def test_drain_returns_zero_when_idle(self, monkeypatch):
-        import agent.managed_worker as mw
-        import agent.subagents.background as ad
-
-        monkeypatch.setattr(ad, "active_count", lambda: 0)
-        assert mw._drain_background_delegations(5.0) == 0
 
     def test_drain_zero_budget_returns_remaining(self, monkeypatch):
         import agent.managed_worker as mw

@@ -9,6 +9,8 @@ import { mainComposerScope } from '@/store/composer'
 import { $queuedPromptsBySession, enqueueQueuedPrompt } from '@/store/composer-queue'
 import { $notifications, clearNotifications } from '@/store/notifications'
 
+import { useConversationFileDrop } from '../hooks/use-conversation-file-drop'
+
 import { handleWindowPaste } from './paste-to-focus'
 import { composerPlainText, RICH_INPUT_SLOT } from './rich-editor'
 import { ComposerSurfaceProvider } from './scope'
@@ -105,7 +107,65 @@ function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
   return event
 }
 
+function DropSurface({ attach, id }: { attach: NonNullable<ChatBarProps['onAttachDroppedItems']>; id: string }) {
+  const { dropHandlers } = useConversationFileDrop({ cwd: null, enabled: true, target: 'main' })
+
+  return (
+    <div data-testid="conversation" {...dropHandlers}>
+      <Harness onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId={id} />
+    </div>
+  )
+}
+
 describe('clipboard file paste', () => {
+  it.each(['conversation', 'form', 'editor'])('scopes a pending %s drop to its original draft', async target => {
+    const staged = Promise.withResolvers<boolean>()
+    const attach = vi.fn<NonNullable<ChatBarProps['onAttachDroppedItems']>>(() => staged.promise)
+    const surface = (id: string) => (
+      <ComposerSurfaceProvider value="drop-surface"><DropSurface attach={attach} id={id} /></ComposerSurfaceProvider>
+    )
+    const { container, getByTestId, rerender } = render(surface('drop-a'))
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    editor.textContent = 'Still adding files'
+    fireEvent.input(editor)
+    const file = new File(['clip'], 'sample.mp4', { type: 'video/mp4' })
+    const dataTransfer = { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' }
+    const zone = target === 'conversation' ? getByTestId('conversation') : target === 'form' ? editor.closest('form')! : editor
+    fireEvent.drop(zone, { dataTransfer })
+    expect(attach).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('Still adding files')
+    const current = attach.mock.calls[0]![1]!
+    expect(current()).toBe(true)
+    rerender(surface('drop-b'))
+    expect(current()).toBe(false)
+    editor.textContent = 'Send B independently'
+    fireEvent.input(editor)
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('')
+    rerender(surface('drop-a'))
+    expect(current()).toBe(false)
+    await act(async () => staged.resolve(true))
+  })
+
+  it.each(['editor', 'form'])('holds Enter while a file dropped on the %s is staging', async target => {
+    const staged = Promise.withResolvers<boolean>()
+    const attach = vi.fn(() => staged.promise)
+    const { container } = render(<Harness onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    editor.textContent = 'Review my clip'
+    fireEvent.input(editor)
+    const file = new File(['clip'], 'sample.mp4', { type: 'video/mp4' })
+    const dataTransfer = { types: ['Files'], files: { length: 1, item: () => file }, items: [], getData: () => '' }
+    fireEvent.drop(target === 'form' ? editor.closest('form')! : editor, { dataTransfer })
+    expect(attach).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('Review my clip')
+    await act(async () => staged.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(composerPlainText(editor)).toBe('')
+  })
+
   it('keeps a busy draft out of the queue until both pasted files finish staging', async () => {
     const first = Promise.withResolvers<boolean>()
     const second = Promise.withResolvers<boolean>()

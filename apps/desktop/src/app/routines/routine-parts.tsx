@@ -97,9 +97,9 @@ export function RoutineBanner({ busy, job, onRetry }: RoutineBannerProps) {
   }
 
   const next =
-    issue === 'overdue'
+    issue === 'overdue' && !job.external_scheduler
       ? copy.banner.overdueHint
-      : job.next_run_at && !routinePaused(job)
+      : job.next_run_at && !job.external_scheduler && !routinePaused(job)
         ? copy.banner.retryAt(formatMoment(job.next_run_at, locale))
         : ''
 

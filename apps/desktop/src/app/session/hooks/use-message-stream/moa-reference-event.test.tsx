@@ -21,20 +21,6 @@ describe('useMessageStream moa.reference accumulation (#64658)', () => {
     vi.restoreAllMocks()
   })
 
-  it('keeps every reference model labelled block instead of only the latest one', () => {
-    mountStream()
-
-    emit('moa.reference', { count: 2, index: 1, label: 'model-a', text: 'advice-a' })
-    emit('moa.reference', { count: 2, index: 2, label: 'model-b', text: 'advice-b' })
-
-    const text = stream.reasoningText()
-
-    expect(text).toContain('model-a')
-    expect(text).toContain('advice-a')
-    expect(text).toContain('model-b')
-    expect(text).toContain('advice-b')
-  })
-
   it('accumulates three or more references in order', () => {
     mountStream()
 

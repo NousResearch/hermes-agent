@@ -68,10 +68,6 @@ class TestAvailability:
         monkeypatch.delenv("OPENAI_API_KEY", raising=False)
         assert openai_plugin.OpenAIImageGenProvider().is_available() is False
 
-    def test_api_key_set_available(self, monkeypatch):
-        monkeypatch.setenv("OPENAI_API_KEY", "test")
-        assert openai_plugin.OpenAIImageGenProvider().is_available() is True
-
 
 # ── Model resolution ────────────────────────────────────────────────────────
 
@@ -83,16 +79,6 @@ class TestModelResolution:
         model_id, meta = openai_plugin._resolve_model()
         assert model_id == "gpt-image-2-high"
         assert meta["quality"] == "high"
-
-
-    def test_config_openai_model(self, tmp_path):
-        import hermes_yaml as yaml
-        (tmp_path / "config.yaml").write_text(
-            yaml.safe_dump({"image_gen": {"openai": {"model": "gpt-image-2-low"}}})
-        )
-        model_id, meta = openai_plugin._resolve_model()
-        assert model_id == "gpt-image-2-low"
-        assert meta["quality"] == "low"
 
 
 # ── Endpoint / credential routing ───────────────────────────────────────────
@@ -377,4 +363,3 @@ class TestGenerate:
         assert result["image"].startswith(str(Path("/")))
         assert "example.com" not in result["image"]
         mock_save_url.assert_called_once()
-

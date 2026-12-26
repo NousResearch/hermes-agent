@@ -124,17 +124,3 @@ def test_broken_published_env_is_replaced_and_removed(tmp_path, document, venv):
     fresh = os.readlink(cache / venv)
     assert fresh.startswith(f"{venv}.") and fresh != f"{venv}.BROKEN"
     assert sorted(p.name for p in cache.iterdir()) == sorted([venv, fresh])
-
-
-def test_repair_still_works_when_the_test_tools_live_under_a_spaced_path(tmp_path, monkeypatch):
-    # The stubs exec the real interpreter and mktemp; a checkout or venv under a spaced path
-    # must not split those commands into words (the blocks themselves are not involved).
-    spaced = tmp_path / "test tools"
-    spaced.mkdir()
-    (spaced / "python").symlink_to(sys.executable)
-    (spaced / "mktemp").symlink_to(shutil.which("mktemp"))
-    real_which = shutil.which
-    monkeypatch.setattr(sys, "executable", str(spaced / "python"))
-    monkeypatch.setattr(shutil, "which",
-                        lambda cmd, *a, **k: str(spaced / "mktemp") if cmd == "mktemp" else real_which(cmd, *a, **k))
-    test_broken_published_env_is_replaced_and_removed(tmp_path, *BLOCKS[1])

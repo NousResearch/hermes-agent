@@ -335,3 +335,43 @@ def test_codex_app_server_background_compaction_touches_in_memory_only(trigger, 
     assert agent.touch_calls[0] == "context compression started"
     assert agent.touch_calls[-1] == "context compression completed"
     assert agent.touch_persists == [persist] * len(agent.touch_calls)
+
+
+def test_forced_codex_compaction_defers_preflight_until_the_next_real_reading():
+    """Manual /compress (hermes mode): the compact turn's reading (codex's post-install estimate) must not
+    consume the post-compaction verdict, or the follow-up preflight re-compacts on the mirror's rough figure."""
+    from unittest.mock import patch
+
+    from agent.context_compressor import ContextCompressor
+
+    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+        compressor = ContextCompressor(model="test-model", quiet_mode=True)
+    compressor.update_from_response({"prompt_tokens": 90_000, "completion_tokens": 10})
+    estimate = {"inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningOutputTokens": 0,
+                "totalTokens": 12_000}
+    agent = DummyAgent(TurnResult(thread_id="thread-1", turn_id="compact-1", compacted=True,
+                                  token_usage_last=estimate), auto_compaction="hermes")
+    agent.context_compressor = compressor
+    for name, value in dict(model="test-model", provider="openai-codex", base_url="", api_key="", _session_db=None,
+                            session_api_calls=0, session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_cost_source="none", session_prompt_tokens=0, session_completion_tokens=0,
+                            session_total_tokens=0, session_input_tokens=0, session_output_tokens=0,
+                            session_cache_read_tokens=0, session_cache_write_tokens=0,
+                            session_reasoning_tokens=0).items():
+        setattr(agent, name, value)
+    rough = compressor.threshold_tokens + 30_000
+
+    compress_context(agent, [], "", force=True, task_id="t")
+
+    assert agent._codex_session.calls == 1 and compressor.compression_count == 1
+    assert agent.session_api_calls == 1
+    assert compressor.awaiting_real_usage_after_compression is True
+    assert compressor.should_defer_preflight_to_real_usage(rough) is True
+
+    # Success control: a real over-threshold reading on the compacted thread lets compaction fire again.
+    from agent.codex_runtime import _record_codex_app_server_usage
+    _record_codex_app_server_usage(agent, SimpleNamespace(
+        token_usage_last={"inputTokens": rough, "outputTokens": 10, "totalTokens": rough + 10},
+        model_context_window=None))
+    assert compressor.awaiting_real_usage_after_compression is False
+    assert compressor.should_compress(rough) is True

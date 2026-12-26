@@ -14,6 +14,7 @@ function authority(overrides: Partial<UserDeviceAuthorityDeps> = {}) {
   const subject = new UserDeviceAuthority({
     deviceId: DEVICE,
     execHost: () => ({ env: { PATH: process.env.PATH }, isWindows: false, spawnCwd: process.cwd() }),
+    defaultMode: 'unset',
     now: () => clock,
     run: runDeviceExec,
     shell: () => '/bin/bash',

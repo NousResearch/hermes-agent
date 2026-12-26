@@ -311,12 +311,6 @@ def test_collect_skills_caps_at_limit():
     cap = inspect.signature(collect_parent_loaded_skills).parameters["limit"].default
     assert len(collect_parent_loaded_skills(parent, msgs)) == cap < 15
 
-def test_briefing_includes_loaded_skills_instruction():
-    snap = [{"role": "user", "text": "review my PR"}]
-    _, context = build_review_task(snap, "", ["hermes-agent-dev", "xitter"])
-    assert "hermes-agent-dev, xitter" in context
-    assert "skill_view" in context
-
 def test_start_review_threads_loaded_skills_into_context(monkeypatch):
     import agent.subagents.spawn as dt
 

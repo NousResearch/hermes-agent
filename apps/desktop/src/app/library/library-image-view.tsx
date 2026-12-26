@@ -90,7 +90,7 @@ export function ImagePreview(props: ImagePreviewProps) {
   const copy = useLibraryCopy()
   const item = items[index]!
   const chat = chatOfItem(chats, item)
-  const { failed, src } = useItemImageSrc(item, chat)
+  const { failed, src } = useItemImageSrc(item, chat, 'open')
   const [zoom, setZoom] = useState<null | number>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
 
@@ -232,7 +232,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
   const copy = useLibraryCopy()
   const item = items[index]!
   const chat = chatOfItem(chats, item)
-  const { failed, src } = useItemImageSrc(item, chat)
+  const { failed, src } = useItemImageSrc(item, chat, 'open')
 
   return (
     <DialogPrimitive.Root onOpenChange={open => !open && onClose()} open>
@@ -264,13 +264,13 @@ export function ImageLightbox(props: ImageLightboxProps) {
                 )}
               </p>
             </div>
-            <Button onClick={() => onOpenChat(item)} size="sm">
-              <PixelIcon name="message" />
-              {copy.openChat}
-            </Button>
             <Button onClick={() => onDownload(item)} size="sm" variant="secondary">
               <PixelIcon name="download" />
               {copy.download}
+            </Button>
+            <Button onClick={() => onOpenChat(item)} size="sm">
+              <PixelIcon name="message" />
+              {copy.openChat}
             </Button>
             <DialogPrimitive.Close asChild>
               <Button aria-label={copy.close} size="icon" variant="ghost">

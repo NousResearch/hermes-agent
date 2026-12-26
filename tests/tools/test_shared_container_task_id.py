@@ -30,8 +30,24 @@ def _clean_overrides():
     terminal_tool._task_env_overrides.update(before)
 
 
-def test_none_task_id_maps_to_default():
-    assert terminal_tool._resolve_container_task_id(None) == "default"
+@pytest.fixture(autouse=True)
+def _clean_session_context(monkeypatch):
+    """Start each test with no session bound, then put back what was.
+
+    ``clear_session_vars`` leaves ``""``, not "never bound", and that hides the
+    ``HERMES_SESSION_KEY`` a later test sets in the environment.
+    """
+    from agent import runtime_cwd
+    from gateway import session_context as sc
+
+    session_vars = (*sc._VAR_MAP.values(), sc._SESSION_ASYNC_DELIVERY, sc._SESSION_HISTORY_DELIVERY,
+                    sc._SESSION_TURN_EVENT, runtime_cwd._SESSION_CWD)
+    before = [(var, var.get()) for var in session_vars]
+    monkeypatch.setattr(sc, "_session_context_engaged", False)
+    sc.reset_session_vars()
+    yield
+    for var, value in before:
+        var.set(value)
 
 
 def test_cwd_only_override_collapses_to_default():

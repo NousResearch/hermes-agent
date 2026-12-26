@@ -6,7 +6,7 @@ import json
 import sqlite3
 from typing import Any, Mapping, Sequence
 
-from persistence.authority.admissions import AdmissionRecord, AdmissionResult, AdmissionWait, wait_view
+from persistence.authority.admissions import AdmissionRecord, AdmissionResult, AdmissionWait, SteerEvidence, wait_view
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 from session_rules.api_payloads import compacted_api_payload
@@ -85,6 +85,9 @@ class AdmissionReadsMixin:
         if held is None or row is None:
             return None
         return wait_view(row["admission_id"], held, row["status"], row["owner_epoch"], row["generation"])
+
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
+        return self._committed()["meta"].get(rows._evidence_key(admission_id))
 
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:
         selected = rows.session_rows(self._committed(), session_id)

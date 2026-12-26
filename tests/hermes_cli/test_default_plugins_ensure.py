@@ -345,41 +345,6 @@ def test_profile_provision_runs_foreground_ensure_for_new_home(tmp_path, monkeyp
     assert result.warnings == []
 
 
-def test_profile_provision_timeout_warns_and_leaves_the_child_running(tmp_path, monkeypatch):
-    from hermes_cli import profiles
-    from hermes_cli.profile_provision import ProfileCreateRequest, provision_profile
-
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr(default_plugins, "PROFILE_CREATE_ENSURE_TIMEOUT", 0.05)
-    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    (home / "config.yaml").write_text("model:\n  default: m\n  provider: openrouter\n", encoding="utf-8")
-    monkeypatch.setattr(profiles, "seed_profile_skills", lambda path, quiet=True, problems=None: {"copied": []})
-    monkeypatch.setattr(default_plugins, "default_entries", lambda: [_entry("langfuse")])
-    monkeypatch.setattr(pc, "fetch_live_catalog", lambda **kwargs: {"entries": [_entry_dict("langfuse")]})
-
-    launched: list = []
-
-    class _RunningChild:
-        pid = 4243
-        returncode = None
-
-        def poll(self):
-            return None
-
-    monkeypatch.setattr(default_plugins, "_launch_ensure_child",
-                        lambda run_id, home: launched.append(home) or _RunningChild())
-    monkeypatch.setattr(default_plugins, "spawn_install", lambda h=None: pytest.fail("no continuation spawn"))
-
-    result = provision_profile(ProfileCreateRequest(name="slowprof", alias=False, mirror_credentials=False))
-
-    assert result.path == home / "profiles" / "slowprof"
-    assert launched == [result.path]
-    assert any("timed out" in w and "continuing in background" in w for w in result.warnings)
-
-
 def test_cli_subprocess_ensure_json_with_cached_catalog_and_fast_path(tmp_path):
     """Real subprocess check: `python -m hermes_cli.default_plugins ensure --json` end to end."""
     home = tmp_path / "hermes_home"

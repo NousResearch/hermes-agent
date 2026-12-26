@@ -28,8 +28,8 @@ import { useSearchParams } from "react-router";
 import { ChatWorkspacePicker } from "@/components/ChatWorkspacePicker";
 import { useI18n } from "@/i18n";
 import { api, type SessionInfo } from "@/lib/api";
-import { pollSessionData } from "@/lib/session-refresh";
 import { cn, timeAgo } from "@/lib/utils";
+import { pollWhileVisible } from "@/lib/visible-poll";
 
 const SESSION_LIMIT = 30;
 const SESSION_REFRESH_MS = 20_000;
@@ -96,7 +96,7 @@ export function ChatSessionList({
   useEffect(() => {
     if (!isActive) return;
     let first = true;
-    return pollSessionData(SESSION_REFRESH_MS, async (signal) => {
+    return pollWhileVisible(SESSION_REFRESH_MS, [async (signal) => {
       // Only mount, profile changes and explicit refreshes spin the button.
       const foreground = first;
       first = false;
@@ -116,7 +116,7 @@ export function ChatSessionList({
       } finally {
         if (foreground && !signal.aborted) setLoading(false);
       }
-    });
+    }]);
   }, [isActive, scopeKey, reloadNonce]);
 
   // Picking a row sets `/chat?resume=<id>`. Re-picking the row already in

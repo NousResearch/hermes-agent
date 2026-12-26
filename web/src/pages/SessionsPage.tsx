@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatSessionPruneResult } from "@/lib/session-prune";
-import { pollSessionData, shouldRefreshSessions } from "@/lib/session-refresh";
+import { shouldRefreshSessions } from "@/lib/session-refresh";
 import {
   importSummary,
   parseImportSessions,
@@ -44,6 +44,7 @@ import type {
   StatusResponse,
 } from "@/lib/api";
 import { isoTimeAgo, timeAgo } from "@/lib/utils";
+import { pollWhileVisible } from "@/lib/visible-poll";
 import { Markdown } from "@/components/Markdown";
 import {
   AUTOMATION_SESSION_SOURCES,
@@ -1056,8 +1057,7 @@ export default function SessionsPage() {
   useEffect(() => {
     let lastStatus: string | undefined;
     let lastRecent: string | undefined;
-    return pollSessionData(
-      5000,
+    return pollWhileVisible(5000, [
       (signal) => api.getStatus().then((next) => {
         if (signal.aborted) return;
         // Other status fields (e.g. heartbeat age) change even on an idle dashboard.
@@ -1089,7 +1089,7 @@ export default function SessionsPage() {
         lastRecent = key;
         setRecentSessions(recent);
       }).catch(() => {}),
-    );
+    ]);
   }, [loadSessions, sessionQueryOptions]);
 
   useEffect(() => {

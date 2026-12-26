@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import psutil
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
@@ -573,7 +574,10 @@ def test_stdio_spawn_does_not_claim_an_unrelated_command(hermes_home, monkeypatc
         assert mcp_servers_ready() == ["solo"]
         assert len(commands) == 1 and commands[0].poll() is None
         [server] = get_runtime_store().servers.values()
-        assert server._stdio_child_pids == {int(marker.read_text())}
+        server_pid = int(marker.read_text())
+        if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+            server_pid = psutil.Process(server_pid).ppid()  # a venv's python.exe runs the real one as its child
+        assert server._stdio_child_pids == {server_pid}
     finally:
         for command in commands:
             command.communicate(timeout=10)

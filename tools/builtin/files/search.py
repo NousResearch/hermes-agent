@@ -746,7 +746,7 @@ class Searcher:
                 exit_code = 124
                 break
         if proc.poll() is None:
-            _kill_process_group_posix(proc)  # native lane is POSIX-only (gate above)
+            _kill_process_group_posix(proc, fast_poll=exit_code is None and bounded.is_set())
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:

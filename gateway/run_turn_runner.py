@@ -942,12 +942,25 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if self._approval_owner is not None:
             authority, session_id, generation = self._approval_owner
             authority.check_approval_generation(session_id, generation)
+        # Note whether the request is still pending before the chat card goes out: an answer
+        # that lands during delivery settles the gate entry before register_approval can
+        # observe it, so the Desktop card would otherwise stay open with nothing to withdraw it.
+        request_id = approval_data.get("request_id")
+        was_pending = False
+        if self._approval_owner is not None and request_id:
+            from approval.gate import list_gateway_approvals
+            was_pending = any(entry.get("request_id") == request_id
+                              for entry in list_gateway_approvals(self._ctx.session_key))
         # A native decline must finish before any observer can authorize work.
         self._render_approval_sync(approval_data)
         if self._approval_owner is not None:
             from gateway import local_viewer_events
             authority.register_approval(session_id, generation, self._ctx.session_key, approval_data,
                                         timeout_s=local_viewer_events.prompt_timeout_s(self, "approval"))
+            if was_pending and not any(entry.get("request_id") == request_id
+                                       for entry in list_gateway_approvals(self._ctx.session_key)):
+                # Answered while the card was being delivered: withdraw the Desktop card now.
+                authority.sessions[session_id].controls.snapshot(session_id, generation)
 
     def _render_approval_sync(self, approval_data: dict, *, background=False) -> None:
         """Send the approval request from the agent thread: the adapter's interactive button

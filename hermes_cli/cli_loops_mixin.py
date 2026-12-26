@@ -463,11 +463,11 @@ class CLILoopsMixin:
     def _queue_enqueue(self, text: str) -> None:
         from cli import _cprint
         payload = queued_text(self._expand_paste_references(text), _slash_origin.get() or text)
+        from hermes_cli import gateway_queue
         store = self._gateway_queue_store() if self._agent_running else None
-        if store is not None:
+        if store is not None and not gateway_queue.local_input_waits(self):
             # #134889 N5: the gateway's durable FIFO holds it (committed at accept, kept across an owner
             # restart, run once after the current turn), never this process.
-            from hermes_cli import gateway_queue
             try:
                 gateway_queue.submit_queued(self, store, payload)
             except gateway_queue.QueueOutcomeUnknown as exc:  # sent, no answer: it may be queued

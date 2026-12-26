@@ -78,6 +78,10 @@ def _codex_lines():
         },
         # developer/system payloads must never be imported
         message("developer", "input_text", "<skills_instructions>secret system stuff"),
+        message(
+            "user", "input_text",
+            "# AGENTS.md instructions for /home/user/repo\n\n<INSTRUCTIONS>\nRun the local tests.\n</INSTRUCTIONS>",
+        ),
         message("user", "input_text", "<recommended_plugins>\ninjected wrapper"),
         message("user", "input_text", "Summarize the transcripts please."),
         message("assistant", "output_text", "Reading them one at a time."),
@@ -174,6 +178,29 @@ def test_parse_codex_session(tmp_path):
     assert "recommended_plugins" not in all_text
     # tool call summarized in assistant text
     assert "[ran tool: shell]" in all_text
+
+
+def test_codex_import_distinguishes_project_context_from_pasted_instructions(tmp_path):
+    instructions = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse tabs.\n</INSTRUCTIONS>"
+    question = "Could you explain this file?"
+    path = tmp_path / "rollout-instructions.jsonl"
+    context = "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"
+    rows = [
+        {"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text} for text in (instructions, context, question)],
+        }},
+        {"type": "response_item", "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "Use tabs."}, {"type": "input_text", "text": instructions}],
+            "internal_chat_message_metadata_passthrough": {
+                "content_item_kinds": ["agents_md.instructions", "user.text"],
+            },
+        }},
+    ]
+    path.write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+
+    assert parse_codex_session(path)["turns"] == [{"role": "user", "content": f"{question}\n\n{instructions}"}]
 
 
 def test_malformed_lines_are_skipped(tmp_path):
@@ -278,8 +305,9 @@ def test_import_codex_session(tmp_path, gateway):
     assert row["cwd"] == str(tmp_path)
     assert row["message_count"] == 4
     title = gateway.store.sessions.get_title(session_id)
-    assert title.startswith("Imported from Codex CLI: ")
+    assert title == "Imported from Codex CLI: Summarize the transcripts please."
     messages = transcript_rows(gateway.store, session_id)
+    assert messages[0]["content"] == "Summarize the transcripts please."
     _assert_alternating(messages)
 
 

@@ -23,6 +23,11 @@ _WRAPPER_TAG_RE = re.compile(
     r"skills_instructions|permissions[_-]instructions|turn_context|"
     r"command-name|command-message|local-command-stdout|system-reminder)\b", re.IGNORECASE)
 
+# Codex frames project instructions as a user input block, optionally scoped to a directory.
+_CODEX_AGENTS_MD = re.compile(
+    r"# AGENTS\.md instructions(?: for [^\r\n]+)?\r?\n\r?\n"
+    r"<INSTRUCTIONS>\r?\n.*\r?\n</INSTRUCTIONS>", re.DOTALL)
+
 _TITLE_MAX = 60
 _SOURCE_LABELS = {"claude": "Claude Code", "codex": "Codex CLI"}
 _SOURCE_DB_NAMES = {"claude": "claude-code", "codex": "codex-cli"}
@@ -106,13 +111,36 @@ def _merge_turns(raw_turns: list[tuple[str, str]]) -> list[dict[str, str]]:
     return merged
 
 
-def _message_turn(message: Any) -> Optional[tuple[str, str]]:
+def _codex_user_text(message: dict, blocks: list) -> str:
+    """Filter context before joining blocks. An explicit user.text can quote the entire wrapper."""
+    metadata = message.get("internal_chat_message_metadata_passthrough")
+    kinds = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+    if not isinstance(kinds, list) or len(kinds) != len(blocks):
+        kinds = [None] * len(blocks)
+    parts = []
+    for block, kind in zip(blocks, kinds):
+        text = _block_text(block).strip()
+        if not text or kind == "agents_md.instructions":
+            continue
+        if kind != "user.text" and (_WRAPPER_TAG_RE.match(text) or _CODEX_AGENTS_MD.fullmatch(text)):
+            continue
+        parts.append(text)
+    return "\n\n".join(parts)
+
+
+def _message_turn(message: Any, *, codex: bool = False) -> Optional[tuple[str, str]]:
     """Normalize one message dict into a ``(role, text)`` turn, or None when it is not importable."""
     role = message.get("role") if isinstance(message, dict) else None
     if role not in ("user", "assistant"):
         return None
-    text = _flatten_blocks(message.get("content"))
-    return None if not text or (role == "user" and _WRAPPER_TAG_RE.match(text.lstrip())) else (role, text)
+    content = message.get("content")
+    if codex and role == "user" and isinstance(content, list):
+        text = _codex_user_text(message, content)
+    else:
+        text = _flatten_blocks(content)
+        if role == "user" and _WRAPPER_TAG_RE.match(text.lstrip()):
+            return None
+    return (role, text) if text else None
 
 
 def _first_user_line(turns: list[tuple[str, str]]) -> Optional[str]:
@@ -162,7 +190,7 @@ def parse_codex_session(path: Path) -> dict[str, Any]:
                 session_id = sid
         elif otype == "response_item":
             ptype = payload.get("type")
-            if ptype == "message" and (turn := _message_turn(payload)):  # developer/system payloads skipped
+            if ptype == "message" and (turn := _message_turn(payload, codex=True)):  # developer/system payloads skipped
                 turns.append(turn)
             elif ptype in ("custom_tool_call", "function_call", "local_shell_call"):
                 # Assistant activity; merged into neighbours later. Tool outputs / reasoning skipped.

@@ -34,6 +34,7 @@ from agent.file_safety import (
 )
 from hermes_cli import web_server_file_tickets as file_tickets
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.credential_store_files import GATEWAY_STORE_COPY_RE, TOKEN_STORE_FILES, USER_WRITTEN_TOKEN_FILES
 from hermes_platform.resolver.git import resolve_usable_git
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PROXY_TOKEN_FILE, SECRET_CACHE_STORES
 from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
@@ -105,6 +106,8 @@ _SENSITIVE_MANAGED_FILE_BASENAMES = frozenset({
     "webhook_subscriptions.json", *HOME_ENV_FILES, "vault.key", "vault.json.enc",
     *(PurePosixPath(store).name for store in SECRET_CACHE_STORES),  # secret caches, Photon sidecar token
     PROXY_TOKEN_FILE,  # `hermes proxy start` caller token
+    # A store in a subfolder (proxy/ca.key) is refused only under a Hermes home, by credential_locations().
+    *(store for store in (*TOKEN_STORE_FILES, *USER_WRITTEN_TOKEN_FILES) if "/" not in store),
     *HOME_CREDENTIAL_FILES,  # ~/.netrc, ~/.npmrc, ~/.git-credentials, ... (file_safety's write guard)
 })
 
@@ -136,7 +139,7 @@ def _is_sensitive_filename(name: str) -> bool:
     lowered = name.lower()
     if lowered == ".env" or lowered.startswith(".env.") or lowered == ".envrc":
         return True
-    return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES
+    return lowered in _SENSITIVE_MANAGED_FILE_BASENAMES or bool(GATEWAY_STORE_COPY_RE.fullmatch(lowered))
 
 
 def _is_sensitive_path(path: PurePath) -> bool:
@@ -1227,7 +1230,8 @@ async def fs_list(path: str, request: Request, profile: Optional[str] = None):
         except Exception as exc:
             _raise_fs_backend_error(exc)
         # Entry paths are the SSH host's own: hide its credential stores as the local scan does.
-        listing["entries"] = [e for e in listing["entries"] if not _is_sensitive_path(PurePosixPath(e["path"]))]
+        listing["entries"] = [e for e in listing["entries"] if not any(
+            _is_sensitive_path(PurePosixPath(p)) for p in (e["path"], e.pop("resolvedPath", e["path"])))]
         return listing
     target = _agent_fs_path(path, profile_home=_fs_profile_home(profile))
     await asyncio.to_thread(_hosted_fs_read_guard, target, request)

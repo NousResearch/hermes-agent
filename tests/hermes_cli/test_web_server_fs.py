@@ -83,6 +83,38 @@ def test_fs_list_hides_credential_stores_on_ssh_backend(client, monkeypatch):
     assert ssh_dir["entries"] == []
 
 
+@pytest.mark.platforms("posix")
+def test_an_ssh_listing_vets_where_a_link_leads(client, monkeypatch, tmp_path):
+    """A link to a credential store, and the store listed through that link, are hidden as the local scan
+    hides them; a link to an ordinary folder lists as before."""
+    import subprocess
+
+    class LocalShellEnv:
+        cwd = _remote_home = str(tmp_path)
+        timeout = 10
+
+        def execute(self, command, **_kwargs):
+            proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=False)
+            return {"output": proc.stdout, "returncode": proc.returncode}
+
+    for rel in (".ssh/id_test", "docs/a b.txt"):
+        (tmp_path / rel).parent.mkdir()
+        (tmp_path / rel).write_text("x", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    for name, target in {"keys": ".ssh", "key.txt": ".ssh/id_test", "docs": "docs", "gone": "missing"}.items():
+        (work / name).symlink_to(tmp_path / target)
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: ssh_workspace_fs.SshWorkspaceFs(LocalShellEnv()))
+
+    def entries(path: Path) -> list[dict]:
+        return client.get("/api/fs/list", params={"path": str(path)}).json()["entries"]
+
+    assert entries(work / "keys") == []
+    assert [entry["name"] for entry in entries(work)] == ["docs", "gone"]
+    assert entries(work / "docs") == [
+        {"name": "a b.txt", "path": str(work / "docs" / "a b.txt"), "isDirectory": False}]
+
+
 def test_fs_routes_workspace_reads_to_ssh_backend(client, monkeypatch):
     calls = []
 

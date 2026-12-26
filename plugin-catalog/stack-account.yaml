@@ -1,0 +1,18 @@
+name: stack-account
+title: STACK Account
+repo: https://github.com/getstack-run/hermes-plugin
+sha: 04572d78e03bfff325bfcb9c831481387e8f1a15
+version: "1.0.0"
+description: "Gives a Hermes agent an account of its own through STACK's MCP server (https://mcp.getstack.run/mcp, OAuth sign-in, no keys in config): an email inbox, phone calls and texts, checkout with the user's own card, a wallet, a cloud computer, postcards and letters, and parts made to order. Bundles five skills: design-and-make, buy-online, phone-call, send-post and run-an-inbox. Agent Plugins v1 package, configuration only. Disclosure: no local code; every tool call goes to STACK and to the supplier of that service. The tools act in the real world: they call and email real people, send post and order goods. The package marks the server untrusted, so Hermes asks before any tool that is not read-only. The user approves every card payment on their own device. Needs a free STACK account (1,000 actions a month, then $0.004 an action); numbers, calls, post and computers are paid from credit the user adds, from $5. The tool list is served by STACK at runtime and is not covered by the pinned sha."
+maintainer: getstack-run
+tier: community
+category: tools
+docs_url: https://getstack.run/docs
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

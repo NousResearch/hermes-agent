@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 PRIVATE_KEY = ('editor_mcp',)
 _HELD_LOCK = threading.Lock()
 _RELIST_TIMEOUT = 5  # seconds an admission start waits on a held server's tools/list
+_DEFAULT_EDITOR_TOOL_TIMEOUT = 30  # default tool-call cap when timeouts.mcp.tool_call is unset
 
 
 def _json(value):
@@ -126,8 +127,15 @@ def _frozen_toolset(data, toolset):
     return toolset.startswith(f"mcp-editor_{hashlib.sha256(data['scope'].encode()).hexdigest()[:20]}_")
 
 
+def _editor_tool_timeout() -> float:
+    from agent.deadline import MAX_SAFE_TIMEOUT_S, resolve_timeout
+    resolved = resolve_timeout('mcp.tool_call', default=_DEFAULT_EDITOR_TOOL_TIMEOUT)
+    return MAX_SAFE_TIMEOUT_S if resolved is None else resolved
+
+
 def _configs(servers, names, cwd):
     configs = {}
+    tool_timeout = _editor_tool_timeout()
     for i, name in names.items():
         spec = servers[i]
         if spec.get('type', 'stdio') == 'stdio':
@@ -138,7 +146,7 @@ def _configs(servers, names, cwd):
             if spec['type'] == 'sse':
                 config['transport'] = 'sse'
         # One bounded eager discovery; no lazy or late schema refresh.
-        config.update(connect_timeout=5, timeout=30, lazy=False)
+        config.update(connect_timeout=5, timeout=tool_timeout, lazy=False)
         configs[name] = config
     return configs
 

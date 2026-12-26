@@ -29,8 +29,8 @@ const mkTarget = (overrides: Partial<RemoteLaunchTarget> = {}): RemoteLaunchTarg
 })
 
 function setupDesktop(target: RemoteLaunchTarget | null, opts: { fresh?: boolean; search?: string; browser?: boolean } = {}) {
-  const listeners: Record<string, Array<() => void>> = { logout: [], changed: [], applied: [] }
-  const reg = (name: string) => (fn: () => void) => { listeners[name].push(fn); return () => {} }
+  const listeners: Record<string, Array<(detail?: unknown) => void>> = { logout: [], changed: [], applied: [] }
+  const reg = (name: string) => (fn: (detail?: unknown) => void) => { listeners[name].push(fn); return () => {} }
   window.history.replaceState(null, '', opts.search ? `/${opts.search}` : '/')
   if (opts.browser) {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
@@ -267,6 +267,38 @@ describe('remote-launch single picture', () => {
       saveLive(target, [{ id: 's2', connection_id: 'conn-a' }], 's2', [])
       expect(localStorage.getItem(KEY)).toBeNull()
     }
+  })
+
+  it.each([
+    { detail: { connectionId: 'conn-b', reason: 'saved' }, event: 'changed', keeps: true, name: 'a gateway being added' },
+    { detail: { connectionId: 'conn-a', reason: 'saved' }, event: 'changed', keeps: true, name: 'this gateway being renamed' },
+    { detail: { connectionId: 'conn-b', reason: 'removed' }, event: 'changed', keeps: true, name: 'another gateway being removed' },
+    { detail: { connectionId: 'conn-b', reason: 'updated' }, event: 'changed', keeps: true, name: 'another gateway being edited' },
+    { detail: { profile: 'work' }, event: 'applied', keeps: true, name: 'another profile moving' },
+    { detail: { connectionId: 'conn-a', reason: 'removed' }, event: 'changed', keeps: false, name: 'this gateway being removed' },
+    { detail: { connectionId: 'conn-a', reason: 'updated' }, event: 'changed', keeps: false, name: 'this gateway being edited' },
+    { detail: { profile: 'default' }, event: 'applied', keeps: false, name: 'this profile moving' },
+    { detail: {}, event: 'applied', keeps: false, name: 'an apply that names no profile' }
+  ])('$name: the picture, the chats on screen and later saves survive: $keeps', ({ detail, event, keeps }) => {
+    const target = mkTarget()
+    setupDesktop(target)
+    installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))
+    saveLive(target, [{ id: 's1', connection_id: 'conn-a' }], 's1', [])
+
+    _resetRemoteLaunchForTests()
+    $connection.set(null)
+    $gatewayState.set('connecting')
+    setSessions([])
+    const listeners = setupDesktop(target)
+    expect(installRemoteLaunchBoot(atom({ error: null, phase: 'init' }))).toBe(true)
+
+    listeners[event].forEach(fn => fn(detail))
+    expect(localStorage.getItem(KEY) !== null).toBe(keeps)
+    expect($remoteLaunchActive.get()).toBe(keeps)
+    expect($sessions.get().map(s => s.id)).toEqual(keeps ? ['s1'] : [])
+
+    saveLive(target, [{ id: 's2', connection_id: 'conn-a' }], 's2', [])
+    expect(localStorage.getItem(KEY)?.includes('"s2"') ?? false).toBe(keeps)
   })
 
   it('retry drops provisional UI and picture without latching invalidation so later connect saves fresh state', () => {

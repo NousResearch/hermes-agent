@@ -212,8 +212,16 @@ function wireInvalidationListeners(bootAtom: { subscribe: (fn: (b: { error: null
   const add = (fn?: () => void) => { if (fn) { cleanups.push(fn) } }
   const wipe = () => clearRemoteLaunchPicture(true)
   add(desktop?.onRemoteLogout?.(wipe))
-  add(desktop?.connections?.onChanged?.(wipe))
-  add(desktop?.onConnectionApplied?.(wipe))
+  // Another gateway's or profile's change leaves this window's picture alone, and so does a 'saved' one (a new
+  // gateway or a label): no address or login moved. An event that names nothing may be about this gateway.
+  add(desktop?.connections?.onChanged?.(change => {
+    if (change?.reason === 'saved' || (change?.connectionId && target?.connectionId && change.connectionId !== target.connectionId)) { return }
+    wipe()
+  }))
+  add(desktop?.onConnectionApplied?.(detail => {
+    if (detail?.profile && target && normalizeProfileKey(detail.profile) !== normalizeProfileKey(target.profile)) { return }
+    wipe()
+  }))
   add(bootAtom.subscribe(b => { if (b.error || ($remoteLaunchActive.get() && b.phase === 'renderer.boot.retry')) { clearRemoteLaunchPicture(true, Boolean(b.error)) } }))
   add($connection.subscribe(conn => { if (conn && target && !connectionMatchesTarget(conn, target)) { clearRemoteLaunchPicture(true) } }))
   add($gatewayState.listen(s => { if (s === 'open') { endProvisional(); scheduleSave() } }))

@@ -27,7 +27,7 @@ def _before_trailing_opener(text: str, split_at: int, carry_lang: Optional[str])
 def _skip_carried_closer(carry_lang: Optional[str], rest: str, mid_line: bool) -> tuple[Optional[str], str]:
     """Drop the closer of a carried fence when *rest* starts with it: the chunk just emitted already closed
     the block. Backticks after a *mid_line* cut are code, not a closer."""
-    after = after_carried_fence_close(rest) if carry_lang is not None and not mid_line else None
+    after = after_carried_fence_close(rest, carry_lang) if carry_lang is not None and not mid_line else None
     return (carry_lang, rest) if after is None else (None, after)
 
 

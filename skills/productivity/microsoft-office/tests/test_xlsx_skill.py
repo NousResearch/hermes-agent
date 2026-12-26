@@ -11,7 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -138,6 +138,17 @@ def test_create_features_roundtrip(workbook):
     assert len(ws.data_validations.dataValidation) == 1
     # recalc flag
     assert wb.calculation.fullCalcOnLoad is True
+
+
+def test_read_json_preserves_elapsed_time(tmp_path):
+    path = tmp_path / "elapsed.xlsx"
+    wb = Workbook()
+    wb.active["A1"] = timedelta(hours=27, minutes=15)
+    wb.active["A1"].number_format = "[h]:mm:ss"
+    wb.save(path)
+
+    data = json.loads(run("xlsx_read.py", path, "--json").stdout)
+    assert data["rows"] == [["1 day, 3:15:00"]]
 
 
 def test_read_sheets_json_formulas(workbook, tmp_path):

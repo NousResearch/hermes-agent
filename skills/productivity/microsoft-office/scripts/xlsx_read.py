@@ -31,12 +31,14 @@ import argparse
 import csv
 import json
 import sys
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from openpyxl import load_workbook
 
 
 def jsonable(value):
+    if isinstance(value, timedelta):
+        return str(value)  # Match CSV output for elapsed times, including whole days.
     if isinstance(value, (datetime, date, time)):
         return value.isoformat()
     return value

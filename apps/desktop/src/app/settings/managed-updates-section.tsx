@@ -99,51 +99,51 @@ export function ManagedUpdatesSection() {
   const rows = (
     <>
       {sshConnections.map(connection => {
-          const state = states[connection.id]
-          const updating = state?.status === 'updating'
-          const label = statusLabel(state)
-          const receipt = state ? receiptLine(state) : null
-          const restored = state?.scopes.filter(scope => scope.restored).map(scope => scope.profile) ?? []
-          const unrestored = state?.scopes.filter(scope => !scope.restored) ?? []
+        const state = states[connection.id]
+        const updating = state?.status === 'updating'
+        const label = statusLabel(state)
+        const receipt = state ? receiptLine(state) : null
+        const restored = state?.scopes.filter(scope => scope.restored).map(scope => scope.profile) ?? []
+        const unrestored = state?.scopes.filter(scope => !scope.restored) ?? []
 
-          return (
-            <ListRow
-              action={
-                updating ? (
-                  <Button disabled size="sm" variant="secondary">
-                    <Loader2 className="animate-spin" /> {m.updating}
-                  </Button>
-                ) : (
-                  <Button onClick={() => void runManagedUpdate(connection.id)} size="sm">
-                    <Download /> {m.update}
-                  </Button>
-                )
-              }
-              below={
-                state && (updating || state.message || receipt || state.scopes.length > 0) ? (
-                  <div className="mt-1 grid gap-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-                    {updating ? <p>{m.progress}</p> : null}
-                    {!updating && state.message ? <p>{state.message}</p> : null}
-                    {receipt ? <p className="font-mono text-[0.68rem]">{receipt}</p> : null}
-                    {!updating && restored.length > 0 ? <p>{m.scopesRestored(restored.join(', '))}</p> : null}
-                    {!updating &&
-                      unrestored.map(scope => (
-                        <p key={scope.profile}>{m.scopeNotRestored(scope.profile, scope.error ?? m.failed)}</p>
-                      ))}
-                  </div>
-                ) : null
-              }
-              description={sshTarget(connection) ?? m.sshConnection}
-              key={connection.id}
-              title={
-                <span className="flex items-center gap-2">
-                  <span>{connection.label}</span>
-                  {label ? <Pill tone={stateTone(state)}>{label}</Pill> : null}
-                </span>
-              }
-            />
-          )
-        })}
+        return (
+          <ListRow
+            action={
+              updating ? (
+                <Button disabled size="sm" variant="secondary">
+                  <Loader2 className="animate-spin" /> {m.updating}
+                </Button>
+              ) : (
+                <Button onClick={() => void runManagedUpdate(connection.id)} size="sm">
+                  <Download /> {m.update}
+                </Button>
+              )
+            }
+            below={
+              state && (updating || state.message || receipt || state.scopes.length > 0) ? (
+                <div className="mt-1 grid gap-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                  {updating ? <p>{m.progress}</p> : null}
+                  {!updating && state.message ? <p>{state.message}</p> : null}
+                  {receipt ? <p className="font-mono text-[0.68rem]">{receipt}</p> : null}
+                  {!updating && restored.length > 0 ? <p>{m.scopesRestored(restored.join(', '))}</p> : null}
+                  {!updating &&
+                    unrestored.map(scope => (
+                      <p key={scope.profile}>{m.scopeNotRestored(scope.profile, scope.error ?? m.failed)}</p>
+                    ))}
+                </div>
+              ) : null
+            }
+            description={sshTarget(connection) ?? m.sshConnection}
+            key={connection.id}
+            title={
+              <span className="flex items-center gap-2">
+                <span>{connection.label}</span>
+                {label ? <Pill tone={stateTone(state)}>{label}</Pill> : null}
+              </span>
+            }
+          />
+        )
+      })}
     </>
   )
 

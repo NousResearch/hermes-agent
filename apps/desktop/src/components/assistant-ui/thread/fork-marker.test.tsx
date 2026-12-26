@@ -119,21 +119,35 @@ describe('resolveBranchForkIndex', () => {
 
   it('places the fork boundary using message timestamps against branch startedAt for legacy branches', () => {
     expect(
-      resolveBranchForkIndex(groups, [100, 110, 210, 220], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [100, 110, 210, 220], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(1)
     // All messages inherited -> sits after the last inherited assistant message.
     expect(
-      resolveBranchForkIndex(groups, [100, 110, 150, 160], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [100, 110, 150, 160], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(2)
     // No inherited messages loaded -> falls back cleanly to top of branch.
     expect(
-      resolveBranchForkIndex(groups, [210, 220, 250, 260], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })
+      resolveBranchForkIndex(groups, [210, 220, 250, 260], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(0)
     expect(resolveBranchForkIndex([], [], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })).toBe(0)
   })
 
   it('never splices between consecutive standalone assistant/tool-call groups or on synthetic unpersisted rows inside inherited history', () => {
-    const standaloneThenTurn = buildGroups('0:t1:assistant:1\n1:s1:system:1\n2:t2:assistant:1\n3:u1:user:1\n4:a1:assistant:1')
+    const standaloneThenTurn = buildGroups(
+      '0:t1:assistant:1\n1:s1:system:1\n2:t2:assistant:1\n3:u1:user:1\n4:a1:assistant:1'
+    )
 
     // Synthetic system notice at index 1 (rowId undefined) between inherited rows 10 and 12 must NOT hijack the divider.
     expect(
@@ -157,18 +171,18 @@ describe('resolveBranchForkIndex', () => {
 
     // Fallback paths (forkMessageCount / startedAt) also never split a run of standalone tool-call groups.
     expect(
-      resolveBranchForkIndex(
-        standaloneThenTurn,
-        [100, 205, 210, 220, 230],
-        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
-      )
+      resolveBranchForkIndex(standaloneThenTurn, [100, 205, 210, 220, 230], {
+        forkAfterRowId: null,
+        forkMessageCount: 2,
+        startedAt: 200
+      })
     ).toBe(3)
     expect(
-      resolveBranchForkIndex(
-        standaloneThenTurn,
-        [100, 205, 210, 220, 230],
-        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
-      )
+      resolveBranchForkIndex(standaloneThenTurn, [100, 205, 210, 220, 230], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(3)
   })
 
@@ -233,18 +247,18 @@ describe('resolveBranchForkIndex', () => {
 
     // Inherited standalone tool runs without the hidden-prompt flag still snap cleanly past the run.
     expect(
-      resolveBranchForkIndex(
-        standaloneReplies,
-        [100, 110, 300],
-        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
-      )
+      resolveBranchForkIndex(standaloneReplies, [100, 110, 300], {
+        forkAfterRowId: null,
+        forkMessageCount: 2,
+        startedAt: 200
+      })
     ).toBe(3)
     expect(
-      resolveBranchForkIndex(
-        standaloneReplies,
-        [100, 110, 300],
-        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
-      )
+      resolveBranchForkIndex(standaloneReplies, [100, 110, 300], {
+        forkAfterRowId: null,
+        forkMessageCount: null,
+        startedAt: 200
+      })
     ).toBe(3)
   })
 
@@ -323,10 +337,7 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     })
     $sessions.set([parent, branch])
 
-    const messages = [
-      makeUserMsg('u1', 'First branch message only', 210),
-      makeAssistantMsg('a1', 'Branch answer', 220)
-    ]
+    const messages = [makeUserMsg('u1', 'First branch message only', 210), makeAssistantMsg('a1', 'Branch answer', 220)]
 
     const { container } = render(<ThreadHarness messages={messages} sessionId="branch-chat" />)
 
@@ -426,10 +437,7 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
     })
     $sessions.set([parent, branch])
 
-    const messages = [
-      makeUserMsg('u10', 'Post-fork turn 10', 400, 80),
-      makeAssistantMsg('a10', 'Reply 10', 401, 81)
-    ]
+    const messages = [makeUserMsg('u10', 'Post-fork turn 10', 400, 80), makeAssistantMsg('a10', 'Reply 10', 401, 81)]
 
     const { container } = render(<ThreadHarness messages={messages} olderAvailable={true} sessionId="branch-win" />)
 

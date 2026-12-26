@@ -94,8 +94,7 @@ function noteCoverage(page: ArchivedPage, connections: Set<string>, profiles: Se
 }
 
 function pagingDone(page: ArchivedPage, archivedCount: number, tally: PageTally, offset: number, pageIndex: number) {
-  const stalled =
-    tally.newArchived === 0 && (offset >= page.total || (tally.unpinned > 0 && tally.newUnpinned === 0))
+  const stalled = tally.newArchived === 0 && (offset >= page.total || (tally.unpinned > 0 && tally.newUnpinned === 0))
 
   return page.sessions.length === 0 || archivedCount >= page.total || stalled || pageIndex >= ARCHIVED_FETCH_MAX_PAGES
 }

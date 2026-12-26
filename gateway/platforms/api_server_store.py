@@ -2,6 +2,7 @@
 one storage interface handle per profile home and closes it. An authority's handle for the API and webhook doors:
 :func:`authority_store`."""
 import contextlib
+import logging
 
 
 def selected_session_db(adapter, home):
@@ -14,6 +15,25 @@ def selected_session_db(adapter, home):
         if adapter._session_db_cache_closed:
             return None
     return authority.persistence
+
+
+def stored_session_provider(adapter, session_id, model):
+    """The provider of the route persisted with the session's ``model`` ('' when none or the
+    stored route names another model). Fail-open: any read error falls back to the global."""
+    if not session_id or not model:
+        return ""
+    try:
+        from persistence.gateway.routing import resume_route
+        store = adapter_persistence(adapter)
+        row = store.sessions.get(session_id) if store is not None else None
+        if row is None:
+            return ""
+        chosen, route = resume_route(row.model_config, model=row.model, billing_provider=row.billing_provider,
+                                     billing_base_url=row.billing_base_url)
+        return (route.provider or "") if chosen == model else ""
+    except Exception:
+        logging.getLogger(__name__).debug("stored session provider read failed for %s", session_id, exc_info=True)
+        return ""
 
 
 def adapter_persistence(adapter, home=None):

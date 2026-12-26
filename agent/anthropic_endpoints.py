@@ -120,6 +120,19 @@ def _is_nous_portal_endpoint(base_url: str | None) -> bool:
     return bool(override_host) and base_url_hostname(base_url or "") == override_host
 
 
+def _is_vercel_ai_gateway_endpoint(base_url: str | None) -> bool:
+    """Vercel AI Gateway (``ai-gateway.vercel.sh``): routes on its own catalog ids
+    (``anthropic/claude-opus-5.5-fast``). Dotted versions are required for some ids: the
+    hyphenated ``claude-opus-5-5-fast`` 404s with ``model_not_found``."""
+    return base_url_host_matches(base_url or "", "ai-gateway.vercel.sh")
+
+
+def _keeps_catalog_model_ids(base_url: str | None) -> bool:
+    """Gateways that resolve the model id verbatim against their own catalog, so Hermes must not
+    strip the vendor prefix or turn version dots into hyphens: Nous Portal, Vercel AI Gateway."""
+    return _is_nous_portal_endpoint(base_url) or _is_vercel_ai_gateway_endpoint(base_url)
+
+
 def _requires_bearer_auth(base_url: str | None) -> bool:
     """Providers needing ``Authorization: Bearer`` instead of ``x-api-key``: MiniMax, Azure AI
     Foundry, Palantir Foundry's LLM proxy, CommandCode, Nous Portal. Palantir/CommandCode use

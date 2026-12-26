@@ -2081,9 +2081,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     session_key or "")
         elif session_row_model and not confirmed_runtime_lock:
             # A session-persisted raw model (no route alias) is a standing selection that pins
-            # this session's turns ahead of per-request body values.
-            self._apply_provider_runtime(
-                runtime_kwargs, current_provider, target_model=session_row_model)
+            # this session's turns ahead of per-request body values, on the provider stored with it.
+            from gateway.platforms.api_server_store import stored_session_provider as _stored
+            self._apply_provider_runtime(runtime_kwargs, _stored(self, session_id, session_row_model) or current_provider, target_model=session_row_model)
             model = resolve_effective_model(None, session_row_model, model)
             if request_model or request_provider:
                 logger.debug(

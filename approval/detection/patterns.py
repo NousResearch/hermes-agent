@@ -66,6 +66,13 @@ _SECRET_FILE = (
     rf'|{_HOME_PREFIX}\.(?:aws/credentials|git-credentials|config/gh/hosts\.yml|docker/config\.json|kube/config)\b'
     r'|/etc/(?:shadow|passwd)\b|\bid_(?:rsa|ed25519|ecdsa|dsa)\b)'
 )
+# The same set where the text before it is already free (a search start, or a run that takes any path character):
+# `.env` alone then matches exactly when `<dir>/.../.env` does, without walking the rest of a long word from every
+# position in it (one search over a 48 KB base64 word held the GIL for 3-19 s, stalling every chat).
+_ENV_FILE_ANYWHERE = r'\.env(?:\.[^/\s"\'`]+)?'
+_SECRET_FILE_ANYWHERE = _SECRET_FILE.replace(_PROJECT_ENV_PATH, _ENV_FILE_ANYWHERE)
+# `$([^)]*` stops at the first `)`, which a directory name may hold (`$(pwd)x/.env`): that path starts there.
+_SECRET_FILE_IN_SUBST = rf'(?:{_SECRET_FILE_ANYWHERE}|\)[^\s/"\'`]*/(?:[^\s/"\'`]+/)*{_ENV_FILE_ANYWHERE}(?![\w-]))'
 _SECRET_VAR = r'\$\{?\w*(?:key|token|secret|passwd|password|credential)\w*\}?'
 # Flags whose argument becomes a request body / uploaded file. Case-sensitive: curl -D dumps headers, -f fails.
 _UPLOAD_FLAG = (r'(?<!\S)(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-binary|-raw|-urlencode|-ascii)?|--form(?:-string)?'
@@ -696,10 +703,10 @@ DANGEROUS_PATTERNS = [
     # Credential exfiltration: a curl/wget request BODY (not a header — `-H "Authorization: Bearer $KEY"` is
     # ordinary API use) carrying a secret-named variable or a credential file, or a credential file piped into
     # an uploading curl/wget. Flag letters are case-sensitive (-d/-F/-T upload; -D/-f/-t do not).
-    (rf'{_UPLOAD_FLAG}(?:[\s=]+|(?=[@"\'$]))(?:"[^"]*(?:{_SECRET_VAR}|{_SECRET_FILE})|\'[^\']*{_SECRET_FILE}'
-     rf'|\$\([^)]*{_SECRET_FILE}|\S*?(?:{_SECRET_VAR}|{_SECRET_FILE}))',
+    (rf'{_UPLOAD_FLAG}(?:[\s=]+|(?=[@"\'$]))(?:"[^"]*(?:{_SECRET_VAR}|{_SECRET_FILE_ANYWHERE})|\'[^\']*{_SECRET_FILE_ANYWHERE}'
+     rf'|\$\([^)]*{_SECRET_FILE_IN_SUBST}|\S*?(?:{_SECRET_VAR}|{_SECRET_FILE_ANYWHERE}))',
      _CREDENTIAL_UPLOAD_DESCRIPTION),
-    (rf'{_SECRET_FILE}[^|;&\n]*\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*{_UPLOAD_FLAG}',
+    (rf'{_SECRET_FILE_ANYWHERE}[^|;&\n]*\|[^;&|\n]*\b(?:curl|wget)\b[^;&|\n]*{_UPLOAD_FLAG}',
      "pipe a credential file into a curl/wget upload (possible exfiltration)"),
     # Invisible / bidirectional Unicode controls make the command the user approves differ from what runs.
     # ZWJ between emoji (family/flag sequences) is ordinary text; variation selectors are checked on the

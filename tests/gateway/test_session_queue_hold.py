@@ -1484,6 +1484,58 @@ async def test_a_retry_sent_after_the_stop_resumes_the_queue_once_the_stopped_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('stopped_again', [False, True])
+async def test_a_retry_already_writing_keeps_only_a_stop_sent_after_it(tmp_path, monkeypatch, stopped_again):
+    """The send a Stop overtook is refused by its write while the write of a retry sent after that Stop
+    waits behind it: the retry resumes the queue, unless a second Stop overtook the retry too."""
+    import threading
+
+    from gateway import session_ingress_media as media
+    from tests.waiting import async_wait_until
+    db, authority, turn, retries = await _overlapping(tmp_path, monkeypatch)
+    await _submit(authority, 'queued')
+    entered, release, original = threading.Event(), threading.Event(), media.admit_attachments
+
+    def paused(attachments, **kwargs):
+        if attachments:
+            entered.set()
+            assert release.wait(30)
+        return original(attachments, **kwargs)
+    monkeypatch.setattr(media, 'admit_attachments', paused)
+    with db:
+        stops = []
+        try:
+            await retries.send(attachments=[{'path': '/nowhere/a.png', 'mime': 'image/png'}])
+            retries.gates[0].set()
+            assert await asyncio.to_thread(entered.wait, 30)
+            stops.append(asyncio.create_task(retries.stop()))
+            await asyncio.wait_for(turn.release.wait(), 30)
+            await retries.cancel(0)
+            await retries.send()
+            retries.gates[1].set()
+            await async_wait_until(lambda: len(authority._ordered_writes._waiters or ()) == 2, timeout=30,
+                                   what='the writes of the Stop and the retry behind the refused one')
+            if stopped_again:
+                stops.append(asyncio.create_task(retries.stop()))
+                await async_wait_until(lambda: retries.live.hold_stops == 2, timeout=30, what='the second Stop')
+        finally:
+            release.set()
+        await asyncio.wait_for(asyncio.gather(*stops), 30)
+        sent = await retries.finish(1)
+        assert 'error' not in sent, sent
+        await _settled(authority)
+        assert not retries.live.hold_successors
+        if stopped_again:
+            assert turn.ran == ['running'], 'the second Stop did not hold the retry'
+            assert db.admissions.queue_hold(session_id='s') == retries.live.held_requests == {'queued', 'x'}
+            resumed = await _call(_connection(authority), 'prompt.resume_queue')
+            assert 'error' not in resumed, resumed
+            await _settled(authority)
+        assert turn.ran == ['running', 'queued', 'x'], 'the retry waits for a Resume nobody owes'
+        assert db.admissions.queue_hold(session_id='s') == frozenset() == retries.live.held_requests
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('order', [(0, 1), (1, 0)])
 async def test_overlapping_retries_that_both_leave_keep_nothing_reserved(tmp_path, monkeypatch, order):
     db, authority, turn, retries = await _overlapping(tmp_path, monkeypatch)

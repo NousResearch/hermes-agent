@@ -1109,7 +1109,7 @@ class SessionAuthority:
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
         lifts = bool(resumes_hold) and live.hold_stops == stops  # a Stop before this enqueue stores its hold first
-        session_queue_hold.start_write(live, request.request_id)
+        session_queue_hold.start_write(live, request.request_id, stops)
 
         def admit():
             decision = AdmissionHold()  # the store's release decision, from this write: a second read could fail
@@ -1132,7 +1132,7 @@ class SessionAuthority:
 
         async def admitted(result):
             row, created, kept = result
-            session_queue_hold.retire(self, request.ref, request.request_id, committed=created)  # an edit's successor
+            session_queue_hold.retire(self, request.ref, request.request_id, committed=created, stops=stops)
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if created:  # a person's new input lifts a held queue and dismisses a job suggestion
@@ -1140,7 +1140,7 @@ class SessionAuthority:
             return self._admitted(request.ref, None, row)
 
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it
-            session_queue_hold.retire(self, request.ref, request.request_id)
+            session_queue_hold.retire(self, request.ref, request.request_id, stops=stops)
             return self._wake_full_fifo(request.ref, exc)
         # A media capture copies and fsyncs files, a refused one collects them: keep both off the store pool.
         hop = None if attachments is not None else store.aio.call

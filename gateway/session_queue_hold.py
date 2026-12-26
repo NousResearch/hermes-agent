@@ -60,7 +60,7 @@ class Reservation:
     replaces: str | None = None  # the request id of the queued row it replaces; None for new input
     stopped: int = 0  # new input a Stop overtook: that Stop's ``hold_stops``
     callers: list[int] = field(default_factory=list)  # ``hold_stops`` as each caller sharing it arrived
-    writes: int = 0  # enqueued writes of it: each one's own task ends its share (``retire``)
+    writes: list[int] = field(default_factory=list)  # the same for each enqueued write, its caller's count
 
     def held(self, live):
         return bool(self.stopped) or self.replaces in live.held_requests
@@ -237,28 +237,28 @@ def in_flight(live, request_id, principal_id):
 
 def _left(live, request_id, reserved):
     """A caller or a write of *reserved* ended without a new row: the last one ends the reservation, and
-    a Stop no longer holds it once only retries that arrived after that Stop are left."""
-    if reserved.writes:
-        return
-    if reserved.callers:
-        if min(reserved.callers) >= reserved.stopped:
+    a Stop no longer holds it once only retries that arrived after that Stop, or their writes, are left."""
+    if arrivals := reserved.callers + reserved.writes:
+        if min(arrivals) >= reserved.stopped:
             reserved.stopped = 0
     elif live.hold_successors.get(request_id) is reserved:
         del live.hold_successors[request_id]
 
 
-def start_write(live, request_id):
-    """The reserved admission's write is enqueued in this same step: its own task ends its share."""
+def start_write(live, request_id, stops):
+    """The reserved admission's write is enqueued in this same step: its own task ends its share
+    (``retire``). *stops* is ``hold_stops`` as its caller arrived, so the write outlives a cancelled caller
+    as input from before or after a Stop, as that caller was."""
     if (reserved := live.hold_successors.get(request_id)) is not None:
-        reserved.writes += 1
+        reserved.writes.append(stops)
 
 
-def retire(authority, ref, new_request_id, *, committed=False):
-    """End a reservation once its write committed, or only that write's share of it when it was refused or
-    found its row already there. Committed new input a Stop overtook, or a committed replacement of a row
-    still held, stays held under its own id (a later Stop holds it as a queued row), and a refused one is
-    never held for it (the same id admitted alone later, a fold's
-    fallback, is new input). A held id is never dropped here: a committed row can already own a real hold."""
+def retire(authority, ref, new_request_id, *, committed=False, stops=None):
+    """End a reservation once its write committed, or only that write's share of it (*stops*, as given to
+    ``start_write``; None when no write was started) when it was refused or found its row already there.
+    Committed new input a Stop overtook, or a committed replacement of a row still held, stays held under
+    its own id (a later Stop holds it as a queued row), and a refused one is never held for it (the same id
+    admitted alone later, a fold's fallback, is new input). A held id is never dropped here: a committed row can already own a real hold."""
     live = authority.sessions.get(ref.session_id)
     reserved = live.hold_successors.get(new_request_id) if live is not None else None
     if reserved is None:
@@ -268,7 +268,8 @@ def retire(authority, ref, new_request_id, *, committed=False):
         if reserved.held(live):
             live.held_requests.add(new_request_id)
         return
-    reserved.writes = max(reserved.writes - 1, 0)  # an edit refused before its write has none
+    if stops in reserved.writes:
+        reserved.writes.remove(stops)
     _left(live, new_request_id, reserved)
 
 

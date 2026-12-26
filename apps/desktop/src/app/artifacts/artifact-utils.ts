@@ -8,6 +8,7 @@ import {
   isRemoteGateway,
   mediaExternalUrl,
   mediaPathFromMarkdownHref,
+  pathToLocalFileUrl,
   resolveMediaDisplaySrc
 } from '@/lib/media'
 import { untrustedToolPayload } from '@/lib/untrusted-tool-result'
@@ -792,22 +793,41 @@ export async function openArtifactRecord(
   failedLabel: string
 ): Promise<void> {
   try {
-    // A gateway-local file resolves to file:// in remote mode (the file
-    // lives on the gateway, not this disk). Opening that locally fails —
-    // and an OAuth remote connection has no query token to build a download
-    // URL. Fetch the bytes over the authenticated fs bridge instead.
+    // A gateway-local file lives on the machine that owns the chat it came
+    // from, not necessarily on this disk: the Files list is built from an
+    // all-profiles session list that splices every connected machine's chats
+    // into the active owner's index, so a local window can show a file owned
+    // by a remote connection (and the reverse). Resolve the owner first —
+    // the window's own mode is only the fallback for callers that do not name
+    // a connection. Opening a remote path as file:// here fails with "does
+    // not exist", and an OAuth remote connection has no query token to build
+    // a download URL: fetch the bytes over the owning gateway's fs bridge.
     // Tilde/relative hrefs have no file URL form. Keep them gateway-owned:
     // expanding them on the client would target the wrong home or cwd.
-    if (isRemoteGateway() && isArtifactFilePath(artifact.value)) {
+    const ownerConnectionId = origin.owner?.connectionId?.trim()
+    const gatewayOwned = ownerConnectionId ? ownerConnectionId !== 'local' : isRemoteGateway()
+
+    if (gatewayOwned && isArtifactFilePath(artifact.value)) {
       await downloadGatewayMediaFile(artifact.value, origin)
 
       return
     }
 
+    // The stored href was built when the item was indexed, under the window's
+    // ambient mode, so in a token-auth remote window a local-owned file's href
+    // points at the remote gateway's download route. A known local owner always
+    // opens this disk: derive the file URL from the value instead.
+    const href =
+      ownerConnectionId === 'local' && isArtifactFilePath(artifact.value)
+        ? /^file:/i.test(artifact.value)
+          ? artifact.value
+          : pathToLocalFileUrl(artifact.value)
+        : artifact.href
+
     if (window.hermesDesktop?.openExternal) {
-      await window.hermesDesktop.openExternal(artifact.href)
+      await window.hermesDesktop.openExternal(href)
     } else {
-      window.open(artifact.href, '_blank', 'noopener,noreferrer')
+      window.open(href, '_blank', 'noopener,noreferrer')
     }
   } catch (err) {
     notifyError(err, failedLabel)

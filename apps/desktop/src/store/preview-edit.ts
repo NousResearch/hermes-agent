@@ -6,11 +6,24 @@ import { atom } from 'nanostores'
 // `preview-file.tsx` is the sole writer; the rail tabs are the readers.
 export const $dirtyPreviewUrls = atom<Record<string, true>>({})
 
-export function setPreviewDirty(url: string, dirty: boolean): void {
+// The editors holding unsaved text, per url: a file can be open in two tabs, and
+// a clean one must not clear the other's state.
+const dirtyEditors = new Map<string, Set<unknown>>()
+
+export function setPreviewDirty(url: string, unsaved: boolean, editor?: unknown): void {
   if (!url) {
     return
   }
 
+  const editors = dirtyEditors.get(url) ?? new Set()
+  dirtyEditors.set(url, editors)
+  editors[unsaved ? 'add' : 'delete'](editor)
+
+  if (editors.size === 0) {
+    dirtyEditors.delete(url)
+  }
+
+  const dirty = editors.size > 0
   const current = $dirtyPreviewUrls.get()
   const has = Boolean(current[url])
 

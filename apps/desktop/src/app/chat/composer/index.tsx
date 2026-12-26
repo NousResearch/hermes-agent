@@ -437,6 +437,10 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
   sessionLoading: boolean
   voiceStatus: 'idle' | 'recording' | 'transcribing'
 }): void {
+  if (event.repeat) {
+    return // a held key already did its one job, such as closing a side pane
+  }
+
   // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
   if (state.queueEdit) {
     event.preventDefault()
@@ -445,8 +449,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
     return
   }
 
-  // A pending quote is the nearest thing Escape can cancel: drop it instead of stopping the
-  // running turn it was about to quote. The global chat handler covers focus outside the editor.
+  // A pending quote goes before the turn it quotes. The global handler covers focus outside the editor.
   if (state.pendingReply) {
     event.preventDefault()
     clearReplyTarget(state.replySessionKey)
@@ -454,9 +457,7 @@ function handleComposerEscape(event: KeyboardEvent<HTMLDivElement>, state: {
     return
   }
 
-  // Otherwise Esc interrupts the running turn (Stop-button parity) — unless the turn is parked
-  // waiting on the user, where Esc must not discard the pending prompt. An explicit halt parks
-  // the queue too.
+  // Otherwise Esc stops the turn (and parks the queue), as Stop does, unless it waits on the user.
   if (!state.sessionLoading && escapeHaltsTurn(state.awaitingInput, state.busy, state.voiceStatus)) {
     event.preventDefault()
     triggerHaptic('cancel')

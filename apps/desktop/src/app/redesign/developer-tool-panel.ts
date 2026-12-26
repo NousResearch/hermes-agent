@@ -650,6 +650,14 @@ function hideSidePanel(shown: string[]): void {
   }
 }
 
+/** Whether every tool the toggle would hide stands in this one zone, so hiding the side puts away
+ *  nothing else. */
+export function toolsShownOnlyIn(zone: GroupNode): boolean {
+  const shown = panelDocked() ? shownTools() : []
+
+  return shown.length > 0 && shown.every(id => zone.panes.includes(id))
+}
+
 /** The band's right sidebar button and its keybind, on a wide redesign window: hide the tool panel,
  *  or show it again as it was hidden. Classic's button is positional (it folds the outermost column
  *  right of the chat), which here is whichever tool zone happens to stand last, not the panel. False

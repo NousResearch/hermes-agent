@@ -1267,9 +1267,9 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // Publish the unsaved state to the rail so the tab can show a modified dot.
   // Keyed by url; cleared on unmount/tab-change so a stale dot never lingers.
   useEffect(() => {
-    setPreviewDirty(target.url, editing && dirty)
+    setPreviewDirty(target.url, editing && dirty, draftRef)
 
-    return () => setPreviewDirty(target.url, false)
+    return () => setPreviewDirty(target.url, false, draftRef)
   }, [target.url, editing, dirty])
 
   const beginEdit = () => {

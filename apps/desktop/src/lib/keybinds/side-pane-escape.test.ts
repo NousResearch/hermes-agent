@@ -40,14 +40,14 @@ afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function pressEscapeIn(zoneId: string): KeyboardEvent {
+function pressEscapeIn(zoneId: string, repeat = false): KeyboardEvent {
   const zone = document.createElement('div')
   zone.dataset.treeGroup = zoneId
   const button = document.createElement('button')
   zone.append(button)
   document.body.append(zone)
 
-  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })
+  const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape', repeat })
   document.addEventListener('keydown', handleSidePaneEscape)
   button.dispatchEvent(event)
   document.removeEventListener('keydown', handleSidePaneEscape)
@@ -69,6 +69,33 @@ describe('Escape in a side pane', () => {
     expect(pressEscapeIn(tools.id).defaultPrevented).toBe(true)
     expect(isPaneVisible('files')).toBe(false)
     expect(minimized('files')).toBe(!redesign)
+  })
+
+  it('puts away only the focused zone, never a neighbour holding an unsaved edit', () => {
+    $shellChoice.set(true)
+    const files = group(['files'])
+    const tools = group(['review', 'preview-tile:draft'], { active: 'preview-tile:draft' })
+    $layoutTree.set(split('row', [group(['workspace']), files, tools]))
+    $previewTabs.set([{ id: 'draft', target: { url: DRAFT } } as unknown as PreviewTab])
+    setPreviewDirty(DRAFT, true, 'dirty tab')
+    // A second, clean tab on the same file reports itself clean.
+    setPreviewDirty(DRAFT, false, 'clean tab')
+
+    expect(pressEscapeIn(files.id).defaultPrevented).toBe(true)
+    expect(isPaneVisible('files')).toBe(false)
+    expect(isPaneVisible('preview-tile:draft')).toBe(true)
+
+    pressEscapeIn(tools.id)
+    expect(isPaneVisible('preview-tile:draft')).toBe(true)
+    setPreviewDirty(DRAFT, false, 'dirty tab')
+  })
+
+  it('ignores a held key, so leaving another layer does not also close the pane', () => {
+    const files = group(['files'])
+    $layoutTree.set(split('row', [group(['workspace']), files]))
+
+    pressEscapeIn(files.id, true)
+    expect(isPaneVisible('files')).toBe(true)
   })
 
   it('leaves chats, the sessions column and an unsaved file edit in place', () => {

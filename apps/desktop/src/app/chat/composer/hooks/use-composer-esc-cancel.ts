@@ -48,7 +48,7 @@ export function useComposerEscCancel({
     // `awaitingInput`: the turn is parked on a clarify / approval / sudo / secret
     // prompt, which owns Esc (or is meant to persist) — never cancel the stream
     // out from under it.
-    if (event.key !== 'Escape' || event.defaultPrevented || awaitingInput || dictating) {
+    if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || awaitingInput || dictating) {
       return
     }
 

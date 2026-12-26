@@ -213,6 +213,18 @@ def _compact_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
+_INVALID_JSON = object()
+
+
+def _read_row_json(row: sqlite3.Row, column: str) -> Any:
+    """Isolate unreadable rows without logging their contents or bypassing schema validation."""
+    try:
+        return json.loads(row[column])
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        logger.warning("Skipping shared-metrics row with malformed %s", column)
+        return _INVALID_JSON
+
+
 def _row_resource(row: sqlite3.Row) -> dict[str, str]:
     return {column: row[column] for column in _RESOURCE_COLUMNS}
 
@@ -636,10 +648,11 @@ class SharedMetricsStore:
         return [
             {
                 "period_start": row["period_start"], "metric_name": row["metric_name"],
-                "resource": _row_resource(row), "dimensions": json.loads(row["dimensions_json"]),
+                "resource": _row_resource(row), "dimensions": dimensions,
                 "value": row["value"], "packaged_value": row["packaged_value"],
             }
             for row in rows
+            if (dimensions := _read_row_json(row, "dimensions_json")) is not _INVALID_JSON
         ]
 
     @contextmanager
@@ -835,7 +848,9 @@ class SharedMetricsStore:
     @staticmethod
     def _package_metric(row: sqlite3.Row) -> dict[str, Any] | None:
         metric_name = str(row["metric_name"])
-        dimensions = json.loads(row["dimensions_json"])
+        dimensions = _read_row_json(row, "dimensions_json")
+        if dimensions is _INVALID_JSON:
+            return None
         # An unknown field set is tamper evidence and fails closed (must-not-be-exported). A known
         # shape whose values fell out of the contract was recorded by an earlier build or catalog
         # (#133017): re-bucket it inside the closed enum, or leave the row out when its field has no
@@ -866,10 +881,13 @@ class SharedMetricsStore:
 
         exported: list[Path] = []
         for row in rows:
+            payload = _read_row_json(row, "payload_json")
+            if payload is _INVALID_JSON:
+                continue
             package_id = str(row["package_id"])
             path = self.outbox_directory / f"{package_id}.json"
             atomic_json_write(
-                path, json.loads(row["payload_json"]), indent=None, separators=(",", ":"),
+                path, payload, indent=None, separators=(",", ":"),
                 sort_keys=True, mode=0o600,
             )
             with self._connection() as connection:

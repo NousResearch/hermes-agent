@@ -73,7 +73,7 @@ def test_definitive_failure_never_waits():
         == (SENTINEL, False)
     )
     clarify_mod.wait_for_response.assert_not_called()
-    clarify_mod.clear_session.assert_called_once_with("sk")
+    clarify_mod.cancel_prompt.assert_called_once_with("cid123")
 
 def test_no_response_returns_timeout_sentinel():
     fut = MagicMock()

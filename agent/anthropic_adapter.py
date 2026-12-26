@@ -971,11 +971,21 @@ def _drain_eof_briefly(inner: Any, iterator: Any) -> None:
             releaser.close = orig_close
 
 
+def _fold_stop_reason(holder: Any) -> None:
+    """Lowercase ``holder.stop_reason`` in place. Some Anthropic-format gateways answer ``MAX_TOKENS`` /
+    ``REFUSAL``; every later comparison uses Anthropic's lowercase values. Called where a response
+    enters Hermes (each stream event, each non-stream Message), never at a comparison."""
+    reason = getattr(holder, "stop_reason", None)
+    if isinstance(reason, str) and reason != reason.lower():
+        holder.stop_reason = reason.lower()
+
+
 class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)
-    and ends promptly at ``message_stop``: the message is complete there, so an endpoint that
-    holds the body open cannot stall a finished reply until a read/stale timeout fires, while a
-    brief EOF drain preserves HTTP keep-alive reuse for compliant servers."""
+    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683),
+    folds the stop reason's case (``_fold_stop_reason``) and ends promptly at ``message_stop``: the
+    message is complete there, so an endpoint that holds the body open cannot stall a finished reply
+    until a read/stale timeout fires, while a brief EOF drain preserves HTTP keep-alive reuse for
+    compliant servers."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -997,10 +1007,12 @@ class _UsageNormalizingStream:
                     message.usage = Usage(input_tokens=0, output_tokens=0)
                 elif usage is not None:
                     output_tokens = getattr(usage, "output_tokens", 0) or 0
-            elif etype == "message_delta" and getattr(event, "usage", None) is None:
-                # accumulate_event() assigns delta output_tokens unconditionally; carry
-                # message_start's count forward instead of clobbering it with 0.
-                event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+            elif etype == "message_delta":
+                _fold_stop_reason(getattr(event, "delta", None))
+                if getattr(event, "usage", None) is None:
+                    # accumulate_event() assigns delta output_tokens unconditionally; carry
+                    # message_start's count forward instead of clobbering it with 0.
+                    event.usage = MessageDeltaUsage(output_tokens=output_tokens)
             yield event
             if etype == "message_stop":
                 _drain_eof_briefly(self._inner, it)
@@ -1105,4 +1117,6 @@ def create_anthropic_message(
             logger.debug(
                 "%sAnthropic Messages stream unavailable; falling back to messages.create(): %s", log_prefix, exc
             )
-    return messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})
+    message = messages_api.create(**{k: v for k, v in api_kwargs.items() if k != "stream"})
+    _fold_stop_reason(message)
+    return message

@@ -39,12 +39,12 @@ describe('onLinuxSessionEnd', () => {
     expect(end).toHaveBeenCalledOnce()
   })
 
-  it.each(['SIGTERM', 'SIGHUP'])('ends Hermes on %s, and leaves a second one to the system', signal => {
+  it.each(['SIGTERM', 'SIGHUP'])('ends Hermes on %s, and a repeat cannot kill it while it quits', signal => {
     const { end, signals } = start()
 
     signals.emit(signal)
     expect(end).toHaveBeenCalledOnce()
-    expect(signals.listenerCount(signal)).toBe(0)
+    expect(signals.listenerCount(signal)).toBe(1)
   })
 
   it.each(['darwin', 'win32'] as const)('leaves %s to its own quit events', platform => {

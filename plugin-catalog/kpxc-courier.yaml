@@ -1,6 +1,6 @@
 name: kpxc-courier
 repo: https://github.com/spaghetticodez/kpxc-courier
-sha: beca3979db39dc98e68d1a2cd2a15d02af6dd2b7
+sha: cad2823cdf2507a204e9a17e2b50ff5e4d4ae285
 subdir: kpxc-courier
 title: KeePassXC (kpxc-courier)
 description: "Unofficial KeePassXC secret source. When Hermes loads a profile's sources, the helper returns all mapped values from one group of the unlocked database or none. Manage mappings and approvals with hermes kpxc; local /kpxc shows the last result without a vault lookup. Disclosure — loads and CLI actions run the bundled helper on your configured Python interpreter (-I -B, no shell, closed stdin, allowlisted environment plus XDG_RUNTIME_DIR, bounded timeouts). The helper uses KeePassXC's local Browser Integration socket, checks config.yaml for conflicts and checks .env names during status. Under <profile home>/keepassxc/ it stores the pairing key in association.json (0600), mappings, approval state, value-free receipts and optional notice times. The plugin reads receipts, not the pairing key. Failure notices are off by default; enabling them lets the helper run system notify-send with fixed text on the local desktop. Setup uses three hash-pinned wheels from PyPI in a separate venv. No runtime network requests, telemetry, self-update, background process, database unlock or export."
@@ -9,7 +9,7 @@ tier: community
 category: tools
 requires_hermes: ">=0.23.2"
 docs_url: https://github.com/spaghetticodez/kpxc-courier/tree/main/kpxc-courier#readme
-version: "0.4.0"
+version: "0.4.1"
 readme: true
 platforms: [linux]
 known_issues:

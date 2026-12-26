@@ -16,7 +16,7 @@ tier: community
 category: desktop
 requires_hermes: ">=1.1.1"
 docs_url: https://github.com/Senci/pyrakmon/tree/main/hermes-plugin
-image: https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/cover.png
+image: https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/docs/assets/pyrakmon-banner.png
 screenshots:
   - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/editor.png
   - https://raw.githubusercontent.com/Senci/pyrakmon/48e128414d1e92e1d8f2b776c632153947b389b8/hermes-plugin/docs/assets/mandala-seed.png

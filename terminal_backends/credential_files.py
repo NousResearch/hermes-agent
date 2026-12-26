@@ -429,9 +429,22 @@ def map_cache_path_to_container(host_path: str, container_base: str = "/root/.he
 
 
 def from_agent_visible_cache_path(container_path: str, container_base: str = "/root/.hermes") -> str:
-    """Inverse of :func:`to_agent_visible_cache_path`; unchanged unless Docker + cache dir."""
-    if _terminal_backend() != "docker":
-        return container_path
+    """Inverse of :func:`to_agent_visible_cache_path`. Uses the same per-backend
+    base selection so a path the gateway rendered for modal/ssh/daytona/
+    vercel_sandbox round-trips to the host staging file (the media-resolver
+    host-read fast path). Returns the input unchanged when the active backend
+    does not translate cache paths, or when the path is not under any
+    auto-mounted cache directory — the caller then treats a still-container
+    path as "no host file" and falls back to an in-container read.
+    """
+    backend = _terminal_backend()
+    if backend in ("docker", "modal"):
+        pass  # /root/.hermes default
+    elif backend in _HOME_RELATIVE_BACKENDS:
+        container_base = "~/.hermes"
+    else:
+        return container_path  # local, singularity, unknown: already a host path
+
     mapped = _remap_cache_path(container_path, container_base, "container_path", "host_path", lambda root, rel: str(Path(root) / rel))
     return mapped if mapped is not None else container_path
 

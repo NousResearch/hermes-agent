@@ -84,7 +84,21 @@ async def resolve_image_source(
     # Everything else is a filesystem path — including bare relative names like "pic.png"
     # (a path-shape gate here regressed them once).
     candidate = s[len("file://"):] if s.lower().startswith("file://") else s
-    p = Path(os.path.expanduser(candidate))
+    # Inverse-translate agent-visible cache paths BEFORE expanduser. Under
+    # ssh/daytona/vercel_sandbox the gateway injects a literal ``~/.hermes/...``
+    # remote-shell spelling; expanduser would rewrite that tilde against the
+    # *host* home, which (a) destroys the marker from_agent_visible_cache_path
+    # matches on and (b) points at the wrong tree when HERMES_HOME is a
+    # profile or other non-default location. Docker/modal ``/root/.hermes/...``
+    # paths are unchanged by expanduser; translating first is a no-op there
+    # when the inverse already ran, and still correct when it hasn't.
+    from terminal_backends.credential_files import from_agent_visible_cache_path  # health: allow PLC0415 -- terminal backends import this module; keep the backend import lazy
+
+    translated = from_agent_visible_cache_path(candidate)
+    if translated != candidate:
+        p = Path(translated)
+    else:
+        p = Path(os.path.expanduser(candidate))
     host_target = _permitted_host_read_target(p, ctx)
     # Local backend only: under a sandbox a miss must still reach the in-container read, so the
     # confinement boundary in this module's docstring holds.

@@ -19,7 +19,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from hermes_cli import _startup_fast, gateway_service_owner, gateway_service_writes, setup_platforms, version_info
+from hermes_cli import _startup_fast, gateway_service_owner, plugins_discovery, gateway_service_writes, setup_platforms, version_info
 
 # UV's bundled Python ships a minimal PATH; ensure launchctl/systemctl are discoverable.
 if os.name == "posix":
@@ -4525,7 +4525,7 @@ def _runtime_health_lines() -> list[str]:
     lines = [
         f"⚠ {platform}: {pdata.get('error_message') or 'unknown error'}"
         for platform, pdata in (state.get("platforms", {}) or {}).items()
-        if pdata.get("state") == "fatal"
+        if pdata.get("state") == "fatal" and not plugins_discovery.is_disabled_platform_warning(platform, pdata)
     ]
 
     # A live-claiming snapshot can outlive an ungracefully killed gateway (taskkill /F, OOM). Past

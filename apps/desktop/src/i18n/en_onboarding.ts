@@ -17,6 +17,7 @@ export const enOnboarding: Translations['onboarding'] = {
   connected: 'Connected',
   featuredPitch: 'One subscription, 300+ frontier models — the recommended way to run Hermes',
   fireworksPitch: 'Direct model API — Fireworks-hosted frontier models',
+  googleAiStudioPitch: 'Direct Gemini API — use your Google AI Studio API key',
   localModelsTitle: 'Run models locally',
   localModelsPitch: 'No account needed — download a model and run it on this machine',
   openRouterPitch: 'One key, hundreds of models — a solid default',

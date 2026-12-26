@@ -440,6 +440,7 @@ _CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
     "OPENROUTER_API_KEY": ("https://openrouter.ai/api/v1/key", "bearer"),
     "OPENAI_API_KEY": ("https://api.openai.com/v1/models", "bearer"),
     "XAI_API_KEY": ("https://api.x.ai/v1/models", "bearer"),
+    "GOOGLE_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
     "GEMINI_API_KEY": ("https://generativelanguage.googleapis.com/v1beta/models", "x-goog-api-key"),
 }
 
@@ -1281,7 +1282,7 @@ async def validate_provider_credential(body: EnvVarUpdate, request: Request):
         return {"ok": True, "reachable": False, "message": ""}
 
     url, auth = probe
-    if key == "GEMINI_API_KEY":
+    if key in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
         from agent.gemini_urls import normalize_gemini_base_url
         # Normalize guarantees the version segment; the key itself never decides the surface —
         # AQ. keys exist for both AI Studio and Vertex express mode (#115306).

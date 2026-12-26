@@ -14,7 +14,8 @@ const PROVIDER_ORDER: Record<string, number> = {
   'qwen-oauth': 3,
   'xai-oauth': 4,
   anthropic: 5,
-  'claude-code': 6
+  'claude-code': 6,
+  'google-ai-ultra': 7
 }
 
 const assetPath = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\/+/, '')}`
@@ -111,6 +112,12 @@ export function FireworksProviderRow({ onClick }: { onClick: () => void }) {
   const { t } = useI18n()
 
   return <KeyProviderRow onClick={onClick} pitch={t.onboarding.fireworksPitch} title="Fireworks AI" />
+}
+
+export function GoogleAiStudioProviderRow({ onClick }: { onClick: () => void }) {
+  const { t } = useI18n()
+
+  return <KeyProviderRow onClick={onClick} pitch={t.onboarding.googleAiStudioPitch} title="Google AI Studio API" />
 }
 
 /** Onboarding row for the managed local runtime: no account, no key — the

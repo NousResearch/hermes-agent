@@ -482,6 +482,22 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
     [openSubView]
   )
 
+  const openProviderApiKey = useCallback(
+    (envKey: string) => {
+      const params = new URLSearchParams(search)
+
+      for (const key of PAGE_SCOPED_PARAMS) {
+        params.delete(key)
+      }
+
+      params.set('tab', 'providers')
+      params.set('pview', 'keys')
+      params.set('key', envKey)
+      void navigate({ hash, pathname, search: `?${params.toString()}` }, { replace: true })
+    },
+    [hash, navigate, pathname, search]
+  )
+
   const openKeysView = useCallback((view: KeysView) => openSubView('keys', 'kview', view, 'tools'), [openSubView])
 
   const plugins = usePluginSettingsRoute(activeView === 'plugins')
@@ -798,6 +814,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       onClose={onClose}
       onConfigSaved={onConfigSaved}
       onMainModelChanged={onMainModelChanged}
+      onOpenApiKey={openProviderApiKey}
       onViewChange={setProviderView}
       showViewSwitcher={simplified}
       view={providerView}

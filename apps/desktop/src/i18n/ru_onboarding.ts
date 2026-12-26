@@ -17,6 +17,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   connected: 'Подключено',
   featuredPitch: 'Одна подписка, 300+ передовых моделей — рекомендуемый способ запускать Hermes',
   fireworksPitch: 'Прямой API моделей — передовые модели на хостинге Fireworks',
+  googleAiStudioPitch: 'Прямой API Gemini — используйте свой API-ключ Google AI Studio',
   openRouterPitch: 'Один ключ, сотни моделей — надёжный вариант по умолчанию',
   apiKeyOptions: {
     fireworks: {

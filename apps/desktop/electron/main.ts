@@ -391,6 +391,7 @@ import { notifyLauncherWindowRevealed } from './linux-launcher-ready'
 import { parseNvidiaDriverMajor, parseNvidiaDriverVersion } from './linux-nvidia-egl-fallback'
 import { createNvidiaEglRecovery } from './linux-nvidia-egl-recovery'
 import { relaunchIfNoSandboxCameTooLate } from './linux-sandbox-relaunch'
+import { onLinuxSessionEnd } from './linux-session-end'
 import { createLocalBackendLifecycle, waitForTeardown } from './local-backend-lifecycle'
 import { isLaunchableLocalPath } from './local-filesystem-path'
 import { localProfileIsLive } from './local-profile-liveness'
@@ -1331,14 +1332,16 @@ const crashRecovery = createCrashRecoveryTracker({
   log: rememberLog
 })
 
+// A deliberate exit is no crash and no GPU failure: settle every witness the next launch reads.
+function settleLinuxExit() {
+  crashRecovery.markCleanExit()
+  nvidiaEglRecovery.cleanExit()
+  clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
+}
+
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {
-  // A deliberate restart is no GPU failure: settle both ladders' boot witnesses before it.
-  relaunchIfNoSandboxCameTooLate(relauncher, () => {
-    nvidiaEglRecovery.cleanExit()
-    crashRecovery.markCleanExit()
-    clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
-  })
+  relaunchIfNoSandboxCameTooLate(relauncher, settleLinuxExit)
 }
 
 // ACTIVE_HERMES_ROOT — the canonical mutable Hermes install. Same path
@@ -16686,6 +16689,16 @@ app.whenReady().then(async () => {
   // never landed) are deleted silently.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
   crashRecovery.beginRun()
+  onLinuxSessionEnd({
+    end: reason => {
+      settleLinuxExit()
+      rememberLog(`[quit] the desktop session is ending (${reason})`)
+      // Nobody can answer the active-work question now, and waiting for an answer would hold up the logout.
+      quitConfirmedWithActiveWork = true
+      app.quit()
+    },
+    powerMonitor
+  })
 
   if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)

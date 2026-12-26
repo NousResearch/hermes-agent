@@ -140,6 +140,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
     if commit_pool_choice and choice is not None:
         choice.commit()
+    from agent.turn_context import _publish_runtime_main
+    _publish_runtime_main(agent)
     return old_model, old_provider
 
 
@@ -249,3 +251,5 @@ def reinstall_primary_runtime(
     agent._fallback_activated = False
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0
+    from agent.turn_context import _publish_runtime_main
+    _publish_runtime_main(agent)

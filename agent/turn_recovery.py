@@ -31,14 +31,13 @@ from agent.error_classifier import CONTEXT_PRESSURE_REASONS, FailoverReason, _ex
 from agent.error_surface import auth_kind
 from agent.post_fallback_transition import FallbackResume, PostFallbackTransition, activate_fallback_transition
 from agent.message_sanitization import (
-    _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
+    _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _looks_like_video_content_rejection,
     _sanitize_messages_non_ascii, _sanitize_messages_surrogates, _sanitize_structure_non_ascii,
-    _sanitize_structure_surrogates, _strip_non_ascii, _uncommon_format_inline_image,
-    _undecodable_inline_image, record_reasoning_field_rejection, strip_request_images,
+    _sanitize_structure_surrogates, _strip_non_ascii, _uncommon_format_inline_image, _undecodable_inline_image,
+    record_media_rejection, record_reasoning_field_rejection, strip_request_images,
 )
 from agent.transports.chat_completions import failed_finish_reason
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
-from agent.vision_message_prep import _provider_model_key
 from agent.turn_failure_copy import (
     _NONRETRYABLE_LABELS, _REASON_EXTRA_LINES, CONTENT_POLICY_NEXT_STEPS, content_policy_copy, exhausted_copy, limit_reset_copy, nonretryable_copy,
     provider_label_for, site_copy, stamp_failure,
@@ -251,6 +250,15 @@ def _recover_unicode_encode_error(
     return True, active_system_prompt
 
 
+def _fallback_native_video_to_frames(agent: Any) -> bool:
+    """Record the active route in ``_video_refused_by`` when a generic content-type 4xx rejects an
+    ``attach_native_videos`` payload that missed ``native_video._ABOUT_MEDIA_RE``."""
+    from agent.native_video import _route_key
+    agent._video_refused_by = {*(agent._video_refused_by or ()), _route_key(agent)}
+    agent._native_video_sent = False
+    return True
+
+
 def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
     """Strip image parts from the per-call ``api_messages`` copy; True if anything was removed.
 
@@ -307,35 +315,30 @@ def recover_before_classification(
     _err_status = getattr(api_error, "status_code", None)
     # 4xx-only gate: 5xx/timeouts are transient and take the retry path.
     _status_ok = _err_status is None or (400 <= int(_err_status) < 500)
-    # Guarded PER MODEL, not by a turn-global flag: in a fallback chain the next model can reject
-    # images too, and a turn-wide flag would skip its recovery and fail the turn.
-    _model_key = _provider_model_key(agent)
-    _rejected = agent._image_rejecting_models
-    _corrupt = _looks_like_corrupt_image_rejection(_err_body)
-    if _status_ok and (_corrupt or (_model_key not in _rejected and _looks_like_image_content_rejection(_err_body))):
-        # Send-path only. A rejection says what THIS model accepts, not what the conversation
-        # holds: stripping ``messages`` (canonical history) and forcing a flush deleted every
-        # image — and every image-only message — from state.db for good, so a later switch to a
-        # vision model found them gone. Same failure as the ASCII strip in #117802.
-        if _corrupt:
-            # A bad payload says nothing about the model's capability: strip this attempt only
-            # (like the image_corrupt branch below) and leave the model unmarked so a later good
-            # image still reaches it. Retry only if something was stripped, or a text-only
-            # request would loop on the same error.
-            if _strip_request_images_and_retry(agent, api_messages):
-                return True, active_system_prompt
-        elif _messages_carry_images(api_messages or messages):
-            # Record the model; the retry re-enters build_api_request with the same
-            # api_messages and strip_images_for_rejecting_model strips them there.
-            # A request with no image never marks: a 4xx body can echo the user's own text
-            # ("X is not a multimodal model"), and a wrong mark blinds a vision model until /new.
-            _rejected.add(_model_key)
-            _vlines(
-                agent,
-                "⚠️  Server rejected image content — sending text only to this model; "
-                "images stay in the session history.",
-            )
+    _sent_wire = (
+        api_kwargs.get("messages") if isinstance(api_kwargs, dict) and isinstance(api_kwargs.get("messages"), list)
+        and "modelId" not in api_kwargs
+        else (api_kwargs.get("input") if isinstance(api_kwargs, dict) and isinstance(api_kwargs.get("input"), list) else None)
+    )
+    if _status_ok and _looks_like_corrupt_image_rejection(_err_body):
+        # Bad payload says nothing about model capability: strip images for this attempt only.
+        if _strip_request_images_and_retry(agent, api_messages):
             return True, active_system_prompt
+    try:
+        _nv_sent = agent._native_video_sent is True
+    except AttributeError:
+        _nv_sent = False
+    if _status_ok and _nv_sent and (
+        recover_video_refused(agent, api_error)
+        or ((_looks_like_video_content_rejection(_err_body) or _looks_like_image_content_rejection(_err_body))
+            and _fallback_native_video_to_frames(agent))
+    ):
+        # Clips swapped in by attach_native_videos fall back to frames via _video_refused_by before record_media_rejection.
+        _vlines(agent, f"🎞️  {agent.model} did not accept the video file — sending frames instead and retrying...")
+        return True, active_system_prompt
+    if _status_ok and (rejected_kind := record_media_rejection(agent, _err_body, _sent_wire if _sent_wire is not None else (api_messages or messages))):
+        _vlines(agent, f"⚠️  Server rejected {rejected_kind} content — sending without {rejected_kind} to this model; media stays in session history.")
+        return True, active_system_prompt
 
     # A strict schema rejected a replayed reasoning key BY NAME: record it per (provider, host, model)
     # and retry once; build_api_request re-shapes api_messages without it. An unnamed upstream error
@@ -359,6 +362,8 @@ def recover_before_classification(
         agent._bedrock_region = getattr(agent, "_bedrock_region", None) or "us-east-1"
         agent.client = None  # Drop the AnthropicBedrock client
         agent._client_kwargs = {}
+        from agent.turn_context import _publish_runtime_main
+        _publish_runtime_main(agent)
         _vlines(agent, "⚠️  AnthropicBedrock SDK streaming failed — falling back to native Converse API for this session.")
         return True, active_system_prompt
     return False, active_system_prompt
@@ -562,6 +567,8 @@ def _recover_welcome_tier(agent: Any, classified: Any, _retry: TurnRetryState) -
                 agent._nous_model_switch = (requested, target)
             except Exception:
                 return False
+            from agent.turn_context import _publish_runtime_main
+            _publish_runtime_main(agent)
             _vlines(agent, f"↪️  {requested} isn't available without signing in; using {target} for now. Retrying...")
             logger.info("%sNous free tier: moved %s -> %s after model_not_free", agent.log_prefix, requested, target)
             return True
@@ -740,11 +747,6 @@ def recover_after_classification(
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
-        return True, False
-
-    # A route that refused the video file, or its size, gets frames instead.
-    if recover_video_refused(agent, api_error):
-        _vlines(agent, f"🎞️  {agent.model} did not accept the video file — sending frames instead and retrying...")
         return True, False
 
     # 401 ``token_expired`` with ``codex_reasoning_items`` is a stale replayed blob far more often than a dead bearer

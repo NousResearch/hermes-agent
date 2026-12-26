@@ -34,6 +34,16 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     # Open dict read by available_personalities(); root ``personalities`` is the schema twin.
     "agent.personalities": "hermes_cli/personality.py available_personalities()",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    # Optional Piper TTS keys kept unseeded in DEFAULT_CONFIG because presence of any advanced knob
+    # gates SynthesisConfig construction (older piper-tts compatibility and voice-shipped defaults).
+    "tts.piper.voices_dir": "speech/synthesis/local.py _load_piper_voice_for_config()",
+    "tts.piper.use_cuda": "speech/synthesis/local.py _load_piper_voice_for_config()",
+    "tts.piper.length_scale": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
+    "tts.piper.noise_scale": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
+    "tts.piper.noise_w_scale": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
+    "tts.piper.volume": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
+    "tts.piper.normalize_audio": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
+    "tts.piper.speaker_id": "speech/synthesis/local.py _generate_piper_tts() (_PIPER_ADVANCED_KNOBS)",
 }
 
 

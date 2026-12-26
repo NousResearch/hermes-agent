@@ -686,6 +686,9 @@ export const zhHantSettings = {
         protectLastN: '保護最近訊息'
       },
       auxiliary: {
+        backgroundReview: {
+          level: '自動學習'
+        },
         compression: {
           timeout: '壓縮模型逾時（秒）'
         }

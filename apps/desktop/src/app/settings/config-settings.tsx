@@ -44,6 +44,7 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
+import { AUTO_LEARNING_KEY, AutoLearningField } from './auto-learning-field'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
@@ -945,6 +946,14 @@ function ConfigSettingsInner({
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
           profile={hostScope()}
           schema={field}
+        />
+      ) : key === AUTO_LEARNING_KEY ? (
+        <AutoLearningField
+          config={config}
+          onChange={value => updateConfig(setConfigField(config, key, value))}
+          schema={field}
+          schemaKey={key}
+          value={configFieldValue(config, key)}
         />
       ) : key === 'display.personality' ? (
         <PersonalityField

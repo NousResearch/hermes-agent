@@ -60,3 +60,22 @@ it('keeps voice greeting and instructions visible while low-level tuning stays f
   const advanced = container.querySelector('details')!
   expect(advanced.textContent).toContain('voice.max_recording_seconds')
 })
+
+it('puts auto-learning beside the memory switches it goes with, not under Advanced', () => {
+  $shellChoice.set(true)
+  const { container } = renderFields('memory', [
+    'memory.memory_enabled',
+    'memory.user_profile_enabled',
+    'memory.memory_char_limit',
+    'memory.provider',
+    'auxiliary.background_review.level'
+  ])
+
+  const primary = [...container.querySelectorAll('[data-setting]')].filter(row => !row.closest('details'))
+  expect(primary.map(row => row.textContent)).toEqual([
+    'memory.memory_enabled',
+    'memory.user_profile_enabled',
+    'auxiliary.background_review.level',
+    'memory.provider'
+  ])
+})

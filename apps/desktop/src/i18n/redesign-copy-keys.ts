@@ -36,6 +36,7 @@ import { appearanceAdvancedCopy } from '@/app/settings/appearance-advanced-copy'
 import { readingWidthLabels } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
+import { autoLearningCopy } from '@/app/settings/auto-learning-copy'
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
@@ -56,6 +57,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   appearanceAdvancedCopy,
   appearanceOverviewCopy,
   appearanceThemeCopy,
+  autoLearningCopy,
   capabilitiesPageDescription,
   chatItemsCopy,
   cloudMachinesCopy,

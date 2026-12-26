@@ -49,6 +49,7 @@ vi.mock('@/hermes', async () => ({
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
   getBrowserRealProfile: () => Promise.reject(new Error('older backend')),
+  getMemoryStatus: () => Promise.reject(new Error('older backend')),
   saveHermesConfigRecord: (config: unknown, profile?: string) => saveHermesConfig(config, profile),
   setApiRequestProfile: () => {}
 }))
@@ -1038,4 +1039,24 @@ describe('Advanced sub-view tabs', () => {
     expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
     expect(screen.queryByRole('tablist')).toBeNull()
   })
+})
+
+it.each([false, true])('saves the auto-learning level alone from the Memory page, simplified mode %s', async simplified => {
+  $shellChoice.set(simplified)
+  getHermesConfigRecord.mockResolvedValue({
+    auxiliary: { background_review: { enabled: true, level: 'high', model: 'small' } }
+  })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'auxiliary.background_review.level': { options: ['low', 'medium', 'high'], type: 'select' } }
+  })
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  renderConfigSettings('memory')
+
+  await screen.findByText('Auto-learning')
+  fireEvent.keyDown(screen.getByRole('combobox'), { key: 'ArrowDown' })
+  fireEvent.keyDown(await screen.findByRole('option', { name: /^Low/ }), { key: 'Enter' })
+
+  await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1), { timeout: 3000 })
+  expect(saveHermesConfig.mock.calls[0][0]).toEqual({ auxiliary: { background_review: { level: 'low' } } })
+  expect(screen.getByRole('combobox').textContent).toBe('Low')
 })

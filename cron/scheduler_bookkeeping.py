@@ -1,5 +1,6 @@
 """Terminal bookkeeping phases shared by scheduler execution paths."""
 
+import asyncio
 import os
 import threading
 from typing import Optional
@@ -240,6 +241,25 @@ class _BoundedCronSessionDB:
         return _bounded
 
 
+def _retire_gateway_session(job_id, session_id):
+    """Drop the finished run's LiveSession off the gateway's memory. Only a viewer's detach retires a
+    conversation and a cron run has none, so left in ``authority.sessions`` the ended row keeps
+    showing as an open chat until the gateway restarts. No owner in this process (an external
+    no_agent worker) means nothing here to retire; a failed retire never breaks finalization."""
+    from cron import scheduler
+    from gateway.session_cron import owner_for_home
+    from gateway.session_retirement import retire_cron_session
+    owner = owner_for_home(scheduler._get_hermes_home())
+    if owner is None:
+        return
+    authority, loop = owner
+    try:
+        asyncio.run_coroutine_threadsafe(retire_cron_session(authority, session_id), loop).result(timeout=5)
+    except Exception as e:
+        scheduler.logger.debug("Job '%s': failed to retire cron session %s: %s", job_id, session_id, e,
+                               exc_info=True)
+
+
 def end_and_release_cron_session(sessions, store, agent, job_id, session_id, workdir) -> None:
     """Classify, stamp, end and close one finalized cron session row (the scheduler is its owner)."""
     from cron import scheduler
@@ -274,6 +294,7 @@ def end_and_release_cron_session(sessions, store, agent, job_id, session_id, wor
         # redundant row-finalization; its resource teardown still runs in _teardown_cron_agent.
         if agent is not None:
             agent._end_session_on_close = False
+        _retire_gateway_session(job_id, session_id)
     except (Exception, KeyboardInterrupt) as e:
         logger.debug("Job '%s': failed to end session: %s", job_id, e, exc_info=True)
     try:

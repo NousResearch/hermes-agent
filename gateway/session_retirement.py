@@ -84,6 +84,35 @@ def retire_at_idle(authority, ref, live):
     return False
 
 
+def _retire_cron(authority, session_id):
+    """One step on the loop: a finalized cron run's conversation leaves memory as its last viewer's
+    close would. Its row is already ended and nobody watches it."""
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return False
+    from gateway.session_viewer_close import _physical_target
+    target = _physical_target(authority, session_id)
+    # Mark the conversation closed the way a viewer's close does, so the drain's idle exit can
+    # retire it even when a later publish restored it once, and retire_idle never resurrects it.
+    live.closed_stamp = (live.event_stream.execution,)
+    return retire_idle(authority, session_id, live, target)
+
+
+async def retire_cron_session(authority, session_id):
+    """Retire the conversation of a cron run whose row the scheduler just ended, so the finished run
+    leaves the Sessions tab instead of lingering as an open chat until the gateway restarts. The
+    fire's own turn still holds the session until it returns, so the retire is handed to that turn's
+    drain rather than racing it; a session already gone (or pinned by newer work) is left alone."""
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return False
+    task = live.task
+    if task is not None and not task.done():
+        task.add_done_callback(lambda _done: _retire_cron(authority, session_id))
+        return False
+    return _retire_cron(authority, session_id)
+
+
 def retire_after_review(authority, ref, live):
     """A cold ``/refine`` review ended (loop side): a close it pinned retires the conversation now."""
     if authority.sessions.get(ref.session_id) is live and live.closed_stamp is not None:

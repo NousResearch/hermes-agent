@@ -223,6 +223,29 @@ async def test_cron_result_for_a_local_origin_is_a_note_not_a_turn(tmp_path, mon
 
 
 @pytest.mark.asyncio
+async def test_cron_job_created_elsewhere_delivers_into_the_local_chat_it_names(tmp_path, monkeypatch):
+    """``local:<chat_id>`` names the chat itself: a job set up from Discord passes preflight and its
+    result lands in that chat as a note, not back in Discord."""
+    from cron import scheduler_delivery as sd
+    from cron.scheduler_preflight import _preflight_check_delivery
+    from tests.gateway.test_session_end_delegations import _record_turns
+    from tests.gateway.test_unviewed_completion_notes import _target
+    runner, authority, ref, _ = await _local(tmp_path, monkeypatch)
+    job = {'id': 'j1', 'name': 'digest', 'deliver': f'local:{ref.session_id}',
+           'origin': {'platform': 'discord', 'chat_id': '123'}}
+    assert _preflight_check_delivery(job) is None
+    error = await asyncio.to_thread(sd._deliver_result, job, 'CRON_RESULT_j1', adapters=runner.adapters,
+                                    loop=asyncio.get_running_loop())
+    assert error is None
+    turns = _record_turns(runner)
+    await authority._drain(ref)
+    assert turns == []
+    [note] = [m for m in transcript_rows(authority.persistence, _target(runner, authority, ref))
+              if 'CRON_RESULT_j1' in str(m.get('content'))]
+    assert note['role'] == 'user'
+
+
+@pytest.mark.asyncio
 async def test_cron_result_for_a_local_origin_without_its_owner_is_an_error(tmp_path, monkeypatch):
     from cron import scheduler_delivery as sd
     from gateway.session_cron import unbind_owner

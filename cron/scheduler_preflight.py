@@ -534,6 +534,9 @@ def _preflight_check_delivery(job: dict) -> Optional[str]:
                 continue  # Group Chat posts write the room store directly; no adapter needed.
             if _inbox.is_inbox_token(part):
                 continue  # Filing marks the run's own session row; no adapter needed.
+            platform_name, _, address = part.partition(":")
+            if platform_name.lower() == "local" and address and address == address.lstrip():
+                continue  # A chosen local chat is written by its session owner; no adapter needed.
             for token in _delivery._expand_routing_tokens(part):
                 # A dry run of delivery: the same resolver names the install exactly when delivery would.
                 target, error = _delivery.resolve_cron_destination(job, token, from_broadcast=part.lower() in _delivery._ROUTING_TOKENS)

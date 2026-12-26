@@ -1,69 +1,104 @@
 import './portal-status-glyph.css'
 
-import { useMemo } from 'react'
+import { useEffect, useRef } from 'react'
 
+import { usePaneVisible, useSplitVisible } from '@/components/pane-shell/pane-visibility'
+import { subscribeCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 import type { SessionDotState } from '@/store/session-dot-state'
 
 export type PortalGlyphState = SessionDotState | 'done' | 'failed'
 
-const SPIN_PERIOD_MS = 1200
-const ORBIT_PERIOD_MS = 2200
-
-function phaseDelay(periodMs: number): string {
-  const now = typeof performance !== 'undefined' ? performance.now() : 0
-
-  return `-${Math.floor(now % periodMs)}ms`
-}
+// Match origin/main's exact motion tokens: --portal-motion-spin (1.2 s) with
+// steps(29) (24.17 steps/s) and --portal-motion-orbit (2.2 s) with steps(53)
+// (24.09 steps/s). Keep these in sync with tokens/motion.css.
+const SPIN_DURATION_MS = 1_200
+const SPIN_STEPS = 29
+const ORBIT_DURATION_MS = 2_200
+const ORBIT_STEPS = 53
+const ROTATE_KEYFRAMES: Keyframe[] = [{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }]
 
 /** Portal redesign live status glyph (arc spinner, orbit ring, done, error, or dot).
  *  Shared by the Portal sidebar and the chat transcript wait row so both surfaces
- *  speak the same visual language. Decorative (`aria-hidden="true"`). */
+ *  speak the same visual language. Decorative (`aria-hidden="true"`).
+ *
+ *  Live variants wrap the `<svg>` in an HTML `<span>` so Chromium composites the
+ *  stepped rotation on the compositor thread (animating an `<svg>` directly falls
+ *  back to main-thread style recalc + Layerize on every frame) and drive it via
+ *  Web Animations (`steps(N)`, synced `startTime = 0`) so cycle boundaries stay
+ *  off the main thread while off-screen/hidden glyphs pause and drop their layer. */
 export function PortalStatusGlyph({ state, className }: { state: PortalGlyphState; className?: string }) {
-  const spinDelay = useMemo(() => phaseDelay(SPIN_PERIOD_MS), [])
-  const orbitDelay = useMemo(() => phaseDelay(ORBIT_PERIOD_MS), [])
+  const layerRef = useRef<HTMLSpanElement | null>(null)
+  const inVisiblePane = usePaneVisible()
+  const inVisibleSplit = useSplitVisible()
+  const paneVisible = inVisiblePane && inVisibleSplit
+  const isSpin = state === 'working' || state === 'stalled'
+  const isOrbit = state === 'delegating' || state === 'background'
+  const durationMs = isSpin ? SPIN_DURATION_MS : isOrbit ? ORBIT_DURATION_MS : 0
+  const steps = isSpin ? SPIN_STEPS : isOrbit ? ORBIT_STEPS : 0
 
-  if (state === 'working' || state === 'stalled') {
+  useEffect(() => {
+    const el = layerRef.current
+
+    if (!el || durationMs === 0 || !paneVisible) {
+      return
+    }
+
+    return subscribeCompositorStepAnimation({
+      durationMs,
+      keyframes: ROTATE_KEYFRAMES,
+      steps,
+      target: el
+    })
+  }, [durationMs, paneVisible, steps])
+
+  if (isSpin) {
     return (
-      <svg
+      <span
         aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-spin', className)}
+        className={cn('portal-indicator-glyph portal-indicator-layer portal-indicator-spin', className)}
         data-glyph="spinner"
-        style={{ animationDelay: spinDelay }}
-        viewBox="0 0 10 10"
+        ref={layerRef}
       >
-        <circle cx="5" cy="5" fill="none" r="4" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.6" />
-        <path d="M5 1a4 4 0 0 1 4 4" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
-      </svg>
+        <svg aria-hidden="true" className="portal-indicator-svg" viewBox="0 0 10 10">
+          <circle cx="5" cy="5" fill="none" r="4" stroke="currentColor" strokeOpacity="0.25" strokeWidth="1.6" />
+          <path d="M5 1a4 4 0 0 1 4 4" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
+        </svg>
+      </span>
     )
   }
 
-  if (state === 'delegating' || state === 'background') {
+  if (isOrbit) {
     return (
-      <svg
+      <span
         aria-hidden="true"
-        className={cn('portal-indicator-glyph portal-indicator-orbit', className)}
+        className={cn('portal-indicator-glyph portal-indicator-layer portal-indicator-orbit', className)}
         data-glyph="orbit"
-        style={{ animationDelay: orbitDelay }}
-        viewBox="0 0 10 10"
+        ref={layerRef}
       >
-        <circle
-          cx="5"
-          cy="5"
-          fill="none"
-          r="3.8"
-          stroke="currentColor"
-          strokeDasharray="1.6 2.4"
-          strokeLinecap="round"
-          strokeWidth="1.6"
-        />
-      </svg>
+        <svg aria-hidden="true" className="portal-indicator-svg" viewBox="0 0 10 10">
+          <circle
+            cx="5"
+            cy="5"
+            fill="none"
+            r="3.8"
+            stroke="currentColor"
+            strokeDasharray="1.6 2.4"
+            strokeLinecap="round"
+            strokeWidth="1.6"
+          />
+        </svg>
+      </span>
     )
   }
 
   if (state === 'done') {
     return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-done', className)} viewBox="0 0 10 10">
+      <svg
+        aria-hidden="true"
+        className={cn('portal-indicator-glyph portal-indicator-done', className)}
+        viewBox="0 0 10 10"
+      >
         <path
           d="M2 5.2l2 2 4-4.4"
           fill="none"
@@ -78,24 +113,34 @@ export function PortalStatusGlyph({ state, className }: { state: PortalGlyphStat
 
   if (state === 'failed') {
     return (
-      <svg aria-hidden="true" className={cn('portal-indicator-glyph portal-indicator-error', className)} viewBox="0 0 10 10">
-        <path
-          d="M2.5 2.5l5 5M7.5 2.5l-5 5"
-          fill="none"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="1.6"
-        />
+      <svg
+        aria-hidden="true"
+        className={cn('portal-indicator-glyph portal-indicator-error', className)}
+        viewBox="0 0 10 10"
+      >
+        <path d="M2.5 2.5l5 5M7.5 2.5l-5 5" fill="none" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6" />
       </svg>
     )
   }
 
   if (state === 'needs-input') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--attention', className)} data-glyph="dot" />
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('portal-indicator-dot portal-indicator-dot--attention', className)}
+        data-glyph="dot"
+      />
+    )
   }
 
   if (state === 'unread') {
-    return <span aria-hidden="true" className={cn('portal-indicator-dot portal-indicator-dot--unread', className)} data-glyph="dot" />
+    return (
+      <span
+        aria-hidden="true"
+        className={cn('portal-indicator-dot portal-indicator-dot--unread', className)}
+        data-glyph="dot"
+      />
+    )
   }
 
   return null

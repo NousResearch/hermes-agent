@@ -44,6 +44,7 @@
   height: var(--glyph-spinner-frame-height, 1.5em);
   margin-block: -0.25em;
   overflow: hidden;
+  contain: layout style paint;
   line-height: 1;
 }
 
@@ -62,30 +63,19 @@
   user-select: none;
 }
 
+/* Driven by `subscribeCompositorStepAnimation` via Web Animations (`steps(N)`,
+   synced `startTime = 0`) instead of CSS `@keyframes` so Chromium keeps the
+   full-rate strip off the main thread across iteration boundaries with zero
+   JS timers, text-node writes, or React re-renders. */
 .glyph-spinner__strip {
   display: block;
-  animation: glyph-spinner-advance var(--glyph-spinner-duration, 800ms) steps(var(--glyph-spinner-frames, 10)) infinite;
 }
 
-/* Promote to a compositor layer — without it, trace instrumentation recorded a
-   non-zero compositeFailed on every animation record. Scoped to spinners that
-   are actually animating: a permanently promoted layer per parked spinner is
-   pure memory at fan-out breadth, where many spinners sit mounted and paused
-   at once. */
-.glyph-spinner:not([data-paused='true']) .glyph-spinner__strip {
+/* Promote only while actively animating (in a visible pane, intersecting the
+   viewport, window visible, and motion allowed). Parked or off-screen spinners
+   hold no compositor layer. */
+.glyph-spinner__strip[data-animating='true'] {
   will-change: transform;
-}
-
-/* The global renderer pause and the reduced-motion freeze stop the animation;
-   drop the layer hint there too, so parked spinners hold no compositor layer. */
-:root[data-renderer-animations-paused] .glyph-spinner__strip {
-  will-change: auto;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .glyph-spinner__strip {
-    will-change: auto;
-  }
 }
 
 .glyph-spinner__frame {
@@ -101,35 +91,4 @@
      ~1.33em of ink fits with room to spare instead of being cut in half. */
   overflow: hidden;
   line-height: 1;
-}
-
-/* Parked, for either of two reasons: the pane is a kept-alive but inactive tab
-   (usePaneVisible), or the caller passed `paused` to hold the spinner still
-   while it stays mounted through a fade-out. Hidden panes
-   normally get `content-visibility: hidden`, which already stops animations in
-   the skipped subtree, but that containment has a runtime kill switch and
-   older pane layers only set `visibility: hidden` — which does NOT stop an
-   animation. This keeps the original explicit guarantee ("N mounted tabs each
-   ticking burns CPU for pixels nobody can see") independent of which of those
-   is in play. */
-.glyph-spinner[data-paused='true'] .glyph-spinner__strip {
-  animation-play-state: paused;
-}
-
-/* The travel MUST be an absolute length, never a percentage. A percentage
-   translate resolves against the strip's own box, so Chromium treats the
-   animation as layout-dependent and refuses to composite it — trace
-   instrumentation showed compositeFailed set on every record while the
-   keyframes used translateY(-100%), and clean compositing on a sibling
-   transform animation that travelled an absolute length (numbers in the PR).
-   N frames x the frame height is the same distance, computed rather than
-   box-relative. */
-@keyframes glyph-spinner-advance {
-  from {
-    transform: translateY(0);
-  }
-
-  to {
-    transform: translateY(calc(var(--glyph-spinner-frames, 10) * -1 * var(--glyph-spinner-frame-height, 1.5em)));
-  }
 }

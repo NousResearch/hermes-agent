@@ -1,9 +1,10 @@
 import './glyph-spinner.css'
 
-import type { CSSProperties } from 'react'
+import { type CSSProperties, useEffect, useRef } from 'react'
 import spinners, { type BrailleSpinnerName as SpinnerName } from 'unicode-animations'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { usePaneVisible, useSplitVisible } from '@/components/pane-shell/pane-visibility'
+import { type CompositorStepAnimationHandle, createCompositorStepAnimation } from '@/lib/shared-activity-clock'
 import { cn } from '@/lib/utils'
 
 export type { SpinnerName }
@@ -18,23 +19,12 @@ export type { SpinnerName }
  * the extra height back to layout with negative block margins, so callers that
  * size the cell (1rem run-summary icon, 0.875rem tool glyph) are unaffected.
  */
-export const GLYPH_SPINNER_FRAME_HEIGHT = '1.5em'
+const GLYPH_SPINNER_FRAME_HEIGHT_EM = 1.5
+export const GLYPH_SPINNER_FRAME_HEIGHT = `${GLYPH_SPINNER_FRAME_HEIGHT_EM}em`
 
 interface NormalisedSpinner {
   frames: readonly string[]
   interval: number
-}
-
-/**
- * The two custom properties `glyph-spinner.css` reads off the strip to size
- * `steps()` and the cycle duration. Naming them in a type, rather than casting
- * the inline style with a bare `as CSSProperties`, makes a typo in a property
- * name a compile error instead of a silently dead declaration that falls back
- * to the braille defaults at runtime.
- */
-export type GlyphSpinnerVars = CSSProperties & {
-  '--glyph-spinner-duration': string
-  '--glyph-spinner-frames': number
 }
 
 // Some spinners ship multi-character frames. Pull the first cell so each
@@ -71,10 +61,12 @@ interface GlyphSpinnerProps {
  * an `inline-flex` cell with `leading-none` and `items-center` so it sits
  * vertically centred inside its parent's line-box.
  *
- * Animated entirely on the compositor — every frame is in the DOM from mount
- * and a transform keyframes animation scrolls between them. There is no timer
- * and no per-frame DOM write, because the ticker this replaced was scheduling
- * document-scale style recalculation on every tick (see glyph-spinner.css).
+ * Driven by `subscribeCompositorStepAnimation` in `shared-activity-clock.ts`
+ * via a compositor-only Web Animation (`steps(N)`): every frame stays in the
+ * DOM from mount as a vertical strip, running at the variant's exact original
+ * cadence with zero JS timers, zero React re-renders, zero text-node writes,
+ * and zero `animationiteration` main-thread syncs, while off-screen, hidden,
+ * minimized, and reduced-motion spinners cancel and drop `will-change`.
  *
  * The outer cell keeps the exact classes it always had, so consumer sizing
  * (`size-3`, `text-[0.75rem]`, colour, opacity) lands unchanged; the 1em-tall
@@ -88,21 +80,55 @@ export function GlyphSpinner({
   spinner = 'braille'
 }: GlyphSpinnerProps) {
   const spin = FRAMES_BY_NAME[spinner] ?? FRAMES_BY_NAME.braille!
-  // Pause when this surface is a hidden (kept-alive) tab: N mounted tabs each
-  // animating burns CPU for pixels nobody can see. Window minimize /
-  // document-hidden are handled globally instead, by the
-  // `:root[data-renderer-animations-paused]` rule in styles.css that
-  // main.tsx's installRendererAnimationPauseState() drives — the same
-  // mechanism every other continuous decorative animation already uses.
-  // Note that only the primary window arms that attribute: a spinner mounted
-  // in an overlay / quick / wake window keeps animating while its window is
-  // blurred, exactly as the other decorative animations there do.
-  const visible = usePaneVisible()
+  const paneVisible = usePaneVisible()
+  const splitVisible = useSplitVisible()
+  const visible = paneVisible && splitVisible
+  const isPaused = paused || !visible
+  const viewportRef = useRef<HTMLSpanElement | null>(null)
+  const stripRef = useRef<HTMLSpanElement | null>(null)
+  const handleBox = useRef<{ active: CompositorStepAnimationHandle | null }>({ active: null }).current
+  const pausedRef = useRef(paused)
+  pausedRef.current = paused
+  const frameCount = spin.frames.length
+  const durationMs = frameCount * spin.interval
 
-  const vars: GlyphSpinnerVars = {
-    '--glyph-spinner-duration': `${spin.frames.length * spin.interval}ms`,
-    '--glyph-spinner-frames': spin.frames.length
-  }
+  useEffect(() => {
+    const viewport = viewportRef.current
+    const strip = stripRef.current
+
+    if (!viewport || !strip || !visible || frameCount <= 1) {
+      if (strip) {
+        delete strip.dataset.animating
+      }
+
+      return
+    }
+
+    // Use a concrete `em` length (never a percentage or `calc(var(...))`) so
+    // Chromium keeps the `steps(N)` translate on the compositor thread without
+    // layout-dependent fallback or `animationiteration` main-thread syncs.
+    const handle = createCompositorStepAnimation({
+      durationMs,
+      initialPaused: pausedRef.current,
+      keyframes: [
+        { transform: 'translateY(0)' },
+        { transform: `translateY(${-GLYPH_SPINNER_FRAME_HEIGHT_EM * frameCount}em)` }
+      ],
+      observe: viewport,
+      steps: frameCount,
+      target: strip
+    })
+    handleBox.active = handle
+
+    return () => {
+      handleBox.active = null
+      handle.dispose()
+    }
+  }, [durationMs, frameCount, handleBox, visible])
+
+  useEffect(() => {
+    handleBox.active?.setPaused(paused)
+  }, [handleBox, paused])
 
   return (
     <span
@@ -117,10 +143,11 @@ export function GlyphSpinner({
       <span
         aria-hidden="true"
         className="glyph-spinner"
-        data-paused={paused || !visible ? 'true' : undefined}
+        data-paused={isPaused ? 'true' : undefined}
+        ref={viewportRef}
         style={{ '--glyph-spinner-frame-height': GLYPH_SPINNER_FRAME_HEIGHT } as CSSProperties}
       >
-        <span className="glyph-spinner__strip" style={vars}>
+        <span className="glyph-spinner__strip" ref={stripRef}>
           {spin.frames.map((frame, index) => (
             <span className="glyph-spinner__frame" key={`${index}:${frame}`}>
               {frame}

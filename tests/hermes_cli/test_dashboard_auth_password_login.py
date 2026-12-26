@@ -12,6 +12,7 @@ provider, flip ``app.state.auth_required = True``, drive a ``TestClient``.
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 from typing import Any, cast
@@ -291,6 +292,22 @@ class TestPasswordLoginRoute:
         # Generic detail — no user-vs-password distinction.
         assert resp.json()["detail"] == "Invalid credentials"
         assert "set-cookie" not in {k.lower() for k in resp.headers}
+
+    @pytest.mark.parametrize("username", ["\ud800", "üser", "nobody"])
+    def test_any_unknown_username_is_a_401_from_the_bundled_provider(self, gated_app, username):
+        """A JSON body can carry a lone surrogate, which has no UTF-8 form."""
+        from plugins.dashboard_auth.basic import BasicAuthProvider, hash_password
+
+        clear_providers()
+        register_provider(BasicAuthProvider(
+            username="admin", password_hash=hash_password("hunter2"), secret=b"x" * 32))
+        client = TestClient(web_server.app, base_url="https://fly-app.fly.dev", raise_server_exceptions=False)
+        body = json.dumps({"provider": "basic", "username": username, "password": "hunter2"})
+        resp = client.post("/auth/password-login", content=body, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 401
+        good = client.post("/auth/password-login", json={
+            "provider": "basic", "username": "admin", "password": "hunter2"})
+        assert good.status_code == 200
 
 
 

@@ -151,7 +151,8 @@ def _codex_browser_login(
     if callback.get("error"):
         detail = callback.get("error_description") or callback["error"]
         raise _codex_err(f"OpenAI authorization failed: {detail}", "codex_browser_auth_denied")
-    if not hmac.compare_digest(str(callback.get("state") or ""), state):
+    # Bytes: compare_digest raises on a non-ASCII str, and this state comes from the request.
+    if not hmac.compare_digest(str(callback.get("state") or "").encode("utf-8", "surrogatepass"), state.encode()):
         raise _codex_err(
             "Authorization callback state mismatch — the redirect did not come from this login. Aborting.",
             "codex_browser_state_mismatch")

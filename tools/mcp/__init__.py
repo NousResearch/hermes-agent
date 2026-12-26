@@ -8,6 +8,7 @@ Modules:
 - ``runtime`` / ``policy``: background event loop, process-tree reaping, reconcile, shutdown, trust & retry safety, costs.
 - ``connection`` / ``transport`` / ``handlers``: ``MCPServerTask``, lazy SDK v2 loader, stdio/HTTP/SSE bring-up, OSV check, tool registration & invocation.
 - ``structured_output``: tolerant ``outputSchema`` revalidation, so a result failing its own schema still serves its content.
+- ``stdio_noise``: reads a stdio reply printed on the same line as a server's log text.
 - ``schema`` / ``errors`` / ``elicitation`` / ``events`` / ``auth/``: schema/content codecs, error taxonomy & liveness, form elicitation & sampling, webhooks, OAuth 2.1.
 """
 

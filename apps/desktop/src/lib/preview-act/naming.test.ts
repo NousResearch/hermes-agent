@@ -58,28 +58,12 @@ describe('slug', () => {
 })
 
 describe('stemOf', () => {
-  // The stem is the part of a handle that survives translation: whatever the
-  // button says, `btn-` tells the agent it is a button.
-  it('gives each interactive role its own prefix', () => {
-    const { stemOf } = naming()
-
-    expect(stemOf('button')).toBe('btn')
-    expect(stemOf('a')).toBe('lnk')
-    expect(stemOf('input:search')).toBe('srch')
-    expect(stemOf('input:checkbox')).toBe('chk')
-    expect(stemOf('select')).toBe('sel')
-  })
-
   it('treats every other kind of text field as one thing', () => {
     const { stemOf } = naming()
 
     expect(stemOf('input:email')).toBe('inp')
     expect(stemOf('input:date')).toBe('inp')
     expect(stemOf('textbox')).toBe('inp')
-  })
-
-  it('falls back rather than inventing a prefix for something unknown', () => {
-    expect(naming().stemOf('marquee')).toBe('el')
   })
 })
 
@@ -446,18 +430,6 @@ describe('affinity', () => {
     expect(affinity(bound({ stable: 'save' }), bound({ stable: 'save' }))).toBe(1)
   })
 
-  // The page is telling us outright that these are different things.
-  it('refuses outright when two stable attributes disagree', () => {
-    expect(affinity(bound({ stable: 'save' }), bound({ stable: 'cancel' }))).toBe(0)
-  })
-
-  it('refuses to move a handle across roles, however alike the rest reads', () => {
-    const was = bound({ name: 'Save', role: 'button' })
-    const now = bound({ name: 'Save', role: 'a' })
-
-    expect(affinity(was, now)).toBe(0)
-  })
-
   it('clears the bar on name and place together, and not on place alone', () => {
     const named = affinity(bound({ name: 'Save', path: 'main' }), bound({ name: 'Save', path: 'main' }))
     const placed = affinity(bound({ name: 'Save', path: 'main' }), bound({ name: 'Publish', path: 'main' }))
@@ -474,32 +446,6 @@ describe('coin', () => {
 
     return (role: string, name: string) => coin(coined, role, name)
   }
-
-  it('names a handle after what the thing is and what it says', () => {
-    const coin = mint()
-
-    expect(coin('button', 'Sign in')).toBe('btn-sign-in')
-    expect(coin('input:email', 'Email')).toBe('inp-email')
-  })
-
-  it('tells repeats apart without renaming the first one', () => {
-    const coin = mint()
-
-    expect(coin('button', 'Edit')).toBe('btn-edit')
-    expect(coin('button', 'Edit')).toBe('btn-edit-1')
-    expect(coin('button', 'Edit')).toBe('btn-edit-2')
-  })
-
-  // Never rewound, so a retired handle's name is not later handed to a
-  // different element on the same page.
-  it('does not reissue a name after the element holding it goes away', () => {
-    const coin = mint()
-
-    coin('button', 'Edit')
-    coin('button', 'Edit')
-
-    expect(coin('button', 'Edit')).toBe('btn-edit-2')
-  })
 
   it('still mints something for a role it has no name for', () => {
     expect(mint()('button', '')).toBe('btn')

@@ -32,8 +32,11 @@ ANYDOC_EXTENSIONS = frozenset({
 # anydoc loads whole files (no streaming); read_file's char budget applies only post-conversion.
 MAX_ANYDOC_BYTES = 50 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 50 * 1024 * 1024
-_MAX_XLSX_ROWS_PER_SHEET = 5000
-_MAX_XLSX_COLS = 256
+_MAX_XLSX_COLS = 16_384  # Excel's own last column, XFD
+# Every row is padded up to its last cell, so one stray far-right cell per row can turn a small
+# workbook into gigabytes of tabs. A dense sheet cannot reach this many cells inside
+# MAX_DOCUMENT_BYTES; a sparse one over it keeps its first columns (at least 256) and says so.
+_MAX_XLSX_GRID_CELLS = 20_000_000
 
 _NS_W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _NS_S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -514,9 +517,8 @@ def _extract_xlsx(path: str) -> str:
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
             with contextlib.suppress(ET.ParseError, DefusedXmlException):
-                rows = _sheet_rows(zf.read(part), shared)
-                out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──",
-                        *(["\t".join(row) for row in rows] or ["(empty)"]), ""]
+                lines = _sheet_lines(zf.read(part), shared)
+                out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──", *(lines or ["(empty)"]), ""]
     return _joined(out, "XLSX has no visible sheets with content")
 
 
@@ -527,25 +529,36 @@ def _col_index(ref: str) -> int:
     return max(idx - 1, 0)
 
 
-def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> list[list[str]]:
+def _sheet_lines(xml_bytes: bytes, shared: list[str]) -> list[str]:
+    """Every row as tab-separated text, after a notice when the sheet is too wide to show whole."""
     # health: allow PLC0415 -- call-time, see _zip_xml
     from defusedxml import ElementTree as SafeET
 
     root = SafeET.fromstring(xml_bytes)
     s = f"{{{_NS_S}}}"
-    rows: list[list[str]] = []
-    for row in itertools.islice(root.iter(f"{s}row"), _MAX_XLSX_ROWS_PER_SHEET):
+    rows: list[dict[int, str]] = []
+    for row in root.iter(f"{s}row"):
         cells: dict[int, str] = {}
-        max_col = -1
+        col = -1
         for cell in row.iter(f"{s}c"):
-            col = _col_index(cell.get("r", "")) if cell.get("r") else max_col + 1
-            if col < _MAX_XLSX_COLS:
-                cells[col] = _cell_value(cell, shared, s)
-                max_col = max(max_col, col)
-        rows.append([cells.get(i, "") for i in range(max_col + 1)])
-    while rows and not any(value.strip() for value in rows[-1]):
+            col = _col_index(cell.get("r", "")) if cell.get("r") else col + 1
+            if value := _cell_value(cell, shared, s):
+                cells[col] = value
+        rows.append(cells)
+    while rows and not any(value.strip() for value in rows[-1].values()):
         rows.pop()
-    return rows
+    if not rows:
+        return []
+    width = max(max(cells, default=-1) for cells in rows) + 1
+    kept = min(width, _MAX_XLSX_COLS, max(256, _MAX_XLSX_GRID_CELLS // len(rows)))
+    lines = []
+    if width > kept:
+        lines.append(f"[Only the first {kept:,} of this sheet's {width:,} columns are shown; {width - kept:,} are "
+                     "missing below. Read the file with Python (e.g. openpyxl) for the others.]")
+    for cells in rows:
+        last = max((col for col in cells if col < kept), default=-1)
+        lines.append("\t".join(cells.get(col, "") for col in range(last + 1)))
+    return lines
 
 
 def _cell_value(cell: ET.Element, shared: list[str], s: str) -> str:

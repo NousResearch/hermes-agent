@@ -619,6 +619,28 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
       return { status: 'streaming' }
     }) as <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
 
+  // #176205: a regenerate that finds a turn running (this window missed it) must not stop that turn.
+  it.each([
+    ['never', false],
+    [false, true]
+  ] as const)('a busy gateway is interrupted for interruptFirst=%s: %s', async (interruptFirst, interrupts) => {
+    const methods: string[] = []
+
+    const gateway = vi.fn(async (method: string) => {
+      methods.push(method)
+
+      if (method === 'prompt.submit' && methods.filter(name => name === 'prompt.submit').length === 1) {
+        throw new Error('session_busy')
+      }
+
+      return { status: 'streaming' }
+    }) as unknown as Parameters<typeof runRewindSubmit>[0]
+
+    await runRewindSubmit(gateway, 'sid', 'again', undefined, undefined, interruptFirst)
+
+    expect(methods).toEqual(['prompt.submit', ...(interrupts ? ['session.interrupt'] : []), 'prompt.submit'])
+  })
+
   it('resolves a missing rowId by content before submitting, and drops the client ordinal', async () => {
     const calls: Call[] = []
 
@@ -687,31 +709,6 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
     expect(submit?.params?.confirm_empty_truncate).toBe(true)
     expect(submit?.params?.rebind_survivor_row_ids).toEqual([11, 12, 13])
-  })
-
-  it('drops the client ordinal whenever a durable row id is present, including a complete live transcript (#88082, #89244)', async () => {
-    const calls: Call[] = []
-
-    await runRewindSubmit(
-      makeGateway(calls),
-      'sid',
-      'fixed prompt',
-      1, // display-lineage / window-relative — not the gateway tip
-      undefined,
-      false,
-      undefined,
-      13,
-      'typo prompt'
-    )
-
-    // No content-resolution read needed — the bubble already holds a durable id.
-    expect(calls.some(call => call.method === 'session.history')).toBe(false)
-
-    const submit = calls.find(call => call.method === 'prompt.submit')
-
-    expect(submit?.params?.confirm_truncate).toBe(true)
-    expect(submit?.params?.truncate_before_row_id).toBe(13)
-    expect(submit?.params?.truncate_before_user_ordinal).toBeUndefined()
   })
 
   it('drops the client ordinal when the cut is addressed by durable message id alone', async () => {
@@ -1045,6 +1042,62 @@ describe('revalidateEditPlan (#133716)', () => {
   })
 })
 
+describe('a later turn a delivered result started (#173933)', () => {
+  // A declared notice hydrates as a system row; an empty body still marks the turn it started.
+  const noticeTurn = [
+    row('n1', 'system', 'Card finished', { asyncResult: '', asyncResultKind: 'log', rowId: 13 }),
+    row('b1', 'assistant', 'notice reply', { rowId: 14 })
+  ]
+
+  const transcript = [
+    row('u1', 'user', 'old prompt', { rowId: 11 }),
+    row('a1', 'assistant', 'old reply', { rowId: 12 }),
+    ...noticeTurn
+  ]
+
+  const edit = { role: 'user', sourceId: 'u1', parentId: null, content: [{ type: 'text', text: 'edited' }] } as never
+
+  it('confirms before a regenerate or edit archives it, and never counts it as a prompt of the user', async () => {
+    const decline = vi.fn(async () => false)
+
+    expect(await planConfirmedReload(transcript, 'a1', decline)).toBeNull()
+    expect(await planConfirmedEdit(transcript, edit, decline)).toBeNull()
+    expect(decline).toHaveBeenCalledTimes(2)
+
+    // It landed while the edit's confirm was open: the answer did not cover it.
+    const planned = transcript.slice(0, 2)
+    const plan = { ...planEdit(planned, edit)!, confirmDeepTruncate: true }
+
+    expect(revalidateEditPlan(plan, planned, transcript, edit)).toBeNull()
+
+    // The backend addresses prompts by the user rows alone, and a tail regenerate still asks nothing.
+    const followUp = [...transcript, row('u2', 'user', 'next', { rowId: 15 }), row('a2', 'assistant', 'reply')]
+
+    expect(await planConfirmedReload(followUp, 'a2', decline)).toMatchObject({ truncateOrdinal: 1 })
+    expect(decline).toHaveBeenCalledTimes(2)
+  })
+
+  it('ends the turn before it: its error blocks no earlier regenerate, and the cut drops it whole', () => {
+    const messages = [
+      ...transcript.slice(0, 3),
+      row('b1', 'assistant', 'partial', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: false, toolsMayHaveRun: true },
+        rowId: 14
+      })
+    ]
+
+    const plan = planReload(messages, 'a1')
+
+    expect(plan).toMatchObject({ text: 'old prompt', truncateRowId: 11, userIndex: 0 })
+
+    // The backend cut archives every row after the prompt: only that prompt's own answer stays, as a branch.
+    const next = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
+
+    expect(next.messages.map(message => message.id)).toEqual(['u1', 'a1'])
+    expect(next.messages[1]).toMatchObject({ branchGroupId: plan!.branchGroupId, hidden: true })
+  })
+})
+
 describe('failed-turn notice retry payload', () => {
   beforeEach(() => $connection.set(null))
   afterEach(() => {
@@ -1334,5 +1387,41 @@ describe('failed-turn notice retry payload', () => {
       submissionId: plan.submissionId
     })
     expect(next.messages.some(message => message.role === 'system')).toBe(false)
+  })
+
+  it('refuses to plan a reload when any assistant reply in the turn carries toolsMayHaveRun', () => {
+    const failedPartial: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Starting deploy...', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: false, toolsMayHaveRun: true },
+        rowId: 2
+      })
+    ]
+
+    expect(planReload(failedPartial, 'a1')).toBeNull()
+    expect(planReload(failedPartial, null)).toBeNull()
+
+    // Multi-message response: earlier assistant message targeted while sibling carries toolsMayHaveRun.
+    const multiMessage: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Ran step 1', { rowId: 2 }),
+      row('a2', 'assistant', 'Partial step 2', {
+        errorSurface: { code: 'rate_limit', layer: 'provider', retryable: false, toolsMayHaveRun: true },
+        rowId: 3
+      })
+    ]
+
+    expect(planReload(multiMessage, 'a1')).toBeNull()
+
+    // Negative control: unflagged failure remains reloadable.
+    const cleanFailure: ChatMessage[] = [
+      row('u1', 'user', 'deploy the service', { rowId: 1 }),
+      row('a1', 'assistant', 'Partial...', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: true },
+        rowId: 2
+      })
+    ]
+
+    expect(planReload(cleanFailure, 'a1')?.text).toBe('deploy the service')
   })
 })

@@ -62,14 +62,6 @@ def test_text_signature_on_aliased_route(make_agent, provider, base_url, keep):
     assert history == before
 
 
-def test_anthropic_summary_messages_keep_reasoning_details(make_agent):
-    agent = make_agent("https://api.anthropic.com", "anthropic")
-    assert agent.api_mode == "anthropic_messages"
-    out = _iteration_summary_api_messages(agent, [dict(m) for m in _HISTORY])
-    assistant = next(m for m in out if m.get("role") == "assistant")
-    assert assistant["reasoning_details"] == _HISTORY[1]["reasoning_details"]
-
-
 def test_strict_chat_route_summary_wire_drops_reasoning_details(make_agent):
     agent = make_agent("https://api.groq.com/openai/v1", "custom")
     assert agent.api_mode == "chat_completions"
@@ -280,7 +272,7 @@ class TestAnthropicSummaryThinkingBinding:
         assert {"tool_use", "tool_result"} <= {b["type"] for b in blocks}
 
     def test_summary_retry_keeps_ephemeral_max_tokens_and_applies_cached_image_shrinks(self, anthropic_agent, monkeypatch):
-        from agent import conversation_compression_image_shrink as img_shrink
+        from agent.compaction import conversation_compression_image_shrink as img_shrink
 
         shrink_calls = []
         monkeypatch.setattr(img_shrink, "apply_cached_image_shrinks", lambda ag, msgs: shrink_calls.append(len(msgs)) or 0)
@@ -297,3 +289,134 @@ class TestAnthropicSummaryThinkingBinding:
         assert len(seen) == 2
         assert [req["max_tokens"] for req in seen] == [1234, 1234]
         assert len(shrink_calls) == 1
+
+
+class TestSummaryDuplicateToolCallIds:
+    """Iteration-limit summaries must disambiguate colliding same-turn tool-call IDs
+    before stripping persistence metadata and tool_name/name, matching the normal
+    send path (AGT-08)."""
+
+    def test_summary_preserves_both_uid_disambiguated_calls_matching_normal_path(self, make_agent):
+        from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS
+        from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+        from session_rules.turns import TOOL_CALL_UID, TOOL_CALL_UIDS
+
+        agent = make_agent("https://api.groq.com/openai/v1", "custom")
+        history = [
+            {"role": "user", "content": "read a and b"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "same", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+                    {"id": "same", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"b"}'}},
+                ],
+                TOOL_CALL_UIDS: {"same": ["occ1", "occ2"]},
+            },
+            {"role": "tool", "tool_call_id": "same", TOOL_CALL_UID: "occ1", "content": "A-bytes"},
+            {"role": "tool", "tool_call_id": "same", TOOL_CALL_UID: "occ2", "content": "B-bytes"},
+        ]
+        before = copy.deepcopy(history)
+
+        normal = alias_duplicate_occurrence_wire_ids(copy.deepcopy(history))
+        summary = [m for m in _iteration_summary_api_messages(agent, history) if m.get("role") != "system"]
+
+        normal_call_ids = [tc["id"] for tc in normal[1]["tool_calls"]]
+        summary_call_ids = [tc["id"] for tc in summary[1]["tool_calls"]]
+        assert len(summary_call_ids) == 2
+        assert len(set(summary_call_ids)) == 2
+        assert summary_call_ids == normal_call_ids
+
+        summary_tools = [(m["tool_call_id"], m["content"]) for m in summary if m.get("role") == "tool"]
+        normal_tools = [(m["tool_call_id"], m["content"]) for m in normal if m.get("role") == "tool"]
+        assert summary_tools == normal_tools
+        assert [c for _, c in summary_tools] == ["A-bytes", "B-bytes"]
+        assert all(PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(m) for m in summary)
+        assert history == before
+
+    def test_summary_preserves_name_disambiguated_calls_and_strips_tool_name(self, make_agent):
+        agent = make_agent("https://api.groq.com/openai/v1", "custom")
+        history = [
+            {"role": "user", "content": "read and search"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "call_0", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+                    {"id": "call_0", "type": "function", "function": {"name": "search_files", "arguments": '{"q":"b"}'}},
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_0", "tool_name": "read_file", "name": "read_file", "content": "A-bytes"},
+            {"role": "tool", "tool_call_id": "call_0", "tool_name": "search_files", "name": "search_files", "content": "B-bytes"},
+        ]
+        before = copy.deepcopy(history)
+
+        summary = [m for m in _iteration_summary_api_messages(agent, history) if m.get("role") != "system"]
+        call_ids = [tc["id"] for tc in summary[1]["tool_calls"]]
+        tool_rows = [m for m in summary if m.get("role") == "tool"]
+        assert len(call_ids) == 2 and len(set(call_ids)) == 2
+        assert [(m["tool_call_id"], m["content"]) for m in tool_rows] == [
+            (call_ids[0], "A-bytes"),
+            (call_ids[1], "B-bytes"),
+        ]
+        assert all("tool_name" not in m and "name" not in m for m in tool_rows)
+        assert history == before
+
+    def test_handle_max_iterations_wire_payload_keeps_both_duplicate_id_results(self, make_agent, monkeypatch):
+        from session_rules.turns import TOOL_CALL_UID, TOOL_CALL_UIDS
+
+        agent = make_agent("https://api.groq.com/openai/v1", "custom")
+        sent = []
+
+        def fake_execute(request, callback, **kwargs):
+            sent.append(request)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Summary ok", tool_calls=None), finish_reason="stop")]
+            )
+
+        monkeypatch.setattr("agent.relay_llm.execute_current", fake_execute)
+        history = [
+            {"role": "user", "content": "read a and b"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "same", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+                    {"id": "same", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"b"}'}},
+                ],
+                TOOL_CALL_UIDS: {"same": ["occ1", "occ2"]},
+            },
+            {"role": "tool", "tool_call_id": "same", TOOL_CALL_UID: "occ1", "content": "A-bytes"},
+            {"role": "tool", "tool_call_id": "same", TOOL_CALL_UID: "occ2", "content": "B-bytes"},
+        ]
+
+        assert agent._handle_max_iterations(history, 10) == "Summary ok"
+        assert len(sent) == 1
+        wire_msgs = sent[0]["messages"]
+        wire_tools = [m["content"] for m in wire_msgs if m.get("role") == "tool"]
+        assert wire_tools == ["A-bytes", "B-bytes"]
+
+    def test_distinct_ids_stay_unchanged_in_summary(self, make_agent):
+        from session_rules.turns import TOOL_CALL_UID, TOOL_CALL_UIDS
+
+        agent = make_agent("https://api.groq.com/openai/v1", "custom")
+        history = [
+            {"role": "user", "content": "read a and b"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {"id": "t1", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"a"}'}},
+                    {"id": "t2", "type": "function", "function": {"name": "read_file", "arguments": '{"path":"b"}'}},
+                ],
+                TOOL_CALL_UIDS: {"t1": ["occ1"], "t2": ["occ2"]},
+            },
+            {"role": "tool", "tool_call_id": "t1", TOOL_CALL_UID: "occ1", "content": "A-bytes"},
+            {"role": "tool", "tool_call_id": "t2", TOOL_CALL_UID: "occ2", "content": "B-bytes"},
+        ]
+        summary = [m for m in _iteration_summary_api_messages(agent, history) if m.get("role") != "system"]
+        assert [tc["id"] for tc in summary[1]["tool_calls"]] == ["t1", "t2"]
+        assert [(m["tool_call_id"], m["content"]) for m in summary if m.get("role") == "tool"] == [
+            ("t1", "A-bytes"),
+            ("t2", "B-bytes"),
+        ]

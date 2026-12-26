@@ -19,6 +19,7 @@ from contextlib import suppress
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from persistence.conversation.messages import ConversationRequest
 from session_rules.api_payloads import history_without_audio
 
 try:
@@ -936,7 +937,12 @@ class OpenAICompatRoutesMixin:
                     # the delivery writer (gateway/wake.py) and /v1/runs use; fails open.
                     from gateway.platforms.api_server_runs import _resolve_live_session_id
                     session_id = await _resolve_live_session_id(self, provided_session_id)
-                    history = [m.as_openai_message() for m in await store.aio.messages.read_conversation(session_id)]
+                    history = [
+                        m.as_openai_message()
+                        for m in await store.aio.messages.read_conversation(
+                            session_id, ConversationRequest(repair_alternation=True),
+                        )
+                    ]
             except Exception as e:
                 logger.warning("Failed to load session history for %s: %s", session_id, e)
                 history = []

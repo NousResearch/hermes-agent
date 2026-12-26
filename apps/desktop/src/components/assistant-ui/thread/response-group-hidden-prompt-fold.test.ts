@@ -44,7 +44,8 @@ function storedFold(...between: string[]) {
   const folds = signature ? (JSON.parse(signature) as StretchWorkFold[]) : []
   const cutoffs: Record<string, number> = Object.assign({}, ...folds.map(fold => fold.cutoffs))
 
-  // The text parts the fold leaves on screen, in order.
+  // The text parts past the fold's cutoff (what it counts as the answer, not work), in order.
+  // Prose renders either way; the cutoff decides where the turn's folded work ends.
   return messages.flatMap(message =>
     message.role === 'assistant'
       ? message.content.flatMap((part, index) =>

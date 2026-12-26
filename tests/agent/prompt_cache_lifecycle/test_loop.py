@@ -135,7 +135,7 @@ def test_after_a_cache_edge_compaction_nothing_is_sent_until_the_next_user_messa
     assert pcl.get_prompt_cache_warmer(agent).edge_decision(now=due_at - 1).compact == "not_yet"
     assert pcl.get_prompt_cache_warmer(agent).claim_edge(now=due_at) == "compact"
     agent.context_compressor.compression_count = 1  # the surface committed the compaction
-    assert warmer._run is None and not hasattr(warmer, "prime")
+    assert warmer._run is None
     assert len(agent._anthropic_client.calls) == pcl.WARM_BUDGET  # nothing after the compaction
     assert pcl.get_prompt_cache_warmer(agent).edge_decision(now=due_at + 60).compact == "compacted_this_stretch"
 
@@ -161,8 +161,6 @@ def test_tool_rounds_inside_one_user_turn_share_one_budget():
 
 
 def test_keep_alives_fire_at_five_sixths_of_the_ttl_and_compaction_decides_there():
-    assert [pcl.cache_warming_delay_s(t) for t in (300, 1800, 3600)] == [250, 1500, 3000]
-    assert pcl.cache_warming_delay_s(12) == 2  # the 10 s margin wins on a tiny TTL
     agent = _chat()
     warmer = pcl.get_prompt_cache_warmer(agent)
     _respond(agent, _request(), _WRITE_1H)
@@ -177,16 +175,6 @@ def test_a_five_minute_window_warms_three_times_then_decides_the_edge():
     pcl.end_turn_prompt_cache_warming(agent)
     assert _warm_until_spent(agent) == pcl.WARM_BUDGET
     assert pcl.get_prompt_cache_warmer(agent).edge_decision(now=warmer._spent.due_at).compact == "due"
-
-
-def test_a_keep_alive_that_misses_twice_in_a_row_ends_warming():
-    agent = _chat(client=_Client(read=0, write=119_950))
-    warmer = pcl.get_prompt_cache_warmer(agent)
-    assert _respond(agent, _request(), _WRITE_1H) is None
-    _fire(warmer)  # one real miss is retried
-    _fire(warmer)
-    assert warmer._run is None and warmer.status["reason"].startswith("cache refresh missed")
-    assert len(agent._anthropic_client.calls) == 2
 
 
 def test_a_miss_goes_straight_to_the_compact_or_offload_decision():

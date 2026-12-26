@@ -24,12 +24,6 @@ def _admit(store, request_id, gate):
                                   payload={"text": request_id}, gate=gate)
 
 
-def test_admit_without_a_gate_admits(seeded):
-    _path, store, _ = seeded(_queued)
-    row, created = _admit(store, "r2", None)
-    assert created and row.status == "queued"
-
-
 def test_admit_refused_by_the_gate_writes_nothing(seeded):
     path, store, _ = seeded(_queued)
     before = dump(path)

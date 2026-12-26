@@ -51,6 +51,7 @@ import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
+import { requestScrollToBottom } from '@/store/thread-scroll'
 import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
@@ -937,6 +938,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
         attachmentRefs,
+        submissionId,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
         ...(options?.voiceAside && { voiceAside: true as const }),
         // The quote header paints immediately; the stored row carries the same metadata.
@@ -958,8 +960,23 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       // Idempotent optimistic insert — re-running with the resolved sessionId
       // after createBackendSessionForSend just overwrites with the same id.
-      const seedOptimistic = (sid: string) => {
+      const seedOptimistic = (sid: string | null, initial = false) => {
+        // Once at the user's send, including server queue admission. A pane
+        // awaiting resume registers its surface id instead of a live runtime.
+        const scrollId = options?.composerScrollSurface ?? sid
+        if (initial && scrollId && !options?.fromQueue && options?.displayKind !== 'hidden' && targetIsCurrentView()) {
+          requestScrollToBottom(scrollId, 'submit')
+        }
+
         if (queueAdmission) {
+          return
+        }
+
+        if (!sid) {
+          if (targetIsCurrentView()) {
+            scope.setMessages(current => [...current, buildUserMessage()])
+            setTurnStartedAt(enteredAt)
+          }
           return
         }
 
@@ -1073,12 +1090,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         sessionId = null
       }
 
-      if (sessionId) {
-        seedOptimistic(sessionId)
-      } else if (!queueAdmission && targetIsCurrentView()) {
-        scope.setMessages(current => [...current, buildUserMessage()])
-        setTurnStartedAt(enteredAt)
-      }
+      seedOptimistic(sessionId, true)
 
       // The URL still names a durable conversation, but a profile
       // swap/reconnect left its volatile session binding incomplete or

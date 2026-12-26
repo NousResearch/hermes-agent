@@ -30,6 +30,7 @@ category: models
 requires_hermes: ">=1.0.8"
 docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
 readme: true
+image: https://raw.githubusercontent.com/ShinjukuStaition/shinjuku-shield/015d6931e48a8288c29397a5a3b6b1615ff40112/docs/hermes/shinjuku-ai-card.png
 version: "2.0.5"
 known_issues:
   - "A version 1.x setup keeps working: with your wallet's key and the address 127.0.0.1 that 1.x saved, Hermes keeps sending to your wallet. If Hermes's settings lose that address (for example after you choose another provider and then Shinjuku again), Hermes sends the wallet key to Shinjuku's server, which refuses it and charges nothing: run hermes model, choose Shinjuku private AI and press Enter at the key question: a wallet key gets the wallet's address again."

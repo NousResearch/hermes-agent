@@ -10,6 +10,7 @@ import re
 from typing import Any, Dict, Optional
 
 from agent.redact import redact_sensitive_text
+from agent.retry_utils import unwrap_error_list
 
 # Substrings of the plain ``ValueError`` jiter (the openai/anthropic SDKs' SSE JSON parser)
 # raises for a truncated/corrupted event-stream frame — wire trouble, not local validation
@@ -194,7 +195,7 @@ class ApiErrorSummaryMixin:
             return timeout_summary
 
         if is_provider_stream_parse_error(error):
-            return f"Malformed provider streaming response: {raw[:300]}"
+            return f"Malformed provider streaming response: {redact_sensitive_text(raw)[:300]}"
 
         prefix = _http_prefix(error)
         # Cloudflare / proxy HTML pages: grab the <title> (and Ray ID) for a clean summary
@@ -213,11 +214,12 @@ class ApiErrorSummaryMixin:
             return redact_sensitive_text(raw[:1000])
 
         # JSON body errors from OpenAI/Anthropic SDKs
-        body = getattr(error, "body", None)
+        body = unwrap_error_list(getattr(error, "body", None))
         if isinstance(body, dict):
             msg = body.get("error", {}).get("message") if isinstance(body.get("error"), dict) else body.get("message")
             if msg:
-                msg = ApiErrorSummaryMixin._coerce_api_error_detail(msg)
+                # Redact before the cut: a key sliced at the limit no longer matches its pattern.
+                msg = redact_sensitive_text(ApiErrorSummaryMixin._coerce_api_error_detail(msg))
                 return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{msg[:300]}")
 
         # SDK may leave body empty while httpx has the payload. Redact: the body is attacker-influenced
@@ -233,19 +235,19 @@ class ApiErrorSummaryMixin:
                 snippet = ""
             if snippet:
                 try:
-                    payload = json.loads(snippet)
+                    payload = unwrap_error_list(json.loads(snippet))
                 except (json.JSONDecodeError, TypeError):
                     payload = None
                 if isinstance(payload, dict):
                     err = payload.get("error")
                     if isinstance(err, dict) and err.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(err['message'])[:300]}")
+                        return f"{prefix}{redact_sensitive_text(str(err['message']))[:300]}"
                     if payload.get("message"):
-                        return redact_sensitive_text(f"{prefix}{str(payload['message'])[:300]}")
-                return redact_sensitive_text(f"{prefix}{snippet[:300]}")
+                        return f"{prefix}{redact_sensitive_text(str(payload['message']))[:300]}"
+                return f"{prefix}{redact_sensitive_text(snippet)[:300]}"
 
         # Fallback: truncate the raw string but give more room than 200 chars
-        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{raw[:500]}")
+        return ApiErrorSummaryMixin._decorate_xai_entitlement_error(f"{prefix}{redact_sensitive_text(raw)[:500]}")
 
     def _mask_api_key_for_logs(self, key: Any) -> Optional[str]:
         # Azure Foundry Entra ID bearer providers are callables — never invoke them in log

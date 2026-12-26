@@ -99,13 +99,14 @@ def _mcp_proxy_mounts(httpx_mod, url: str, ssl_verify, client_cert, server_name:
     (Windows ``ProxyOverride`` / macOS exceptions). Loopback is never dialed through a proxy
     (``agent.proxy_bypass.is_loopback_host``), NO_PROXY or not.
 
-    A mount wins over ``transport=`` for the URLs it matches, so each proxy transport is wrapped in
-    the same wire-body cap as the direct one. A proxy the installed httpx cannot build (e.g.
-    ``socks://`` without socksio) raises here and surfaces as this server's connect error.
+    The decision is taken per request URL, not once from the server URL (#160462): the same client
+    also dials the OAuth authorization server, which can need the proxy while the MCP host is in
+    ``NO_PROXY`` (or the other way round). A mount wins over ``transport=`` for the URLs it
+    matches, so both the proxy and the direct leg of each mount carry the same wire-body cap. The
+    proxy leg is built on the first request that needs it: a proxy the installed httpx cannot
+    build (e.g. ``socks://`` without socksio) fails only those requests, and a loopback or
+    ``NO_PROXY`` server that never dials the proxy keeps working.
     """
-    host = urllib.parse.urlsplit(url).hostname or ""
-    if not host or is_loopback_host(host) or should_bypass_proxy(url) or urllib.request.proxy_bypass(host):
-        return None
     proxies = urllib.request.getproxies()
     mounts: dict = {}
     effective_verify = _build_http_ssl_verify(ssl_verify, client_cert)
@@ -113,11 +114,45 @@ def _mcp_proxy_mounts(httpx_mod, url: str, ssl_verify, client_cert, server_name:
         proxy_url = normalize_proxy_url(proxies.get(scheme) or proxies.get("all"))
         if not proxy_url:
             continue
-        mounts[f"{scheme}://"] = _make_mcp_body_cap_transport(
-            httpx_mod,
-            httpx_mod.AsyncHTTPTransport(proxy=proxy_url, verify=effective_verify),
-        )
+        def build_proxied(proxy_url=proxy_url):
+            return _make_mcp_body_cap_transport(
+                httpx_mod,
+                httpx_mod.AsyncHTTPTransport(proxy=proxy_url, verify=effective_verify),
+            )
+
+        direct = _make_mcp_body_cap_transport(httpx_mod, httpx_mod.AsyncHTTPTransport(verify=effective_verify))
+        mounts[f"{scheme}://"] = _make_mcp_proxy_router(httpx_mod, build_proxied, direct)
     return mounts or None
+
+
+def _mcp_url_bypasses_proxy(url: str) -> bool:
+    """``url`` is dialed directly: loopback, ``NO_PROXY`` (repo matcher) or the OS bypass list."""
+    host = urllib.parse.urlsplit(url).hostname or ""
+    return not host or is_loopback_host(host) or should_bypass_proxy(url) or bool(urllib.request.proxy_bypass(host))
+
+
+def _make_mcp_proxy_router(httpx_mod, build_proxied, direct):
+    """A transport that sends each request through the proxy or ``direct`` by its own URL.
+
+    The proxy leg comes from ``build_proxied`` on the first request that needs it."""
+
+    class _ProxyRouter(httpx_mod.AsyncBaseTransport):
+        def __init__(self):
+            self.proxied, self.direct = None, direct
+
+        async def handle_async_request(self, request):
+            if _mcp_url_bypasses_proxy(str(request.url)):
+                return await self.direct.handle_async_request(request)
+            if self.proxied is None:
+                self.proxied = build_proxied()
+            return await self.proxied.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            if self.proxied is not None:
+                await self.proxied.aclose()
+            await self.direct.aclose()
+
+    return _ProxyRouter()
 
 
 def _build_mcp_http_client(

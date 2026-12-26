@@ -180,7 +180,9 @@ def delegation_wakes_parent(evt: dict) -> bool:
 def completion_resumes_parent(evt: dict) -> bool:
     """True for a result the parent asked to hear about and carries on from: an async delegation's
     final result (not the early per-task notice, not a manual cron run's finished text) or a background
-    process's exit, whatever its exit code. Its unviewed local parent runs it as a turn, as a watched one
+    process's exit, whatever its exit code, or a PTY process stopped waiting for input (one notice per
+    quiet stretch, ``terminal_backends/process_registry_input_wait.py``): until the parent answers it,
+    that process never exits. Its unviewed local parent runs it as a turn, as a watched one
     does, so the work goes on while no client is connected (a laptop asleep, a closed tab).
     ``delegation_wakes_parent`` is the failed-delegation subset, whose wakes are bounded
     (gateway/session_completion_notes.py); a process exit is never in it."""
@@ -188,7 +190,7 @@ def completion_resumes_parent(evt: dict) -> bool:
         if evt.get("task_failure_notice"):
             return False
         return bool(evt.get("_sibling_resumes")) or evt.get("role") != "cron_run"
-    return evt.get("type") == "completion"
+    return evt.get("type") == "completion" or (evt.get("type") == "watch_match" and bool(evt.get("input_wait")))
 
 
 _CONTENT_POLICY_RECOVERY = (
@@ -646,6 +648,16 @@ def format_process_notification(evt: dict) -> str | None:
             f"{_format_age(float(evt.get('elapsed') or 0))} (next in {evt.get('interval', '?')}s when there "
             f"is new output; you will also be told when it exits).\n"
             f"{attribution}Command: {_cmd}\nOutput since last heartbeat:\n{heartbeat_output_text(evt)}]")
+    if evt_type == "watch_match" and evt.get("input_wait"):
+        _again = "again (last notice of this kind)" if evt.get("last_notice") else "again until it prints more"
+        _asked = f" at the prompt \"{evt['prompt']}\"" if evt.get("prompt") else ""
+        return (
+            f"[IMPORTANT: Background process {_sid} has printed nothing for "
+            f"{_format_age(float(evt.get('quiet_seconds') or 0))} and may be waiting for input{_asked}.\n"
+            f"{attribution}Command: {_cmd}\nLast output:\n{evt.get('output', '')}\n"
+            f"If it is waiting, answer with process_manage(action=\"submit\", session_id=\"{_sid}\", data=...) "
+            f"or kill it; if it is just busy, leave it. You will not be told {_again}, "
+            f"and you will still be told when it exits.]")
     if evt_type == "watch_match":
         _sup = evt.get("suppressed", 0)
         return (

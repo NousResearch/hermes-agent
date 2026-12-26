@@ -45,6 +45,7 @@ from terminal_backends.process_registry_env_log import (
     fallback_exit_code, log_delta_command, parse_log_delta_reply, unreachable_tick)
 from terminal_backends.process_registry_wsl import _is_wsl_launcher_command
 from terminal_backends.process_registry_wait import ProcessLingerMixin, max_wait_timeout
+from terminal_backends.process_registry_input_wait import InputWaitState, ProcessInputWaitMixin
 from tools.process_registry_stdin import send_pty_eof, write_pty
 
 logger = logging.getLogger(__name__)
@@ -68,10 +69,6 @@ MAX_PROCESSES = 64              # max tracked processes (LRU pruning)
 # watching and fall back to notify_on_complete semantics.
 WATCH_MIN_INTERVAL_SECONDS = 15
 WATCH_STRIKE_LIMIT = 3
-# Lifetime cap, independent of strikes: a pattern recurring just above the cooldown never
-# strikes yet forces a full-context agent turn each time; watch_patterns is "ONLY for
-# rare one-shot signals", so after this many deliveries fall back to notify_on_complete.
-# MAX_ACTIVE_PROCESS_AGE = 86400  # 24h default — see session_reset.bg_process_max_age_hours (#29177)
 # A process whose pattern recurs at a cadence just above WATCH_MIN_INTERVAL_SECONDS (e.g. a service
 # restarted repeatedly over a day) never trips the consecutive-strike limit, since each match lands in its
 # own clean cooldown window, yet still forces a full-context agent turn every single time (#93513).
@@ -178,6 +175,8 @@ class ProcessSession:
     _heartbeat_last: float = field(default=0.0, repr=False)          # time of the last heartbeat (or spawn)
     _heartbeat_total_at_last: int = field(default=0, repr=False)     # total_output_chars at that moment
     _heartbeat_seq: int = field(default=0, repr=False)
+    _last_output_at: float = field(default=0.0, repr=False)  # time of the last non-empty chunk (input-wait wake)
+    _input_wait: InputWaitState = field(default_factory=InputWaitState, repr=False)  # notices sent so far
     _watch_hits: int = field(default=0, repr=False)          # total matches delivered
     _watch_suppressed: int = field(default=0, repr=False)    # matches dropped by rate limit
     _watch_disabled: bool = field(default=False, repr=False) # permanently killed after strike limit
@@ -227,6 +226,7 @@ class ProcessSession:
         text = self._scrubber.feed(text) + (self._scrubber.flush() if final else "")  # final: stream ended
         self.output_buffer += text
         self.total_output_chars += len(text)
+        self._last_output_at = time.time() if text else self._last_output_at
         if len(self.output_buffer) > self.max_output_chars:
             self.output_buffer = self.output_buffer[-self.max_output_chars:]
 
@@ -266,14 +266,12 @@ _WSL_CHAIN_NOTE = (
 
 
 class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOutputLogMixin, ProcessOwnershipMixin, ProcessEnvScopeMixin,
-                      ProcessLingerMixin):
+                      ProcessLingerMixin, ProcessInputWaitMixin):
     """In-memory registry of running and finished background processes.
     Thread-safe: accessed from executor threads (terminal_tool, process handlers),
     the gateway asyncio loop (watchers, reset checks) and the cleanup thread."""
 
-    _SHELL_NOISE_SUBSTRINGS = (
-        "no job control in this shell", "cannot set terminal process group",
-        "tcsetattr: Inappropriate ioctl for device")
+    _SHELL_NOISE_SUBSTRINGS = ("no job control in this shell", "cannot set terminal process group", "tcsetattr: Inappropriate ioctl for device")
 
     # Class default so registries built via __new__ (tests) still restore on first drain.
     _completions_restored = False
@@ -348,6 +346,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                        and now - s._heartbeat_last >= s.heartbeat_seconds]
             for session in due:
                 self._emit_heartbeat(session, now)
+            self._scan_input_waits(now)  # PTY sessions stopped at a prompt (process_registry_input_wait)
 
     def _emit_heartbeat(self, session: ProcessSession, now: float) -> None:
         """Queue a heartbeat carrying the output since the last one. A tick with nothing new is
@@ -770,6 +769,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         session.host_start_time = self._safe_host_start_time(session.pid)
         session._pty = pty_proc
         self._track_started(session, self._pty_reader_loop, f"proc-pty-reader-{session.id}")
+        self._ensure_heartbeat_thread()  # also scans for a PTY session waiting on input
         return session
 
     def spawn_local(

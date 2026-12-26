@@ -43,3 +43,16 @@ def test_the_effort_picker_offers_default_only_while_no_level_is_set():
     assert current == 'medium' and 'default' not in values
     current, values = effort('')
     assert current == 'default' and values[0] == 'default'
+
+
+def test_the_effort_picker_names_a_level_the_route_clamps_like_the_gateway_picker():
+    """An editor shows only ``configOptions``: a level the route sends as another must say so (#61634)."""
+    from acp_adapter.gateway_session_meta import config_options
+    from acp_adapter.modes import DEFAULT_MODE
+
+    info = {'provider': 'openai-codex', 'model': 'gpt-6.2-astra', 'api_mode': 'codex_responses',
+            'reasoning_effort': 'high'}
+    names = {c.value: c.name for c in config_options(None, info, DEFAULT_MODE)[-1].options}
+    assert names['ultra'] == 'ultra (sends max on this route)'
+    assert names['minimal'] == 'minimal (sends low on this route)'
+    assert names['high'] == 'high' and names['max'] == 'max'

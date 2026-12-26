@@ -14,6 +14,7 @@ import {
 
 import { captureReadingAnchor, readingAnchorTop } from './reading-anchor'
 import type { ReaderHold } from './use-reader-hold'
+import { STICKY_PROMPT_CLIP_REMEASURE_EVENT } from './use-sticky-prompt-clip'
 
 /** The timeline rail: pressing a tick, or Enter/Space on one, jumps the transcript. */
 const TIMELINE_RAIL = '[data-slot="thread-timeline-ticks"], [data-timeline-index]'
@@ -585,6 +586,7 @@ export function useThreadResizePin({
           el.scrollTop = pinnedTop
           ownPinnedScrollTop = pinnedTop
           resolvedTop = pinnedTop
+          el.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
         }
       }
 
@@ -598,6 +600,7 @@ export function useThreadResizePin({
           resolvedTop = Math.max(0, Math.min(anchored, maxTop))
           el.scrollTop = resolvedTop
           lastTop = resolvedTop
+          el.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
         }
       }
 

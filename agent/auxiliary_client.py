@@ -3231,14 +3231,12 @@ def _is_reasoning_field_rejection(exc: Exception) -> bool:
     return is_reasoning_field_rejection(str(exc))
 
 
-def _is_reasoning_required_rejection(exc: Exception) -> bool:
-    """Provider 400 refusing to switch reasoning OFF ("Reasoning is mandatory for this endpoint and cannot
-    be disabled"): the field is understood, only the disable is refused, so the rung steps the effort up to
-    the floor instead of dropping the field (agent/auxiliary_reasoning_floor.py)."""
-    status = getattr(exc, "status_code", None)
-    if status is not None and status not in {400, 422}:
-        return False
-    return is_reasoning_required_rejection(str(exc))
+def _is_reasoning_required_rejection(failure: aux_errors.Failure) -> bool:
+    """The endpoint understands the field but refuses to switch reasoning off."""
+    if failure.verdict.status_code == 500:
+        return aux_errors.jinja_rejects_disabled_reasoning(failure.verdict)
+    return (failure.verdict.status_code in (None, 400, 422)
+            and is_reasoning_required_rejection(str(failure.error)))
 
 
 def _without_reasoning_fields(kwargs: dict) -> Optional[dict]:
@@ -7290,7 +7288,8 @@ def _classify_failure(exc: Exception, provider: Optional[str], client: Any, mode
         return exc.failure
     provider = _classification_provider(client, provider or "", main_runtime)
     verdict = aux_errors.classify_attempt(exc, provider, client, model, base_url)
-    failure = aux_errors.Failure(exc, verdict, any(rung[0](exc) for rung in _parameter_rungs(client, 0)), client)
+    failure = aux_errors.Failure(exc, verdict, client=client)
+    failure = failure._replace(rejects_parameter=any(rung[0](failure) for rung in _parameter_rungs(client, 0)))
     _note_relay_auxiliary_error(exc, failure)
     return failure
 
@@ -7356,9 +7355,9 @@ def _parameter_rungs(client: Any, max_tokens: Optional[int]) -> tuple:
     when the field was not on the wire, so an unchanged request is never re-sent; ``remember``
     (optional) records the rejection per route so the next call omits the field up front."""
     return (
-        (lambda exc: _is_unsupported_parameter_error(exc, "temperature"), _without_temperature,
+        (lambda f: _is_unsupported_parameter_error(f.error, "temperature"), _without_temperature,
          "provider rejected temperature; retrying without it", remember_temperature_rejection),
-        (_is_structured_output_rejection, _without_structured_output_format,
+        (lambda f: _is_structured_output_rejection(f.error), _without_structured_output_format,
          "provider rejected the structured-output format field; retrying without it "
          "(schema enforcement degrades to prompt compliance)", remember_structured_output_rejection),
         # A chat-only model on an OpenAI-compatible relay rejects the profile's thinking-off encoding
@@ -7371,9 +7370,9 @@ def _parameter_rungs(client: Any, max_tokens: Optional[int]) -> tuple:
         # 400s falls through to it.
         (_is_reasoning_required_rejection, with_reasoning_floor,
          "provider requires reasoning; retrying at the floor effort", remember_reasoning_floor),
-        (_is_reasoning_field_rejection, _without_reasoning_fields,
+        (lambda f: _is_reasoning_field_rejection(f.error), _without_reasoning_fields,
          "provider rejected the reasoning field; retrying without it (route default applies)", None),
-        (lambda exc: max_tokens is not None and _is_max_tokens_rejection(exc, client), _without_max_tokens,
+        (lambda f: max_tokens is not None and _is_max_tokens_rejection(f.error, client), _without_max_tokens,
          "provider rejected the output cap; retrying without it", None),
     )
 
@@ -7397,7 +7396,7 @@ def _ladder_parameter_rungs(
     rungs, repairs = list(_parameter_rungs(client, max_tokens)), ()
     while rungs and not aux_errors.resend_cannot_help(first_err.verdict):
         hit = next((rung for rung in rungs
-                    if rung[0](first_err.error) and rung[1](kwargs) is not None), None)
+                    if rung[0](first_err) and rung[1](kwargs) is not None), None)
         if hit is None:
             break
         rungs.remove(hit)
@@ -7853,11 +7852,11 @@ def _plan_aux_call(
     return req, retry_kwargs, candidate_kwargs
 
 
-def _should_retry_same_provider(task: Optional[str], failure: aux_errors.Failure, tag: str) -> bool:
+def _should_retry_same_provider(task: Optional[str], failure: aux_errors.Failure, tag: str, kwargs: dict) -> bool:
     """True when ``failure`` is a transient blip worth a same-provider retry; critical-path
     tasks skip it on a full-budget timeout (``_should_skip_same_provider_retry``) and go straight
     to fallback."""
-    if not aux_errors.same_provider_retry(failure.verdict):
+    if not aux_errors.same_provider_retry(failure.verdict, reasoning_effort=kwargs.get("reasoning_effort")):
         return False
     if _should_skip_same_provider_retry(task, failure):
         logger.info("Auxiliary %s%s: timeout on the critical path; "
@@ -7956,7 +7955,7 @@ def _call_llm_impl(
     failure = _primary_failure(req, exc)
     # Bounded same-provider retry (backoff, auxiliary.transient_retries) for transient blips before fallback:
     # a dropped connection shouldn't abandon a healthy provider (matters for pinned MoA advisors).
-    if _should_retry_same_provider(task, failure, ""):
+    if _should_retry_same_provider(task, failure, "", kwargs):
         _max_transient_retries = _transient_retry_count()
         for _attempt in range(1, _max_transient_retries + 1):
             _backoff = min(_TRANSIENT_RETRY_BACKOFF_BASE * (2.0 ** (_attempt - 1)), 8.0)
@@ -7968,7 +7967,7 @@ def _call_llm_impl(
             if exc is None:
                 return resp
             failure = _primary_failure(req, exc)
-            if not aux_errors.same_provider_retry(failure.verdict):
+            if not aux_errors.same_provider_retry(failure.verdict, reasoning_effort=kwargs.get("reasoning_effort")):
                 break
 
     def _perform(step: _LadderStep) -> Any:
@@ -8110,7 +8109,7 @@ async def _async_call_llm_impl(
         return resp
     failure = _primary_failure(req, exc)
     # The async Codex adapter wraps the sync stream via to_thread: same TimeoutError here.
-    if _should_retry_same_provider(task, failure, " (async)"):
+    if _should_retry_same_provider(task, failure, " (async)", kwargs):
         logger.info("Auxiliary %s (async): transient transport error; retrying "
                     "once on the same provider before fallback: %s", task or "call", failure.error)
         resp, exc = await _aoutcome(_primary())

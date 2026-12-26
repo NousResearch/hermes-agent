@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, NamedTuple, Optional
 
 from agent.auxiliary_call_outcome import is_cancellation
+from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
@@ -58,7 +59,19 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
         api_key=key if isinstance(key, str) else None)
 
 
-def same_provider_retry(verdict: ClassifiedError) -> bool:
+def jinja_rejects_disabled_reasoning(verdict: ClassifiedError) -> bool:
+    """A llama.cpp template can reject the *value* none through a proxy as HTTP 500 (#173097)."""
+    if verdict.status_code != 500:
+        return False
+    reason, _, levels = verdict.message.strip().lower().partition("expected one of:")
+    if reason.strip() != "jinja exception: unsupported reasoning_effort: none.":
+        return False
+    return REASONING_FLOOR_EFFORT in {level.strip() for level in levels.rstrip(".").split(",")}
+
+
+def same_provider_retry(verdict: ClassifiedError, *, reasoning_effort: Optional[str] = None) -> bool:
+    if reasoning_effort == "none" and jinja_rejects_disabled_reasoning(verdict):
+        return False
     return verdict.reason in TRANSIENT_REASONS and verdict.retryable
 
 

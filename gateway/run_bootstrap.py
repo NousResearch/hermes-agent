@@ -930,19 +930,12 @@ async def _start_gateway_listener_and_runner(
 
 
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
-    """MCP discovery, then ``runner.start()``. Returns the exit verdict when the process must end
+    """``runner.start()``, with MCP discovery beside it. Returns the exit verdict when the process must end
     before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
-    from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
-                             _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
-    # discover_mcp_tools() blocks up to 120s; on the loop thread it would freeze platform heartbeats.
-    try:
-        # MCP tool discovery — run in an executor so the asyncio event loop stays responsive even when a
-        # configured MCP server is slow or unreachable.  discover_mcp_tools() uses a blocking 120s wait
-        # internally; calling it from the loop thread would freeze platform heartbeats (Discord shard,
-        # Telegram polling) until it returned. See #16856.
-        await _discover_gateway_mcp_tools(runner.config)
-    except Exception:
-        logger.debug("MCP tool discovery failed (non-fatal)", exc_info=True)
+    from gateway.run import (_resolve_gateway_exit_verdict, _shutdown_gateway_health_export,
+                             _shutdown_mcp_servers_nonblocking)
+    from gateway.run_mcp_startup import start_mcp_discovery
+    start_mcp_discovery(runner)
 
     try:
         success = await runner.start()
@@ -1022,7 +1015,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 async def _boot_platform_baseline(config: Optional[GatewayConfig]):
     """The launch home's platform files just before the start reads its config (none for a caller-supplied
     config, which the platform watcher never reconciles): the runner's watcher compares against these,
-    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    so an edit landing during the boot that follows is applied once it
     runs. A failed read leaves it to the runner's own, at its start."""
     if config is not None:
         return None

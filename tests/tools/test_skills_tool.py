@@ -367,7 +367,6 @@ class TestSkillView:
 
         with (
             patch("tools.skills_tool.SKILLS_DIR", tmp_path),
-            patch("tools.skill_usage.bump_view") as bump_view,
             patch("tools.skill_usage.bump_use") as bump_use,
         ):
             _make_skill(tmp_path, "my-skill")
@@ -378,9 +377,9 @@ class TestSkillView:
             )
 
         assert json.loads(raw)["success"] is True
-        bump_view.assert_called_once_with("my-skill")
         bump_use.assert_called_once_with(
             "my-skill",
+            viewed=True,
             task_id="task-view",
             session_id="session-view",
         )
@@ -1362,32 +1361,87 @@ class TestDeclaredNameStatCache:
         assert (skills_tool_module._declared_skill_name(skill_md) == "omega") is fresh
         assert (skills_tool_module._settled_stamp(str(skill_md)) is None) is fresh
 
-    def test_device_verdict_is_resolved_once_per_device_until_cleared(self, tmp_path, monkeypatch):
-        """One mount-table lookup per st_dev; clear_skills_cache() (and the TTL) re-resolve it, so a
-        remount that reuses the st_dev for FAT is not trusted after the clear."""
-        calls: list[int] = []
-        fs = {"type": "ext4"}
+    @pytest.fixture(autouse=True)
+    def mount_watch(self, monkeypatch):
+        """The kernel's mount-change generation, driven by the test (a real remount needs privilege;
+        macOS has no signal at all)."""
+        class Watch:
+            value: int | None = 1
 
-        def mount_table(_path, dev):
-            calls.append(dev)
-            return fs["type"]
+            def generation(self):
+                return self.value
 
-        monkeypatch.setattr(skills_tool_module, "filesystem_type", mount_table)
-        mono = [1000.0]
-        monkeypatch.setattr(skills_tool_module.time, "monotonic", lambda: mono[0])
-        trusted = skills_tool_module._device_stamps_trusted
-        assert trusted("/a", 7) and trusted("/b", 7)
-        assert calls == [7]
-        fs["type"] = "vfat"  # remounted, same st_dev
-        skills_tool_module.clear_skills_cache()
-        assert not trusted("/a", 7) and not trusted("/b", 7)
-        assert calls == [7, 7]
-        fs["type"] = "ext4"
-        mono[0] += skills_tool_module._NAME_STAT_TTL_S + 1.0
-        assert trusted("/a", 7)
-        assert calls == [7, 7, 7]
+        watch = Watch()
+        monkeypatch.setattr(skills_tool_module, "_MOUNT_WATCH", watch)
+        return watch
 
-    def test_device_resolution_racing_a_clear_is_not_kept(self, monkeypatch):
+    @pytest.fixture
+    def mount_table(self, monkeypatch):
+        """The filesystem behind each st_dev; ``"unreadable"`` makes the mount-table read fail."""
+        table = {"type": "ext4", "calls": []}
+
+        def filesystem_type(_path, dev):
+            table["calls"].append(dev)
+            if table["type"] == "unreadable":
+                raise OSError(24, "Too many open files")
+            return table["type"]
+
+        monkeypatch.setattr(skills_tool_module, "filesystem_type", filesystem_type)
+        return table
+
+    @staticmethod
+    def _trusted(dev, generation=1):
+        return skills_tool_module._device_stamps_trusted("/a", dev, generation)
+
+    def test_device_verdict_is_kept_until_the_mount_table_changes(self, mount_watch, mount_table):
+        """Same st_dev, other filesystem: the kernel's mount-change signal, not a clock, retires the
+        verdict, so a FAT mount reusing an ext4 device number is never trusted, and the next local
+        mount is trusted again."""
+        assert self._trusted(7) and self._trusted(7)
+        assert mount_table["calls"] == [7]
+        mount_table["type"] = "vfat"  # unmounted, FAT mounted on the same st_dev
+        mount_watch.value = 2
+        assert not self._trusted(7, 2) and not self._trusted(7, 2)
+        assert mount_table["calls"] == [7, 7]
+        mount_table["type"] = "ext4"
+        mount_watch.value = 3
+        assert self._trusted(7, 3)
+        assert mount_table["calls"] == [7, 7, 7]
+
+    def test_mount_change_across_the_stat_is_not_trusted(self, mount_watch, mount_table):
+        """The stamp was taken under generation 1 and the table changed before the verdict: it may
+        describe the old mount, so it is not trusted, whatever the new mount is."""
+        mount_watch.value = 2
+        assert not self._trusted(7, 1)
+        assert self._trusted(7, 2)
+
+    def test_unreadable_mount_table_is_untrusted_and_not_kept(self, mount_watch, mount_table):
+        mount_table["type"] = "unreadable"
+        assert not self._trusted(7) and not self._trusted(7)
+        mount_table["type"] = "ext4"  # recovers with no mount change and no clear
+        assert self._trusted(7) and self._trusted(7)
+        assert mount_table["calls"] == [7, 7, 7]
+
+    @pytest.mark.platforms("posix")
+    def test_no_mount_signal_vouches_for_no_stamp(self, tmp_path, monkeypatch, mount_watch, counting_reader):
+        """Without a mount-change signal nothing tells a remounted copy from the original, so no
+        stamp vouches for its file and every lookup reads it."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
+        mount_watch.value = None
+        assert skills_tool_module._settled_stamp(str(skill_md)) is None
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 2}
+        mount_watch.value = 1  # control: the same file is cached once the signal exists
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 3}
+
+    def test_signal_lost_after_the_stat_is_not_trusted(self, mount_watch, mount_table):
+        mount_watch.value = None
+        assert not self._trusted(7, 1)
+        assert mount_table["calls"] == []
+
+    def test_device_resolution_racing_a_clear_is_not_kept(self, mount_watch, monkeypatch):
         calls: list[int] = []
 
         def mount_table(_path, dev):
@@ -1397,13 +1451,30 @@ class TestDeclaredNameStatCache:
             return "ext4"
 
         monkeypatch.setattr(skills_tool_module, "filesystem_type", mount_table)
-        assert skills_tool_module._device_stamps_trusted("/a", 9)
-        assert skills_tool_module._device_stamps_trusted("/a", 9)
+        assert self._trusted(9) and self._trusted(9)
         assert calls == [9, 9]
 
-    def test_clear_skills_cache_empties_name_and_device_caches(self, tmp_path):
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("new_fs", ["vfat", "ext4"])
+    def test_remount_onto_the_same_st_dev_is_seen_by_the_next_lookup(
+            self, tmp_path, monkeypatch, mount_watch, local_filesystem, new_fs):
+        """The #175757 follow-up: ext4 replaced on the same st_dev by FAT (an mtime-restoring
+        same-size rename) or by another ext4 image whose SKILL.md kept ino, timestamps and size. The
+        renamed skill answers under its new name with no clear_skills_cache()."""
         skill_md = self._skill(tmp_path, "alias-dir", "alpha")
-        skills_tool_module._device_stamps_trusted(str(skill_md), 12345)
+        self._advance_clock(monkeypatch)
+        self._frozen_stamp(monkeypatch, skill_md)
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
+        assert skills_tool_module._declared_skill_name(skill_md) == "alpha"  # cached on ext4
+        local_filesystem["type"] = new_fs
+        mount_watch.value = 2
+        skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
+        assert skills_tool_module._declared_skill_name(skill_md, "omega") == "omega"
+        assert skills_tool_module._declared_skill_name(skill_md, "alpha") is None
+
+    def test_clear_skills_cache_empties_name_and_device_caches(self, tmp_path, mount_watch):
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        skills_tool_module._device_stamps_trusted(str(skill_md), 12345, 1)
         skills_tool_module._NAME_STAT_CACHE[str(skill_md)] = ("stamp", "identity", "", "alpha", 0.0)
         assert skills_tool_module._DEVICE_STAMPS_TRUSTED and skills_tool_module._NAME_STAT_CACHE
         skills_tool_module.clear_skills_cache()

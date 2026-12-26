@@ -2948,6 +2948,7 @@ export const ruOverrides = {
     markAllRead: 'Отметить все как прочитанные'
   },
   composer: {
+    imageAttachmentLimit: limit => `В сообщении может быть не более ${limit} изображений. Удалите лишние и отправьте снова.`,
     ...portalComposerCopy.ru,
     message: 'Сообщение',
     switchingProfile: profile => `Переключение на ${profile}…`,
@@ -3956,6 +3957,7 @@ export const ruOverrides = {
     largeBody: (label, size) => `${label} — ${size}. Загрузка больших файлов может занять некоторое время.`,
     previewAnyway: 'Предпросмотр всё равно',
     truncated: 'Предпросмотр обрезан по лимиту размера.',
+    notUtf8: 'Файл не в кодировке UTF-8: часть символов не отображается, поэтому здесь он только для чтения.',
     noInlineTitle: 'Нет inline-предпросмотра',
     noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     edit: 'Изменить',

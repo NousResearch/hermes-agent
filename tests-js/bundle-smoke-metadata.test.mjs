@@ -47,6 +47,25 @@ test('identity uses the production bundled variant and exact input tokens, not i
   expect(JSON.parse(execFileSync(process.execPath, [cli, 'identity', '--commit', commit], { env: hostileEnvironment, encoding: 'utf8' }))).toEqual(tagless)
 })
 
+test('a Light canary is admitted only as Light, and full Desktop only as full Desktop', () => {
+  const tag = 'canary.20260913T000000Z-v1.2.3'
+  const light = bundleIdentity(commit, tag, null, 'light')
+  expect(light.appId).not.toBe(bundleIdentity(commit, tag).appId)
+  expect(light.msixIdentity).not.toBe(bundleIdentity(commit, tag).msixIdentity)
+  expect(() => bundleIdentity(commit, tag, null, 'store')).toThrow('variant')
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    // The stamp the real build writes for a Light canary, not a copy of what the check expects.
+    const stamp = buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: tag }, platform, {})
+    expect(verifyBundleStamp(stamp, { commit, tag, platform, variant: 'light' })).toBe(releaseVersion(tag))
+    expect(() => verifyBundleStamp(stamp, { commit, tag, platform })).toThrow('payload')
+    expect(() => verifyBundleStamp({ ...stamp, payload: 'bundled' }, { commit, tag, platform, variant: 'light' })).toThrow('payload')
+  }
+  const stamp = buildStampPayload({ commit, dirty: false }, { HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: tag }, 'linux', {})
+  const entry = `[Desktop Entry]\nExec=AppRun %U\nStartupWMClass=${light.appId}\nX-AppImage-Version=${releaseVersion(tag)}\n`
+  expect(verifyLinuxMetadata(entry, stamp, { commit, tag, variant: 'light' })).toEqual({ version: releaseVersion(tag), bundleIdentifier: light.appId })
+  expect(() => verifyLinuxMetadata(entry, { ...stamp, runtime: { commands: { hermes: 'bin/hermes' } } }, { commit, tag, variant: 'light' })).toThrow('runtime')
+})
+
 test('channel smoke binds the complete admitted request, not a commit-build identity or display version', () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-smoke-'))
   const token = randomBytes(8).toString('hex'), sequence = 65537

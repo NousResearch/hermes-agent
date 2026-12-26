@@ -82,3 +82,14 @@ def test_closing_quote_before_punctuation_survives_the_mask(before, after):
     secret = "abcdef" + "123456"
     out = redact_sensitive_text(before.format(s=secret), force=True, redact_url_credentials=True)
     assert out == after
+
+
+@pytest.mark.parametrize("left", ["%22", "%2F"])
+def test_key_after_percent_encoded_separator_in_url_is_masked(left):
+    key = "ghp_" + "FAKEfake0000" * 3
+    assert key not in _format(f"GET https://api.example/v1{left}{key}/x 404")
+
+
+def test_percent_encoded_non_ascii_letter_before_sk_stays_in_url():
+    line = "GET https://en.wikipedia.org/wiki/Gda%C5%84sk-Wrzeszcz-station 200"
+    assert _format(line) == line

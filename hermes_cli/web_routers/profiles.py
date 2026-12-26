@@ -48,7 +48,7 @@ from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_co
 from gateway.session_persistence import owner_rule
 from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionQuery, SessionWindow
-from persistence_assembly import profile_scope, storage_health, store_location
+from persistence_assembly import profile_scope, room_for_readers, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     ProfileCreate, ProfileActiveUpdate, ProfileExport, ProfileImport, ProfileRename,
@@ -214,15 +214,43 @@ def _recency(s: dict[str, Any]) -> Any:
     return s.get("last_active") or s.get("started_at") or 0
 
 
+def _add_previews(store, rows: list[dict[str, Any]]) -> None:
+    """Fill the message text that a listing read with ``include_preview=False`` left out."""
+    previews = store.sessions.previews_for([SessionId(s["id"]) for s in rows])
+    branched = {SessionId(s.get("_lineage_root_id") or s["id"]): s for s in rows if s.get("_branched_from")}
+    first = store.sessions.first_branch_messages_for(list(branched)) if branched else {}
+    for s in rows:
+        s["preview"] = previews.get(SessionId(s["id"]), "")
+    for sid, message in first.items():
+        branched[sid]["first_branch_message"] = message
+
+
+def _previews_added(store, unchanged: Callable[[], bool], rows: list[dict[str, Any]]) -> bool:
+    """Whether ``rows`` got their previews from the same store generation the rows were read from."""
+    try:
+        _add_previews(store, rows)
+        return unchanged()
+    except Exception:  # health: allow BLE001 -- retry through the existing profile error boundary; traceback at debug only
+        _log.debug("preview read failed; the profile is listed again in one read", exc_info=True)
+        return False
+
+
+# Stores the all-profiles list may keep open between its two reads, across every request in the process.
+_HELD_STORE_MAX = 8
+_HELD_STORE_SLOTS = threading.BoundedSemaphore(_HELD_STORE_MAX)
+
+
 def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
-                     fn: Callable[[Any], Any]) -> Any:
+                     fn: Callable[[Any], Any], keep: Optional[contextlib.ExitStack] = None) -> Any:
     """``fn(store)`` against a storage interface reader on the profile's state.db; None when the file is
     missing, the open fails or ``fn`` raises (warned once, recorded in ``errors`` when given).
 
     Read-only on the healthy path: this runs on every sidebar refresh, so it must not
     routinely DDL/write-lock another profile's live DB. A store that predates a schema addition
     gets the missing declared tables/columns ONCE from the open helper, and only while no gateway
-    owns it; an owned store is reported in ``errors`` with the restart remedy (#140315)."""
+    owns it; an owned store is reported in ``errors`` with the restart remedy (#140315).
+
+    The store closes with ``keep`` when given, else before this returns."""
     db_path = _profile_state_db(home)
     if db_path is None:
         _no_store_file(name, errors)
@@ -232,6 +260,8 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
     store = None
     try:
         store = _open_session_db_at_path(db_path, read_only=True)
+        if keep is not None:
+            keep.callback(store.close)
         return fn(store)
     except Exception as exc:
         _warn_profile_read_error(name, exc)
@@ -245,7 +275,7 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
             errors.append({"profile": name, "error": message})
         return None
     finally:
-        if store is not None:
+        if store is not None and keep is None:
             store.close()
 
 
@@ -632,12 +662,15 @@ def get_profiles_sessions(
                                 active_before=active_before, max_messages=max_messages,
                                 exclude_pinned=exclude_pinned, owner=owner_rule() if exclude_pinned else None)
 
-    merged: list[dict[str, Any]] = []
+    listed: dict[str, list[dict[str, Any]]] = {name: [] for name, _ in targets}
     totals: dict[str, int] = {}
     errors: list[dict[str, str]] = []
     now = time.time()
-    for name, home in targets:
-        def _read(store, name=name, home=home):
+    kept: dict[str, Any] = {}  # profile -> (open store, its change check, what closes it)
+
+    def _scan(name, home, keep: Optional[contextlib.ExitStack] = None) -> None:
+        def _read(store):
+            unchanged = keep.enter_context(store.messages.read_snapshot()) if keep else None
             include_subagents, exclude = subagent_listing_scope(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
@@ -646,27 +679,60 @@ def get_profiles_sessions(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",
                 # Same SQL-level blob skip as /api/sessions.
-                compact_rows=not full, include_pinned=True, **scoped)
+                compact_rows=not full, include_pinned=True, include_preview=not keep, **scoped)
             if row_filter.active:
                 pinned = _PinnedReach(store, row_filter.owner) if row_filter.exclude_pinned else None
                 rows = [row for row in rows if row_filter.matches(row, pinned)]
                 totals[name] = len(rows)
-                merged.extend(_tag_rows(rows, name, now))
-                return
-            totals[name] = _session_count(store, **scoped)
-            merged.extend(_tag_rows(rows, name, now))
-        _read_profile_db(name, home, errors, _read)
+            else:
+                totals[name] = _session_count(store, **scoped)
+            listed[name] = _tag_rows(rows, name, now)
+            if keep:
+                kept[name] = store, unchanged, keep
+        _read_profile_db(name, home, errors, _read, keep=keep)
 
-    sort_key = "last_active" if order == "recent" else "started_at"
-    merged.sort(key=lambda s: s.get(sort_key) or s.get("started_at") or 0, reverse=True)
-    if archived == "only" and not row_filter.active:
-        # Pinned live chats back-fill this view, but cannot consume positions
-        # in its archived-only cursor (whose total counts only archived rows).
-        window = _pinned_window([s for s in merged if s.get("archived")], offset, limit)
-        # Keep backfill after the window: clients retain only limit rows plus pins.
-        window.extend(s for s in merged if s.get("pinned") and not s.get("archived"))
-    else:
-        window = _pinned_window(merged, offset, limit)
+    def _page() -> list[dict[str, Any]]:
+        merged = [s for rows in listed.values() for s in rows]
+        sort_key = "last_active" if order == "recent" else "started_at"
+        merged.sort(key=lambda s: s.get(sort_key) or s.get("started_at") or 0, reverse=True)
+        if archived == "only" and not row_filter.active:
+            # Pinned live chats back-fill this view, but cannot consume positions
+            # in its archived-only cursor (whose total counts only archived rows).
+            window = _pinned_window([s for s in merged if s.get("archived")], offset, limit)
+            # Keep backfill after the window: clients retain only limit rows plus pins.
+            window.extend(s for s in merged if s.get("pinned") and not s.get("archived"))
+            return window
+        return _pinned_window(merged, offset, limit)
+
+    # Most rows read here fall outside the merged window, so a store that gets a slot stays open and
+    # previews are read only for its rows that made it. A search matches on previews, so it reads them all.
+    deferrable = len(targets) > 1 and not row_filter.search and room_for_readers(_HELD_STORE_MAX)
+    with contextlib.ExitStack() as held:
+        for name, home in targets:
+            keep = None
+            if deferrable and _HELD_STORE_SLOTS.acquire(blocking=False):
+                keep = held.enter_context(contextlib.ExitStack())
+                keep.callback(_HELD_STORE_SLOTS.release)
+            _scan(name, home, keep)
+            if keep and name not in kept:
+                keep.close()
+        window, filled = _page(), set()
+        # A profile written to between its two reads, or whose second read failed, is listed again in one
+        # read. That can bring other rows into the window; each pass drops a held store, so this ends.
+        while stale := [name for name, (store, unchanged, _) in kept.items()
+                        if (rows := [s for s in window if s["profile"] == name and (name, s["id"]) not in filled])
+                        and not _previews_added(store, unchanged, rows)]:
+            filled.update((s["profile"], s["id"]) for s in window)
+            for name, home in targets:
+                if name in stale:
+                    kept.pop(name)[2].close()
+                    listed[name] = []
+                    totals.pop(name)
+                    _scan(name, home)
+            window = _page()
+        names = list(listed)
+        totals = {name: totals[name] for name in names if name in totals}
+        errors.sort(key=lambda error: names.index(error["profile"]))
     if not full:
         _strip_session_list_rows(window)
     # Function-level import: the same sibling-router pattern files.py uses for

@@ -402,6 +402,7 @@ def get_sessions(
                 # _strip_session_list_rows below).
                 compact_rows=not full,
                 include_pinned=True,
+                include_preview=True,
                 **scope)
             total = _session_count(store, **scope)
             now = time.time()

@@ -942,6 +942,17 @@ class SQLiteSessionRepository:
             raw = session_previews_batch(holder, [str(sid) for sid in session_ids])
         return {SessionId(sid): preview for sid, preview in raw.items()}
 
+    def first_branch_messages_for(self, session_ids: Sequence[SessionId]) -> dict[SessionId, str]:
+        from persistence.sqlite.conversation._store.portability import (
+            _get_session_rich_rows_batch, hydrate_branch_first_messages)
+
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = list(_get_session_rich_rows_batch(
+                holder, [str(sid) for sid in session_ids], compact_rows=True, include_preview=False).values())
+            hydrate_branch_first_messages(holder, rows)
+        return {SessionId(row["id"]): row["first_branch_message"] for row in rows if row.get("first_branch_message")}
+
     def search_sessions(
         self,
         *,

@@ -639,7 +639,7 @@ def drive_search(args):
             params={
                 "q": query,
                 "pageSize": args.max,
-                "fields": "files(id, name, mimeType, modifiedTime, webViewLink)",
+                "fields": "files(id, name, mimeType, modifiedTime, webViewLink, shortcutDetails)",
             },
         )
         print(json.dumps(results.get("files", []), indent=2, ensure_ascii=False))
@@ -647,7 +647,7 @@ def drive_search(args):
 
     service = build_service("drive", "v3")
     results = service.files().list(
-        q=query, pageSize=args.max, fields="files(id, name, mimeType, modifiedTime, webViewLink)",
+        q=query, pageSize=args.max, fields="files(id, name, mimeType, modifiedTime, webViewLink, shortcutDetails)",
     ).execute()
     files = results.get("files", [])
     print(json.dumps(files, indent=2, ensure_ascii=False))
@@ -655,7 +655,7 @@ def drive_search(args):
 
 def drive_get(args):
     """Get metadata for a single Drive file by ID."""
-    fields = "id, name, mimeType, modifiedTime, size, webViewLink, parents, owners(emailAddress)"
+    fields = "id, name, mimeType, modifiedTime, size, webViewLink, parents, owners(emailAddress), shortcutDetails"
     if _gws_binary():
         result = _run_gws(
             ["drive", "files", "get"],
@@ -667,6 +667,32 @@ def drive_get(args):
     service = build_service("drive", "v3")
     result = service.files().get(fileId=args.file_id, fields=fields).execute()
     print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+_GDOC = "application/vnd.google-apps.document"
+_GSHEET = "application/vnd.google-apps.spreadsheet"
+_GSLIDES = "application/vnd.google-apps.presentation"
+_DRIVE_SHORTCUT = "application/vnd.google-apps.shortcut"
+
+# Source MIME -> native type Drive imports it into (Drive's import formats).
+_DRIVE_IMPORT_TARGETS = {
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": _GDOC,
+    "application/msword": _GDOC,
+    "application/vnd.oasis.opendocument.text": _GDOC,
+    "application/rtf": _GDOC,
+    "text/rtf": _GDOC,
+    "text/html": _GDOC,
+    "text/plain": _GDOC,
+    "text/markdown": _GDOC,
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": _GSHEET,
+    "application/vnd.ms-excel": _GSHEET,
+    "application/vnd.oasis.opendocument.spreadsheet": _GSHEET,
+    "text/csv": _GSHEET,
+    "text/tab-separated-values": _GSHEET,
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": _GSLIDES,
+    "application/vnd.ms-powerpoint": _GSLIDES,
+    "application/vnd.oasis.opendocument.presentation": _GSLIDES,
+}
 
 
 def drive_upload(args):
@@ -684,6 +710,19 @@ def drive_upload(args):
     metadata = {"name": args.name or local_path.name}
     if args.parent:
         metadata["parents"] = [args.parent]
+    if getattr(args, "convert", False):
+        native = _DRIVE_IMPORT_TARGETS.get(mime)
+        if not native:
+            print(
+                f"ERROR: --convert can't import {mime} into a Google Doc, Sheet or Slides. "
+                "Supported: Word/ODT/RTF/HTML/text -> Doc, Excel/ODS/CSV/TSV -> Sheet, "
+                "PowerPoint/ODP -> Slides.",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        metadata["mimeType"] = native
+        if not args.name:
+            metadata["name"] = local_path.stem
 
     service = build_service("drive", "v3")
     media = MediaFileUpload(str(local_path), mimetype=mime, resumable=True)
@@ -701,6 +740,14 @@ def drive_upload(args):
     }, indent=2, ensure_ascii=False))
 
 
+def _with_resource_key(request, file_id, resource_key):
+    """Attach a link-shared file's resource key, which a shortcut to it carries;
+    without it Drive answers "not found" for a file the shortcut can open."""
+    if resource_key:
+        request.headers["X-Goog-Drive-Resource-Keys"] = f"{file_id}/{resource_key}"
+    return request
+
+
 def drive_download(args):
     """Download a Drive file to a local path. Google-native files (Docs/Sheets/Slides)
     must be exported; binary files are downloaded as-is."""
@@ -710,9 +757,25 @@ def drive_download(args):
     service = build_service("drive", "v3")
 
     # Look up the file to decide download vs export.
-    meta = service.files().get(fileId=args.file_id, fields="id, name, mimeType").execute()
+    meta = service.files().get(fileId=args.file_id, fields="id, name, mimeType, shortcutDetails").execute()
+    file_id = args.file_id
+    resource_key = ""
+    if meta.get("mimeType") == _DRIVE_SHORTCUT:
+        # A shortcut has no content of its own; download what it points to.
+        details = meta.get("shortcutDetails") or {}
+        file_id = details.get("targetId", "")
+        resource_key = details.get("targetResourceKey", "")
+        if not file_id:
+            print(f"ERROR: shortcut {args.file_id} has no target", file=sys.stderr)
+            sys.exit(1)
+        meta = _with_resource_key(
+            service.files().get(fileId=file_id, fields="id, name, mimeType"), file_id, resource_key,
+        ).execute()
+        if meta.get("mimeType") == "application/vnd.google-apps.folder":
+            print(f"ERROR: shortcut {args.file_id} points to a folder, not a file", file=sys.stderr)
+            sys.exit(1)
     mime = meta.get("mimeType", "")
-    name = meta.get("name", args.file_id)
+    name = meta.get("name", file_id)
 
     # Map Google-native MIME types to a sensible export default.
     native_export_map = {
@@ -729,9 +792,10 @@ def drive_download(args):
         default_ext = native_export_map[mime][1]
         if not args.output and not out_path.suffix:
             out_path = out_path.with_suffix(default_ext)
-        request = service.files().export_media(fileId=args.file_id, mimeType=export_mime)
+        request = service.files().export_media(fileId=file_id, mimeType=export_mime)
     else:
-        request = service.files().get_media(fileId=args.file_id)
+        request = service.files().get_media(fileId=file_id)
+    request = _with_resource_key(request, file_id, resource_key)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fh = io.FileIO(str(out_path), "wb")
@@ -743,7 +807,7 @@ def drive_download(args):
 
     print(json.dumps({
         "status": "downloaded",
-        "id": args.file_id,
+        "id": file_id,
         "name": name,
         "path": str(out_path),
         "mimeType": mime,
@@ -829,6 +893,28 @@ def drive_share(args):
         "fileId": args.file_id,
         "role": permission["role"],
         "type": permission["type"],
+    }, indent=2, ensure_ascii=False))
+
+
+def drive_rename(args):
+    """Rename a Drive file or folder; its ID, link, content and sharing are kept."""
+    body = {"name": args.name}
+    if _gws_binary():
+        result = _run_gws(
+            ["drive", "files", "update"],
+            params={"fileId": args.file_id, "fields": "id, name, webViewLink"},
+            body=body,
+        )
+    else:
+        service = build_service("drive", "v3")
+        result = service.files().update(
+            fileId=args.file_id, body=body, fields="id, name, webViewLink",
+        ).execute()
+    print(json.dumps({
+        "status": "renamed",
+        "id": result.get("id", args.file_id),
+        "name": result.get("name", args.name),
+        "webViewLink": result.get("webViewLink", ""),
     }, indent=2, ensure_ascii=False))
 
 
@@ -1117,6 +1203,29 @@ def docs_append(args):
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
+def docs_add_tab(args):
+    """Add an empty tab to a Doc: top-level and last unless --parent/--index place it."""
+    props: dict = {"title": args.title}
+    if args.parent:
+        props["parentTabId"] = args.parent
+    if args.index is not None:
+        props["index"] = args.index
+    body = {"requests": [{"addDocumentTab": {"tabProperties": props}}]}
+    if _gws_binary():
+        result = _run_gws(["docs", "documents", "batchUpdate"], params={"documentId": args.doc_id}, body=body)
+    else:
+        service = build_service("docs", "v1")
+        result = service.documents().batchUpdate(documentId=args.doc_id, body=body).execute()
+    replies = (result or {}).get("replies") or [{}]
+    added = (replies[0].get("addDocumentTab") or {}).get("tabProperties") or {}
+    print(json.dumps({
+        "status": "tab_added",
+        "documentId": args.doc_id,
+        "tabId": added.get("tabId", ""),
+        "title": added.get("title", args.title),
+    }, indent=2, ensure_ascii=False))
+
+
 def _docs_insert_text(doc_id: str, text: str, index: int, tab_id: str | None = None) -> None:
     """Send a batchUpdate with a single insertText request."""
     location: dict = {"index": index}
@@ -1232,6 +1341,7 @@ def main():
     p.add_argument("--name", default="", help="Override file name in Drive (defaults to local filename)")
     p.add_argument("--parent", default="", help="Parent folder ID")
     p.add_argument("--mime-type", default="", help="Override MIME type (auto-detected if omitted)")
+    p.add_argument("--convert", action="store_true", help="Import as a native Google Doc/Sheet/Slides (docx/xlsx/pptx/csv/odt/...)")
     p.set_defaults(func=drive_upload)
 
     p = drv_sub.add_parser("download")
@@ -1253,6 +1363,11 @@ def main():
     p.add_argument("--domain", default="", help="Domain (required for type=domain)")
     p.add_argument("--notify", action="store_true", help="Send notification email")
     p.set_defaults(func=drive_share)
+
+    p = drv_sub.add_parser("rename")
+    p.add_argument("file_id")
+    p.add_argument("name", help="New name for the file or folder")
+    p.set_defaults(func=drive_rename)
 
     p = drv_sub.add_parser("delete")
     p.add_argument("file_id")
@@ -1306,6 +1421,13 @@ def main():
     p.add_argument("--title", required=True, help="Document title")
     p.add_argument("--body", default="", help="Initial body text (optional)")
     p.set_defaults(func=docs_create)
+
+    p = docs_sub.add_parser("add-tab")
+    p.add_argument("doc_id")
+    p.add_argument("title", help="Title of the new tab")
+    p.add_argument("--parent", default="", help="Nest under this tabId (from `docs get`)")
+    p.add_argument("--index", type=int, default=None, help="0-based position among its siblings (default: last)")
+    p.set_defaults(func=docs_add_tab)
 
     p = docs_sub.add_parser("append")
     p.add_argument("doc_id")

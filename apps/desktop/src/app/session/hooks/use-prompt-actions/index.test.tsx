@@ -50,6 +50,7 @@ beforeEach(() => {
 })
 
 vi.mock('@/hermes', () => ({
+  attachRequestTimeoutMs: (chars: number) => Math.min(300_000, Math.max(30_000, Math.ceil(chars / 30_000) * 1_000 + 15_000)),
   getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: 'session' })),
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   getSession: vi.fn(),
@@ -3543,7 +3544,7 @@ describe('usePromptActions file attachment sync', () => {
       submitted = handle!.submitTextRaw('describe this')
     })
 
-    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything()))
+    await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('image.attach_bytes', expect.anything(), expect.any(Number)))
     $composerAttachments.set([replacement])
     resolveAttach({ attached: true, path: '/root/tmp/photo.jpg' })
 
@@ -3847,7 +3848,6 @@ describe('usePromptActions eager-upload races', () => {
     expect(methods).toContain('prompt.submit')
   })
 })
-
 
 describe('usePromptActions submit session-context isolation (#54527)', () => {
   const STORED_SESSION_A = 'stored-project-a'

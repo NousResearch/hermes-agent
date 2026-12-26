@@ -66,6 +66,30 @@ const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
 // ever fires when the turn itself would have been abandoned server-side.
 export const PROMPT_SUBMIT_REQUEST_TIMEOUT_MS = 1_800_000
 
+// The attach verbs (`file.attach`, `image.attach_bytes`, `media.attach_bytes`) upload the whole
+// payload as ONE base64 data-url frame on the WS socket: the ack deadline must cover the WAN
+// transfer, not just server staging (server-side accept is seconds even for 50 MB files). Under
+// the generic 30 s default, a ~12 MB attachment races the wall on a ~5 Mbps uplink: the gateway
+// writes the file, then the client's deadline closes the socket before the response is delivered
+// (`ws response send failed ... method=file.attach`), surfacing a false "request timed out" banner
+// for an upload that actually landed. Same bug class as #55024 (prompt.submit), which the attach
+// verbs were simply never given.
+//
+// Scale the deadline with the wire payload instead of raising the default for every RPC: assume a
+// conservative 30 KB/s transfer floor plus 15 s of server/RTT headroom, keep the 30 s fast-fail
+// floor so small files and dead sockets are still detected quickly, and cap at 5 minutes so a
+// genuinely stalled upload eventually surfaces an error. Pass the base64 frame length (the bytes
+// actually on the wire, ~4/3 of the file size); a 0-length payload (path-only / staged upload)
+// resolves to exactly the default.
+export const ATTACH_REQUEST_TIMEOUT_CAP_MS = 300_000
+
+export function attachRequestTimeoutMs(payloadChars: number): number {
+  return Math.min(
+    ATTACH_REQUEST_TIMEOUT_CAP_MS,
+    Math.max(DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS, Math.ceil(payloadChars / 30_000) * 1_000 + 15_000)
+  )
+}
+
 export { GATEWAY_NOT_CONNECTED_MESSAGE }
 
 // Canonical shared prompts (`gateway/session_pending_controls.py`) travel as

@@ -4,7 +4,7 @@ import { stripAnsi } from '@hermes/shared/ansi'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
-import { type ResolvedOwner, transcribeAudio } from '@/hermes'
+import { attachRequestTimeoutMs, type ResolvedOwner, transcribeAudio } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { type ChatMessage, textPart } from '@/lib/chat-messages'
@@ -142,11 +142,15 @@ async function attachFileWithLocalReadFallback(
       : fileDataUrl
         ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
         : { path }
+    // The data-url payload rides the socket as one base64 frame: scale the ack deadline with its
+    // wire length so a big upload cannot lose the race the way the flat 30 s default does (the
+    // #55024 class). Path-only and staged uploads transfer no bytes and keep the default fast-fail.
+    const wireChars = stagedUpload || !fileDataUrl ? 0 : fileDataUrl.length
     const result = await requestGateway<FileAttachResponse>('file.attach', {
       name: label,
       session_id: liveSessionId,
       ...payload
-    })
+    }, attachRequestTimeoutMs(wireChars))
 
     return { fileDataUrl, result }
   } catch (err) {
@@ -168,7 +172,7 @@ async function attachFileWithLocalReadFallback(
       data_url: fallbackDataUrl,
       name: label,
       session_id: liveSessionId
-    })
+    }, attachRequestTimeoutMs(fallbackDataUrl.length))
 
     return { fileDataUrl, result }
   }
@@ -262,7 +266,7 @@ export async function uploadComposerAttachment(
             session_id: liveSessionId,
             content_base64: imagePayload.contentBase64,
             filename: imagePayload.filename
-          })
+          }, attachRequestTimeoutMs(imagePayload.contentBase64.length))
         : await requestGateway<ImageAttachResponse>('image.attach', {
             path,
             session_id: liveSessionId

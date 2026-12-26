@@ -662,7 +662,9 @@ describe('submission intent destinations', () => {
         expect.objectContaining({
           session_id: 'runtime-a',
           data_url: 'data:text/plain;base64,cHJpdmF0ZQ=='
-        })
+        }),
+        30_000,
+        undefined
       )
       expect(ambient).not.toHaveBeenCalled()
     } finally {

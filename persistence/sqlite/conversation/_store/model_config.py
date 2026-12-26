@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 import json
+import time
 from typing import Any, Callable, Optional
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
@@ -58,3 +59,23 @@ def recent_model_config_key_ids(db, key: str, limit: int) -> list[str]:
             "AND COALESCE(end_reason, '') != 'compression' "
             "ORDER BY started_at DESC LIMIT ?", (int(limit),)).fetchall()
     return [row["id"] for row in rows]
+
+
+def mark_cron_run_user_reopened(db, session_id: str) -> None:
+    """Stamp ``model_config._cron_user_reopened`` on a cron run a user turn resumed (#131433).
+
+    ``json_insert`` keeps the earliest stamp; a row whose ``model_config`` is not valid JSON is
+    left untouched.
+    """
+    if not session_id:
+        return
+
+    def _do(conn) -> None:
+        conn.execute(
+            "UPDATE sessions SET model_config = json_insert("
+            "COALESCE(model_config, '{}'), '$._cron_user_reopened', ?) "
+            "WHERE id = ? AND (model_config IS NULL OR json_valid(model_config))",
+            (time.time(), session_id),
+        )
+
+    db._execute_write(_do)

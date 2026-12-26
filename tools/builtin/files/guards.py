@@ -296,12 +296,12 @@ def can_diff(old: str, new: str) -> bool:
             and old.count("\n") + new.count("\n") <= _PROTECTED_DIFF_MAX_LINES)
 
 
-def _head_and_tail(text: str, cap: int, marker: str) -> str:
+def _head_and_tail(text: str, cap: int, marker: str, joiner: str = "\n") -> str:
     """``text``, or its two ends around ``marker`` (``{hidden}`` = characters left out)."""
     if len(text) <= cap:
         return text
     half = cap // 2
-    return f"{text[:half]}\n{marker.format(hidden=len(text) - 2 * half)}\n{text[-half:]}"
+    return f"{text[:half]}\n{marker.format(hidden=len(text) - 2 * half)}{joiner}{text[-half:]}"
 
 
 # ``KEY="several words"``: the shared redactor masks a value only up to its first space.
@@ -316,7 +316,7 @@ def _mask_quoted_phrase(match: re.Match[str]) -> str:
     joined = lead + "".join(value.split())
     if len(value.split()) < 2 or "$(" in value or "`" in value or redact_approval_display(joined, force=True) == joined:
         return match[0]
-    return f"{lead}***"
+    return f"{lead}*** ({len(value.split())} words hidden)"
 
 
 def _redact_text(text: str) -> str:
@@ -334,12 +334,14 @@ def _redact_diff(diff: str) -> str:
 
 def _file_diff(path: str, diff: str) -> dict:
     """The change as a client draws it (``ApprovalFileDiff``); ``diff`` is already redacted."""
+    # A tail that starts inside a line keeps that line's own marker: its first character must not pass for one.
+    cut = diff.rfind("\n", 0, len(diff) - _FILE_DIFF_MAX_CHARS // 2) + 1
     return {"path": redact_approval_display(path, force=True), "partial": len(diff) > _FILE_DIFF_MAX_CHARS,
-            "diff": _head_and_tail(diff, _FILE_DIFF_MAX_CHARS, " ⋯")}
+            "diff": _head_and_tail(diff, _FILE_DIFF_MAX_CHARS, f" ⋯\n{diff[cut:cut + 1]}⋯", joiner="")}
 
 
 def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str | None = None,
-                                   new: str | None = None, body: str | None = None, patch: bool = False,
+                                   new: str | None = None, body: str | None = None, patch: bool = False, context: int = 3,
                                    payload_label: str = "full new content") -> tuple[str, dict | None]:
     """What the approval prompt shows for a protected write (#101655), as ``(text, file_diff)``.
 
@@ -347,7 +349,8 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
     size and sha256 of the FULL ``payload`` the tool will apply. ``file_diff`` carries the same change for a client that draws diffs; it
     is None when there is no real diff to draw.
 
-    ``old`` (current file text) is diffed against ``new`` (default ``payload``); ``body`` is shown
+    ``old`` (current file text) is diffed against ``new`` (default ``payload``) with ``context``
+    unchanged lines around each change; ``body`` is shown
     as-is (``patch``: it is a V4A patch, drawn as a diff too); otherwise ``payload`` is shown as new
     content. A long excerpt keeps its head AND tail, so a payload cannot hide its end past the cut, and
     says it is partial. Terminal escapes and control characters are stripped; gateway renderers size
@@ -356,12 +359,14 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
     drawable = patch
     if body is None and old is not None:
         new = payload if new is None else new
-        if not can_diff(old, new):
+        if "PRIVATE KEY-----" in old + new:  # a diff can cut a key block from the markers it is masked by
+            body = f"(the file holds a private key, hidden here: showing the new content)\n{new}"
+        elif not can_diff(old, new):
             body = f"(current file too large to diff: showing the new content)\n{payload}"
         else:
             # Lines without their endings, so a last line lacking "\n" cannot run into the next diff line;
             # the ---/+++ header is dropped, the path is already on the first line.
-            body = "\n".join(list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm=""))[2:])
+            body = "\n".join(list(difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=context))[2:])
             drawable = bool(body)
             body = body or ("(no change)" if old == new else "(only line endings change)")
     elif body is None:
@@ -370,10 +375,14 @@ def _protected_instruction_preview(op: str, path: str, payload: str, *, old: str
     body = (_redact_diff if drawable else _redact_text)(body).rstrip("\n")
     file_diff = None
     if drawable:
-        # A V4A patch's own header lines become context, so none can pose as a hunk header and hide a change.
-        file_diff = _file_diff(path, body if not patch else "\n".join(
-            line if line[:1] in ("+", "-", " ") else f" {line}" for line in body.split("\n")
-            if line not in ("*** Begin Patch", "*** End Patch")))
+        lines = body.split("\n")
+        if patch:
+            # Drawn as one hunk; the patch's own header lines become context, so none can pose as a hunk
+            # header and hide a change.
+            lines = [line if line[:1] in ("+", "-", " ") else f" {line}" for line in lines
+                     if line not in ("*** Begin Patch", "*** End Patch")]
+            lines.insert(0, f"@@ -1,{len(lines)} +1,{len(lines)} @@")
+        file_diff = _file_diff(path, "\n".join(lines))
     excerpt = _head_and_tail(body, _PROTECTED_PREVIEW_MAX_CHARS,
                              "⚠ partial preview: {hidden:,} characters not shown, check the size and hash above")
     if excerpt != body:

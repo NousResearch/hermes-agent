@@ -66,6 +66,7 @@ from hermes_cli.doctor_state import (
     _check_profiles,
     _check_skills_hub,
     _check_state_db,
+    _check_wedged_sessions,
 )
 
 
@@ -122,7 +123,8 @@ DOCTOR_CHECKS = (
     ('xAI Model Retirement (May 15, 2026)', _check_xai_retirement),
     ('Session Reset (timers removed Sep 7, 2026)', _check_retired_session_reset),
     ('Auth Providers', _check_auth_providers), ('Dashboard Sign-in', _check_dashboard_sign_in),
-    ('Directory Structure', _check_directory_structure), (None, _check_state_db), (None, _check_cron_store),
+    ('Directory Structure', _check_directory_structure), (None, _check_state_db),
+    (None, _check_wedged_sessions), (None, _check_cron_store),
     (None, _check_checkpoint_store),
     (None, _check_gateway_supervision), ('Web Surface & Sessions', _check_web_surface),
     (None, _check_command_installation), (None, _check_windows_profile_home_leftovers),

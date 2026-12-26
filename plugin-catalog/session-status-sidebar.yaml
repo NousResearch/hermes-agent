@@ -1,0 +1,37 @@
+name: session-status-sidebar
+title: Session Status Sidebar
+repo: https://github.com/chikaramike/hermes-session-status-sidebar
+sha: 62b50a697aeca5a529833b4db7c3af305c83c7e2
+version: "0.1.7"
+description: >-
+  Right-sidebar panel for Hermes Desktop that lists chats from all your agents
+  and projects sorted by status: needs input, errored, unread, then working.
+  Click a chat to open it while the panel stays open. Group by sessions,
+  projects or agents. Disclosure: reads chat lists, main chats, live status and
+  project names from your Hermes gateways through the Desktop SDK (live status
+  every 5 s while active or 15 s idle, chat lists every 30 s, project names
+  every 5 min, with gateway events also triggering early refreshes); never
+  writes sessions or config or answers prompts (the plugin only requests data,
+  though core may restore an accidentally archived main chat while answering
+  profiles.list with include_sessions). An opt-in switch, off by default, also
+  reads agents on this device, which can start a stopped agent's gateway along
+  with its bots and scheduled jobs. No third-party network calls, credentials or
+  telemetry.
+maintainer: chikaramike
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/chikaramike/hermes-session-status-sidebar#readme
+image: https://raw.githubusercontent.com/chikaramike/hermes-session-status-sidebar/62b50a697aeca5a529833b4db7c3af305c83c7e2/docs/images/cover.png
+readme: true
+platforms: []
+known_issues:
+  - Live status is not read for agents on SSH or cloud connections, nor for agents on this device unless you turn that on; their chats show Status unavailable.
+  - Errored covers only failed turns this window saw on the open agent.
+  - During overlapping list refreshes, a new working chat can temporarily disappear or be marked Unread; this corrects after a later successful chat-list refresh includes it and live status is read again.
+  - The cover image is a mock-up with sample data.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

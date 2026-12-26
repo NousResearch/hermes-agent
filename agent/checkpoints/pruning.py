@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 from typing import Callable
 
 
@@ -126,26 +127,106 @@ class Pruner:
         return changed
 
     def enforce_size(self, cap_bytes: int) -> bool:
-        """Periodic prune: gc per round (the measurement only moves after a repack) until the
-        store fits. Returns whether it did; a failed Git step raises immediately."""
+        """Periodic prune: drop the oldest snapshot round-robin until the store fits. The size on
+        disk only moves after a gc, so each drop is counted by the bytes it frees, and the gc runs
+        once that estimate fits; a gc per drop made a store of many small snapshots run one full
+        gc per snapshot (#175156). Returns whether it fits; a failed Git step raises immediately."""
         if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
             return True
         self.reclaim()
-        if self.dir_size(self.store) <= cap_bytes:
+        estimate = self.dir_size(self.store)
+        if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        # Keep the existing round-robin policy, remeasure after EACH rewrite.
-        # Twenty rounds bound maintenance when many large histories remain.
-        for _ in range(20):
-            changed = False
-            for ref in refs:
-                commits = self._commits(ref)
-                if len(commits) <= 1:
-                    continue
-                self._rewrite(ref, commits, commits[1:], gc=True)
-                changed = True
-                if self.dir_size(self.store) <= cap_bytes:
-                    return True
-            if not changed:
-                break
-        return False
+        sizes = self._object_sizes()
+        # Same order, bound and remeasure as before: twenty rounds bound the drops, a gc runs only
+        # when the estimate fits, so never more often than one per drop, and the store is judged
+        # on a measured size after every gc.
+        idle = 0
+        dirty = False
+        for step in range(20 * len(refs)):
+            if idle >= len(refs):
+                break  # a whole round found nothing left to drop
+            ref = refs[step % len(refs)]
+            commits = self._commits(ref)
+            if len(commits) <= 1:
+                idle += 1
+                continue
+            idle = 0
+            self._rewrite(ref, commits, commits[1:], gc=False)
+            dirty = True
+            estimate -= self._freed_bytes(commits[0], sizes)
+            if estimate > cap_bytes:
+                continue
+            self.reclaim()
+            dirty = False
+            estimate = self.dir_size(self.store)
+            if estimate <= cap_bytes:
+                return True
+            sizes = self._object_sizes()
+        if dirty or self.gc_pending():
+            self.reclaim()
+        return self.dir_size(self.store) <= cap_bytes
+
+    def _object_sizes(self) -> _Sizes:
+        """On-disk size of every object, read once per gc, and what each object and each commit
+        holds in the files a gc writes beside the pack: pack and reverse indexes per object, the
+        commit-graph per commit. Left out, those made the estimate fall short, and a prune
+        dropped more history than a gc per drop would have."""
+        # Git before 2.23 has no --no-object-names: fail here, before the first drop.
+        self._git(["rev-list", "--objects", "--no-object-names", "--max-count=1", "--all"])
+        listing = self._git(["cat-file", "--batch-all-objects",
+                             "--batch-check=%(objectname) %(objecttype) %(objectsize:disk)"],
+                            timeout=self.timeout * 3)
+        sizes, commits = {}, set()
+        for line in listing.splitlines():
+            name, kind, size = (line.split(" ") + ["", ""])[:3]
+            if not size.isdigit():
+                raise PruneError(f"unreadable checkpoint object size: {line!r}")
+            sizes[name] = int(size)
+            if kind == "commit":
+                commits.add(name)
+        objects = self.store / "objects"
+        files = [path for path in [*(objects / "pack").iterdir(), *(objects / "info").rglob("*")]
+                 if path.is_file() and path.suffix != ".pack"]
+        graph = sum(path.stat().st_size for path in files if path.name.startswith(("commit-graph", "graph-")))
+        rest = sum(path.stat().st_size for path in files) - graph
+        return _Sizes(sizes, commits, rest / max(1, len(sizes)), graph / max(1, len(commits)))
+
+    def _freed_bytes(self, dropped: str, sizes: _Sizes) -> int:
+        """Bytes a gc frees once ``dropped``'s ref is rewritten past it: the objects no ref reaches
+        any more, as a set difference, because ``rev-list --objects <c> --not --all`` subtracts
+        only the trees of boundary commits and the rewritten ref starts a new root."""
+        # A whole-store walk, as long as a gc's: give it the gc's time.
+        live = self._oids(["rev-list", "--objects", "--no-object-names", "--all"], timeout=self.timeout * 3)
+        freed = self._oids(["rev-list", "--objects", "--no-object-names", dropped]) - live
+        total = _DROP_MARGIN
+        for name in freed:
+            size = sizes.objects.get(name)
+            commit = name in sizes.commits or size is None  # unlisted: a commit an earlier drop rewrote
+            if size is None:
+                try:
+                    size = (self.store / "objects" / name[:2] / name[2:]).stat().st_size
+                except OSError:
+                    size = 0
+            total += size + sizes.per_object + (sizes.per_commit if commit else 0)
+        return round(total)
+
+    def _oids(self, args: list[str], **kwargs) -> set[str]:
+        """Object ids only: with names, a path holding a newline could add a line of its own."""
+        return {token for token in self._git(args, **kwargs).split() if _OID.fullmatch(token)}
+
+
+_OID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+
+# Per drop, on top of the counted bytes: rounding and per-file trailers. An estimate that runs
+# high costs at most an early gc; one that runs low drops history the old gc per drop kept.
+_DROP_MARGIN = 128
+
+
+@dataclass(frozen=True)
+class _Sizes:
+    objects: dict[str, int]
+    commits: set[str]
+    per_object: float
+    per_commit: float

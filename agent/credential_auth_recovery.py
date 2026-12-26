@@ -19,6 +19,7 @@ from __future__ import annotations
 import hashlib
 import time
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Optional
 
 from agent.error_classifier import FailoverReason
@@ -242,10 +243,29 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
     return True, has_retried_429
 
 
+def claude_subscription_denied(provider, status_code, error_context) -> bool:
+    # The broader entitlement guard also covers generic 403s and other providers.
+    if status_code != 403 or provider not in ("anthropic", "claude-subscription-directsdk-experimental"):
+        return False
+    if not isinstance(error_context, dict):
+        return False
+    text = " ".join(str(error_context.get(k) or "").lower() for k in ("message", "reason", "code", "error"))
+    return ("oauth authentication is currently not allowed for this organization" in text
+            or "your organization has disabled claude subscription access for claude code" in text
+            or "oauth_not_allowed_for_organization" in text)
+
+
 def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_context, api_key_hint,
                          credential_id, rotate_and_swap):
     from agent.agent_runtime_helpers import _is_entitlement_403
     log = _ra().logger
+    if claude_subscription_denied(agent.provider, status_code, error_context):
+        # A retry starts the answer over. Never replay text already delivered to a consumer.
+        if not getattr(agent, "_current_streamed_assistant_text", ""):
+            rotate = partial(pool.rotate_denied_subscription, endpoint_url=agent.base_url)
+            if rotate_and_swap(403, "Claude subscription denied", rotate=rotate):
+                return True, False
+        return False, has_retried_429
     if _is_entitlement_403(agent, status_code, error_context):
         log.info(
             "Credential %s — entitlement-shaped 403 from %s; "

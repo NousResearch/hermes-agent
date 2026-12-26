@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import atexit
 import concurrent.futures
+import functools
 import json
 import os
 import threading
@@ -161,38 +162,69 @@ def _(rid, params, pdb, conn) -> dict:
         "branch": git_probe.branch(cwd)})
 
 
-def _non_workspace_dirs() -> set[str]:
+@functools.lru_cache(maxsize=32)
+def _non_workspace_dirs_for_home(raw_home: str) -> frozenset[str]:
+    home = os.path.realpath(raw_home)
+    candidates = (os.sep, home, os.path.dirname(home), "/home", "/Users")
+    return frozenset(os.path.normcase(os.path.realpath(path)) for path in candidates if path)
+
+
+def _non_workspace_dirs() -> frozenset[str]:
     """Never-a-workspace dirs: ``/``, the user's home, the dir homes live in, plus both POSIX
     spellings on every host (remote shells hand back Linux paths; promoting one mints a
     catch-all project)."""
-    home = os.path.realpath(os.path.expanduser("~"))
-    candidates = (os.sep, home, os.path.dirname(home), "/home", "/Users")
-    return {os.path.normcase(os.path.realpath(path)) for path in candidates if path}
+    return _non_workspace_dirs_for_home(os.path.expanduser("~"))
+
+
+def _make_repo_junk_checker(
+    hermes_home: str | None = None,
+    non_workspace: frozenset[str] | None = None,
+):
+    from hermes_constants import get_hermes_home
+    resolved_home = os.path.realpath(str(get_hermes_home())) if hermes_home is None else hermes_home
+    nw = _non_workspace_dirs() if non_workspace is None else non_workspace
+
+    def _check(root: str) -> bool:
+        if not root:
+            return True
+        real = os.path.realpath(root)
+        return (
+            os.path.normcase(real) in nw
+            or real == resolved_home
+            or real.startswith(resolved_home + os.sep))
+
+    return _check
+
+
+def _make_session_cwd_junk_checker(
+    hermes_home: str | None = None,
+    non_workspace: frozenset[str] | None = None,
+):
+    from hermes_constants import get_hermes_home
+    resolved_home = os.path.normcase(
+        os.path.realpath(str(get_hermes_home())) if hermes_home is None else hermes_home
+    )
+    nw = _non_workspace_dirs() if non_workspace is None else non_workspace
+
+    def _check(cwd: str) -> bool:
+        if not cwd:
+            return True
+        real = os.path.normcase(os.path.realpath(cwd))
+        return real in nw or real == resolved_home
+
+    return _check
 
 
 def _is_repo_junk(root: str) -> bool:
     """A git root never auto-surfaced as a project: a non-workspace dir or anything under
     HERMES_HOME. User-created projects pointing there are still honored."""
-    if not root:
-        return True
-    from hermes_constants import get_hermes_home
-    real = os.path.realpath(root)
-    hermes_home = os.path.realpath(str(get_hermes_home()))
-    return (
-        os.path.normcase(real) in _non_workspace_dirs()
-        or real == hermes_home
-        or real.startswith(hermes_home + os.sep))
+    return _make_repo_junk_checker()(root)
 
 
 def _is_session_cwd_junk(cwd: str) -> bool:
     """A non-git cwd that stays in flat Recents. A DESCENDANT of HERMES_HOME may be an
     intentional prose/data workspace, so only HERMES_HOME itself is excluded here."""
-    if not cwd:
-        return True
-    from hermes_constants import get_hermes_home
-    real = os.path.normcase(os.path.realpath(cwd))
-    hermes_home = os.path.normcase(os.path.realpath(str(get_hermes_home())))
-    return real in _non_workspace_dirs() or real == hermes_home
+    return _make_session_cwd_junk_checker()(cwd)
 
 
 def _repo_discovery_policy(raw: dict | None = None) -> dict:
@@ -330,6 +362,7 @@ def _discover_repos_payload(
     session totals. ``backfill`` persists resolved roots onto session rows — kept OFF the
     per-turn tree path and done only on explicit refresh."""
     repos: dict[str, dict] = {}
+    is_repo_junk = _per_build_memo(_make_repo_junk_checker())
 
     def _agg(root: str) -> dict:
         return repos.setdefault(
@@ -347,7 +380,7 @@ def _discover_repos_payload(
             if not root:
                 continue
             cwd_to_root[cwd] = root
-            if _is_repo_junk(root):
+            if is_repo_junk(root):
                 continue
             agg = _agg(root)
             agg["sessions"] += int(row.sessions or 0)
@@ -367,7 +400,7 @@ def _discover_repos_payload(
             with (contextlib.nullcontext(conn) if conn is not None else pdb.connect_closing()) as c:
                 for entry in pdb.list_discovered_repos(c):
                     root = str(entry.get("root") or "")
-                    if root and not _is_repo_junk(root):
+                    if root and not is_repo_junk(root):
                         agg = _agg(root)
                         if entry.get("label"):
                             agg["label"] = entry["label"]
@@ -529,10 +562,15 @@ def _build_project_tree(
     git_probe.warm_roots(
         [str(f.get("path") or "") for p in projects for f in (p.get("folders") or [])]
         + [str(r.get("root") or "") for r in discovered])
+    from hermes_constants import get_hermes_home
+    non_workspace = _non_workspace_dirs()
+    hermes_home = os.path.realpath(str(get_hermes_home()))
     tree = project_tree.build_tree(
         projects, sessions, discovered, git_probe.resolve, preview_limit=preview_limit,
-        hydrate=hydrate, is_junk_root=_per_build_memo(_is_repo_junk),
-        is_junk_cwd=_per_build_memo(_is_session_cwd_junk), exists=_per_build_memo(os.path.isdir),
+        hydrate=hydrate,
+        is_junk_root=_per_build_memo(_make_repo_junk_checker(hermes_home, non_workspace)),
+        is_junk_cwd=_per_build_memo(_make_session_cwd_junk_checker(hermes_home, non_workspace)),
+        exists=_per_build_memo(os.path.isdir),
         only_project_id=only_project_id, include_lane_counts=include_lane_counts,
         collect_sessions=collect_sessions)
     return tree, active_id

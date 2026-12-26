@@ -27,6 +27,7 @@ export function useReaderHold(
       set(value, readerScroll = false) {
         this.readerScroll = readerScroll
         this.fold = undefined
+        this.replyStart = false
         if (this.active !== value) {
           this.active = value
           setReading(value)
@@ -128,5 +129,8 @@ export interface ReaderHold {
    *  `height` and `width` are the transcript's from before it. */
   fold?: { height: number; width: number }
   readerScroll?: boolean
+  /** Held at the start of a long reply (reply-start.ts), read on from there or not: the reader's next
+   *  send follows again, from wherever in that reply they are. */
+  replyStart?: boolean
   set(value: boolean, readerScroll?: boolean): void
 }

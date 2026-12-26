@@ -1158,6 +1158,9 @@ export const esOverrides = {
       turnWorkFoldTitle: 'Plegar los turnos terminados en una línea',
       turnWorkFoldDesc:
         'Al terminar un turno, sus filas de herramientas y las notas entre ellas se pliegan en una sola línea «Trabajó». Desactívalo para mantener el registro de trabajo en la conversación.',
+      keepReplyStartTitle: 'Mantener visible el inicio de las respuestas',
+      keepReplyStartDesc:
+        'Las respuestas largas dejan de desplazarse en su primera línea. Desactivado, se sigue el texto más reciente.',
       uiScaleTitle: 'Escala de la interfaz',
       uiScaleDesc: percent =>
         `Escala el texto y los controles de toda la app. También funciona Cmd/Ctrl con +, - y 0. Actual: ${percent}%.`,

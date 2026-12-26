@@ -73,8 +73,9 @@ def _connect_failure_summary(error: BaseException) -> Optional[str]:
     """Name a connect failure the SDK flattened to "Connection error." from its cause chain."""
     current: Optional[BaseException] = error
     seen: set[int] = set()
-    # A gateway that ANSWERED was reached: its "connection refused to upstream" is about another host.
-    answered = getattr(error, "status_code", None) is not None
+    # A gateway that ANSWERED (a status, or an error frame inside a 200 stream) was reached: its
+    # "connection refused to upstream" is about another host.
+    answered = getattr(error, "status_code", None) is not None or getattr(error, "body", None) is not None
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         text = str(current)
@@ -91,7 +92,7 @@ def _connect_failure_summary(error: BaseException) -> Optional[str]:
                     f"{f' ({detail.group(1).strip()})' if detail else ''}")
         if any(marker in lowered for marker in _CONNECTION_REFUSED_MARKERS):
             return (f"Couldn't connect to {_request_host(error)} (connection refused). "
-                    "Check that the model server is running and listening there.")
+                    "Check that the model server, and your proxy if you use one, is running.")
         if any(marker in lowered for marker in _HOST_UNREACHABLE_MARKERS):
             return (f"Couldn't reach {_request_host(error)} (no route to host). "
                     "Check the URL, your network, or proxy.")

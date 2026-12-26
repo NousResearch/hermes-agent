@@ -137,6 +137,8 @@ BEHAVIOUR = [
      "openrouter", dict(attempts=1, fell_back=False, unhealthy=False, rotated=False)),
     ("statusless-sse-404-body", openai.APIError("Not Found", _REQ, body={"code": 404, "message": "Not Found"}),
      "openrouter", dict(attempts=1, fell_back=True)),
+    # A vague HTTP 404 doesn't say the model is the problem: no other route, nothing benched.
+    ("vague-http-404", sdk(404, "Not Found"), "openrouter", dict(attempts=1, fell_back=False, unhealthy=False)),
     ("response-ended-prematurely", _Plain("RemoteProtocolError: response ended prematurely"), "openrouter",
      dict(attempts=2, fell_back=True)),
     ("openrouter-upstream-429", sdk(429, "Provider returned error", wrapped=True, code=429,

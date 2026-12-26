@@ -187,7 +187,7 @@ Hermes supports a configured fallback provider chain — a list of `(provider, m
 
 2. **Trigger points**: `_try_activate_fallback()` (forwarded to `try_activate_fallback()` in `agent/chat_completion_helpers.py`) is called from three places in the turn phases (`agent/turn_api_error.py`, `agent/turn_response_check.py`, `agent/turn_recovery.py`):
    - After max retries on invalid API responses (None choices, missing content)
-   - On non-retryable client errors (HTTP 401, 403, 404)
+   - On non-retryable client errors (HTTP 401, 403, or a 404 that names the model; a vague 404 does not switch)
    - After max retries on transient errors (HTTP 429, 500, 502, 503)
 
 3. **Activation flow** (`_try_activate_fallback`):

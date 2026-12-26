@@ -846,6 +846,13 @@ class SQLiteHostedRoomDriverRepository:
         with translated():
             return self._files._hosted_read(placement, _read)
 
+    def task_by_id(self, *, placement: HostedPlacement, room_id: str, task_id: str) -> Mapping[str, JsonValue] | None:
+        def _read(conn: sqlite3.Connection) -> dict[str, Any] | None:
+            row = conn.execute(_SELECT_TASK, (room_id, task_id)).fetchone()
+            return _task_from_row(row) if row is not None else None
+        with translated():
+            return self._files._hosted_read(placement, _read)
+
     def unpublished_tasks(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, JsonValue], ...]:
         def _read(conn: sqlite3.Connection) -> tuple[dict[str, Any], ...]:
             # The policy checkpoint is created lazily. Before its first sync there are no receipts.
@@ -892,7 +899,8 @@ class SQLiteHostedRoomDriverRepository:
             return self._files._hosted_read(placement, _read)
 
     def room_change_rows(self, *, placement: HostedPlacement,
-                         statuses: Collection[str] = SHOWN_TASK_STATUSES) -> Mapping[str, RoomChangeRows]:
+                         statuses: Collection[str] = SHOWN_TASK_STATUSES,
+                         room_id: str | None = None) -> Mapping[str, RoomChangeRows]:
         statuses = tuple(statuses)
 
         # Each room's rows are read through the status index (``room_id, status`` prefix) and sorted here: an
@@ -902,8 +910,9 @@ class SQLiteHostedRoomDriverRepository:
                 "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hosted_rooms', 'hosted_room_driver_tasks')")}
             if "hosted_rooms" not in tables:
                 return {}
+            only, params = ("", ()) if room_id is None else (" AND room_id=?", (room_id,))
             rooms = conn.execute(
-                "SELECT room_id, next_seq, revision FROM hosted_rooms WHERE disbanded_at IS NULL").fetchall()
+                f"SELECT room_id, next_seq, revision FROM hosted_rooms WHERE disbanded_at IS NULL{only}", params).fetchall()
             if "hosted_room_driver_tasks" not in tables:
                 return {room_id: RoomChangeRows(next_seq, revision, ()) for room_id, next_seq, revision in rooms}
             query = f"""SELECT task_id, status, execution_generation, cancel_generation FROM hosted_room_driver_tasks

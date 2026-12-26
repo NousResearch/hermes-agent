@@ -23,6 +23,8 @@ def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
 SCHEDULE_PATTERN_KEY = "cron_create"
 # The withdrawal cause when the person typed a new message instead of answering a suggestion card.
 DISMISSED_BY_INPUT = "the user sent a new message instead of answering"
+# The same withdrawal when that message was queued before the card opened: the person never got to answer it.
+INPUT_CAME_FIRST = "the user's next message was already waiting"
 
 
 def is_optional_card(data: dict) -> bool:

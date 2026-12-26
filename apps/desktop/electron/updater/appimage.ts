@@ -24,6 +24,8 @@ export interface AppImageStrategyDeps {
   canReplace?: (appImage: string) => boolean
   /** Unpack the downloaded AppImage's payload ahead of the restart. Never rejects: its first launch can do it. */
   unpackDownload?: (file: string) => Promise<void>
+  /** Light carries no agent and owns no saved state, so its update skips the saved-state check. */
+  light?: boolean
   /** Fail-closed D7b saved-state compatibility check on the downloaded AppImage before teardown/swap. */
   verifyStateCompat?: (files: readonly string[]) => Promise<StateCompatCheckResult>
   beforeInstall: () => Promise<void>
@@ -208,25 +210,9 @@ export class AppImageStrategy implements UpdaterStrategy {
             return this.notReplaceable(outcome.info)
           }
 
-          this.deps.emitProgress({
-            stage: 'prepare',
-            message: 'Checking saved-state compatibility.',
-            percent: null
-          })
+          const compat = this.deps.light ? null : await this.checkStateCompat(outcome.files)
 
-          let compat: StateCompatCheckResult
-
-          try {
-            compat = this.deps.verifyStateCompat
-              ? await this.deps.verifyStateCompat(outcome.files)
-              : unverifiedStateCompat('saved-state compatibility check is not configured')
-          } catch (error) {
-            compat = unverifiedStateCompat(
-              `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
-            )
-          }
-
-          if (!compat.ok) {
+          if (compat && !compat.ok) {
             if (
               compat.stopClass === 'state_compat_unverified' &&
               outcome.files.length > 0 &&
@@ -258,6 +244,20 @@ export class AppImageStrategy implements UpdaterStrategy {
     } finally {
       this.deps.updater.removeListener('download-progress', progress)
       this.applying = false
+    }
+  }
+
+  private async checkStateCompat(files: readonly string[]): Promise<StateCompatCheckResult> {
+    this.deps.emitProgress({ stage: 'prepare', message: 'Checking saved-state compatibility.', percent: null })
+
+    try {
+      return this.deps.verifyStateCompat
+        ? await this.deps.verifyStateCompat(files)
+        : unverifiedStateCompat('saved-state compatibility check is not configured')
+    } catch (error) {
+      return unverifiedStateCompat(
+        `saved-state compatibility check failed: ${error instanceof Error ? error.message : String(error)}`
+      )
     }
   }
 

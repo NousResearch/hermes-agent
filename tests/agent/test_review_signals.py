@@ -92,7 +92,8 @@ def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
         agent = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model",
                         quiet_mode=True, skip_context_files=True, skip_memory=True)
         agent._cached_system_prompt = "You are helpful."
-        agent._memory_store = object()  # the built-in store the memory nudge needs
+        # The built-in store the memory nudge needs, with nothing readable on disk.
+        agent._memory_store = SimpleNamespace(saved_entries=lambda target, known: None)
         agent._memory_nudge_interval = 2
         agent._skill_nudge_interval = 2
         agent.skip_background_review = skip_background_review

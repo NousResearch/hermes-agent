@@ -800,6 +800,9 @@ class CLISessionMixin:
         """Install a rewound history and mirror it onto the agent (flush index reset so the
         next turn re-flushes from the truncated head)."""
         self.conversation_history = truncated
+        if self.session_id:  # the removed turn may hold the result an "unchanged" stub points at
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(self.session_id, session_id=self.session_id)
         agent = self.agent
         if agent is None:
             return
@@ -1027,7 +1030,7 @@ class CLISessionMixin:
         the context-overflow error path directs users here when it is off.
         """
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import (
+        from agent.compaction.conversation_compression_manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:

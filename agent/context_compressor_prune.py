@@ -13,15 +13,18 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
-from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+from tools.results import ARCHIVE_POINTER_SEP, GUARDRAIL_REFUSAL_KEY, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
+_EFFECT_UNKNOWN = "effect unknown; check before repeating"
+_UNTRUSTED_BLOCK_RE = re.compile(
+    r'<untrusted_tool_result source="[^"\n]*">\n[^\n]*\n\n(.*)\n</untrusted_tool_result>', re.DOTALL)
 
 
 def _json_dict(text: Any) -> dict:
@@ -56,9 +59,83 @@ def _result_failure_suffix(content: str) -> str:
     post-compaction agent reports the success or chases the stub text as the error (#112710,
     #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
     is marked without its text, which may be an external tool's."""
+    if (body := _unwrapped(content)) != content:  # external text stays out of the unwrapped stub
+        return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
     if payload := _json_dict(content):
         return _payload_failure_suffix(payload)
     return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+
+
+def _unwrapped(content: str) -> str:
+    """The tool's own text inside the untrusted-data block ``make_tool_result_message`` puts around web, browser
+    and MCP results; other content unchanged."""
+    match = _UNTRUSTED_BLOCK_RE.match(content)
+    return match.group(1) if match else content
+
+
+def is_outcome_stub(content: str) -> bool:
+    """Recognize our short verdicts even when the backend omitted an archive pointer."""
+    content = content.partition(ARCHIVE_POINTER_SEP)[0]
+    return content.startswith("[") and "] " in content and len(content) < 400 and (
+        content.endswith((" FAILED", ", not run", " INTERRUPTED, did not complete", _EFFECT_UNKNOWN))
+        or " BLOCKED, not run; the user did NOT consent" in content)
+
+
+def unfinished_outcome(tool_name: str, content: str, disposition: str | None = None) -> str | None:
+    """Fixed wording for a call that did not finish, else None. The row's own ``effect_disposition`` decides whether
+    it may have acted: a worker that returned nothing leaves the same text whether or not it had started."""
+    outcome = _outcome_from_text(tool_name, content)
+    label = outcome.partition(",")[0] + ", " if outcome else ""
+    if disposition == "unknown":
+        return label + _EFFECT_UNKNOWN
+    if disposition == "none" and outcome and (outcome == "FAILED" or outcome.endswith(_EFFECT_UNKNOWN)):
+        return label + "not run"
+    return outcome
+
+
+def _outcome_from_text(tool_name: str, content: str) -> str | None:
+    """The outcome the result text itself states. The per-tool summaries describe the call as done
+    ("wrote to ..."), so a skipped, interrupted or timed-out call would read as a success. Only the runtime's own
+    messages count, at the start of the result: a marker quoted in ordinary output is data."""
+    body = _unwrapped(content)
+    if body.startswith("[Tool execution skipped — "):
+        return "CANCELLED, not run"
+    if body.startswith("Error executing tool: "):
+        return f"FAILED, {_EFFECT_UNKNOWN}"
+    if body.startswith("[Tool execution cancelled") and " was abandoned: " not in body.partition("]")[0]:
+        return "CANCELLED, not run"
+    if body.startswith("[Orphan recovery: ") and "read-only tool" in body.partition("]")[0]:
+        return "INTERRUPTED, did not complete"
+    if body.startswith(("[Tool execution interrupted", "[Tool execution cancelled", "[Orphan recovery: ")):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if body.startswith("Error executing tool '"):
+        return f"TIMED OUT, {_EFFECT_UNKNOWN}" if "': timed out after " in body[:200] else "FAILED"
+    return _unfinished_payload(tool_name, _result_dict(body))
+
+
+def _unfinished_payload(tool_name: str, payload: dict) -> str | None:
+    if tool_name == "execute_code":
+        if payload.get("status") == "timeout":
+            return f"TIMED OUT, {_EFFECT_UNKNOWN}"
+        if payload.get("status") == "interrupted":
+            return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    error = payload.get("error")
+    if not isinstance(error, str):
+        return None
+    if error == "tool_dispatch_interrupted":
+        return "CANCELLED, not run"
+    uncertain_write = (error.startswith("MCP call failed: RuntimeError: MCP tools/call ")
+                       and " teardown; " in error and "verify its effect before re-invoking" in error)
+    if (uncertain_write or payload.get("outcome_uncertain") is True
+            or error.startswith(("MCP call interrupted: ", "Tool execution cancelled. "))):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if tool_name.startswith("browser_") and payload.get("code") == "human_has_control" and error.startswith("A human took over"):
+        return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
+    if error.startswith(("MCP call failed: TimeoutError:", "MCP call failed: MCPError: Request 'tools/call' timed out",
+                         "browser-use exec timed out after ", "CDP call timed out after ",
+                         "CDP call via supervisor failed: TimeoutError:")):
+        return f"TIMED OUT, {_EFFECT_UNKNOWN}"
+    return None
 
 
 def _payload_failure_suffix(payload: dict) -> str:
@@ -92,7 +169,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
     cc = _cc()
     calls = cc._tool_calls_by_id(rows)
     protected = cc._collect_protected_skill_names(rows, 0)
-    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+    from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
 
     # A full unread stub per call can itself overflow a wide parallel round.
     # Keep both ends even at the expense of the target when markers alone won't fit.
@@ -106,7 +183,7 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
             continue
         if len(body) <= share:
             continue
-        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body, original.get("effect_disposition"))
         if len(excerpt) > share:
             excerpt = elide_middle(body, edge, edge)
         if len(excerpt) >= len(body):
@@ -117,6 +194,61 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
         size -= len(body) - len(excerpt)
         if size <= budget:
             break
+
+
+# Opens each text the agent loop itself appends after a finished tool result (AGENTS.md hints from
+# ``subdirectory_hints``, loop warnings and repeat notices from ``tool_guardrails``, and the notices
+# ``plugin_live_notes`` puts on the next result: late LSP verdicts, plugin go-live, MCP reconcile).
+_LOOP_APPENDED_OPENERS = tuple(
+    f"\n\n[{label}: " for label in (
+        "Subdirectory context discovered", "Tool loop warning", "Tool loop hard stop", "Tool loop steer", "hermes note",
+    )
+) + (
+    "\n\n[SYSTEM NOTICE — iteration budget checkpoint] ",
+    "\n\n[SYSTEM NOTICE — run time budget nearly exhausted] ",
+    "\n\nLSP diagnostics introduced by your earlier edit of ",
+    "\n\n[System note: plugin ",
+    "\n\n<system-reminder>\nMCP servers reconciled",
+)
+
+
+# Every key an executor refusal can carry. A tool that ran adds its own (``bytes_written``, ``output``), so its text is not believed.
+_EXECUTOR_REFUSAL_KEYS = frozenset({"error", "message", "argument_paths", "guardrail", GUARDRAIL_REFUSAL_KEY, "executed"})
+
+
+def _is_native_refusal(tool_name: str, body: Any) -> bool:
+    """*body* has the exact shape a built-in tool gives a call it refused to run. Command output and file
+    text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
+    if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
+        return False
+    if body.get("executed") is False and set(body) <= _EXECUTOR_REFUSAL_KEYS:
+        return True
+    if error.startswith("BLOCKED"):
+        if set(body) == {"error"}:  # policy, plugin, or write guard
+            return True
+        if set(body) == {"status", "operation", "tool", "readback", "error"}:
+            return body["status"] == "blocked" and body["tool"] == tool_name
+    if tool_name == "terminal":
+        return body.get("output") == "" and (
+            body.get("executed") is False
+            or (body.get("exit_code") in (-1, 1) and body.get("status") in ("blocked", "pending_approval"))
+        )
+    return False
+
+
+def without_loop_text(tool_name: str, content: str) -> str:
+    """A built-in tool's refusal without the hint, warning or notice the agent loop appended after its JSON; any
+    other content unchanged. With that text the refusal no longer parses, so the stub said "ran" or
+    "wrote to" for a call the user denied."""
+    if tool_name not in ("terminal", "write_file", "patch") or not content.startswith("{") or "\n\n" not in content:
+        return content
+    try:
+        body, end = json.JSONDecoder().raw_decode(content)
+    except (ValueError, RecursionError):
+        return content
+    if content.startswith(_LOOP_APPENDED_OPENERS, end) and _is_native_refusal(tool_name, body):
+        return content[:end]
+    return content
 
 
 def _search_fields(content: str) -> dict:
@@ -247,13 +379,13 @@ def tool_output_text(tool_name: str, content: str) -> str:
     return "\n".join(parts) if parts else content
 
 
-def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
+def unread_excerpt_stub(tool_name: str, tool_args: str, content: str, disposition: str | None = None) -> str:
     """Stub for an unread tool result that must still give way (it alone exceeds the tail's hard share).
 
     A one-line summary leaves the model unable to tell what it lost, so it re-runs the call — side effects
     included — or answers blind. Keep the beginning and the end of the output and say how to page the rest,
     the same way the compaction stub points at session history (#137105)."""
-    summary = _cc()._summarize_tool_result(tool_name, tool_args, content)
+    summary = _cc()._summarize_tool_result(tool_name, tool_args, content, disposition)
     output_text = tool_output_text(tool_name, content)
     if len(output_text) <= _UNREAD_STUB_EXCERPT_CHARS * 2:
         return summary
@@ -277,13 +409,13 @@ def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], te
     cc = _cc()
     content = msg.get("content")
     if isinstance(content, str) and (
-        is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
+        is_unread_excerpt(msg) or is_outcome_stub(content) or (content.startswith("[") and has_archive_pointer(content))
     ):
         # A blocked multiline command can put its verdict after a newline.
         summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
         return cc._compact_fallback_turn(summary)
     raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
-    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))
+    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or "", msg.get("effect_disposition")))
 
 
 class ProactivePruneMixin:
@@ -301,9 +433,24 @@ class ProactivePruneMixin:
             current_tokens is None or current_tokens >= self.proactive_prune_tokens
         )
 
+    def note_projection_committed(self, credit: int) -> None:
+        """A committed projection stubbed rows every recorded prompt count priced. A speculative display seed
+        (``last_prompt_tokens`` above 0 and not paired with a real reading) priced the pre-projection rough
+        request: back to 0, so the next gate re-measures. Real readings lose ``credit``, the provider count the
+        caller re-priced its usage anchor by (0 without one: nothing proves the reading priced those rows), so
+        the provider-vs-rough gap stays whole. The -1 post-compaction sentinel is left alone."""
+        real = self.last_real_prompt_tokens
+        if self.last_prompt_tokens > 0 and self.last_prompt_tokens != real:
+            self.last_prompt_tokens = 0
+        elif credit > 0 and self.last_prompt_tokens > 0:
+            self.last_prompt_tokens = max(1, self.last_prompt_tokens - credit)
+        if credit > 0 and real > 0:
+            self.last_real_prompt_tokens = max(1, real - credit)
+
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
-        turn_start: int | None = None,
+        turn_start: int | None = None, accept: Optional[Callable[[list[dict[str, Any]]], bool]] = None,
+        account_as_cold: bool | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
         on by default), else gated on ``proactive_prune_tokens`` (off by default).
@@ -311,7 +458,10 @@ class ProactivePruneMixin:
         ``turn_start`` indexes the user row of the turn in progress: nothing from it on is shortened, and an
         index that names no user row skips the round. The protected tail never starts inside one assistant
         step's parallel results (its boundary moves back to the step); each older result is selected on its
-        own. Every result that is shortened has its full original written to ``cache/pruned/`` first and its stub names the file; a
+        own. ``accept`` (optional) sees the archived candidate before anything durable is written; a
+        ``False`` discards its archives and returns the input untouched. ``account_as_cold`` (default: ``cold_cache``)
+        decides only the post-commit runway/credit update, for a caller that enters on the cold gate while the
+        cache may still be warm. Every result that is shortened has its full original written to ``cache/pruned/`` first and its stub names the file; a
         result whose write fails is left whole, so no committed prune loses an original (unflushed rows
         included: the store never needs to have seen the body).
 
@@ -393,7 +543,17 @@ class ProactivePruneMixin:
             discard_archives(archives)
             self._warn_reclamation_no_op("prune:archive_write_failed" if unarchived else "prune:reclaim_below_minimum", current_tokens, before=before)
             return messages, 0
-        if cold_cache:  # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
+        if accept is not None:
+            try:
+                accepted = bool(accept(pruned_msgs))
+            except Exception:
+                discard_archives(archives)
+                raise
+            if not accepted:
+                discard_archives(archives)
+                return messages, 0
+        if cold_cache if account_as_cold is None else account_as_cold:
+            # Nothing to protect: keep the warm runway and credit the reclaim to the next warm gate.
             next_rearm_tokens, cold_credit = self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit + reclaimed
         else:  # Require a full trigger-sized regrowth before the next cache-breaking rewrite.
             next_rearm_tokens, cold_credit = after + max(reclaimed, self.proactive_prune_tokens, gate), 0
@@ -412,7 +572,7 @@ class ProactivePruneMixin:
                 rewritten = self._rewrite_pruned_rows_in_place(
                     session_db, session_id, messages, pruned_msgs, model_config_patch, persistence=store)
                 if rewritten is None:
-                    from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+                    from agent.compaction.conversation_compression_archive import commit_compaction, coverage_for_commit
                     covered_ids, unresolved_held = coverage_for_commit(
                         session_db, session_id, messages, persistence=store)
                     commit_compaction(
@@ -495,7 +655,7 @@ class ProactivePruneMixin:
             if persistence is None:
                 assert callable(rewrite)
                 return rewrite(session_id, changes, model_config_patch=model_config_patch)
-            from agent.conversation_compression_archive import held_message
+            from agent.compaction.conversation_compression_archive import held_message
             from persistence.conversation.messages import NewMessage, PrunedRowChange
             result = persistence.messages.rewrite_pruned_rows(session_id, [
                 PrunedRowChange(held_message(original), NewMessage.from_live(replacement), NewMessage.from_live(original))
@@ -533,7 +693,7 @@ class ProactivePruneMixin:
         if (
             msg.get("role") == "tool" and cc._is_demotable_text(content, min_prune_chars)
             and not cc._is_protected_skill_row(tool_name, tool_args, protected_skills)
-            and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content)) < len(content)
+            and len(excerpt := unread_excerpt_stub(tool_name, tool_args, content, msg.get("effect_disposition"))) < len(content)
         ):
             result[idx] = {**msg, "content": excerpt}
             mark_unread_excerpt(result[idx])

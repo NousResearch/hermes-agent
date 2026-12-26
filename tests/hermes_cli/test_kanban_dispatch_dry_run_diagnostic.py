@@ -168,3 +168,103 @@ def test_non_dry_dispatch_keeps_long_busy_wait(kanban_home, monkeypatch, capsys)
     assert rc == 0
     out = capsys.readouterr().out
     assert "write lock" not in out
+
+
+# ------------------------------------------------- fix 2 (connect path) ----
+# The first fix removed only the backfill BEGIN IMMEDIATE. A fresh-process
+# connect (exactly the incident consumer) then stalled in the ONE-SHOT EVENT-
+# KIND RENAME loop of _migrate_add_optional_columns: a zero-match autocommit
+# UPDATE still takes the WAL write lock at statement start, and connect applies
+# the default 120 s busy_timeout BEFORE any dry-run bound can be set. Stack
+# dumps pinned every 6 s sample at that UPDATE (fixture, 74.5 s under a 75 s
+# holder, rc 0 after the holder released — the dry-run bound never engaged).
+
+
+def _seed_legacy_kind_event(db_path: str, kind: str = "ready") -> None:
+    c = sqlite3.connect(str(db_path), isolation_level=None)
+    try:
+        c.execute(
+            "INSERT INTO task_events(task_id, kind, payload, created_at) "
+            "VALUES('t_probe', ?, '{}', 1)",
+            (kind,),
+        )
+    finally:
+        c.close()
+
+
+def test_migrate_pass_renames_only_when_legacy_kinds_exist(kanban_home):
+    """Modern board: the connect-time init pass must issue ZERO
+    ``UPDATE task_events SET kind`` statements — each one is a write-lock
+    request even when no row matches. Legacy kind present: the rename still
+    runs and still rewrites the row (semantics unchanged)."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    with kbc.connect_closing() as conn:
+        seen: list[str] = []
+        conn.set_trace_callback(lambda sql: seen.append(sql))
+        kbc._migrate_add_optional_columns(conn)
+        assert not any("UPDATE task_events SET kind" in s for s in seen), (
+            "modern board ran the rename UPDATE loop at connect — a zero-match "
+            "autocommit UPDATE still queues behind any board writer (t_3b7938c5)"
+        )
+
+        _seed_legacy_kind_event(kb_db_path(kanban_home), "spawn_auto_blocked")
+        seen.clear()
+        kbc._migrate_add_optional_columns(conn)
+        assert any("UPDATE task_events SET kind" in s for s in seen), (
+            "legacy event kinds must still run the rename loop"
+        )
+        kinds = {r[0] for r in conn.execute("SELECT DISTINCT kind FROM task_events")}
+        assert "spawn_auto_blocked" not in kinds and "gave_up" in kinds
+
+
+def test_connect_honours_bounded_busy_timeout(kanban_home):
+    """A connect that must write (legacy rename pending) with the write lock
+    held surfaces ``database is locked`` within the granted bound instead of
+    riding the default 120 s busy_timeout silently."""
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    db = kb.kanban_db_path()
+    with kbc.connect_closing() as conn:
+        pass  # schema init
+    _seed_legacy_kind_event(str(db), "ready")
+    holder = _holder(str(db), 3.0)
+    # Simulate a fresh process: force the init/migration pass to run again.
+    kbc._INITIALIZED_PATHS.discard(str(db.resolve()))
+    t0 = time.perf_counter()
+    with pytest.raises(sqlite3.OperationalError):
+        with kbc.connect_closing(busy_timeout_ms=250):
+            pass
+    waited = time.perf_counter() - t0
+    holder.join(10)
+    assert waited < 2.0, f"connect ignored its busy bound: waited {waited:.1f}s"
+
+
+def test_dry_run_fresh_process_connect_busy_fails_bounded(kanban_home, monkeypatch, capsys):
+    """End-to-end incident replay: a FRESH process (init pass unmemoized)
+    running ``dispatch --dry-run`` against a write-locked board exits non-zero
+    with one clear busy line inside the bound — never the silent 30 s nothing
+    of 2026-12-22."""
+    from hermes_cli import kanban as kb_cli
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+
+    monkeypatch.setenv("HERMES_KANBAN_DRY_RUN_BUSY_WAIT_MS", "250")
+
+    db = kb.kanban_db_path()
+    with kbc.connect_closing() as conn:
+        kb.create_task(conn, title="ready work", assignee=None)
+    kbc._INITIALIZED_PATHS.discard(str(db.resolve()))  # fresh-process init pass
+    _holder(str(db), 4.0)  # outlives the bound including boundary retries
+
+    args = argparse.Namespace(dry_run=True, max=1, failure_limit=2, json=True)
+    t0 = time.perf_counter()
+    rc = kb_cli._cmd_dispatch(args)
+    waited = time.perf_counter() - t0
+
+    assert rc != 0, "dry-run must fail visibly when the write lock stays busy"
+    assert waited < 3.5, f"dry-run was not bounded at connect: waited {waited:.1f}s"
+    err = capsys.readouterr().err
+    assert "write lock" in err

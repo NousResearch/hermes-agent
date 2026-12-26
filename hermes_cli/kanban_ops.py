@@ -63,17 +63,25 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
     caps = kbd.resolve_dispatch_caps(getattr(args, "max", None))
     dry_run = bool(getattr(args, "dry_run", False))
     try:
-        with kbc.connect_closing() as conn:
+        if dry_run:
+            # t_3b7938c5: a dry-run is a diagnostic, not a dispatcher. Split
+            # its write-lock budget across the boundary retries so ONE long
+            # live writer cannot queue it for the full 120 s busy_timeout
+            # (the incident: 30 s caller timeout, zero output, no log line).
+            # The bound is applied to the CONNECT itself too: a fresh process
+            # runs the init/migration pass INSIDE connect(), before any PRAGMA
+            # on the returned connection could apply — that pass stalled
+            # 74.5 s behind a writer on the fixture with the default bound.
+            # Reclaim/promote writes still run — scheduled-park wake is an
+            # established dry-run semantic (tests/hermes_cli/
+            # test_kanban_db_schedule.py) — but they now FAIL BOUNDED.
+            wait_ms = kbc.resolve_dry_run_busy_wait_ms()
+            per_attempt_ms = max(1, wait_ms // (kbc._BUSY_MAX_RETRIES + 1))
+            conn_cm = kbc.connect_closing(busy_timeout_ms=wait_ms)
+        else:
+            conn_cm = kbc.connect_closing()
+        with conn_cm as conn:
             if dry_run:
-                # t_3b7938c5: a dry-run is a diagnostic, not a dispatcher. Split
-                # its write-lock budget across the boundary retries so ONE long
-                # live writer cannot queue it for the full 120 s busy_timeout
-                # (the incident: 30 s caller timeout, zero output, no log line).
-                # Reclaim/promote writes still run — scheduled-park wake is an
-                # established dry-run semantic (tests/hermes_cli/
-                # test_kanban_db_schedule.py) — but they now FAIL BOUNDED.
-                wait_ms = kbc.resolve_dry_run_busy_wait_ms()
-                per_attempt_ms = max(1, wait_ms // (kbc._BUSY_MAX_RETRIES + 1))
                 conn.execute(f"PRAGMA busy_timeout={per_attempt_ms}")
             res = kbd.dispatch_once(
                 conn,
@@ -85,11 +93,12 @@ def _cmd_dispatch(args: argparse.Namespace) -> int:
         msg = str(exc).lower()
         if dry_run and ("database is locked" in msg or "database is busy" in msg):
             print(
-                f"kanban dispatch --dry-run: the board write lock stayed busy for "
-                f"{kbc.resolve_dry_run_busy_wait_ms() / 1000.0:.0f}s "
-                f"(a live dispatcher tick or writer holds it; slow txn boundaries are "
-                f"logged by the producer). Retry shortly — a real dispatch tick still "
-                f"uses the full busy_timeout. Original error: {exc}",
+                f"kanban dispatch --dry-run: exhausted its write-lock budget "
+                f"({kbc.resolve_dry_run_busy_wait_ms() / 1000.0:.0f}s total, "
+                f"applied from connect onward) — a live dispatcher tick or "
+                f"writer holds the board write lock; slow txn boundaries are "
+                f"logged by the producer. Retry shortly — a real dispatch tick "
+                f"still uses the full busy_timeout. Original error: {exc}",
                 file=sys.stderr,
             )
             return 3

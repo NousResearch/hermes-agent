@@ -93,8 +93,14 @@ On Linux AppImage, macOS Squirrel/Zip, and Windows `.appinstaller` MSIX
 installs, Hermes pre-downloads and pre-stages available updates in the
 background by default while the app stays interactive, never restarting on its
 own. Once staging finishes, the update button switches from **Update now** to
-**Restart to update**. Microsoft Store installs and source checkouts do not use
-background pre-staging.
+**Restart to update**. Microsoft Store installs do not use background
+pre-staging.
+
+Source checkouts download only: when a check finds an update, the Desktop app
+fetches its git objects in the background at low priority. The installed files
+do not change, and the button stays **Update now**, because dependencies and the
+app itself are still built after Hermes closes. Starting an update stops a
+download still in progress.
 
 On Linux, staging also unpacks the new version's runtime beside the current one,
 so the restart only has to switch to it. Until the old version's copy is removed,
@@ -102,7 +108,8 @@ this takes about 2.8 GB of disk space. If less than about 4 GB is free, the new
 version unpacks on its first launch instead, which takes longer to open.
 
 To opt out (deferring download and staging until you click **Update now**),
-turn off **Settings → About → Prepare updates in the background**, or set
+turn off **Settings → About → Prepare updates in the background** (packaged
+installs; source checkouts do not show it), or set
 `"backgroundPrestage": false` in `updates.json` inside the Desktop app's
 Electron `userData` folder (the setting defaults to `true` when omitted).
 

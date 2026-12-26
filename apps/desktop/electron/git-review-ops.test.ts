@@ -1180,3 +1180,98 @@ test('gitBin=null degrades reads and refuses mutations without spawning git or g
   assert.equal(mockExecFile.mock.calls.length, 0)
   assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8'), 'modified\n')
 })
+
+// Discard sends new files to the OS Trash (recoverable) and still restores
+// tracked edits; a nested repository stays put, exactly as `git clean -fd`.
+test('reviewRevert moves untracked files to the Trash instead of deleting them', async () => {
+  const dir = makeRepo()
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+  // Windows forbids quotes in file names.
+  const oddName = process.platform === 'win32' ? 'new é 😀.txt' : 'new "quoted" é 😀.txt'
+
+  tempDirs.push(trash)
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'cache/\n')
+  execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'ignore'], { cwd: dir })
+  // The discarded .gitignore edit hid this folder; restoring the file exposes it to the clean.
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'cache/\ndrafts/\n')
+  fs.mkdirSync(path.join(dir, 'drafts'))
+  fs.writeFileSync(path.join(dir, 'drafts', 'd.txt'), 'd\n')
+  fs.writeFileSync(path.join(dir, 'tracked.txt'), 'edited\n')
+  fs.writeFileSync(path.join(dir, oddName), 'new\n')
+  fs.mkdirSync(path.join(dir, 'newdir'))
+  fs.writeFileSync(path.join(dir, 'newdir', 'a.txt'), 'a\n')
+  fs.mkdirSync(path.join(dir, 'nested'))
+  execFileSync('git', ['init', '-q'], { cwd: path.join(dir, 'nested') })
+
+  const trashItem = async (target: string) => fs.renameSync(target, path.join(trash, path.basename(target)))
+  const result = await reviewRevert(dir, null, 'git', { trashItem })
+
+  assert.deepEqual([...result.trashed].sort(), ['drafts', oddName, 'newdir'])
+  assert.equal(fs.readFileSync(path.join(trash, oddName), 'utf8'), 'new\n')
+  assert.equal(fs.readFileSync(path.join(trash, 'newdir', 'a.txt'), 'utf8'), 'a\n')
+  assert.equal(fs.readFileSync(path.join(dir, 'tracked.txt'), 'utf8').replace(/\r\n/g, '\n'), 'tracked\n')
+  assert.equal(fs.existsSync(path.join(dir, 'nested', '.git')), true)
+
+  // A Trash that refuses (no trash on this volume) falls back to the old permanent clean.
+  fs.writeFileSync(path.join(dir, 'other.txt'), 'x\n')
+  const refused = await reviewRevert(dir, 'other.txt', 'git', {
+    trashItem: async () => {
+      throw new Error('no trash')
+    }
+  })
+
+  assert.deepEqual(refused.trashed, [])
+  assert.equal(fs.existsSync(path.join(dir, 'other.txt')), false)
+})
+
+test('reviewRevert removes nothing it did not list: hidden files, files written meanwhile, a failed listing', async () => {
+  const trash = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-fake-trash-'))
+
+  tempDirs.push(trash)
+
+  const scaffold = () => {
+    const dir = makeRepo()
+
+    fs.mkdirSync(path.join(dir, 'newdir'))
+
+    for (const folder of [dir, path.join(dir, 'newdir')]) {
+      fs.writeFileSync(path.join(folder, '.gitignore'), '.env\n')
+      fs.writeFileSync(path.join(folder, '.env'), 'SECRET=1\n')
+      fs.writeFileSync(path.join(folder, 'draft.txt'), 'v1\n')
+    }
+
+    return dir
+  }
+
+  const kept = (dir: string) =>
+    fs.readdirSync(dir, { recursive: true }).map(name => String(name).replace(/\\/g, '/')).filter(name => !/^\.git(\/|$)/.test(name)).sort()
+
+  for (const refuse of [false, true]) {
+    const dir = scaffold()
+
+    const trashItem = async (target: string) => {
+      // The agent is still writing while the Trash works.
+      fs.writeFileSync(path.join(dir, 'agent.txt'), 'v2\n')
+
+      if (refuse) {
+        throw new Error('no trash')
+      }
+
+      fs.renameSync(target, path.join(fs.mkdtempSync(path.join(trash, 'item-')), path.basename(target)))
+    }
+
+    const { trashed } = await reviewRevert(dir, null, 'git', { trashItem })
+
+    assert.deepEqual([...trashed].sort(), refuse ? [] : ['.gitignore', 'draft.txt', 'newdir/.gitignore', 'newdir/draft.txt'])
+    assert.deepEqual(kept(dir), ['.env', 'agent.txt', 'newdir', 'newdir/.env', 'tracked.txt'])
+  }
+
+  // A listing git could not finish: an unreadable index fails `clean -nd`.
+  const dir = scaffold()
+  const before = kept(dir)
+
+  fs.writeFileSync(path.join(dir, '.git', 'index'), 'not an index')
+  await assert.rejects(reviewRevert(dir, null, 'git', { trashItem: async () => assert.fail('nothing was listed') }), /none were removed/)
+  assert.deepEqual(kept(dir), before)
+})

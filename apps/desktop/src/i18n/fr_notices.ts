@@ -29,6 +29,10 @@ export const frNotices = {
     compactedTurnUnavailable:
       'Ce message a été résumé lors de la compression de la conversation : il ne peut plus être restauré ni modifié.',
     staleTurnUnavailable: 'Ce message ne fait plus partie de l’historique de cette discussion.',
+    reviewTrashed: count =>
+      count === 1
+        ? 'Un nouveau fichier a été placé dans la corbeille. Vous pouvez l’y restaurer.'
+        : `${count} nouveaux fichiers ont été placés dans la corbeille. Vous pouvez les y restaurer.`,
     sessionCommands: frSessionCommands,
     desktopCommands: frDesktopCommands
   },

@@ -29,6 +29,10 @@ export const ruNotices = {
     compactedTurnUnavailable:
       'Это сообщение было сжато в краткое изложение при сжатии чата, поэтому его больше нельзя восстановить или изменить.',
     staleTurnUnavailable: 'Этого сообщения больше нет в истории этого чата.',
+    reviewTrashed: count =>
+      count === 1
+        ? 'Новый файл перемещён в корзину. Его можно восстановить оттуда.'
+        : `Новых файлов перемещено в корзину: ${count}. Их можно восстановить оттуда.`,
     sessionCommands: ruSessionCommands,
     desktopCommands: ruDesktopCommands
   },

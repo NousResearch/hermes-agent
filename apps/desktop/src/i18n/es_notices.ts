@@ -29,6 +29,10 @@ export const esNotices = {
     compactedTurnUnavailable:
       'Ese mensaje se resumió al comprimir el chat, así que ya no se puede restaurar ni editar.',
     staleTurnUnavailable: 'Ese mensaje ya no está en el historial de este chat.',
+    reviewTrashed: count =>
+      count === 1
+        ? 'Se movió 1 archivo nuevo a la papelera. Puedes restaurarlo desde allí.'
+        : `Se movieron ${count} archivos nuevos a la papelera. Puedes restaurarlos desde allí.`,
     sessionCommands: esSessionCommands,
     desktopCommands: esDesktopCommands
   },

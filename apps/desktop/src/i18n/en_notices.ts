@@ -29,6 +29,10 @@ export const enNotices = {
     compactedTurnUnavailable:
       "That message was summarized when the chat was compressed, so it can't be restored or edited anymore.",
     staleTurnUnavailable: "That message is no longer in this chat's history.",
+    reviewTrashed: count =>
+      count === 1
+        ? 'Moved 1 new file to the Trash. You can restore it from there.'
+        : `Moved ${count} new files to the Trash. You can restore them from there.`,
     sessionCommands: enSessionCommands,
     desktopCommands: enDesktopCommands
   },

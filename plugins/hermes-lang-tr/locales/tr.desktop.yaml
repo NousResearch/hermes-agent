@@ -6,7 +6,7 @@ agents.ageNow: şimdi
 agents.ageSeconds: '{0} sn önce'
 agents.agentsCount: '{0} ajan'
 agents.close: Ajanları kapat
-agents.delegation: 'Devir {0}'
+agents.delegation: 'Devredilen {0}'
 agents.done: Bitti
 agents.durationMinutes: '{0} dk {1} sn'
 agents.durationSeconds: '{0} sn'
@@ -205,7 +205,7 @@ assistant.mcpSetup.launchPrevious: 'Önce: {0}'
 assistant.mcpSetup.launchRemote: 'Bağlanır: {0}'
 assistant.mcpSetup.reloadFailed: Sunucu kaydedildi ama MCP araçları yeniden yüklenemedi — sonraki oturumda yüklenir
 assistant.mcpSetup.removeAction: kaldır
-assistant.mcpSetup.removeTitle: kaldır MCP servers
+assistant.mcpSetup.removeTitle: MCP sunucusunu kaldır
 assistant.mcpSetup.removed: '{0} kaldırıldı'
 assistant.mcpSetup.sendFailed: MCP kurulum yanıtı gönderilemedi
 assistant.mcpSetup.toolCount: '{0} araç'
@@ -692,7 +692,7 @@ catalog.developer.docs: Geliştirici Belgeleri
 catalog.developer.heading: Geliştirici Modu
 catalog.developer.pitch: Bir araç, bağlayıcı, eklenti ya da Mod mı oluşturdunuz?
 catalog.developer.pitchFollowUp: Oluşturmak istiyor ama nasıl bilmiyor musunuz?
-catalog.developer.submit: Mod Gönder
+catalog.developer.submit: Eklenti Gönder
 catalog.developer.title: Hermes için oluşturun
 catalog.discover: Keşfet
 catalog.discoverKind: '{0} keşfet'
@@ -5726,8 +5726,8 @@ settings.model.subagents.providerLabel: Alt Ajan Sağlayıcı
 settings.model.subagents.routing.addRoute: Rota ekle
 settings.model.subagents.routing.baseUrlRoute: 'uç nokta {0}'
 settings.model.subagents.routing.blockedDetail: "Bu mod kaydedildi, bu yüzden Hermes, sessizce Varsayılan'ı kullanmak yerine her alt ajanı reddeder."
-settings.model.subagents.routing.blockedDisabled: Gelişmiş Devir bu profil için açılana kadar alt ajanlar başlamaz.
-settings.model.subagents.routing.blockedMissing: Gelişmiş Devir kurulana kadar alt ajanlar başlamaz.
+settings.model.subagents.routing.blockedDisabled: Gelişmiş Devredilme bu profil için açılana kadar alt ajanlar başlamaz.
+settings.model.subagents.routing.blockedMissing: Gelişmiş Devredilme kurulana kadar alt ajanlar başlamaz.
 settings.model.subagents.routing.blockedNotLoaded: "Hermes Gelişmiş Devri yükleyene kadar alt ajanlar başlamaz. Bitirmek için Hermes'i yeniden başlatın."
 settings.model.subagents.routing.blockedPill: Çalışmıyor
 settings.model.subagents.routing.blockedUnavailable: '{0} burada çalışana kadar alt ajanlar başlamaz. Eklentisi bunu yapamadığını bildiriyor.'
@@ -5758,7 +5758,7 @@ settings.model.subagents.routing.dialogNew: Yeni model rotası
 settings.model.subagents.routing.editRoute: Düzenle
 settings.model.subagents.routing.effortInherit: Alt ajan varsayılanı
 settings.model.subagents.routing.effortLabel: Düşünme çabası
-settings.model.subagents.routing.enableFailed: Gelişmiş Devir açılamadı
+settings.model.subagents.routing.enableFailed: Gelişmiş Devredilme açılamadı
 settings.model.subagents.routing.enablePlugin: Aç
 settings.model.subagents.routing.errors.duplicate: Başka bir rota zaten bu adı kullanıyor
 settings.model.subagents.routing.errors.required: Gerekli
@@ -5771,7 +5771,7 @@ settings.model.subagents.routing.inactiveProfiles: 'Profil rotaları her alt aja
 settings.model.subagents.routing.inactiveProfilesNoDefault: Profil rotaları her alt ajanın profilini seçer. Profil seçmeyen alt ajanlar ana ajanın modelini kullanır.
 settings.model.subagents.routing.inactiveTitle: Bu modda kullanılmıyor
 settings.model.subagents.routing.installPlugin: Eklentiyi kur
-settings.model.subagents.routing.installUnavailable: "Gelişmiş Devir henüz eklenti kataloğunda yok. Yetenekler › Eklentiler'den kurun."
+settings.model.subagents.routing.installUnavailable: "Gelişmiş Devredilme henüz eklenti kataloğunda yok. Yetenekler › Eklentiler'den kurun."
 settings.model.subagents.routing.intro: Her alt ajanın modelini nasıl aldığı.
 settings.model.subagents.routing.loadFailed: Alt ajan yönlendirmesi yüklenemedi
 settings.model.subagents.routing.makeDefault: Varsayılan yap
@@ -5790,9 +5790,9 @@ settings.model.subagents.routing.nameLabel: Ad
 settings.model.subagents.routing.namePlaceholder: örn. hızlı
 settings.model.subagents.routing.optional: isteğe bağlı
 settings.model.subagents.routing.plugin: Eklenti
-settings.model.subagents.routing.pluginDisabled: Gelişmiş Devir bu profil için kapalı.
-settings.model.subagents.routing.pluginMissing: Model rotaları ve Profil rotaları Gelişmiş Devir eklentisinden gelir.
-settings.model.subagents.routing.pluginNotLoaded: "Gelişmiş Devir açık ama Hermes onu henüz yüklememiş. Bitirmek için Hermes'i yeniden başlatın."
+settings.model.subagents.routing.pluginDisabled: Gelişmiş Devredilme bu profil için kapalı.
+settings.model.subagents.routing.pluginMissing: Model rotaları ve Profil rotaları Gelişmiş Devredilme eklentisinden gelir.
+settings.model.subagents.routing.pluginNotLoaded: "Gelişmiş Devredilme açık ama Hermes onu henüz yüklememiş. Bitirmek için Hermes'i yeniden başlatın."
 settings.model.subagents.routing.profileDefault: Varsayılan
 settings.model.subagents.routing.profileDescriptionPlaceholder: Ne zaman kullanılır (isteğe bağlı)
 settings.model.subagents.routing.profileEmpty: Başka profil yok. Profil rayından bir tane oluşturun.

@@ -436,7 +436,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def compact_settled_results(self) -> int:
-        """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in one write: the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
+        """Compact one bounded batch of the stored results of live sessions' admissions settled more than ``RETRY_HORIZON_S`` ago, as session retirement compacts a deleted session's, in a series of bounded short write transactions (each chunk commits its own cursor, so concurrent writers interleave between chunks and a stop mid-batch resumes without loss or duplication): the final response, outcome flags and usage stay, the turn's transcript copies go. A result ages from the first call after its settlement and an admission that is not settled is never touched. Returns the number compacted; 0 without a write when nothing is due."""
         ...
 
     def auto_archive_lineage(self, session_id: SessionId) -> bool:

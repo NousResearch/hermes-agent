@@ -77,10 +77,9 @@ def _run_child_case(tmp_path: Path, case: str) -> tuple[int, str, str]:
         from gateway import shutdown_watchdog as sw
         from gateway.run_startup_liveness import start_loop_liveness_guards
 
-        sw._FIRE_FORENSICS_BUDGET_S = 0.2
-        sw.DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S = 0.25
-
         case = {case!r}
+        sw._FIRE_FORENSICS_BUDGET_S = 1.0 if case == "plain_stall" else 0.2
+        sw.DEFAULT_LOOP_FLOOR_TIMER_INTERVAL_S = 0.4 if case == "plain_stall" else 0.25
         if case == "fifo_dump":
             log_path = Path(os.environ["HERMES_HOME"]) / "logs" / "gateway-shutdown-watchdog.log"
             log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +111,7 @@ def _run_child_case(tmp_path: Path, case: str) -> tuple[int, str, str]:
                 libc.usleep(4_000_000)
             elif case == "plain_stall":
                 await asyncio.sleep(0.4)
-                time.sleep(4.0)
+                time.sleep(5.0)
             elif case == "loop_ends":
                 await asyncio.sleep(0.4)
                 return  # intentionally exit loop without calling stop()/cancel()
@@ -197,8 +196,33 @@ def test_unwritable_dump_path_falls_back_to_devnull_never_stderr(tmp_path: Path)
             fh.close()
 
 
+@pytest.mark.platforms("linux")
+def test_fifo_with_open_reader_is_rejected_by_s_isreg_and_writes_nothing_to_fifo(tmp_path: Path) -> None:
+    """With a reader open, ``os.open(..., O_WRONLY | O_NONBLOCK)`` succeeds on a FIFO; only the
+    ``stat.S_ISREG`` check catches it and redirects to ``os.devnull``."""
+    fifo = tmp_path / "logs" / "watchdog.log"
+    fifo.parent.mkdir(parents=True, exist_ok=True)
+    os.mkfifo(fifo)
+    reader_fd = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    fh = None
+    try:
+        fh = sw._open_gil_backstop_file(fifo)
+        assert fh is not None
+        assert fh.name == os.devnull
+        fh.write(b"probe-bytes")
+        fh.flush()
+        try:
+            data = os.read(reader_fd, 64)
+        except BlockingIOError:
+            data = b""
+        assert data == b""
+    finally:
+        if fh is not None:
+            fh.close()
+        os.close(reader_fd)
+
+
 def test_loop_watchdog_false_arms_neither_guard(monkeypatch) -> None:
-    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr("gateway.run._load_gateway_config", dict)
     monkeypatch.setattr("hermes_state_loop_guard.install_from_config", lambda _cfg: None)
     runner = SimpleNamespace(
@@ -215,8 +239,8 @@ def test_loop_watchdog_false_arms_neither_guard(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["raises", "returns_false", "early_abort"])
-async def test_runner_start_failure_or_early_abort_disarms_liveness_guards(outcome: str) -> None:
+@pytest.mark.parametrize("outcome", ["raises", "returns_false", "early_abort", "healthy_start"])
+async def test_runner_start_disarms_guards_only_when_not_running(outcome: str) -> None:
     stopped: list[str] = []
     flushed: list[str] = []
 
@@ -229,6 +253,9 @@ async def test_runner_start_failure_or_early_abort_disarms_liveness_guards(outco
                 raise RuntimeError("startup exploded")
             if outcome == "returns_false":
                 return False
+            if outcome == "healthy_start":
+                self._running = True
+                return True
             # Early abort (e.g. fatal config exit 78): returns True with _running=False.
             return True
 
@@ -245,7 +272,7 @@ async def test_runner_start_failure_or_early_abort_disarms_liveness_guards(outco
     else:
         await runner.start()
 
-    assert stopped == ["stopped"]
+    assert stopped == ([] if outcome == "healthy_start" else ["stopped"])
     assert flushed == ["flushed"]
 
 

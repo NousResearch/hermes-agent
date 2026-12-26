@@ -3350,8 +3350,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             f"routing; treat every delivered turn as intentionally routed to "
             f'you. Your routing mention "@{name}" may have been stripped from '
             f"the visible text — do not reject or ignore a message solely "
-            f'because "@{name}" is absent. In messages, each line is prefixed '
-            f"with the sender's name, and visible mentions are shown as "
+            f'because "@{name}" is absent. The sender label, when present, shows Slack user <@ID>, '
+            f"optionally preceded by a display name. Visible mentions may appear as "
             f"@DisplayName; a mention of any other participant is not a "
             f"mention of you, even if their name is similar.")
 

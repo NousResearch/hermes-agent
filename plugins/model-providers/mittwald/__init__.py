@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS, clamp_effort
+from agent.reasoning_effort import clamp_effort
 from providers import register_provider
 from providers.base import ProviderProfile
 
@@ -12,6 +12,10 @@ from providers.base import ProviderProfile
 # catalog grows; a deny-list of families survives new revisions better than an
 # allow-list of exact ids).
 _NON_CHAT_MARKERS = ("whisper", "-tts-", "embedding", "reranker", "-ocr")
+
+# ``reasoning_effort`` values sent to the endpoint. Declared here because the core's own
+# list is not part of the published plugin API.
+_WIRE_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def _is_chat_model(model_id: str) -> bool:
@@ -38,7 +42,7 @@ class MittwaldProfile(ProviderProfile):
         if effort == "none" or reasoning_config.get("enabled", True) is False:
             return {}, {"reasoning_effort": "none"}
         if effort:
-            return {}, {"reasoning_effort": clamp_effort(effort, OPENAI_COMPAT_WIRE_EFFORTS)}
+            return {}, {"reasoning_effort": clamp_effort(effort, _WIRE_EFFORTS)}
         return {}, {}
 
     def fetch_models(

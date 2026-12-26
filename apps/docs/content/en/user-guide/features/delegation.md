@@ -439,7 +439,9 @@ delegation:
   max_iterations: 60   # optional cap, e.g. for cost control on fleets of simple tasks
 ```
 
-A capped child that exhausts its budget returns with `exit_reason: max_iterations` and `truncated: true`, so the parent can tell a budget stop from a completed task.
+When a child hits its iteration cap, it returns `truncated: true` and `exit_reason: "max_iterations"`. Treat the task as incomplete even if the child reports `status: "completed"`. That status means the child returned a usable summary. A child that reports an error or produces no usable summary returns `status: "failed"`.
+
+If you supplied an `output_schema`, also check `schema_valid`. A child can return `status: "completed"` with `schema_valid: false`. See `schema_errors` for details.
 
 ## Child Timeout
 

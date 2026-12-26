@@ -480,7 +480,8 @@ function countFromRecord(record: Record<string, unknown>, fallbackNoun: string):
   }
 
   for (const [key, value] of Object.entries(record)) {
-    if (COUNT_EXCLUDED_KEYS.has(key)) {
+    // A size in bytes (`stdout_bytes_total`) measures the output; it is not a number of results.
+    if (COUNT_EXCLUDED_KEYS.has(key) || /(^|_)bytes?_(count|total)$/i.test(key)) {
       continue
     }
 

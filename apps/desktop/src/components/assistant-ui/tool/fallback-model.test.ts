@@ -567,6 +567,30 @@ describe('countDiffLineStats', () => {
   })
 })
 
+describe('buildToolView count label', () => {
+  it('never shows the size of an output as a number of results', () => {
+    const result = {
+      status: 'success',
+      output: 'This is the first line\n',
+      stdout_truncated: false,
+      stdout_bytes_captured: 23,
+      stdout_bytes_total: 23,
+      stdout_bytes_omitted: 0
+    }
+
+    expect(
+      buildToolView(part({ args: { code: "print('This is the first line')" }, result, toolName: 'execute_code' }), '')
+        .countLabel
+    ).toBeUndefined()
+  })
+
+  it('still counts other *_total fields, also beside a byte size', () => {
+    const result = { byte_count: 512, bytes_total: 512, pages_total: 3 }
+
+    expect(buildToolView(part({ result, toolName: 'custom_tool' }), '').countLabel).toBe('3 pages')
+  })
+})
+
 describe('buildToolView memory status', () => {
   const memory = (overrides: Partial<Parameters<typeof part>[0]> = {}) =>
     buildToolView(part({ toolName: 'memory', ...overrides }), '')

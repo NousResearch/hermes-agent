@@ -47,7 +47,7 @@ from terminal_backends.plugin_secret_env import plugin_secret_env
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
-    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token)
+    _secret_fd_token, _secret_gen_token, _secret_restore_token, _secret_src_token, _spawn_token)
 from terminal_backends.local_secret_handoff import SecretHandoff, profile_secret_names
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.profile_env import is_global_env, is_process_home, load_env_file
@@ -1582,6 +1582,9 @@ class LocalEnvironment(HostEnvShell):
                 "secret_gen": _secret_gen_token(self._session_id), "secret_src": _secret_src_token(self._session_id),
                 "secret_restore": _secret_restore_token(self._session_id)}
 
+    def _handover_marker(self) -> str:
+        return f"{self._snapshot_path}.handed.{_spawn_token(self._session_id)}"  # _run_bash swaps the token
+
     def get_temp_dir(self) -> str:
         """Shell-safe writable temp dir. Precedence: ``TERMINAL_TEMP_DIR``, TMPDIR/TMP/TEMP
         (Termux has no system temp dir), ``HERMES_HOME/cache/terminal`` (real storage: a
@@ -1666,6 +1669,11 @@ class LocalEnvironment(HostEnvShell):
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)
         secret_fd, source_fd, restore_fd, secret_reader = -1, -1, -1, None
+        handover_marker = None
+        if (spawn_token := _spawn_token(session_id)) in cmd_string:
+            spawn_id = uuid.uuid4().hex
+            handover_marker = self._handover_marker().replace(spawn_token, spawn_id)
+            cmd_string = cmd_string.replace(spawn_token, spawn_id)
         if handoff is not None and token in cmd_string:
             # This session's secret exports ride the command's own env, never the snapshot file;
             # the dump writes the new set to the pipe (``local_secret_handoff``, #62336). Names the
@@ -1719,6 +1727,7 @@ class LocalEnvironment(HostEnvShell):
                     os.close(fd)  # the child holds its copy; the reader sees EOF once it is gone
         proc._hermes_command_file = command_file
         proc._hermes_secret_reader = secret_reader
+        proc._hermes_handover_marker = handover_marker  # ty: ignore[missing-attribute]
         if not _IS_WINDOWS:
             # The command dies with this process however it dies: a SIGKILLed / OOM-killed host left a
             # running `npm run dev` or `sleep` on init. Released once the wait returns (see below).
@@ -1752,7 +1761,9 @@ class LocalEnvironment(HostEnvShell):
             if command_file is not None and proc.poll() is not None:
                 with contextlib.suppress(OSError):
                     os.unlink(command_file)
-            if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None:
+            # A command handed to the background still holds the reader's pipe: joining it would spend
+            # ``execute``'s whole deadline grace, and the backstop would kill what was just handed over.
+            if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None and proc.poll() is not None:
                 reader.join(timeout=2)
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None
@@ -1852,7 +1863,7 @@ class LocalEnvironment(HostEnvShell):
         import glob
         try:
             # Delegated children's per-task snapshots (``_task_snapshot_path``) and their temps.
-            stale = glob.glob(f"{self._snapshot_path}.tmp.*") + glob.glob(f"{self._snapshot_path[:-3]}-*.sh*")
+            stale = glob.glob(f"{self._snapshot_path}.*.*") + glob.glob(f"{self._snapshot_path[:-3]}-*.sh*")
         except Exception:
             stale = []
         for f in (self._snapshot_path, self._cwd_file, *stale):

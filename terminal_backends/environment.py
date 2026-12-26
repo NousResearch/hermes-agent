@@ -58,6 +58,7 @@ _DEBUG_INTERRUPT = env_var_enabled("HERMES_DEBUG_INTERRUPT")
 # The inner poll loop is what returns partial output + returncode 124; this outer bound only exists for when
 # that loop itself never returns (family A of #94285: a blocked wait that silently disables asyncio timers).
 _EXECUTE_WAIT_BOUND_GRACE_S = 2.0
+_HANDOVER_GRACE_S = 10.0
 
 if _DEBUG_INTERRUPT:
     # quiet_mode forces the `tools` logger to ERROR on CLI startup, which would
@@ -390,6 +391,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         values would drop the user's exports from every later command."""
         return {}
 
+    def _handover_marker(self) -> str:
+        """Path whose existence tells a running command it was moved to the background; "" where a
+        command never is (only ``LocalEnvironment`` hands its process over)."""
+        return ""
+
     def _snapshot_write_path(self, login: bool) -> str:
         """The snapshot file the script being spawned writes: the bootstrap always writes the
         environment's own; a wrapped command writes its task's (``_shell_state_paths``)."""
@@ -489,6 +495,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",
+            handover_marker=self._quote_shell_path(marker) if (marker := self._handover_marker()) else "",
             **self._secret_dump_args(),
             **self._snapshot_script_kwargs(cwd, own))
 
@@ -520,13 +527,16 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     def _wait_for_process(
         self, proc: ProcessHandle, timeout: int = 120, *,
         bounded_capture: bool = False, watch_interrupt_tid: int | None = None,
-        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None) -> dict:
+        output=None, yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
+        background_on_timeout: bool = False) -> dict:
         """Poll-based wait with interrupt checking and stdout draining (shared, not overridden).
         ``yield_handler(proc, output_so_far, held_back)``: when the tool thread is asked to yield
         (``tools.context.request_yield`` — a user message arrived mid-command), the drain
         thread is stopped, the still-running process is handed to the handler and its dict
         is returned as the result; the process is NOT killed. ``held_back`` is a secret's partial
         prefix the snapshot left out: it seeds the next reader, never a result.
+        ``background_on_timeout`` hands it over the same way at the deadline instead of killing
+        it (``timed_out`` set).
         ``bounded_capture=True`` (foreground terminal-tool path only) retains at most
         ``tool_output.max_bytes`` in a head/tail window so a verbose subprocess cannot OOM the
         process; the default keeps full fidelity for internal consumers. Fires the activity
@@ -568,7 +578,11 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     _kill_and_join()
                     return {**self._finalize_wait_result(output, output.render(suffix="\n[Command interrupted]"), 130),
                             "hermes_interrupted": True}
-                if yield_handler is not None and consume_yield(watch_interrupt_tid):
+                expired = time.monotonic() > deadline
+                # Taken even when the deadline alone would hand over: left pending, it would move the
+                # thread's NEXT command to the background with no user message behind it.
+                asked = yield_handler is not None and consume_yield(watch_interrupt_tid)
+                if yield_handler is not None and (asked or (expired and background_on_timeout)):
                     drain_stop.set()
                     drain_thread.join(timeout=1)
                     try:
@@ -577,11 +591,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None
                     if handed is not None:
-                        output.close_spill()
-                        return handed
+                        # The spill path travels along: the tool masks that file and names it, or drops it.
+                        handed = {**self._finalize_wait_result(output, handed.get("output", ""), None), **handed}
+                        return handed if asked else {**handed, "timed_out": True}
                     drain_stop.clear()
                     drain_thread = _start_drain_thread(proc, output, drain_stop)
-                if time.monotonic() > deadline:
+                if expired:
                     trace.timed_out()
                     _kill_and_join()
                     rendered = output.render(suffix=f"\n[Command timed out after {timeout}s]")
@@ -714,6 +729,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         rewrite_compound_background: bool = True,
         bounded_capture: bool = False,
         yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
+        background_on_timeout: bool = False,
         allow_cwd_fallback: bool = False) -> dict:
         """Execute a command, return {"output": str, "returncode": int}. ``bounded_capture=True``
         caps retention at ``tool_output.max_bytes`` WHILE draining; only the foreground terminal
@@ -772,6 +788,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         proc_holder: list = []
         output_holder: list = []
 
+        yield_kwargs: dict[str, Any] = {} if yield_handler is None else {
+            "yield_handler": yield_handler, "background_on_timeout": background_on_timeout}
+
         def _spawn_and_wait() -> dict:
             if parent_activity_cb is not None:
                 set_activity_callback(parent_activity_cb)
@@ -797,8 +816,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                 output_holder.append(output)
                 return self._wait_for_process(
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
-                    watch_interrupt_tid=parent_tid, output=output,
-                    **({"yield_handler": yield_handler} if yield_handler is not None else {}))
+                    watch_interrupt_tid=parent_tid, output=output, **yield_kwargs)
             finally:
                 _unregister_foreground_spawn(spawned)
 
@@ -819,6 +837,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         except (TypeError, ValueError):
             bound_s = 120.0  # a non-numeric timeout must not disable the backstop
         bound_s += _EXECUTE_WAIT_BOUND_GRACE_S
+        if background_on_timeout:  # the handover happens AT the deadline: a slow one must not be killed for it
+            bound_s += _HANDOVER_GRACE_S
 
         try:
             bounded = run_bounded_sync(

@@ -76,6 +76,11 @@ def _secret_restore_token(session_id: str) -> str:
     return f"__HERMES_SRST_{session_id}__"
 
 
+def _spawn_token(session_id: str) -> str:
+    """Placeholder the backend swaps for an id of its own at each spawn (``_handover_marker``)."""
+    return f"__HERMES_SPAWN_{session_id}__"
+
+
 def _cwd_marker(session_id: str) -> str:
     return f"__HERMES_CWD_{session_id}__"
 
@@ -319,7 +324,7 @@ def _wrap_command_script(
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
     secret_gen: str = "", secret_src: str = "", secret_restore: str = "",
-    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None) -> str:
+    declared_keys: tuple[Iterable[str], Iterable[str]] | None = None, handover_marker: str = "") -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
@@ -337,6 +342,8 @@ def _wrap_command_script(
     With *secret_src* the backend already opened the snapshot to source (its own, else the first
     ancestor's) and the script reads that open file, never a newer one published meanwhile.
     Any spelling of *declared_keys* keeps this command's own value, never the snapshot's.
+    *handover_marker* (quoted path) exists once the command was moved to the background: it then ends
+    without the re-dump, which would put its old exports over newer ones, and without the markers.
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
@@ -365,6 +372,8 @@ def _wrap_command_script(
         f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"
         if secret_fd else run,
         "__hermes_ec=$?",
+        *([f"if [ -e {handover_marker} ]; then command rm -f -- {handover_marker}; exit $__hermes_ec; fi"]
+          if handover_marker else []),
         "umask 077"]
     if snapshot_ready and persist_env:
         dump = _export_dump_excluding_session_vars(

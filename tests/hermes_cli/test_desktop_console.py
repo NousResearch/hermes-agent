@@ -136,7 +136,7 @@ main_desktop.cmd_gui(argparse.Namespace(source=True, skip_build=True))
 
 
 @pytest.fixture
-def hermes_desktop(tmp_path):
+def hermes_desktop(tmp_path, request):
     """`hermes desktop` running in its own process group, as in a terminal; its app's pid and log; its output."""
     log, output = tmp_path / "app.log", tmp_path / "output.log"
     log.touch()
@@ -151,13 +151,16 @@ def hermes_desktop(tmp_path):
     app = electron / "dist" / "electron"
     app.write_text(_APP.format(python=sys.executable, log=str(log)), encoding="utf-8")
     app.chmod(0o755)
+    pipe_reader, pipe = os.pipe()
     with output.open("wb") as stream:
         process = subprocess.Popen(
             [sys.executable, "-u", "-X", "utf8", "-c", _HERMES_DESKTOP, str(tmp_path / "hermes-agent")],
-            stdout=stream, stderr=subprocess.STDOUT, start_new_session=True,
+            stdout=pipe if getattr(request, "param", "") == "piped" else stream, stderr=stream, start_new_session=True,
         )
+    os.close(pipe)
     try:
         app_pid = int(wait_until(lambda: log.read_text(encoding="utf-8"), timeout=30, what="the app opened"))
+        os.close(pipe_reader)  # Ctrl-C ends `| tee log` before the launcher.
         yield (process, app_pid, lambda: log.read_text(encoding="utf-8").splitlines()[1:],
                lambda: output.read_text(encoding="utf-8"))
     finally:
@@ -195,3 +198,15 @@ def test_a_second_ctrl_c_closes_the_app_without_an_answer(hermes_desktop):
 
     assert process.wait(timeout=30) == 0
     assert app_log()[-1] == "closed without an answer"
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("hermes_desktop", ["piped"], indirect=True)
+def test_the_launcher_keeps_waiting_when_its_output_pipe_is_gone(hermes_desktop):
+    process, _app_pid, app_log, _output = hermes_desktop
+
+    os.kill(process.pid, signal.SIGINT)
+    wait_until(lambda: app_log() == ["asked"], what="the launcher passed Ctrl-C on")
+    os.killpg(process.pid, signal.SIGINT)  # windows-footgun: ok (POSIX-only test)
+
+    wait_until(lambda: app_log()[-1] == "closed without an answer", what="the second Ctrl-C closed the app")

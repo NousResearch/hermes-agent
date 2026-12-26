@@ -11,6 +11,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
+from agent.agent_runtime_helpers import strip_think_blocks
 from agent.compaction.conversation_compression_scaffolding import (
     _message_text,
     is_user_role_scaffolding,
@@ -33,17 +34,26 @@ class RowKind(StrEnum):
     OTHER = "other"
 
 
+_THINKING_PART_TYPES = frozenset({"thinking", "reasoning", "redacted_thinking"})
+
+
 def _has_visible_text(content: Any) -> bool:
-    if isinstance(content, str):
-        return bool(content.strip())
+    """Delegate visible-text extraction to ``session_rules.turns.flatten_message_text`` +
+    ``strip_think_blocks`` so string lists (``["hello"]``) count as visible while ``thinking`` /
+    ``reasoning`` parts and ``<think>...</think>``-only text do not."""
+    if not content:
+        return False
     if isinstance(content, list):
-        return any(
-            isinstance(part, dict)
-            and isinstance(text := (part.get("text") or part.get("content")), str)
-            and text.strip()
-            for part in content
-        )
-    return False
+        content = [
+            p for p in content
+            if not (isinstance(p, dict) and str(p.get("type") or "").strip().lower() in _THINKING_PART_TYPES)
+        ]
+        if not content:
+            return False
+    text = _turns.flatten_message_text(content)
+    if not text or not text.strip():
+        return False
+    return bool(strip_think_blocks(None, text).strip())
 
 
 def is_real_user_message(message: Any) -> bool:
@@ -76,7 +86,7 @@ def classify_row(message: Any) -> RowKind:
             return RowKind.BLANK_USER
         if is_user_role_scaffolding(message) or _turns.is_synthetic_compression_user_turn(message):
             return RowKind.SYNTHETIC_USER
-        return RowKind.USER_REAL if _message_text(message).strip() else RowKind.BLANK_USER
+        return RowKind.USER_REAL
     if role == "assistant":
         if _has_visible_text(message.get("content")):
             return RowKind.ASSISTANT_VISIBLE

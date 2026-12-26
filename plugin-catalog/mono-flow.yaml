@@ -1,0 +1,23 @@
+name: mono-flow
+title: Mono-flow
+repo: https://github.com/filipkillander/mono-flow
+sha: "b260d625a0105fd6ffcdcb1cee2c64dabdbd16e5"
+subdir: ""
+description: "One flow for everything waiting on you: questions, decisions, permissions and notices from agents and workers. Agents post cards through the CLI or backend API; you answer once on the desktop panel or the optional loopback phone page and the answer is delivered back into the exact session that created the card, which resumes or recovers it. Cards carry a question, background, up to eight options with a recommendation, and free text; an agent cannot raise a card without enough context to answer. Desktop panel, backend API, CLI and an optional loopback mobile PWA with Web Push. One local SQLite store (~/.hermes/mono-flow/flow.db); no agent tools, hooks or middleware. Disclosure — reads profile session ledgers (~/.hermes/profiles/<profile>/state.db, read-only): sessions.id and sessions.source, and the session's messages and turn-lease state to confirm an answer was admitted; it never rewrites a transcript. Delivers an answer through Hermes' attended dashboard websocket (session.resume + prompt.submit) with the dashboard's own loopback token, read from the dashboard page, and finds the port with ps; it imports hermes_cli.gateway_client (rule 9 warning) and a later Hermes release may change it. If the target session has ended, the recovery path starts a new Hermes run as a subprocess (hermes -p <profile> -z <prompt>) and an optional notice may go to the configured chat target via hermes send. The delivery heartbeat runs inside the plugin backend; the optional mobile mirror installs a LaunchAgent on 127.0.0.1:8943 and runs pip install pywebpush. Network: no third-party calls except optional Web Push messages to the browser push service the user subscribed from (for example Apple, Mozilla or Chrome), only when the phone mirror is set up; push is outbound and opens no new ingress. Credentials: the mobile access token, VAPID key pair and push subscriptions are generated locally under ~/.hermes/mono-flow/ (0600). A card holds questions and answers, not whole sessions; no secrets or tokens belong in a card. An answer is an instruction to the session, not a new permission; physical or external effects follow the session's normal approval contract."
+maintainer: Filip Killander
+tier: community
+category: desktop
+requires_hermes: ">=1.0.3"
+version: "0.7.1"
+docs_url: https://github.com/filipkillander/mono-flow
+image: https://raw.githubusercontent.com/filipkillander/mono-flow/b260d625a0105fd6ffcdcb1cee2c64dabdbd16e5/assets/cover.png
+screenshots:
+  - https://raw.githubusercontent.com/filipkillander/mono-flow/b260d625a0105fd6ffcdcb1cee2c64dabdbd16e5/assets/screenshots/01-waiting.png
+  - https://raw.githubusercontent.com/filipkillander/mono-flow/b260d625a0105fd6ffcdcb1cee2c64dabdbd16e5/assets/screenshots/02-notices.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

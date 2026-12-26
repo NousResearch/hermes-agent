@@ -140,13 +140,17 @@ async def test_a_sibling_profile_turn_on_the_same_socket_carries_the_same_stamp(
     assert seen == [('hi', DESKTOP, '')]
 
 
-def test_hud_note_counts_desktop_tools_deferred_behind_tool_call(monkeypatch):
-    from agent import tool_executor
+def test_hud_note_counts_desktop_tools_deferred_behind_tool_call():
+    """Real toolset resolution and defer list: a default Desktop turn on the gateway path gets the note."""
     from gateway import session_surface
+    from tools.registry import discover_builtin_tools
+    from tui_gateway import server
 
-    monkeypatch.setattr(tool_executor, "_tool_search_scoped_names", lambda agent: frozenset({"read_window_below"}))
+    discover_builtin_tools()
+    agent = SimpleNamespace(enabled_toolsets=server._load_enabled_toolsets("desktop"), disabled_toolsets=None,
+                            valid_tool_names={"tool_search", "tool_describe", "tool_call"})
 
     with session_surface.surface_turn_scope({"surface": "hud"}):
-        note = session_surface.surface_turn_note(SimpleNamespace(valid_tool_names={"tool_call"}))
+        note = session_surface.surface_turn_note(agent)
 
-    assert "read_window_below" in note and "tool_call" in note
+    assert "read_window_below" in note and "through the tool_call bridge" in note

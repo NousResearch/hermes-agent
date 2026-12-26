@@ -142,19 +142,23 @@ def surface_turn_client():
     return dict(client) if client is not None else None
 
 
-def surface_turn_note(agent):
-    """The executing admission's surface note, gated on the tools this agent actually has."""
-    committed = _surface_turn.get()
-    if not committed:
-        return ''
+def agent_surface_note(committed, agent):
+    """The note for a surface, gated on the tools this agent can call. The gateway and the TUI both
+    build it here, so they count the same tools."""
     direct = getattr(agent, 'valid_tool_names', None) or set()
-    deferred: frozenset = frozenset()
+    deferred = frozenset()
     from session_rules.tool_call_entries import TOOL_CALL_NAME
     if committed.get('surface') == 'hud' and TOOL_CALL_NAME in direct:
         # Tool search defers the desktop tools by default; they stay callable through tool_call.
         from agent.tool_executor import _tool_search_scoped_names
         deferred = _tool_search_scoped_names(agent)
     return surface_note(committed, direct, deferred)
+
+
+def surface_turn_note(agent):
+    """The executing admission's surface note, gated on the tools this agent actually has."""
+    committed = _surface_turn.get()
+    return agent_surface_note(committed, agent) if committed else ''
 
 
 def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):

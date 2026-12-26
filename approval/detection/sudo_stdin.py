@@ -17,6 +17,7 @@ import re
 
 from agent.secret_scope import UnscopedSecretError, get_secret
 from approval.detection import parser_budget as _parser_budget
+from approval.detection.ansi_c import escape_bytes_as_text
 from approval.detection.env_split import _env_split_payload, _split_env_string
 from approval.detection.parser_budget import _scan_shell
 from approval.detection.patterns import (
@@ -158,8 +159,11 @@ def _may_request_sudo_stdin(command: str) -> bool:
 
     if not _EXPANSION_CHARS.isdisjoint(command):
         return True
-    text = re.sub(r"[\\'\"]", "", _normalize_command_for_detection(command))
-    return "sudo" in text.lower() and _STDIN_FLAG_HINT_RE.search(text) is not None
+    return any(
+        "sudo" in text.lower() and _STDIN_FLAG_HINT_RE.search(text) is not None
+        for text in (re.sub(r"[\\'\"]", "", _normalize_command_for_detection(source))
+                     for source in dict.fromkeys((command, escape_bytes_as_text(command))))
+    )
 
 
 def _sudo_password_configured() -> bool:

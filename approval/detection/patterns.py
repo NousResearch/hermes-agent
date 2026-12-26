@@ -16,7 +16,7 @@ import unicodedata
 from agent.file_safety import SHELL_RC_FILES
 from approval.detection import parser_budget as _parser_budget
 from approval.detection.parser_budget import _scan_backtick_end, _scan_dollar_paren_end, _scan_shell
-from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes
+from approval.detection.ansi_c import _is_shell_comment_start, expand_ansi_c_quotes, escape_bytes_as_text
 from approval.detection.git_options import _GIT, _GIT_PUSH, _GIT_PUSH_ARGS, _join_escaped_word_chars
 from approval.detection.config_set import _HERMES_CONFIG_SET_APPROVAL_POLICY
 from approval.detection.env_split import _env_split_payload
@@ -1593,10 +1593,11 @@ def _command_detection_variants(
     """
     seen: set[str] = set()
     for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=floors):
-        for variant in _single_command_detection_variants(source, eval_depth, capped, floors=floors):
-            if variant not in seen:
-                seen.add(variant)
-                yield variant
+        for text in dict.fromkeys((source, escape_bytes_as_text(source))):
+            for variant in _single_command_detection_variants(text, eval_depth, capped, floors=floors):
+                if variant not in seen:
+                    seen.add(variant)
+                    yield variant
 
 
 def _single_command_detection_variants(
@@ -1877,9 +1878,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         if _INVISIBLE_UNICODE_DESCRIPTION in only and _HIDDEN_VARIATION_SELECTOR_RE.search(command):
             yield _INVISIBLE_UNICODE_DESCRIPTION
         return
-    normalized = _normalize_command_for_detection(command)
-    for description, _ in _execution_flag_findings(normalized):
-        yield description
+    for text in dict.fromkeys((command, escape_bytes_as_text(command))):
+        for description, _ in _execution_flag_findings(_normalize_command_for_detection(text)):
+            yield description
     if _is_shell_token_spliced_gateway_lifecycle(command):
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):

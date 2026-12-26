@@ -5,7 +5,58 @@ ANSI codes leaking into the model's context via terminal/execute_code output.
 It must strip ALL terminal escape sequences while preserving legitimate text.
 """
 
+import pytest
+
 from utils.text import sanitize_display_text, strip_ansi
+
+
+@pytest.mark.parametrize("clean", [strip_ansi, sanitize_display_text])
+@pytest.mark.parametrize("introducer", ["\x1bP", "\x90", "\x1bX", "\x98", "\x1b^", "\x9e", "\x1b_", "\x9f"])
+@pytest.mark.parametrize("terminator", ["\x1b\\", "\x9c"])
+def test_control_strings_remove_payload_with_either_st_encoding(clean, introducer, terminator):
+    assert clean(f"before{introducer}control payload\nmore payload{terminator}after") == "beforeafter"
+
+
+@pytest.mark.parametrize("clean", [strip_ansi, sanitize_display_text])
+@pytest.mark.parametrize("introducer", ["\x1b]", "\x9d"])
+@pytest.mark.parametrize("terminator", ["\x07", "\x1b\\", "\x9c"])
+def test_osc_preserves_visible_text_with_either_control_encoding(clean, introducer, terminator):
+    assert clean(f"before{introducer}0;window title{terminator}after") == "beforeafter"
+
+
+@pytest.mark.parametrize("clean", [strip_ansi, sanitize_display_text])
+@pytest.mark.parametrize(
+    ("truncated_start", "next_start"),
+    [
+        ("\x90", "\x1bP"),
+        ("\x1bP", "\x90"),
+        ("\x9d", "\x1b]"),
+        ("\x1b]", "\x9d"),
+        ("\x90", "\x9d"),
+        ("\x1b]", "\x1bP"),
+        ("\x98", "\x1bX"),
+        ("\x1bX", "\x98"),
+    ],
+)
+def test_truncated_string_stops_before_next_control_string(clean, truncated_start, next_start):
+    raw = f"before{truncated_start}unfinished\nvisible{next_start}data\x9cafter"
+    assert clean(raw) == "beforeunfinished\nvisibleafter"
+
+
+@pytest.mark.parametrize("clean", [strip_ansi, sanitize_display_text])
+@pytest.mark.parametrize("start", ["\x1bX", "\x98"])
+def test_sos_consumes_embedded_command_introducers(clean, start):
+    assert clean(f"before{start}data\x1bPmore data\x9cafter") == "beforeafter"
+
+
+@pytest.mark.parametrize("introducer", ["\x1b]", "\x9d"])
+def test_unterminated_osc_keeps_the_lines_after_it(introducer):
+    # `printf '\\033]0;build'` with no BEL: the next hyperlink's terminator must not close it.
+    raw = f"{introducer}0;build\nerror: keep me\nand me\n\x1b]8;;http://u\x1b\\docs\x1b]8;;\x1b\\"
+    assert strip_ansi(raw).splitlines()[1:] == ["error: keep me", "and me", "docs"]
+    # Clipboard and inline-image payloads span lines (wrapped base64, a truncation notice): still hidden.
+    assert strip_ansi(f"a{introducer}52;c;QUJD\nREVG\n\x07b") == "ab"
+    assert strip_ansi(f"a{introducer}1337;File=inline=1:QUJD\n\n... [OUTPUT TRUNCATED] ...\n\nREVG\x07b") == "ab"
 
 
 class TestStripAnsiBasicSGR:

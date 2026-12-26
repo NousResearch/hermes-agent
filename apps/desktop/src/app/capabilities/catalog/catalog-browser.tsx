@@ -240,13 +240,14 @@ const catalogResults = memoArgs(
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
     sort: CatalogSort,
-    sources: Record<string, string> | undefined
+    sources: Record<string, string> | undefined,
+    categories: Parameters<typeof filterCatalog>[5]
   ) => {
     // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
     // chosen order (Relevance = most starred) only orders rows inside each tier. A registered
     // source's rows still lead a Relevance search, as they lead the unsearched feed, so a team skill
     // is never paged behind the public feed. An explicit sort keeps its own order.
-    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
+    const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind, categories), sort, kind)
 
     if (!query) { return ordered }
 
@@ -1454,7 +1455,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
 
   const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
-  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources, c.pluginCategories)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
@@ -1575,6 +1576,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         action={entryAction(entry, variant === 'hero')}
         entry={entry}
         key={entry.id}
+        kind={kind}
         onCategory={drill}
         onOpen={openEntry}
         onSearch={searchFor}
@@ -1583,7 +1585,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
         variant={variant}
       />
     ),
-    [drill, entryAction, openEntry, searchFor, toggleTag]
+    [drill, entryAction, kind, openEntry, searchFor, toggleTag]
   )
   const details = selected ? (
     <CatalogDetail

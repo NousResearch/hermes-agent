@@ -62,6 +62,7 @@ export const zhHantOverrides = {
   },
 
   catalog: {
+    sourceLabels: { builtIn: '內建', local: '本機', optional: '選用' },
     searchCategories: '搜尋分類',
     noCategoryMatches: (query: string) => `沒有符合「${query}」的分類。`,
     clearSearch: '清除搜尋',

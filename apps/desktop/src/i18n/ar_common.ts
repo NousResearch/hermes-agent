@@ -55,6 +55,7 @@ export const arCommon = {
     failed: 'فشل',
     free: 'مجاني',
     loading: 'جار التحميل...',
+    loadingStatus: 'جار التحميل',
     notSet: 'غير مضبوط',
     refresh: 'تحديث',
     remove: 'إزالة',

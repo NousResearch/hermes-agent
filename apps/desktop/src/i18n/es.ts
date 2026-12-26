@@ -42,6 +42,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const esOverrides = {
   catalog: {
     ...esCatalog,
+    sourceLabels: { builtIn: 'Integrado', local: 'Local', optional: 'Opcional' },
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
     clearSearch: 'Borrar búsqueda',
@@ -407,6 +408,7 @@ export const esOverrides = {
     formatJson: 'Formatear JSON',
     free: 'Gratis',
     loading: 'Cargando…',
+    loadingStatus: 'Cargando',
     notSet: 'Sin definir',
     refresh: 'Actualizar',
     remove: 'Quitar',
@@ -4624,6 +4626,17 @@ export const esOverrides = {
     versionDetailsBackend: 'Backend conectado',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Origen de la compilación',
+    versionDetailsSource: {
+      build: 'Compilación',
+      ci: 'CI',
+      'commit-build': 'Compilación de commit',
+      docker: 'Docker',
+      fallback: 'Respaldo',
+      git: 'Git',
+      local: 'Local',
+      nix: 'Nix',
+      unknown: 'Desconocido'
+    },
     versionDetailsDistribution: 'Distribución',
     versionDetailsDistributionDesktop: 'Aplicación de escritorio',
     versionDetailsDistributionDesktopMsix: 'Aplicación de escritorio (MSIX)',
@@ -5014,6 +5027,7 @@ export const esOverrides = {
       max: 'Máximo',
       ultra: 'Ultra',
       persistent: 'Persistente',
+      effortShort: { persistent: 'Persistente' },
       sendsOnRoute: (level: string) => `envía ${level} en esta ruta`,
       updateFailed: 'No se pudo actualizar la opción del modelo',
       fastFailed: 'No se pudo actualizar el modo rápido',
@@ -5414,6 +5428,7 @@ export const esOverrides = {
       loadingSession: 'Cargando sesión',
       showEarlier: 'Mostrar mensajes anteriores',
       showNewer: 'Mostrar mensajes más recientes',
+      timelineLabel: 'Historial de la conversación',
       loadingResponse: 'Hermes está cargando una respuesta',
       loadingLocalModel: (model: string) => `Cargando ${model} en memoria`,
       processingPrompt: 'Procesando el prompt',
@@ -5668,6 +5683,12 @@ export const esOverrides = {
       readAloud: 'Leer en voz alta',
       copyFullResponse: 'Copiar la respuesta completa',
       readAloudFullResponseHint: 'Mayús+clic: leer la respuesta completa',
+      steered: "Indicación recibida",
+      failedTurnNotices: {
+        notProcessed: 'No se procesó tu solicitud. Si aún quieres que la lleve a cabo, envíala de nuevo.',
+        partial: 'La solicitud no se completó. Es posible que algunas acciones ya se hayan ejecutado. Comprueba el resultado antes de volver a enviarla.',
+        automationInterrupted: 'La tarea automática se interrumpió y no se volvió a ejecutar. Comprueba qué acciones llegaron a realizarse.'
+      },
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
       failedTurnRetry: {
         before: 'Tu solicitud no se procesó. ',

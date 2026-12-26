@@ -46,6 +46,7 @@ export const zhHantAssistant = {
       loadingSession: '正在載入工作階段',
       showEarlier: '顯示較早的訊息',
       showNewer: '顯示較新的訊息',
+      timelineLabel: '對話時間軸',
       loadingResponse: 'Hermes 正在載入回覆',
       waitingForModel: model => `正在等待 ${model}`,
       waitingForResponse: '正在等待回覆',
@@ -321,6 +322,12 @@ export const zhHantAssistant = {
       readAloud: '朗讀',
       copyFullResponse: '複製完整回覆',
       readAloudFullResponseHint: '按住 Shift 點擊：朗讀完整回覆',
+      steered: "已接收指示",
+      failedTurnNotices: {
+        notProcessed: '要求未能處理。如仍需執行，請重新傳送。',
+        partial: '這次要求未完成。部分操作可能已執行，請在重新傳送前確認結果。',
+        automationInterrupted: '自動工作已中斷，未再次執行。部分操作可能已執行，請確認結果。'
+      },
       contentRefusedNotice: '此訊息被模型的安全篩選器拒絕 — 請改用其他問題重試。',
       failedTurnRetry: {
         before: '你的請求未被處理。',

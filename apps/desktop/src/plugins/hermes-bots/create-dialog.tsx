@@ -83,7 +83,7 @@ import {
   liveGroupChatNames
 } from './group-membership'
 import { useBots } from './i18n'
-import { botProfileIdentity, displayName } from './labels'
+import { botProfileIdentity, connectionDisplayLabel, displayName } from './labels'
 import { ModelPicker } from './model-picker'
 import type { CapabilityEntry, ProfileConfigurePayload, ProfileDescribeResponse } from './profile-config'
 import { CapabilitiesView, CheckList } from './profile-config'
@@ -1649,7 +1649,8 @@ function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId
   for (const bot of selectableRoster) {
     const id = machineId(bot)
     const existing = machines.get(id)
-    machines.set(id, { label: bot.connectionLabel || existing?.label || fallback(bot), count: (existing?.count ?? 0) + 1 })
+    const label = connectionDisplayLabel(bot.connectionId || bot.route?.connectionId, bot.connectionLabel || existing?.label, thisDevice)
+    machines.set(id, { label: label || fallback(bot), count: (existing?.count ?? 0) + 1 })
   }
   const machineName = (bot: RosterRow) => machines.get(machineId(bot))?.label ?? fallback(bot)
   const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
@@ -1710,8 +1711,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const plan = groupCreationEngine(mode, selected, connectionId, capability?.snapshot, targets)
   const engine = plan.engine
 
-  const owner = selectableRoster.find(bot => botOnConnection(bot, connectionId))?.connectionLabel ||
-    (connectionId === 'local' ? b.bot.thisDevice : connectionId || b.bot.thisDevice)
+  const ownerLabel = selectableRoster.find(bot => botOnConnection(bot, connectionId))?.connectionLabel
+  const owner = connectionDisplayLabel(connectionId ?? undefined, ownerLabel, b.bot.thisDevice) || connectionId || b.bot.thisDevice
 
   const { machines, machineName, scope, inScope } = groupMachineFilter(selectableRoster, connectionId, machine, b.bot.thisDevice)
   const candidates = selectableRoster.filter(inScope)

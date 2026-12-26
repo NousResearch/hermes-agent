@@ -1,5 +1,6 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
+import { translateNow } from '@/i18n'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import {
   downloadGatewayMediaFile,
@@ -130,7 +131,7 @@ function looksLikeArtifact(value: string, explicit = false): boolean {
 }
 
 export function artifactSessionTitle(session: SessionInfo): string {
-  return session.title?.trim() || session.preview?.trim() || 'Untitled session'
+  return session.title?.trim() || session.preview?.trim() || translateNow('sidebar.row.untitledPlaceholder')
 }
 
 function normalizeValue(value: string): string {

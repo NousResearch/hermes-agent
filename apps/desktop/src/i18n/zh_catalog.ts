@@ -1,6 +1,7 @@
 import type { TranslationOverrides } from './define-locale'
 
 export const zhCatalog = {
+  sourceLabels: { builtIn: '内置', local: '本地', optional: '可选' },
   add: '添加',
   added: '已添加',
   discover: '发现',

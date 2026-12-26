@@ -139,6 +139,7 @@ export const zhOverrides = {
     formatJson: '格式化 JSON',
     free: '免费',
     loading: '加载中…',
+    loadingStatus: '加载中',
     notSet: '未设置',
     refresh: '刷新',
     remove: '移除',
@@ -4419,6 +4420,7 @@ export const zhOverrides = {
       max: '最高',
       ultra: '超高',
       persistent: '持续',
+      effortShort: { persistent: '持续' },
       sendsOnRoute: (level: string) => `此路由实际发送 ${level}`,
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',
@@ -4824,6 +4826,7 @@ export const zhOverrides = {
       loadingSession: '正在加载会话',
       showEarlier: '显示更早的消息',
       showNewer: '显示更新的消息',
+      timelineLabel: '对话时间线',
       loadingResponse: 'Hermes 正在加载回复',
       loadingLocalModel: model => `正在将 ${model} 载入内存`,
       processingPrompt: '正在处理提示词',
@@ -4967,6 +4970,12 @@ export const zhOverrides = {
       readAloud: '朗读',
       copyFullResponse: '复制完整回复',
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
+      steered: "已接收指示",
+      failedTurnNotices: {
+        notProcessed: '请求未得到处理。如仍需执行，请重新发送。',
+        partial: '本次请求未完成。部分操作可能已执行，请在重新发送前检查结果。',
+        automationInterrupted: '自动任务已中断，未再次运行。部分操作可能已执行，请检查结果。'
+      },
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
       failedTurnRetry: {
         before: '你的请求未被处理。',

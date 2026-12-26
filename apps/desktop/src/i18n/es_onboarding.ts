@@ -1,6 +1,7 @@
 import type { TranslationOverrides } from './define-locale'
 
 export const esOnboarding: TranslationOverrides['onboarding'] = {
+  providerNames: { 'google-ai-ultra': 'Plan Google AI Ultra' },
   headerTitle: 'Vamos a configurar Hermes Agent',
   headerDesc: 'Conecta un proveedor de modelo para empezar a chatear. La mayoría de opciones requieren un clic.',
   preparingInstall: 'Hermes está terminando la instalación. En el primer inicio suele tardar menos de un minuto.',

@@ -275,6 +275,13 @@ const NOTICE_DISPLAY_KINDS = [
 // notice in display_metadata.content_refused (CONTENT_REFUSED_METADATA_KEY).
 const CONTENT_REFUSED_DISPLAY_KIND = 'content_refused'
 
+function noticeFields(kind: SessionMessage['display_kind']) {
+  return {
+    ...(kind && isMachineNotice(kind) ? { noticeKind: kind } : {}),
+    ...(kind === 'failed_turn' ? { failedTurn: true } : {})
+  }
+}
+
 function isMachineNotice(displayKind: SessionMessage['display_kind']): boolean {
   return displayKind !== undefined && (NOTICE_DISPLAY_KINDS as readonly string[]).includes(displayKind)
 }
@@ -1019,6 +1026,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
       ...asyncResultField(message, content),
       ...legacyNoticeField(message, content),
+      ...noticeFields(message.display_kind),
       ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),

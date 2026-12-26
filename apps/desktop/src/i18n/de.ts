@@ -42,6 +42,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 export const deOverrides = {
   catalog: {
     ...deCatalog,
+    sourceLabels: { builtIn: 'Integriert', local: 'Lokal', optional: 'Optional' },
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
     clearSearch: 'Suche löschen',
@@ -404,6 +405,7 @@ export const deOverrides = {
     formatJson: 'JSON formatieren',
     free: 'Kostenlos',
     loading: 'Lädt…',
+    loadingStatus: 'Lädt',
     notSet: 'Nicht gesetzt',
     refresh: 'Aktualisieren',
     remove: 'Entfernen',
@@ -4633,6 +4635,17 @@ export const deOverrides = {
     versionDetailsBackend: 'Verbundenes Backend',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Build-Ursprung',
+    versionDetailsSource: {
+      build: 'Build',
+      ci: 'CI',
+      'commit-build': 'Commit-Build',
+      docker: 'Docker',
+      fallback: 'Fallback',
+      git: 'Git',
+      local: 'Lokal',
+      nix: 'Nix',
+      unknown: 'Unbekannt'
+    },
     versionDetailsDistribution: 'Distribution',
     versionDetailsDistributionDesktop: 'Desktop-App',
     versionDetailsDistributionDesktopMsix: 'Desktop-App (MSIX)',
@@ -5029,6 +5042,7 @@ export const deOverrides = {
       max: 'Max',
       ultra: 'Ultra',
       persistent: 'Dauerhaft',
+      effortShort: { persistent: 'Dauerhaft' },
       sendsOnRoute: (level: string) => `sendet ${level} auf dieser Route`,
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
@@ -5428,6 +5442,7 @@ export const deOverrides = {
       loadingSession: 'Session wird geladen',
       showEarlier: 'Frühere Nachrichten anzeigen',
       showNewer: 'Neuere Nachrichten anzeigen',
+      timelineLabel: 'Gesprächsverlauf',
       loadingResponse: 'Hermes lädt eine Antwort',
       loadingLocalModel: model => `${model} wird in den Speicher geladen`,
       processingPrompt: 'Verarbeite Prompt',
@@ -5685,8 +5700,13 @@ export const deOverrides = {
       readAloud: 'Vorlesen',
       copyFullResponse: 'Vollständige Antwort kopieren',
       readAloudFullResponseHint: 'Umschalt-Klick: vollständige Antwort vorlesen',
-      contentRefusedNotice:
-        'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
+      steered: "Anweisung übernommen",
+      failedTurnNotices: {
+        notProcessed: 'Deine Anfrage wurde nicht verarbeitet. Sende sie bei Bedarf erneut.',
+        partial: 'Die Anfrage wurde nicht abgeschlossen. Einige Aktionen wurden möglicherweise bereits ausgeführt. Prüfe das Ergebnis, bevor du die Anfrage erneut sendest.',
+        automationInterrupted: 'Die automatische Ausführung wurde unterbrochen und nicht erneut gestartet. Prüfe, welche Aktionen bereits ausgeführt wurden.'
+      },
+      contentRefusedNotice: 'Diese Nachricht wurde vom Sicherheitsfilter des Modells abgelehnt – versuche eine andere Anfrage.',
       failedTurnRetry: {
         before: 'Ihre Anfrage wurde nicht verarbeitet. ',
         action: 'Senden Sie sie erneut',

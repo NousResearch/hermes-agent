@@ -85,6 +85,30 @@ test('loadRendererLoadErrorPage loads a data: URL and swallows loadURL rejection
   await assert.doesNotReject(() => loadRendererLoadErrorPage(rejectingWin))
 })
 
+test('shows the reason, missing files and recovery action in Russian', () => {
+  const html = buildRendererLoadErrorPage({
+    locale: 'ru-RU',
+    failure: 'incomplete',
+    missingAssets: ['assets/index.js'],
+    repairHint: 'hermes desktop --force-build'
+  })
+
+  assert.match(html, /<html lang="ru">/)
+  assert.match(html, /Не удалось открыть приложение/)
+  assert.match(html, /Отсутствуют файлы/)
+  assert.match(html, /assets\/index\.js/)
+  assert.match(html, /Команда восстановления/)
+  assert.match(html, /Загрузить снова/)
+})
+
+test('the Russian termination page recommends a restart without rebuilding', () => {
+  const html = buildRendererLoadErrorPage({ locale: 'ru', failure: 'terminated', terminationReason: 'oom' })
+
+  assert.match(html, /нехватка памяти/)
+  assert.match(html, /перезапустите приложение/)
+  assert.doesNotMatch(html, /--force-build|Команда восстановления|restart the app/)
+})
+
 test('the Reload button reloads the renderer through the main process, again after a failed reload', async () => {
   // Chromium blocks a data: page's navigation to file: ("Not allowed to load local resource"), so the
   // page's own location.replace never leaves it on a packaged install. Run the page's real click

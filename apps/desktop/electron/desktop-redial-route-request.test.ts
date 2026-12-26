@@ -85,9 +85,9 @@ function createFakeRoutingHost() {
     return entry
   })
 
-  const forget = vi.fn((profile: string, request: ProfileApiRouteRequest) => {
+  const forget = vi.fn(async (profile: string, request: ProfileApiRouteRequest) => {
     forgetCalls.push({ profile, request: { ...request } })
-    invalidateLocalGatewayRoute({
+    await invalidateLocalGatewayRoute({
       clearPool: key => {
         pool.delete(key)
         cleared.push(`pool:${key}`)

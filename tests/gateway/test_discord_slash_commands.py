@@ -191,6 +191,23 @@ async def test_run_simple_slash_executes_when_defer_interaction_expired(adapter)
     interaction.delete_original_response.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["new", "reset"])
+async def test_destructive_slash_commands_do_not_claim_success_before_confirmation(adapter, command):
+    """``/new`` and ``/reset`` can wait for confirmation in ``handle_message``.
+
+    The slash callback must therefore omit the optimistic follow-up that would
+    claim the reset succeeded even when the user cancels it.
+    """
+    adapter._register_slash_commands()
+    adapter._run_simple_slash = AsyncMock()
+
+    interaction = SimpleNamespace()
+    await adapter._client.tree.commands[command](interaction)
+
+    adapter._run_simple_slash.assert_awaited_once_with(interaction, "/reset")
+
+
 # ------------------------------------------------------------------
 # Auto-registration from COMMAND_REGISTRY
 # ------------------------------------------------------------------

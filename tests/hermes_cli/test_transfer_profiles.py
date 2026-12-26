@@ -350,6 +350,46 @@ def test_bots_off_switches_off_exactly_what_the_gateway_loader_would_start(tmp_p
         assert off == ["TestBridge"]
 
 
+
+@pytest.mark.parametrize("allow_direct", [False, True])
+def test_bots_off_switches_off_bots_masked_by_relay(tmp_path, monkeypatch, allow_direct):
+    """The cloud's deployment relay can hide enabled direct bots until it is switched off."""
+    from hermes_cli.config_backend import read_config_doc
+    from hermes_cli.profile_transfer_receive import _bots_off, enabled_bots
+    root = tmp_path / "root"
+    staged = root / "profiles" / "staged"
+    staged.mkdir(parents=True)
+    (root / "config.yaml").write_text("model:\n  default: m\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setenv("GATEWAY_RELAY_URL", "https://relay.example.invalid")
+    monkeypatch.setenv("GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS", "true" if allow_direct else "false")
+    (staged / "config.yaml").write_text(
+        "platforms:\n  telegram:\n    enabled: true\n  api_server:\n    enabled: true\n", encoding="utf-8")
+    (staged / ".env").write_text("TELEGRAM_BOT_TOKEN=1:abcdef\n", encoding="utf-8")
+    before = enabled_bots(staged)
+    assert set(before) == ({"relay", "telegram"} if allow_direct else {"relay"})
+
+    assert _bots_off(staged) == [before["relay"], "Telegram"]
+    assert enabled_bots(staged) == {}
+    platforms = read_config_doc(staged / "config.yaml")["platforms"]
+    assert platforms["relay"]["enabled"] is False
+    assert platforms["telegram"]["enabled"] is False
+    assert platforms["api_server"]["enabled"] is True
+    assert _bots_off(staged) == []
+
+
+def test_bots_off_refuses_if_a_revealed_bot_cannot_be_disabled(tmp_path, monkeypatch):
+    """The extra pass is bounded and never publishes a profile that still has a bot enabled."""
+    from hermes_cli import profile_transfer_receive as receive
+    from hermes_cli.config_backend import read_config_doc
+    readings = iter(({"relay": "Relay"}, {"telegram": "Telegram"}, {"telegram": "Telegram"}))
+    monkeypatch.setattr(receive, "enabled_bots", lambda _home: next(readings))
+    with pytest.raises(ValueError, match="messaging bots could not be switched off: Telegram"):
+        receive._bots_off(tmp_path)
+    platforms = read_config_doc(tmp_path / "config.yaml")["platforms"]
+    assert platforms["relay"]["enabled"] is False
+    assert platforms["telegram"]["enabled"] is False
+
 def test_undo_finds_an_agent_published_by_a_run_that_died_before_noting_it(homes, monkeypatch):
     """The run's record names each agent before it is published: a dashboard that dies right after
     the publish rename still leaves Undo the agent to remove."""

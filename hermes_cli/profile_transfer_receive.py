@@ -159,8 +159,16 @@ def _bots_off(home: Path) -> list[str]:
     bots = enabled_bots(home)
     if not bots:
         return []
-    atomic_config_replace(config, _switch_off(cfg, sorted(bots)))
+    cfg = _switch_off(cfg, sorted(bots))
+    atomic_config_replace(config, cfg)
     still = enabled_bots(home)
+    # The deployment relay suppresses direct adapters in the first config load.
+    # Once it is off, disable newly revealed bots too, then verify once more.
+    # A bot seen in both loads is genuinely unswitchable: fail closed as before.
+    if still and "relay" in bots and bots.keys().isdisjoint(still):
+        atomic_config_replace(config, _switch_off(cfg, sorted(still)))
+        bots.update(still)
+        still = enabled_bots(home)
     if still:
         raise ValueError(f"Its messaging bots could not be switched off: {', '.join(sorted(still.values()))}.")
     return [bots[pid] for pid in sorted(bots)]

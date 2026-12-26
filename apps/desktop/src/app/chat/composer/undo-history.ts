@@ -29,6 +29,16 @@ const COALESCE_WINDOW_MS = 600
 
 const DEFAULT_LIMIT = 200
 
+/** React's onBeforeInput can wrap a Chromium TextEvent without an inputType.
+ *  Only merge ordinary typing at a caret, never a selection replacement. */
+export function shouldCoalesceInput(event: Event, collapsed: boolean) {
+  const { inputType } = event as InputEvent
+
+  const typing = inputType === 'insertText' || (!inputType && event.type === 'textInput')
+
+  return collapsed && (typing || inputType === 'deleteContentBackward')
+}
+
 export interface ComposerUndoHistory {
   /** Drop all history and start over from `snapshot`'s state (session swap). */
   reset: () => void

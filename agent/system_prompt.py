@@ -397,9 +397,11 @@ def _mcp_instructions_part(agent: Any) -> str:
         return ""
     try:
         reachable = set(agent.valid_tool_names)
-        if TOOL_CALL_NAME in reachable and "tools.mcp.manager" in sys.modules:  # no MCP: no lookup
-            from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- the executor is not a prompt-build import
-            reachable |= _tool_search_scoped_names(agent)
+        if TOOL_CALL_NAME in reachable and "tools.mcp.manager" in sys.modules:
+            from tools.mcp.manager import get_mcp_server_instructions  # health: allow PLC0415 -- loaded already, see the check above
+            if get_mcp_server_instructions():  # the lookup rebuilds the tool list: skip it when no server left a note
+                from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- the executor is not a prompt-build import
+                reachable |= _tool_search_scoped_names(agent)
         return _pb.build_mcp_instructions_prompt(reachable)
     except Exception:
         logger.debug("MCP server instructions skipped", exc_info=True)

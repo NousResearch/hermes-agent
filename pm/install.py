@@ -91,6 +91,22 @@ def _heal_exec_bit(binary: Path, *, heal: bool = True) -> bool:
     return os.access(binary, os.X_OK)
 
 
+def _launchers_present(package: Package, entry: Path, target: str, *, heal: bool = True) -> bool:
+    """Primary binary plus a paired sibling (npm's npx) must both be real files.
+
+    A cleared exec bit is restored in place. A missing sibling is not installed,
+    so ensure() re-realizes that package and does not replace a healthy one.
+    """
+    for path in (package.binary(entry, target), package.companion(entry, target)):
+        if path is None:
+            continue
+        if not path.is_file():
+            return False
+        if target == current_target() and not _heal_exec_bit(path, heal=heal):
+            return False
+    return True
+
+
 def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
                         verify: bool = False, allow_outdated: bool = False,
                         roots: tuple[Path, ...] | None = None, heal: bool = True,
@@ -117,10 +133,7 @@ def _installed_location(package: Package, lockfile: Lockfile, target: str, *,
             chosen = facts.selected(package.name, fact)
             if not chosen.installed(package.name, None, store.root):
                 continue
-            binary = package.binary(store.entry(fact["entry"]), target)
-            if binary is not None and not binary.is_file():
-                continue
-            if binary is not None and target == current_target() and not _heal_exec_bit(binary, heal=heal):
+            if not _launchers_present(package, store.entry(fact["entry"]), target, heal=heal):
                 continue
             if verify and not _entry_verified(package, fact, store, target):
                 continue

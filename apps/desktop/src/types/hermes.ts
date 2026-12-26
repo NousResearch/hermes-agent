@@ -887,6 +887,8 @@ export interface SessionMessage {
   id?: number
   /** On a resume snapshot's first row: older compacted rows were left out (its byte budget). */
   archived_truncated?: boolean
+  /** The recovery row guard skipped the archive; paging may reveal more turns. */
+  archive_unchecked?: boolean
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
   compacted?: boolean | number

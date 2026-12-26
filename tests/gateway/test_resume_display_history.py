@@ -172,6 +172,53 @@ async def test_a_micro_compaction_merge_shows_its_prompts_once(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('mode', ['in_place', 'rotated'])
+@pytest.mark.parametrize('cap', ['disabled', 'exact', 'one_under', 'live', 'below_live'])
+async def test_resume_archive_at_the_row_guard(tmp_path, monkeypatch, mode, cap):
+    """The row cap counts physical rows before carried copies are folded."""
+    import storage_limits
+    authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
+    db = authority.persistence
+    _append(db, physical, 'OLD_Q', 'OLD_A', 'TAIL_Q', 'TAIL_A')
+    tip = _compact(db, physical, mode)
+    size = db.messages.assert_resume_safe(tip, max_messages=100)
+    live = db.messages.active_message_ids(tip)
+    limit = {'disabled': 0, 'exact': size, 'one_under': size - 1, 'live': len(live), 'below_live': len(live) - 1}[cap]
+    monkeypatch.setattr(storage_limits, 'resolved_max_resume_messages', lambda: limit)
+    rows = (await _resume(authority, actor, ref, source='desktop'))['messages']
+    assert not any(r.get('archived_truncated') for r in rows)
+    if not limit or limit >= size:
+        assert rows[0]['content'] == 'OLD_Q' and not any(r.get('archive_unchecked') for r in rows)
+    else:
+        assert [r['row_id'] for r in rows] == list(live)
+        assert [i for i, r in enumerate(rows) if r.get('archive_unchecked')] == [0]
+
+
+@pytest.mark.asyncio
+async def test_append_during_row_guard_does_not_invent_an_archive(tmp_path, monkeypatch):
+    import storage_limits
+    from gateway import session_local_recovery as recovery
+    authority, _, ref, sid = await _local_session(tmp_path, monkeypatch)
+    db = authority.persistence
+    _append(db, sid, 'Q1', 'A1', 'Q2', 'A2')
+    monkeypatch.setattr(storage_limits, 'resolved_max_resume_messages', lambda: 2)
+    revision, appended = type(db.messages).conversation_revision, []
+
+    def read_then_append(self, target, **kwargs):
+        result = revision(self, target, **kwargs)
+        if target == sid and not appended:
+            appended.append(True)
+            _append(db, sid, 'Q3', 'A3')
+        return result
+
+    monkeypatch.setattr(type(db.messages), 'conversation_revision', read_then_append)
+    prepared = recovery.display_rows(db, sid)
+    rows = recovery.local_history(authority, ref, (sid, prepared), target=sid)
+    assert appended and [r['content'] for r in rows] == ['Q1', 'A1', 'Q2', 'A2', 'Q3', 'A3']
+    assert not any(r.get('archive_unchecked') or r.get('archived_truncated') for r in rows)
+
+
+@pytest.mark.asyncio
 async def test_a_long_archived_history_keeps_the_resume_reply_bounded(tmp_path, monkeypatch):
     """Archived history is cut to the newest rows that fit what the live rows leave of a byte budget, so the
     reply (with Ink's ``display_messages``) stays under the gateway clients' 8 MiB frame cap whenever main's

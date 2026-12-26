@@ -390,20 +390,41 @@ def _live_rows(store, target):
         target, ConversationRequest(include_row_ids=True))]
 
 
+def _may_have_archive(messages, target, lower_bound):
+    """The row guard stopped at limit + 1. Only rule out paging when the live tip accounts
+    for the entire lineage. Count physical rows, not the replay (which filters some rows)."""
+    from persistence.conversation.messages import ResumeTooLarge
+    for _ in range(2):  # one retry if a writer raced the counts without a pinned reader
+        with messages.read_snapshot() as consistent:
+            active = messages.conversation_revision(target).active_count
+            if active < lower_bound:
+                return True
+            try:
+                messages.assert_resume_safe(target, max_messages=active)
+            except ResumeTooLarge:
+                extra = True
+            else:
+                extra = False
+            if consistent():
+                return extra
+    return True  # unresolved: let the client check, never claim a visible turn was cut
+
+
 def display_rows(store, target):
     """``(live row ids, display rows, truncated)`` of physical *target*, the live ids read first
     (``local_history``'s fence). The display rows are the compression lineage as main's resume and the
     REST transcript show it: every live row, and the newest compaction-archived rows that fit what the
     live rows leave of ``RESUME_HISTORY_BYTES`` (``truncated`` when older ones were left out). A lineage
-    over the resume cap shows only the live rows."""
+    over the row cap shows only the live rows. ``truncated`` is None if the archive is unchecked."""
     from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
     from storage_limits import resolved_max_resume_messages
     live_rows = _live_rows(store, target)
     live = {row['_row_id'] for row in live_rows}
     try:
         store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
-    except ResumeTooLarge:
-        return live, [], False
+    except ResumeTooLarge as exc:
+        unchecked = _may_have_archive(store.messages, target, exc.message_count)
+        return live, [], None if unchecked else False
     kept, truncated = _fit_archive(live_rows, [row.as_openai_message() for row in store.messages.read_conversation(
         target, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True))])
     return live, kept, truncated
@@ -489,8 +510,9 @@ def local_history(authority, ref, prepared=None, *, target=None):
     addresses its ``target_message_id`` by it, so a snapshot without it leaves no way to undo/retry.
     *prepared* (``prepare_history``) is kept while every row it read as live still is; a rewind or
     compaction since then re-reads the lineage here. When the byte budget left older archived rows out
-    (``display_rows``), the first row carries ``archived_truncated: true``. *target*: the physical
-    transcript the caller already resolved (a worker's ``stored_transcript_target``).
+    (``display_rows``), the first row carries ``archived_truncated: true``. When the row guard skipped a possible archive,
+    it carries ``archive_unchecked: true`` instead. *target*: the physical transcript the caller
+    already resolved (a worker's ``stored_transcript_target``).
     """
     store = authority_persistence(authority)
     target = transcript_target(authority, ref) if target is None else target
@@ -501,7 +523,7 @@ def local_history(authority, ref, prepared=None, *, target=None):
     if not read_live <= live_ids:
         read_live, display, truncated = display_rows(store, target)
         live = _live_rows(store, target)
-    elif live_ids - read_live:
+    elif truncated is not None and live_ids - read_live:
         # Rows appended since the prepare count against the archive budget too (no lineage re-read).
         display, cut = _fit_archive(live, display)
         truncated = truncated or cut
@@ -509,6 +531,8 @@ def local_history(authority, ref, prepared=None, *, target=None):
             for row in _merge_live_in_stored_order(display, live)]
     if truncated and rows:
         rows[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
+    elif truncated is None and rows:
+        rows[0]['archive_unchecked'] = True
     return rows
 
 

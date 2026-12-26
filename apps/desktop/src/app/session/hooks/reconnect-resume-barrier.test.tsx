@@ -275,20 +275,25 @@ it('shows the whole reply in a watch window when its message.complete lands whil
   }
 })
 
-// The resume leaves the oldest compacted rows out past its byte budget and flags the first
-// row it kept; only the paged history can reach the rest (#175033).
+// Only paged history reaches the beginning if the resume cut older rows for bytes
+// or skipped the archive because of the row guard (#175033).
 it.each([
-  ['reads the paged history', false, ['U1 warm up', 'U2 across a drop']],
-  ['keeps the cut snapshot when that read fails', true, ['U2 across a drop']]
-] as const)('a watch window whose snapshot lost its oldest rows %s', async (_label, restFails, prompts) => {
+  ['archived_truncated', false, ['U1 warm up', 'U2 across a drop']],
+  ['archived_truncated', true, ['U2 across a drop']],
+  ['archive_unchecked', false, ['U1 warm up', 'U2 across a drop']],
+  ['archive_unchecked', true, ['U2 across a drop']]
+] as const)('a watch window uses paging for %s (REST failure: %s)', async (marker, restFails, prompts) => {
   const [first, ...rest] = committed.slice(2)
   windowKind.watch = true
-  Object.assign(resumedIdle, { messages: [{ ...first, archived_truncated: true }, ...rest], messages_omitted: false })
+  Object.assign(resumedIdle, { messages: [{ ...first, [marker]: true }, ...rest], messages_omitted: false })
   setMessages([])
   const read = vi.mocked(getLatestSessionMessages)
-  restFails
-    ? read.mockRejectedValue(new Error('rest unavailable'))
-    : read.mockResolvedValue({ session_id: storedId, messages: committed })
+
+  if (restFails) {
+    read.mockRejectedValue(new Error('rest unavailable'))
+  } else {
+    read.mockResolvedValue({ session_id: storedId, messages: committed })
+  }
 
   try {
     const hook = mount()
@@ -297,6 +302,7 @@ it.each([
       await hook.result.current.resumeSession(storedId, true)
     })
 
+    expect(read).toHaveBeenCalled()
     const shown = $messages.get()
     expect(shown.filter(message => message.role === 'user').map(chatMessageText)).toEqual(prompts)
     expect(answers(shown).at(-1)).toBe('A2inarratingA2answeracrossthedrop')

@@ -26,16 +26,25 @@ afterEach(() => {
   $shellChoice.set(null)
 })
 
-it('keeps chat timezone and image attachments on the page with no empty Advanced left behind', () => {
+it('keeps chat timezone and all attachment modes on the page with no empty Advanced left behind', () => {
   $shellChoice.set(true)
   const { container } = renderFields('chat', [
     'display.personality',
     'display.show_reasoning',
     'timezone',
-    'agent.image_input_mode'
+    'agent.image_input_mode',
+    'agent.pdf_input_mode',
+    'agent.audio_input_mode',
+    'agent.video_input_mode'
   ])
 
-  for (const key of ['timezone', 'agent.image_input_mode']) {
+  for (const key of [
+    'timezone',
+    'agent.image_input_mode',
+    'agent.pdf_input_mode',
+    'agent.audio_input_mode',
+    'agent.video_input_mode'
+  ]) {
     const row = [...container.querySelectorAll('[data-setting]')].find(element => element.textContent === key)
     expect(row).toBeTruthy()
     expect(row!.closest('details')).toBeNull()

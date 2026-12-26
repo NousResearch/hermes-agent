@@ -7,6 +7,14 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from typing import TYPE_CHECKING, Any
 import contextlib
 
+if TYPE_CHECKING:
+    _metadata_mirror: Any
+    _stage_session_file_attachment: Any
+    _err: Any
+    _ok: Any
+
+from agent.native_media_refs import stage_native_media_candidate
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway import user_device_sidecar
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -808,9 +816,14 @@ def _unstage_refused_images(session) -> int:
     behind an image the composer may no longer show. The refusal names the removal, so the user re-attaches
     it knowingly instead of losing it silently."""
     with session["history_lock"]:
-        dropped = len(session.get("attached_images") or ()) + len(session.get("attached_media") or ())
+        dropped = (
+            len(session.get("attached_images") or ())
+            + len(session.get("attached_media") or ())
+            + len(session.get("attached_documents") or ())
+        )
         session["attached_images"] = []
         session["attached_media"] = []
+        session["attached_documents"] = []
     return dropped
 
 
@@ -862,7 +875,11 @@ def _claim_submit_turn(
     the ledger-owner forward and image unstaging take it)."""
     original = text
     if token := params.get("goal_resume"):
-        media = bool(session.get("attached_images") or session.get("attached_media"))
+        media = bool(
+            session.get("attached_images")
+            or session.get("attached_media")
+            or session.get("attached_documents")
+        )
         text = _resolved_resume_text(session, text, token, media=media)  # ty: ignore[unresolved-reference]  # server globals
         if text is None:
             return _ok(rid, {"status": "cancelled"}), {}, None  # ty: ignore[unresolved-reference]  # server globals
@@ -1123,6 +1140,65 @@ def _(rid, params: dict) -> dict:
         remainder="", text=f"[User attached image: {img_path.name}]", bytes=len(img_bytes)))
 
 
+def _session_supports_native_pdf(session: dict) -> bool:
+    """True when the session's active agent/model+route accepts native PDF document parts.
+
+    Handles both built agents and lazy/compute-host sessions (``agent is None``) by reading
+    pending switch, metadata mirror, session ``model_override``, or profile-scoped ``config.yaml``.
+    """
+    try:
+        from agent.native_media_routing import decide_pdf_input_mode, supports_pdf_in_user_turns
+        from hermes_cli.config import load_config as _tui_load_config
+        cfg = _tui_load_config()
+        agent = session.get("agent")
+        if agent is not None:
+            provider = str(getattr(agent, "provider", "") or "").strip()
+            model = str(getattr(agent, "model", "") or "").strip()
+            base_url = str(getattr(agent, "base_url", "") or "").strip()
+            requested_provider = str(getattr(agent, "requested_provider", "") or "").strip()
+            api_mode = str(getattr(agent, "api_mode", "") or "").strip()
+        else:
+            raw_pending = session.get("pending_model_switch")
+            pending: dict[str, Any] = raw_pending if isinstance(raw_pending, dict) else {}
+            mirror = _metadata_mirror(session)
+            raw_override = session.get("model_override")
+            override: dict[str, Any] = raw_override if isinstance(raw_override, dict) else {}
+            raw_model_cfg = cfg.get("model") if isinstance(cfg, dict) else None
+            model_cfg: dict[str, Any] = raw_model_cfg if isinstance(raw_model_cfg, dict) else {}
+            model = str(
+                pending.get("display_model") or pending.get("model")
+                or mirror.get("model")
+                or override.get("model")
+                or model_cfg.get("default") or model_cfg.get("model")
+                or ""
+            ).strip()
+            provider = str(
+                pending.get("display_provider") or pending.get("provider")
+                or mirror.get("provider")
+                or override.get("provider")
+                or model_cfg.get("provider")
+                or ""
+            ).strip()
+            base_url = str(
+                pending.get("base_url") or mirror.get("base_url")
+                or override.get("base_url") or model_cfg.get("base_url") or ""
+            ).strip()
+            requested_provider = str(override.get("provider") or provider).strip()
+            api_mode = str(
+                pending.get("api_mode") or mirror.get("api_mode") or override.get("api_mode") or ""
+            ).strip()
+        if not provider and not model:
+            return False
+        return (
+            supports_pdf_in_user_turns(provider, model, cfg, base_url=base_url, api_mode=api_mode)
+            and decide_pdf_input_mode(
+                provider, model, cfg, requested_provider=requested_provider, allow_network=False, base_url=base_url, api_mode=api_mode,
+            ) == "native"
+        )
+    except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError, ConfigBackendUnavailable):
+        return False
+
+
 @method("media.attach")
 def _(rid, params: dict) -> dict:
     """Queue a host audio file or video (drop syntax accepted, like ``image.attach``)."""
@@ -1197,26 +1273,75 @@ def _(rid, params: dict) -> dict:
 
 
 @method("pdf.attach")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
-    """Attach a PDF by rendering each page to PNG (``pdftoppm``; 5028 if missing) and
-    queuing the pages as images.  Host ``path`` or base64 ``content_base64``."""
+    """Attach a PDF natively as a document part when supported by the active model/route,
+    or fall back to rendering each page to PNG (``pdftoppm``; 5028 if missing)."""
+    import base64 as _b64
     import shutil
     import subprocess
     import tempfile
+    from tools.media_io import MAX_NATIVE_MEDIA_RAW_BYTES, is_valid_pdf_bytes, read_file_bounded_nofollow
     session, err = _sess_building(params, rid)
     if err:
         return err
-    if shutil.which("pdftoppm") is None:
-        return _err(rid, 5028, "pdftoppm not installed (poppler-utils package required)")
     raw_path = str(params.get("path", "") or "").strip()
     raw_b64 = str(params.get("content_base64") or params.get("data") or "").strip()
     if not raw_path and not raw_b64:
         return _err(rid, 4015, "path or content_base64 required")
+    explicit_page_range = params.get("first_page") is not None or params.get("last_page") is not None
     with tempfile.TemporaryDirectory(prefix="pdf_attach_") as td:
         td_path = Path(td)
         pdf_path, display_name, err = _pdf_attach_source(rid, params, td_path, raw_path, raw_b64)
         if err is not None:
             return err
+        if not explicit_page_range and _session_supports_native_pdf(session):
+            from agent.native_media_refs import MAX_NATIVE_ATTACHMENTS_PER_TURN, is_safe_native_pdf_bytes
+            with session["history_lock"]:
+                if len(session.get("attached_documents", [])) >= MAX_NATIVE_ATTACHMENTS_PER_TURN:
+                    return _err(rid, 5028, f"Maximum {MAX_NATIVE_ATTACHMENTS_PER_TURN} PDF attachments per turn")
+            pdf_bytes = read_file_bounded_nofollow(str(pdf_path), max_bytes=MAX_NATIVE_MEDIA_RAW_BYTES)
+            if pdf_bytes is not None and is_valid_pdf_bytes(pdf_bytes):
+                if not is_safe_native_pdf_bytes(pdf_bytes):
+                    return _err(
+                        rid,
+                        4017,
+                        "PDF contains sensitive/redacted content or undecodable streams and cannot be attached natively or rendered as images; use file.attach / read_file instead",
+                    )
+                data_url = f"data:application/pdf;base64,{_b64.b64encode(pdf_bytes).decode('ascii')}"
+                try:
+                    stored_path, _ = _stage_session_file_attachment(
+                        session, raw_path="", data_url=data_url, name=display_name,
+                    )
+                except (OSError, ValueError, OverflowError, RuntimeError) as exc:
+                    return _err(rid, 5028, str(exc))
+                with session["history_lock"]:
+                    docs = session.setdefault("attached_documents", [])
+                    if len(docs) >= MAX_NATIVE_ATTACHMENTS_PER_TURN:
+                        try:
+                            import os as _os
+                            _os.unlink(stored_path)
+                        except OSError:
+                            pass
+                        return _err(rid, 5028, f"Maximum {MAX_NATIVE_ATTACHMENTS_PER_TURN} PDF attachments per turn")
+                    docs.append({
+                        "path": str(stored_path),
+                        "filename": display_name,
+                        "mime_type": "application/pdf",
+                    })
+                    total_count = len(session.get("attached_images", [])) + len(docs)
+                return _ok(rid, {
+                    "attached": True,
+                    "native_document": True,
+                    "path": str(stored_path),
+                    "filename": display_name,
+                    "pages_attached": 0,
+                    "pages": [],
+                    "count": total_count,
+                    "text": f"[User attached PDF natively: {display_name}]",
+                })
+        if shutil.which("pdftoppm") is None:
+            return _err(rid, 5028, "pdftoppm not installed (poppler-utils package required)")
         first_page, last_page, err = _pdf_page_range(rid, params)
         if err is not None:
             return err
@@ -1250,7 +1375,8 @@ def _(rid, params: dict) -> dict:
             attached_pages.append({"path": str(dst), "page": page_int, **_image_meta(dst)})
         return _ok(rid, {
             "attached": True, "filename": display_name, "pages_attached": len(attached_pages),
-            "pages": attached_pages, "count": len(session["attached_images"]),
+            "pages": attached_pages,
+            "count": len(session["attached_images"]) + len(session.get("attached_documents", [])),
             "text": f"[User attached PDF: {display_name} "
                     f"({_pdf_pages_note(session, pdf_path, display_name, attached_pages)})]"})
 
@@ -1270,6 +1396,7 @@ def _(rid, params: dict) -> dict:
         stored_path, uploaded = _stage_session_file_attachment(
             session, raw_path=raw, data_url=data_url, name=name)
         ref_path = _attachment_ref_path(session, stored_path)
+        stage_native_media_candidate(session, ref_path, stored_path)
         return _ok(rid, {
             "attached": True, "name": stored_path.name, "path": str(stored_path),
             "ref_path": ref_path, "ref_text": f"@file:{_format_ref_value(ref_path)}",
@@ -1286,17 +1413,27 @@ def _(rid, params: dict) -> dict:
     raw = str(params.get("path", "") or "").strip()
     if not raw:
         return _err(rid, 4015, "path required")
-    # A deleted composer chip drops its file from whichever queue holds it: images or audio/video clips.
-    before = len(images := session.setdefault("attached_images", []))
-    session["attached_images"] = [path for path in images if path != raw]
-    clips = list(session.get("attached_media") or [])
-    clip_hit = raw in clips
-    if clip_hit:  # one chip, one clip: the same file attached twice keeps its other chip's copy
-        del clips[len(clips) - 1 - clips[::-1].index(raw)]
-    session["attached_media"] = clips
+    # A deleted composer chip drops its file from whichever queue holds it: images, audio/video clips, or docs.
+    with session["history_lock"]:
+        images = session.setdefault("attached_images", [])
+        docs = session.setdefault("attached_documents", [])
+        before_imgs = len(images)
+        before_docs = len(docs)
+        session["attached_images"] = [path for path in images if path != raw]
+        session["attached_documents"] = [
+            d for d in docs if not (isinstance(d, dict) and d.get("path") == raw)
+        ]
+        clips = list(session.get("attached_media") or [])
+        clip_hit = raw in clips
+        if clip_hit:  # one chip, one clip: the same file attached twice keeps its other chip's copy
+            del clips[len(clips) - 1 - clips[::-1].index(raw)]
+        session["attached_media"] = clips
+        img_hit = len(session["attached_images"]) != before_imgs
+        doc_hit = len(session["attached_documents"]) != before_docs
+        count = len(session["attached_images"]) + len(session["attached_documents"])
     return _ok(rid, {
-        "detached": len(session["attached_images"]) != before or clip_hit,
-        "count": len(session["attached_images"])})
+        "detached": img_hit or clip_hit or doc_hit,
+        "count": count})
 
 
 @method("input.detect_drop")
@@ -1314,7 +1451,7 @@ def _(rid, params: dict) -> dict:
             session.setdefault("attached_images", []).append(str(drop_path))
             return _ok(rid, {
                 "matched": True, "is_image": True, "path": str(drop_path),
-                "count": len(session["attached_images"]),
+                "count": len(session["attached_images"]) + len(session.get("attached_documents", [])),
                 "text": remainder or f"[User attached image: {drop_path.name}]",
                 **_image_meta(drop_path)})
         text = f"[User attached file: {drop_path}]" + (f"\n{remainder}" if remainder else "")
@@ -1526,7 +1663,8 @@ def _(rid, params: dict) -> dict:
 def _attached_image_result(session, image_path, **extra) -> dict:
     """Common ``{attached, path, count, ...meta}`` reply after queuing an image."""
     return {
-        "attached": True, "path": str(image_path), "count": len(session["attached_images"]),
+        "attached": True, "path": str(image_path),
+        "count": len(session["attached_images"]) + len(session.get("attached_documents", [])),
         **extra, **_image_meta(image_path)}
 
 

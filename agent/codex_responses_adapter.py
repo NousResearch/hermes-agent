@@ -17,7 +17,11 @@ from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
 from session_rules.checkpoints import has_compaction_checkpoint, is_usable_checkpoint
-from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
+from session_rules.turns import (
+    _DOCUMENT_PART_TYPES,
+    _SUMMARY_END_MARKER,
+    is_compaction_summary_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -366,6 +370,8 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "audio", part
             elif ptype == "input_video_reference":
                 yield "video_ref", part
+            elif ptype in _DOCUMENT_PART_TYPES:
+                yield "document", part
 
 
 def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
@@ -457,7 +463,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
     ``input_image`` and ``input_audio`` are only legal on user messages. Unsupported video parts
-    fail closed instead of silently turning a video request into a text-only request."""
+    fail closed instead of silently turning a video request into a text-only request; document
+    parts downgrade to explicit omission notes."""
     for part in _as_list(content):
         if isinstance(part, dict) and (ptype := _part_type(part)) in _VIDEO_PART_TYPES:
             raise CodexUnsupportedVideoError(
@@ -473,6 +480,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
         elif kind == "video_ref":
             if role == "user":  # only the client video_read route emits these (agent.transports.video_read)
                 converted.append(_video_reference_part(payload))
+        elif kind == "document":
+            converted.append({"type": text_type, "text": "[document omitted — unsupported by Codex Responses]"})
         elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
             converted.append(part)
     return converted

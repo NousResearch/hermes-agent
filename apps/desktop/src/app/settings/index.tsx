@@ -823,7 +823,19 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   ) : activeView === 'backup' ? (
     <BackupSettings key={vaultOwnerKey(activeConnectionId, scopeProfile)} />
   ) : (
-    <SessionsSettings subpage={subpage} />
+    <SessionsSettings
+      attachments={
+        <ConfigSettings
+          activeSectionId="chat"
+          embedded
+          importInputRef={importInputRef}
+          onConfigSaved={onConfigSaved}
+          onMainModelChanged={onMainModelChanged}
+          subpage="attachments"
+        />
+      }
+      subpage={subpage}
+    />
   )
 
   return (

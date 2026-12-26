@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from agent.file_safety import get_nt_namespace_error
+
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
 # the file as base64 on stdout, so captured text + decoded bytes + copies peak near 4x the file
 # in this process; it stays at the 50MB download cap. HTTP downloads keep their own stream cap
@@ -68,22 +70,28 @@ async def resolve_image_source(
     if not isinstance(src, str) or not src.strip():
         raise SourceNotFound("image_url is required", src=str(src))
     s = src.strip()
-    if s.startswith("data:"):
+    s_low = s.lower()
+    if s_low.startswith("data:"):
         data, mime = _resolve_data_url(s, max_host_bytes or _MAX_INGEST_BYTES)
         return _finalize(data, mime, "data", s, permitted)
-    if s.startswith(("http://", "https://")):
-        reason = _http_block_reason(s)
+    if s_low.startswith(("http://", "https://")):
+        sep = s.index("://")
+        norm_url = s[:sep].lower() + s[sep:]
+        reason = _http_block_reason(norm_url)
         if reason:
             raise SourceUnsafe(reason, src=s)
-        return _finalize(await _download_to_bytes(s), "", "http", s, permitted)
-    if _SCHEME_RE.match(s) and not s.lower().startswith("file://"):
+        return _finalize(await _download_to_bytes(norm_url), "", "http", s, permitted)
+    if _SCHEME_RE.match(s) and not s_low.startswith("file://"):
         raise UnsupportedScheme(
             "Unrecognized image source scheme. Use an http(s) URL, a local "
             "file path, a file:// URI, or a data: URL.",
             src=s)
     # Everything else is a filesystem path — including bare relative names like "pic.png"
     # (a path-shape gate here regressed them once).
-    candidate = s[len("file://"):] if s.lower().startswith("file://") else s
+    candidate = s[len("file://"):] if s_low.startswith("file://") else s
+    for raw_candidate in (s, candidate, candidate[1:] if s_low.startswith("file://") and candidate.startswith("/") else ""):
+        if raw_candidate and (nt_err := get_nt_namespace_error(raw_candidate, verb="Read")):
+            raise SourceUnsafe(nt_err, src=s, origin="file")
     p = Path(os.path.expanduser(candidate))
     host_target = _permitted_host_read_target(p, ctx)
     # Local backend only: under a sandbox a miss must still reach the in-container read, so the
@@ -146,7 +154,7 @@ def _guard_credential_read(host_target: Path, src: str) -> None:
 
 def _resolve_data_url(s: str, cap: int = _MAX_INGEST_BYTES) -> tuple[bytes, str]:
     header, _, payload = s.partition(",")
-    if ";base64" not in header:
+    if ";base64" not in header.lower():
         raise NotAnImage("data: URL must be base64-encoded", src=s[:64])
     declared = header[len("data:"):].split(";", 1)[0].strip() or "application/octet-stream"
     # Cheap pre-decode size gate on the encoded length (~4/3 expansion).
@@ -379,6 +387,8 @@ def _finalize(
         video_mime = _detect_video_mime(data, src)
         if video_mime is not None:
             return ResolvedImage(data=data, mime=video_mime, origin=origin)
+        if "audio" in permitted:
+            raise NotAnImage("source is not a recognized video or audio file", src=src, origin=origin)
         raise NotAnImage("source is not a recognized video (mp4, mov, webm, mkv or avi expected)", src=src, origin=origin)
     raise NotAnImage("source is not a recognized image", src=src, origin=origin)
 
@@ -390,15 +400,19 @@ def _detect_audio_mime(data: bytes) -> Optional[str]:
         return "audio/mpeg"
     if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:  # ADTS AAC sync, layer 0
         return "audio/aac"
+    if head.startswith(b"\xff\xfe"):  # UTF-16LE BOM would otherwise trip MPEG sync
+        return None
     if len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:  # MPEG audio frame sync
         return "audio/mpeg"
     if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
         return "audio/wav"
+    if head[:4] == b"FORM" and head[8:12] in (b"AIFF", b"AIFC"):
+        return "audio/aiff"
     if head.startswith(b"OggS"):
         return "audio/ogg"
     if head.startswith(b"fLaC"):
         return "audio/flac"
-    if head[4:8] == b"ftyp" and head[8:11] in (b"M4A", b"M4B"):
+    if head[4:8] == b"ftyp" and head[8:11].upper() in (b"M4A", b"M4B"):
         return "audio/mp4"
     return None
 
@@ -416,6 +430,10 @@ def detect_video_mime_from_bytes(data: bytes) -> Optional[str]:
         return "video/webm" if b"webm" in head else "video/x-matroska"
     if head[:4] == b"RIFF" and head[8:12] == b"AVI ":
         return "video/x-msvideo"
+    if head.startswith(b"FLV\x01"):
+        return "video/x-flv"
+    if head[:16] == b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\x00\xaa\x00\x62\xce\x6c":
+        return "video/wmv"
     return None
 
 

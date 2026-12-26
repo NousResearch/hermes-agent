@@ -1240,6 +1240,45 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 shown=agent_history)
         return persist_override, ctx.persist_user_timestamp
 
+    def _merge_native_media_into_av(self, ctx: Any, turn_message: str, native_media: list, media: dict) -> tuple[str, list, dict]:
+        """Split local audio/video refs into upstream's media bundle when the active route accepts them."""
+        from agent.native_media_refs import split_local_av_records
+        decide_modes = getattr(self._runner, "_decide_media_input_modes", None)
+        audio_mode, video_mode = "text", "text"
+        if callable(decide_modes):
+            try:
+                audio_mode, video_mode = decide_modes(
+                    source=getattr(ctx, "source", None), session_key=ctx.session_key,
+                )
+            except (AttributeError, ImportError, KeyError, OSError, RuntimeError, TypeError, ValueError):
+                logger.debug("Falling back to text audio/video mode during native media merge", exc_info=True)
+        ref_audio, ref_video, remaining_media = split_local_av_records(
+            native_media,
+            delegate_audio=(audio_mode == "native"),
+            delegate_video=(video_mode == "native"),
+        )
+        reclassified_audio: list[str] = []
+        if ref_video:
+            from gateway.run_inbound_native_media import _settle_video_kind
+            before_audio = len(ref_audio)
+            ref_audio, ref_video = _settle_video_kind(ref_audio, ref_video)
+            if audio_mode != "native" and len(ref_audio) > before_audio:
+                reclassified_audio = ref_audio[before_audio:]
+                ref_audio = ref_audio[:before_audio]
+        if reclassified_audio:
+            reclass_notes = "\n".join(
+                f"[Attached audio: {os.path.basename(p)} ({p})]" for p in reclassified_audio
+            )
+            turn_message = f"{reclass_notes}\n\n{turn_message}" if str(turn_message or "").strip() else reclass_notes
+        if ref_audio or ref_video:
+            video_audio = bool(media["video_audio"]) if "video_audio" in media else (audio_mode == "native")
+            media = {
+                "audio": [*(media.get("audio") or ()), *ref_audio],
+                "video": [*(media.get("video") or ()), *ref_video],
+                "video_audio": video_audio,
+            }
+        return turn_message, remaining_media, media
+
     def _native_image_run_message(self):
         """Wrap the user turn as an OpenAI-style multimodal content list when
         _prepare_inbound_message_text buffered image paths; consume-and-clear so later turns on the
@@ -1247,24 +1286,79 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
         api = api_execution.get()
+        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
         if api is not None and isinstance(api.get('content'), list):
+            self._runner._consume_pending_native_media_attachments(ctx.session_key)
+            consume_native_media(self._runner, ctx.session_key or "")
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
-        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
-        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
-            return native_media_run_content(self, ctx.message, native_imgs, media)
-        if not native_imgs:
-            return ctx.message
-        try:
-            from agent.image_routing import build_native_content_parts
-            parts, skipped = build_native_content_parts(ctx.message, native_imgs)
-            if skipped:
-                logger.warning("Native image attachment: skipped %d unreadable path(s): %s", len(skipped), skipped)
-            if any(p.get("type") == "image_url" for p in parts):
-                return parts
-        except Exception as exc:
-            logger.warning("Native image attachment failed, falling back to text: %s", exc)
-        return ctx.message
+        native_media = self._runner._consume_pending_native_media_attachments(ctx.session_key)
+        media = consume_native_media(self._runner, ctx.session_key or "")  # audio files / videos
+        turn_message = ctx.message
+        if native_media:
+            turn_message, native_media, media = self._merge_native_media_into_av(
+                ctx, str(turn_message or ""), native_media, media,
+            )
+        if media and not native_media:
+            return native_media_run_content(self, turn_message, native_imgs, media)
+        if not native_imgs and not native_media and not media:
+            return turn_message
+        parts: list[dict] = []
+        fallback_message = turn_message
+        if media:
+            base = native_media_run_content(self, turn_message, native_imgs, media)
+            if isinstance(base, list):
+                parts = list(base)
+            else:
+                fallback_message = base
+        elif native_imgs:
+            try:
+                from agent.image_routing import build_native_content_parts
+                img_parts, skipped = build_native_content_parts(turn_message, native_imgs)
+                if skipped:
+                    logger.warning("Native image attachment: skipped %d unreadable path(s)", len(skipped))
+                    logger.debug("Native image attachment skipped path(s): %s", skipped)
+                if any(p.get("type") == "image_url" for p in img_parts):
+                    parts = img_parts
+            except Exception as exc:
+                logger.warning("Native image attachment failed (%s), falling back to text", type(exc).__name__)
+                logger.debug("Native image attachment failure detail: %s", exc)
+        if native_media:
+            from gateway.run_inbound_native_media import materialize_native_media_parts_with_skipped
+            media_parts, skipped_media = materialize_native_media_parts_with_skipped(native_media)
+            if skipped_media:
+                skipped_paths = [str(item.get("path") or item.get("url") or "") for item in skipped_media]
+                logger.warning(
+                    "Native media attachment: skipped %d unreadable/invalid path(s)",
+                    len(skipped_media),
+                )
+                logger.debug(
+                    "Native media attachment skipped target(s): %s",
+                    skipped_paths,
+                )
+                fallback_notes = "\n".join(
+                    f"[Attached {item.get('kind') or 'media'}: {item.get('filename') or os.path.basename(str(item.get('path') or ''))} ({item.get('path') or item.get('url') or ''})]"
+                    for item in skipped_media
+                )
+                fallback_message = f"{fallback_notes}\n\n{fallback_message}" if str(fallback_message or "").strip() else fallback_notes
+                if parts:
+                    from agent.media_input import VIDEO_GROUP_LABEL_PREFIX
+                    first = parts[0] if isinstance(parts[0], dict) else None
+                    if (
+                        first is not None
+                        and first.get("type") == "text"
+                        and isinstance(first.get("text"), str)
+                        and not first["text"].startswith(VIDEO_GROUP_LABEL_PREFIX)
+                    ):
+                        parts = [{**first, "text": f"{fallback_notes}\n\n{first['text']}"}, *parts[1:]]
+                    else:
+                        parts = [{"type": "text", "text": fallback_notes}, *parts]
+            if media_parts:
+                if not parts:
+                    parts = ([{"type": "text", "text": str(fallback_message)}] if str(fallback_message or "").strip() else [])
+                from agent.native_media_refs import insert_parts_before_video_groups
+                parts = insert_parts_before_video_groups(parts, media_parts)
+        return parts or fallback_message
 
     def _opening_prelude(self, agent, agent_history):
         """The turn's scripted opening: onboarding's wins; otherwise a fresh approval-owned CLI

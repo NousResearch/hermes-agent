@@ -47,7 +47,7 @@ from agent.model_metadata import is_local_endpoint
 from agent.usage_pricing import has_chat_usage_counts
 from agent.audio_eviction_policy import prepare_audio_for_route
 from agent.process_transport import waits_like_local
-from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
+from session_rules.turns import _ALL_MEDIA_PART_TYPES, _IMAGE_PART_TYPES, flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -379,7 +379,7 @@ def _payload_chars(value: Any, image_cost: int) -> int:
         part_type = value.get("type")
         # JSON-Schema nodes may hold a sub-schema (``properties.type``) or a multi-type list
         # under the "type" key; only scalar content-part types can ever match (#104793).
-        if isinstance(part_type, str) and part_type in _IMAGE_PART_TYPES and any(k in value for k in ("image_url", "image", "source", "file_id")):
+        if isinstance(part_type, str) and part_type in _ALL_MEDIA_PART_TYPES and any(k in value for k in ("image_url", "image", "video_url", "input_video", "video", "audio_url", "input_audio", "audio", "document_url", "file", "file_data", "data", "source", "file_id")):
             return _image_part_chars(value, image_cost)
         if part_type == "video_url":  # priced as the (at most 32) frames it stands for, never its base64 length
             return image_cost * 4 * 32
@@ -1409,7 +1409,7 @@ def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config
 
 def _build_bedrock_kwargs(agent, api_messages, tools_for_api, reasoning_config):
     ephemeral_out = _consume_ephemeral_max_output(agent)  # one-shot truncation-retry cap, as on every other wire
-    return agent._get_transport().build_kwargs(model=agent.model, messages=prepare_audio_for_route(agent, api_messages), tools=tools_for_api,
+    return agent._get_transport().build_kwargs(model=agent.model, messages=(prep(api_messages) if callable(prep := getattr(agent, "_prepare_messages_for_non_vision_model", None)) else prepare_audio_for_route(agent, api_messages)), tools=tools_for_api,
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens, region=getattr(agent, "_bedrock_region", None)
         or "us-east-1", guardrail_config=getattr(agent, "_bedrock_guardrail_config", None), reasoning_config=reasoning_config)
 

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
-from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
+from agent.audio_eviction_policy import strip_stale_audio_and_video
 from agent.compaction.compression_marker import (
     ELISION_MARKER_MAX_LEN,
     _elision_marker,
@@ -77,6 +77,7 @@ from session_rules.turns import (
     COMPRESSED_SUMMARY_HAS_USER_TURN_KEY, COMPRESSED_SUMMARY_METADATA_KEY, COMPRESSION_CONTINUATION_USER_CONTENT,
     HISTORICAL_TASK_HEADING, LEGACY_SUMMARY_PREFIX, MAX_ITERATIONS_SUMMARY_REQUEST,
     SUMMARY_PREFIX,
+    _ALL_MEDIA_PART_TYPES,
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
     _HANDOFF_MARKER_PREFIX,
@@ -88,6 +89,13 @@ from session_rules.turns import (
     _MERGED_PRIOR_CONTEXT_HEADER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
+    _VIDEO_PART_TYPES,
+)
+from agent.vision_message_prep import (
+    extract_media_payloads as _extract_media_payloads,
+    media_part_budget_chars as _media_part_budget_chars,
+    media_placeholder as _media_placeholder,
+    multimodal_envelope_tag as _multimodal_envelope_tag,
 )
 
 logger = logging.getLogger(__name__)
@@ -1059,10 +1067,9 @@ def _content_length_for_budget(raw_content: Any) -> int:
     from agent.image_token_cost import current_image_token_cost
 
     image_chars = current_image_token_cost() * _CHARS_PER_TOKEN
-    # Any text-bearing part counts its text; image_url payload size is irrelevant.
+    # Any text-bearing part counts its text; image/audio/video/document parts use modality budgets.
     return sum(
-        (image_chars if _is_image_part(p) else audio_part_context_tokens(p) * _CHARS_PER_TOKEN if p.get("type") in AUDIO_PART_TYPES
-         else len(p.get("text", "") or "")) if isinstance(p, dict) else len(str(p))
+        _media_part_budget_chars(p, image_chars, _CHARS_PER_TOKEN) if isinstance(p, dict) else len(str(p))
         for p in raw_content
     )
 
@@ -1237,10 +1244,10 @@ def _append_text_to_content(content: Any, text: str, *, prepend: bool = False) -
 
 
 def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
-    """New parts list with every image part replaced by a text placeholder; None if no images."""
+    """New parts list with every media part replaced by a text placeholder; None if none."""
     if not isinstance(parts, list) or not any(_is_image_part(p) for p in parts):
         return None
-    return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
+    return [({"type": "text", "text": _media_placeholder(p, placeholder)} if _is_image_part(p) else p) for p in parts]
 
 
 def _tool_result_parts(content: Any) -> Any:
@@ -1254,11 +1261,12 @@ def _tool_content_has_images(content: Any) -> bool:
 
 
 def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """Copy of a tool message with image payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
+    """Copy of a tool message with media payloads replaced (stale ``api_content`` dropped); ``None`` if nothing to strip."""
     content = msg.get("content")
     if isinstance(content, dict) and content.get("_multimodal"):
-        summary = content.get("text_summary") or "[screenshot removed to save context]"
-        return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+        tag = _multimodal_envelope_tag(content)
+        summary = content.get("text_summary") or f"[{tag} removed to save context]"
+        return _rewritten(msg, f"[{tag} removed] {str(summary)[:200]}")
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
     return None if stripped is None else _rewritten(msg, stripped)
 
@@ -1295,29 +1303,9 @@ def _retire_stale_tool_result_images(
     return pruned
 
 
-def _image_payload(msg: dict[str, Any]) -> list[str]:
-    """Data URL / base64 string of each image block in a message (``""`` when unmeasurable).
-
-    The provider counts BLOCKS (one ``tool_result`` with three screenshots is three), so the
-    block count is the list length. Bytes are the summed string lengths: the payload is ASCII and
-    the JSON framing around it is noise against a 24 MB budget. The strings also let the caller
-    read dimensions from headers only, without a second walk or a full decode.
-    """
-    parts = _tool_result_parts(msg.get("content"))
-    if not isinstance(parts, list):
-        return []
-    sources: list[str] = []
-    for p in parts:
-        if not _is_image_part(p):
-            continue
-        image_url = p.get("image_url")
-        source = p.get("source")
-        data = (
-            (image_url.get("url") if isinstance(image_url, dict) else image_url)
-            or (source.get("data") if isinstance(source, dict) else None)
-        )
-        sources.append(data if isinstance(data, str) else "")
-    return sources
+def _image_payload(msg: dict[str, Any], *, images_only: bool = False, exclude_remote_urls: bool = False) -> list[str]:
+    """Data URL / base64 string of each media block in a message (``""`` when unmeasurable)."""
+    return _extract_media_payloads(_tool_result_parts(msg.get("content")), images_only=images_only, exclude_remote_urls=exclude_remote_urls)
 
 
 def evict_stale_outbound_tool_images(api_messages: list[dict[str, Any]], retired_ids: Optional[set[str]] = None) -> int:
@@ -1335,25 +1323,31 @@ def evict_stale_outbound_tool_images(api_messages: list[dict[str, Any]], retired
     Returns the number of messages rewritten.
     ``retired_ids`` latches the frontier per session: see :func:`latched_retire_count`.
     """
-    carriers: list[tuple[int, list[str]]] = []  # (index, image sources), newest first
+    carriers: list[tuple[int, list[str], int]] = []  # (index, inline media payloads, image block count), newest first
     reserved: list[str] = []
+    reserved_img_blocks = 0
     for i in range(len(api_messages) - 1, -1, -1):
         msg = api_messages[i]
-        sources = _image_payload(msg) if isinstance(msg, dict) else []
+        sources = _image_payload(msg, exclude_remote_urls=True) if isinstance(msg, dict) else []
+        img_blocks = len(_image_payload(msg, images_only=True, exclude_remote_urls=True)) if isinstance(msg, dict) else 0
         if sources and msg.get("role") == "tool":
-            carriers.append((i, sources))
+            carriers.append((i, sources, img_blocks))
         else:
             reserved.extend(sources)
+            reserved_img_blocks += img_blocks
     retire = outbound_image_retire_count(
-        [len(sources) for _, sources in carriers],
-        len(reserved),
-        carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources in carriers],
+        [img_blocks for _, _, img_blocks in carriers],
+        reserved_img_blocks,
+        carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources, _ in carriers],
         reserved_bytes=sum(map(len, reserved)),
-        many_image_safe=images_all_within_many_image_limit([*reserved, *(x for _, ss in carriers for x in ss)]),
+        many_image_safe=images_all_within_many_image_limit([
+            s for m in api_messages if isinstance(m, dict)
+            for s in _image_payload(m, images_only=True)
+        ]),
     )
-    retire = latched_retire_count(retire, [api_messages[i].get("tool_call_id") for i, _ in carriers], retired_ids)
+    retire = latched_retire_count(retire, [api_messages[i].get("tool_call_id") for i, _, _ in carriers], retired_ids)
     pruned = 0
-    for i, _ in carriers[len(carriers) - retire:]:
+    for i, _, _ in carriers[len(carriers) - retire:]:
         new_msg = _strip_images_from_tool_msg(api_messages[i])
         if new_msg is not None:
             api_messages[i] = new_msg
@@ -1362,8 +1356,8 @@ def evict_stale_outbound_tool_images(api_messages: list[dict[str, Any]], retired
 
 
 def _is_image_part(part: Any) -> bool:
-    """True if ``part`` is an image block (``image_url``, ``input_image``, or ``image``)."""
-    return isinstance(part, dict) and part.get("type") in _IMAGE_PART_TYPES
+    """True if ``part`` is a native media block (image, video, audio, or document)."""
+    return isinstance(part, dict) and part.get("type") in _ALL_MEDIA_PART_TYPES
 
 
 def _content_has_images(content: Any) -> bool:

@@ -1700,7 +1700,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
+      "summary": "Drop a queued image, audio/video clip, or native PDF before the turn is sent.",
       "params": [
         {
           "name": "params",
@@ -2294,7 +2294,7 @@
     },
     {
       "name": "pdf.attach",
-      "summary": "Render a PDF's pages to PNG and queue them as images for the next turn.",
+      "summary": "Attach a PDF natively when supported by the active model, or render its pages to PNG.",
       "params": [
         {
           "name": "params",
@@ -29979,6 +29979,30 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "native_document": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Native Document"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
           }
         },
         "required": [

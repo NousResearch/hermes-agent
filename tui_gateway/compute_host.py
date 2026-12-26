@@ -336,9 +336,11 @@ class ComputeHost:
                 session["explicit_cwd"] = bool(frame["explicit_cwd"])
         else:
             session = self._build_server_session(server, frame, sid)
-        for key in ("attached_images", "attached_media"):
+        for key in ("attached_images", "attached_media", "attached_documents"):
             if isinstance(frame.get(key), list):
                 session[key] = list(frame.get(key) or [])
+        if isinstance(frame.get("staged_native_media"), dict):
+            session["staged_native_media"] = dict(frame["staged_native_media"])
         # A model switch queued on the host side while this session was busy rides
         # the turn frame; adopt it here so the child's turn thread applies it via
         # _apply_pending_model_switch — in the child the live agent exists.
@@ -413,7 +415,7 @@ class ComputeHost:
                 "history_lock": threading.Lock(),
                 "history_version": int(frame.get("history_version") or 0), "inflight_turn": None,
                 "created_at": time.time(), "last_active": time.time(), "running": False,
-                "attached_images": [], "image_counter": 0,
+                "attached_images": [], "attached_documents": [], "image_counter": 0,
                 "cwd": str(frame.get("cwd") or os.getcwd()), "cols": int(frame.get("cols") or 80),
                 "explicit_cwd": bool(frame.get("explicit_cwd")),
                 "slash_worker": None, "show_reasoning": server._load_show_reasoning(),

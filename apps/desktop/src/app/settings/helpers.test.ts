@@ -10,6 +10,7 @@ import {
   credentialPreview,
   diffConfig,
   enumOptionsFor,
+  fieldDisplayValue,
   getNested,
   isExternalMemoryProvider,
   providerGroup,
@@ -538,5 +539,22 @@ describe('credentialPreview', () => {
     expect(credentialPreview('«redacted-vault-secret»')).toBe('••••••••')
     expect(credentialPreview('sk-h...JPJ8')).toBe('sk-h...JPJ8')
     expect(credentialPreview(null)).toBeNull()
+  })
+})
+
+describe('multimodal input mode legacy auxiliary alias', () => {
+  it.each(['agent.audio_input_mode', 'agent.video_input_mode', 'agent.pdf_input_mode'])(
+    'normalizes legacy auxiliary to text without duplicating dropdown options for %s',
+    key => {
+      expect(fieldDisplayValue(key, 'auxiliary')).toBe('text')
+      expect(fieldDisplayValue(key, ' AUXILIARY ')).toBe('text')
+      expect(fieldDisplayValue(key, 'native')).toBe('native')
+      expect(enumOptionsFor(key, 'auxiliary', {})).toEqual(['auto', 'native', 'text'])
+    }
+  )
+
+  it('does not rewrite auxiliary on agent.image_input_mode (not aliased by image_routing)', () => {
+    expect(fieldDisplayValue('agent.image_input_mode', 'auxiliary')).toBe('auxiliary')
+    expect(enumOptionsFor('agent.image_input_mode', 'auxiliary', {})).toEqual(['auto', 'native', 'text', 'auxiliary'])
   })
 })

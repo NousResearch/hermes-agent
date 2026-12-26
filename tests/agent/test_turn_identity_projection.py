@@ -45,7 +45,7 @@ def test_uidless_projection_shrinks_collectively_large_tool_round(count, width):
 
 
 def test_running_turn_excerpts_respect_engine_budget_and_loaded_skills():
-    from agent.compaction.context_compressor_prune import excerpt_running_turn
+    from agent.compaction.stubs import excerpt_running_turn
 
     calls = [{"id": "s", "function": {"name": "skill_view", "arguments": '{"name":"foo"}'}},
              {"id": "r", "function": {"name": "read_file", "arguments": "{}"}}]

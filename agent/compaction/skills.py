@@ -13,7 +13,6 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
-from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
 from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
 from agent.compaction.context_compressor_handoff import (
     _ACTIVE_TASK_MAX_CHARS,
@@ -21,12 +20,14 @@ from agent.compaction.context_compressor_handoff import (
     _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_prune import _json_dict
 from agent.compaction.context_compressor_tail import is_demoted_stub
-from agent.compaction.context_compressor_tool_summaries import (
+from agent.compaction.stubs import (
+    ELISION_MARKER_MAX_LEN,
     _extract_pruned_skill_names,
+    _json_dict,
     _skill_pruned_marker,
     _skill_view_failed,
+    elide,
 )
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts

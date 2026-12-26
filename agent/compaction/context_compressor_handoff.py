@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.compaction.context_compressor_budget import (
     _append_text_to_content,
     _authored_request_text,

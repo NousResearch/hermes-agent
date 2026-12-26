@@ -1285,6 +1285,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private adoptAttachedSnapshot(
     settled: AttachSnapshotFence & {
       session_id?: string
+      last_sequence?: unknown
       replay_epoch?: string
       info?: { profile_name?: string }
       prompts?: Array<Record<string, unknown>>
@@ -1313,6 +1314,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (typeof settled.replay_epoch === 'string') {
         this.replayProfiles.set(settled.replay_epoch, { sessionId: sid, profile: canonicalProfile(profile) })
+        this.seedReplayCursor(sid, settled.replay_epoch, settled.last_sequence)
       }
 
       this.deliverPendingStop(sid, profile, settled)

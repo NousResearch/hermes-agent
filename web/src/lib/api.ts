@@ -1346,6 +1346,7 @@ export const api = {
       body: JSON.stringify({ event, command }),
     }),
   getSystemStats: () => fetchJSON<SystemStats>("/api/system/stats"),
+  getContextBudget: () => fetchJSON<ContextBudgetResponse>("/api/ops/context-budget"),
 
   // ── Admin: Curator ──────────────────────────────────────────────────
   getCurator: () => fetchJSON<CuratorStatus>("/api/curator"),
@@ -1770,6 +1771,41 @@ export interface SystemStats {
   memory?: { total: number; available: number; used: number; percent: number };
   disk?: { total: number; used: number; free: number; percent: number };
   process?: { pid: number; rss: number; create_time: number; num_threads: number };
+}
+
+/** One row of the context-window budget. ``percent_of_window`` is null when the model
+ *  window is unknown. Token counts are estimates (``ContextBudget.estimated``). */
+export interface ContextBudgetCategory {
+  id: string;
+  label: string;
+  tokens: number;
+  percent_of_window: number | null;
+}
+
+export interface ContextBudget {
+  estimated: boolean;
+  context_length: number;
+  categories: ContextBudgetCategory[];
+  total_tokens: number;
+  static_tokens: number;
+  percent_of_window: number | null;
+  static_percent_of_window: number | null;
+  top_contributors: ContextBudgetCategory[];
+}
+
+export interface SkillsBloatSummary {
+  installed_count: number;
+  loaded_count: number;
+  total_skill_md_bytes: number;
+  index_bytes: number;
+  top: { name: string; skill_md_bytes: number | null; index_line_bytes: number }[];
+}
+
+export interface ContextBudgetResponse {
+  model: string;
+  platform: string;
+  context: ContextBudget;
+  skills: SkillsBloatSummary;
 }
 
 export interface CuratorStatus {

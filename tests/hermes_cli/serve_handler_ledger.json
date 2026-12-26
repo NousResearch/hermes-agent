@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 392
+   "undecided": 393
   },
   "rpc": {
    "authority": 128,
@@ -157,6 +157,7 @@
   {"current_path": "hermes_cli.web_routers.transfer:read_dashboard_backup_chunk", "decision": "undecided", "handler": "GET /api/ops/backup/chunk", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:download_dashboard_backup", "decision": "undecided", "handler": "GET /api/ops/backup/download", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_checkpoints", "decision": "undecided", "handler": "GET /api/ops/checkpoints", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.status:get_context_budget", "decision": "undecided", "handler": "GET /api/ops/context-budget", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.ops:list_hooks", "decision": "undecided", "handler": "GET /api/ops/hooks", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:list_receivable_names", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.transfer:transfer_profiles_status", "decision": "undecided", "handler": "GET /api/ops/transfer/profiles/status", "kind": "http", "ref": ""},

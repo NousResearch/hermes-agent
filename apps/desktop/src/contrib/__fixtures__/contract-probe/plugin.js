@@ -212,6 +212,7 @@ export default {
       { id: 'composer-leading', area: COMPOSER_AREAS.leading, render: () => marker('composer.leading', '◆') },
       { id: 'composer-actions', area: COMPOSER_AREAS.actions, render: () => marker('composer.actions', '◇') },
       { id: 'composer-middleware', area: COMPOSER_AREAS.middleware, data: { handler: draft => draft } },
+      { id: 'composer-keydown', area: COMPOSER_AREAS.keydown, data: { handler: () => false } },
       {
         id: 'composer-attachments',
         area: COMPOSER_AREAS.attachments,

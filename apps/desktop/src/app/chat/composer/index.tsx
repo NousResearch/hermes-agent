@@ -105,6 +105,7 @@ import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
+import { composerSwallowsKeydown, pluginClaimsComposerKey } from './keydown-guards'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
@@ -1091,25 +1092,9 @@ export const ChatBar = memo(function ChatBar({
       return
     }
 
-    // PageUp/PageDown: the composer is a single-line contentEditable — these
-    // keys have no text-editing purpose, and letting their default bubble to
-    // the browser's scroll-the-nearest-scrollable-ancestor behavior breaks the
-    // chat layout in the desktop pane tree (large blank area, sidebar pushed
-    // off-screen — #49978). Swallow the default here; the global
-    // conversation.scrollPageUp/Down keybind turns the intent into an
-    // explicit, focused-transcript page instead.
-    if (event.key === 'PageUp' || event.key === 'PageDown') {
-      event.preventDefault()
-
-      return
-    }
-
-    // macOS Chinese IME (and some 3rd-party IMEs on Windows) emit Enter with
-    // keyCode 229 (legacy VK_PROCESSKEY) while isComposing is already false.
-    // The compositionend has fired but the keydown still carries 229, signalling
-    // "this Enter is an IME commit, not a user send".  If we let it through,
-    // the message fires before the committed text is fully in the DOM.
-    if (event.key === 'Enter' && event.keyCode === 229) {
+    // PageUp/PageDown and a stale-IME Enter (keyCode 229) never reach the
+    // editing branches below.
+    if (composerSwallowsKeydown(event)) {
       return
     }
 
@@ -1366,6 +1351,12 @@ export const ChatBar = memo(function ChatBar({
         }
       }
 
+      return
+    }
+
+    // Plugin key seam (#170448): a `composer.keydown` contribution runs before
+    // the built-in Enter / Ctrl(Cmd)+Enter branches and may claim the key.
+    if (pluginClaimsComposerKey(event, sessionId)) {
       return
     }
 

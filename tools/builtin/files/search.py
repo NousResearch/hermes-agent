@@ -571,6 +571,13 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
     )
 
 
+def _path_order_key(path: str) -> list[str]:
+    """``rg --sort=path`` order: entries compared one path component at a time, so ``a/b``
+    sorts before ``a-c`` (a plain string sort puts ``-`` before ``/``). A backslash is a
+    separator only on Windows; on POSIX it is a legal filename character."""
+    return (path.replace("\\", "/") if os.name == "nt" else path).split("/")
+
+
 def _posix_roots(roots: list[str]) -> bool:
     """Darwin-only: every root is POSIX-shaped (no drive letter / backslash)."""
     return sys.platform == "darwin" and all(
@@ -1148,7 +1155,7 @@ class Searcher:
         ]
 
     def _search_directories_with_find(
-        self, pattern: str, path: str, fetch_limit: int
+        self, pattern: str, path: str, fetch_limit: int, by_path: bool = False
     ) -> tuple[list[str], Optional[str]]:
         """Return matching descendant directories using find, if available.
 
@@ -1205,7 +1212,8 @@ class Searcher:
             if self._root_under_hidden_dir(path):
                 dirs = self._filter_hidden_descendants(dirs, Path(path))
             dirs = self._filter_gitignored_paths(dirs, path)
-        return self._sort_paths_by_mtime(dirs)[:fetch_limit], limit_reason
+        ordered = sorted(dirs, key=_path_order_key) if by_path else self._sort_paths_by_mtime(dirs)
+        return ordered[:fetch_limit], limit_reason
 
     def _search_files(self, pattern: str, path: str | list[str], limit: int, offset: int,
                       order: str = "discovery") -> SearchResult:
@@ -1346,7 +1354,11 @@ class Searcher:
             if capability_error:
                 return SearchResult(error=capability_error)
         rg = self._quote_executable(rg_executable)
+        # One path order, so offset pages never overlap (see _search_with_rg for the broad-root exception).
+        by_path = order != "modified" and not any(self._is_broad_local_search_root(root) for root in roots)
         sort_arg = " --sortr=modified" if order == "modified" else ""
+        if by_path:
+            sort_arg = " --sort=path"
         root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
         cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
@@ -1398,11 +1410,15 @@ class Searcher:
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
         if limit_reason != "search_timeout" and isinstance(path, str):
-            dirs, directory_limit_reason = self._search_directories_with_find(glob_pattern, path, fetch_limit)
+            dirs, directory_limit_reason = self._search_directories_with_find(
+                glob_pattern, path, fetch_limit, by_path=by_path)
             if dirs:
                 existing = set(all_files)
-                merged_entries = self._sort_paths_by_mtime(
-                    all_files + [d for d in dirs if d not in existing])
+                combined = all_files + [d for d in dirs if d not in existing]
+                # Path-ordered paging merges in rg's own order, or each offset slices a
+                # different mtime ordering of a differently bounded list.
+                merged_entries = (sorted(combined, key=_path_order_key) if by_path
+                                  else self._sort_paths_by_mtime(combined))
                 # Under exact modified order rg is authoritative for files;
                 # the merged view keeps the newest-first contract globally.
                 all_files = merged_entries
@@ -1472,6 +1488,12 @@ class Searcher:
         if not rg_executable:
             return SearchResult(error="Content search requires ripgrep (rg).")
         cmd_parts = [self._quote_executable(rg_executable), "--line-number", "--no-heading", "--with-filename"]
+        # rg's parallel walk emits files in a different order every run, so the first N lines behind
+        # ``offset`` paging held a different set each call: page 2 repeated or skipped page-1 hits.
+        # --sort=path makes every page a slice of one list. It gives up the parallel walk, which costs
+        # most at $HOME/filesystem-root scale, so those roots keep discovery order.
+        if not self._is_broad_local_search_root(path):
+            cmd_parts.append("--sort=path")
         # Giant-single-line containment (cline#13525): a match inside a multi-MB
         # single-line dump makes rg emit the ENTIRE line (``head -n`` counts lines).
         # --max-columns bounds each printed line at the rg layer; --max-columns-preview

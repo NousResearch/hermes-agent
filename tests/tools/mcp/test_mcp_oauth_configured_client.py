@@ -15,7 +15,7 @@ import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state
 from tools.mcp.auth import HermesTokenStorage, login_device, prepare_oauth_config
-from tools.mcp.auth.flows import OAuthNonInteractiveError
+from tools.mcp.auth.flows import OAuthClientRejectedError, OAuthNonInteractiveError
 
 pytest.importorskip("mcp.client.auth.oauth2")
 
@@ -918,3 +918,38 @@ def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite
     srv.connect(held)  # its first read is the rewritten record; it signs in again
     assert srv.token_posts == [("https://as1.example.com", "configured", True)] * 2
     assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
+
+
+class _RotatingSecretServer(_MovingAuthServer):
+    """``_MovingAuthServer`` whose token endpoint accepts only ``accepted`` as the client secret."""
+
+    accepted = _MovingAuthServer.SECRET
+
+    def _handle(self, request):
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()} if request.url.path == "/token" else {}
+        if form and self.accepted not in (form.get("client_secret"), *self._basic_secret(request.headers.get("authorization", ""))):
+            return self.httpx2.Response(401, json={"error": "invalid_client"}, request=request)
+        return super()._handle(request)
+
+
+def test_rotated_client_secret_keeps_the_sign_in(hermes_home, monkeypatch) -> None:
+    """The provider rotates the secret of the configured client. While config still has the old one the
+    error names the rejected client and the sign-in stays on disk; with the new one the stored refresh
+    token is used, no browser sign-in. A new ``client_id`` still discards the tokens."""
+    from tools.mcp.auth.flows import _make_redirect_handler
+
+    srv = _RotatingSecretServer(hermes_home, monkeypatch)
+    srv.refresh_tokens = True
+    srv.connect()
+    srv.expire_tokens()
+    srv.accepted = "rotated"
+    background = srv.provider()
+    background._hermes_preregistered = True  # as the manager builds it for a configured client_id
+    background.context.redirect_handler = _make_redirect_handler(0)  # the real one: no terminal to sign in from
+    with pytest.raises(OAuthClientRejectedError, match="client_secret"):
+        srv.connect(background)
+    srv.configured_secret = "rotated"
+    srv.connect()
+    assert srv.grants == ["authorization_code", "refresh_token"]
+    srv.provider(client_id="another-client")
+    assert not HermesTokenStorage(srv.name)._tokens_path().exists()

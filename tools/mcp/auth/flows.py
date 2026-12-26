@@ -216,6 +216,10 @@ class OAuthNonInteractiveError(RuntimeError):
     """Raised when OAuth requires browser interaction in a non-interactive env."""
 
 
+class OAuthClientRejectedError(OAuthNonInteractiveError):
+    """The token endpoint rejected the ``client_id``/``client_secret`` from config: a sign-in cannot fix it."""
+
+
 # Interactivity gates for OAuth stdin prompts. ContextVars, NOT threading.local: background
 # discovery sets them on its own thread while connect+OAuth runs on the `mcp-event-loop` thread
 # via run_coroutine_threadsafe, which copies the calling context into the coroutine. `forced`
@@ -845,21 +849,18 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
         return metadata_cls.model_validate(metadata_kwargs)
 
 
-def _invalidate_tokens_on_client_change(
-    storage: HermesTokenStorage, new_client_id: str, new_client_secret: str | None) -> None:
-    """Drop cached tokens when the configured client identity changes: tokens minted under the old
-    ``client_id`` fail refresh with ``invalid_client``, and pre-registered clients are exempt from
-    auto-poison, so stale tokens would wedge every request until a manual wipe. Compares on-disk
-    ``client.json`` BEFORE it is overwritten; a matching identity is a no-op.
-
-    Matching identity is a no-op so live sessions and valid tokens are preserved. Port of
-    cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
+def _invalidate_tokens_on_client_change(storage: HermesTokenStorage, new_client_id: str) -> None:
+    """Drop cached tokens when the configured ``client_id`` changes: a refresh token belongs to the client
+    it was issued to (RFC 6749 §6), and pre-registered clients are exempt from auto-poison, so stale
+    tokens would wedge every request until a manual wipe. Compares on-disk ``client.json`` BEFORE it is
+    overwritten. A new ``client_secret`` for the same client (rotated, or a typo corrected) keeps the
+    tokens: they refresh with it.
     """
     existing = _read_json(storage._client_info_path())
     if not isinstance(existing, dict):
         return
     old_client_id = existing.get("client_id")
-    if not old_client_id or (old_client_id == new_client_id and (existing.get("client_secret") or None) == (new_client_secret or None)):
+    if not old_client_id or old_client_id == new_client_id:
         return
     removed = False
     for path in (storage._tokens_path(), storage._meta_path()):
@@ -894,7 +895,7 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         return
     if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
         storage.record_configured_client_evidence()
-    _invalidate_tokens_on_client_change(storage, client_id, cfg.get("client_secret"))
+    _invalidate_tokens_on_client_change(storage, client_id)
     info_dict: dict[str, Any] = {
         "client_id": client_id,
         "redirect_uris": [_resolve_redirect_uri(cfg, cfg["_resolved_port"])],

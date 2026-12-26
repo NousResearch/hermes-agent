@@ -22,7 +22,7 @@ import anyio
 
 from tools.mcp.auth import flows as _auth_flows
 from tools.mcp.auth import storage as _auth_storage
-from tools.mcp.auth.flows import OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
+from tools.mcp.auth.flows import OAuthClientRejectedError, OAuthNonInteractiveError, _is_interactive, force_interactive_oauth
 from tools.mcp.auth.storage import HermesTokenStorage, _get_token_dir, _model_json, _safe_filename, _write_json, remove_oauth_tokens
 from tools.mcp.models import _sanitize_error
 
@@ -508,6 +508,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # server, the device flow registered instead, or a (re)load read a record Hermes did not write
         # from config. Whatever client_id such a record was handed, it never binds the configured client.
         self._hermes_configured_client_refused = False
+        # The token endpoint answered invalid_client to the configured registration in this request.
+        self._hermes_configured_client_rejected = False
         # A refresh token set aside because no metadata could say where it would go; reloaded from disk,
         # and discovery retried, once a token request is due (``async_auth_flow``).
         self._hermes_grant_set_aside = False
@@ -1251,11 +1253,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
 
     async def _maybe_flag_poisoned_client(self, response: Any) -> None:
         try:
-            if (
-                self._hermes_preregistered
-                or getattr(response, "status_code", None) not in (400, 401)
-                or not await self._is_invalid_client_at_token_endpoint(response)
-            ):
+            if (getattr(response, "status_code", None) not in (400, 401)
+                    or not await self._is_invalid_client_at_token_endpoint(response)):
+                return
+            if self._hermes_preregistered:
+                self._hermes_configured_client_rejected = True
                 return
             storage = self._hermes_storage()
             cimd_url = getattr(self.context, "client_metadata_url", None)
@@ -1361,7 +1363,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except Exception as exc:
             self._log_nonfatal("pre-flow disk-watch", exc)
         inner = self._drive_sdk_auth_flow(request)
-        resource_lock_released = retry_after_concurrent_auth = False
+        resource_lock_released = retry_after_concurrent_auth = self._hermes_configured_client_rejected = False
         sent_access_token = None
         try:
             outgoing = await inner.__anext__()
@@ -1396,6 +1398,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 outgoing = await inner.asend(incoming)
         except StopAsyncIteration:
             self._persist_oauth_metadata_if_changed()
+        except OAuthNonInteractiveError as exc:
+            if not self._hermes_configured_client_rejected:
+                raise
+            raise OAuthClientRejectedError(
+                f"MCP OAuth '{self._hermes_server_name}': the authorization server rejected the configured OAuth "
+                "client (invalid_client). Check oauth.client_id and oauth.client_secret for this server in "
+                "config.yaml; the saved sign-in is kept and works again once they are right."
+            ) from exc
         finally:
             if resource_lock_released:
                 with anyio.CancelScope(shield=True):

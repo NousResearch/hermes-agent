@@ -996,6 +996,8 @@ Valid installs continue to use their source adapter’s existing synchronous fet
 
 Skills you have edited locally (the on-disk content no longer matches the hash recorded at install time) are **skipped** by `hermes skills update` so your changes are never silently overwritten. Pass `--force` to replace them with the upstream version anyway.
 
+A skill that has lost files recorded at install time (for example after an interrupted update) is reported as `incomplete`, and `check` names the missing files. `hermes skills update <name> --force` reinstalls it even when upstream has nothing newer; this also replaces any edits you made to it.
+
 :::tip[GitHub rate limits]
 Skills hub operations use the GitHub API, which has a rate limit of 60 requests/hour for unauthenticated users. An install costs about two API calls (the repo and its file tree); the skill's files themselves download from `raw.githubusercontent.com`, which the limit does not count. If you see rate-limit errors during install or search, set `GITHUB_TOKEN` in your `.env` file to increase the limit to 5,000 requests/hour. The error message includes an actionable hint when this happens.
 :::

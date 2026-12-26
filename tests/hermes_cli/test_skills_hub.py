@@ -818,6 +818,28 @@ def test_do_update_unmodified_skill_updates_normally(monkeypatch, tmp_path):
     assert "Updated 1 skill(s)" in sink.getvalue()
 
 
+@pytest.mark.parametrize("status", ["incomplete", "update_available"])
+def test_do_update_repairs_missing_files_only_with_force(monkeypatch, tmp_path, status):
+    """#171735: files lost from an install were called the user's "local edits", and with no newer
+    upstream version even --force found nothing to do."""
+    import tools.skills_hub_install as hub_install
+    console, sink, installs = _update_env(monkeypatch, tmp_path, edit_after_install=True)
+    [row] = hub_install.check_for_skill_updates()
+    monkeypatch.setattr(hub_install, "check_for_skill_updates", lambda **_kwargs: [
+        {**row, "status": status, "missing_files": ["scripts/run.sh"]}])
+
+    do_update(console=console)
+
+    out = sink.getvalue()
+    assert installs == []
+    assert "scripts/run.sh" in out and "hermes skills update hub-skill --force" in out
+    assert "local edits" not in out and "Updated" not in out
+
+    do_update(console=console, force=True)
+
+    assert installs == ["someone/hub-skill"]
+
+
 def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeypatch):
     """#163537: a pinned update of a slash-free lock identifier must not go back through
     short-name search. The source already fetched it for ``skills check``; when the

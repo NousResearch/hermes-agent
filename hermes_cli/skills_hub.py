@@ -1238,6 +1238,17 @@ def _print_revoked(c: Console, rows: list[dict]) -> bool:
     return bool(reasons)
 
 
+def _print_incomplete(c: Console, rows: list[dict]) -> None:
+    """Name the installed files each row lost, and the repair where the source can still serve one."""
+    for row in rows:
+        if missing := row.get("missing_files"):
+            more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+            repair = (f" Reinstall it, replacing any edits, with: hermes skills update {row['name']} --force"
+                      if row["status"] in {"incomplete", "update_available"} else "")
+            c.print(f"Incomplete: {row['name']} — missing {', '.join(missing[:3])}{more}.{repair}",
+                    style="yellow", markup=False, emoji=False, soft_wrap=True)
+
+
 def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> None:
     """Check hub-installed skills for upstream updates."""
     from tools.skills_hub_install import check_for_skill_updates
@@ -1253,6 +1264,7 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
     update_count = sum(1 for entry in results if entry.get("status") == "update_available")
     c.print(f"[dim]{update_count} update(s) available across {len(results)} checked skill(s)[/]\n")
     _print_revoked(c, results)
+    _print_incomplete(c, results)
     for entry in results:
         if entry.get("status") == "source_unsearched":
             c.print(f"[yellow]Not checked:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
@@ -1287,7 +1299,8 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     rmtree-replaces the directory). Those are skipped by default and only overwritten when ``force=True``.
     Mirrors the user-modified protection bundled skills already get from ``hermes update`` (ported from
     paperclipai/paperclip#10978's explicit-merge-mode rule: destructive replacement must be an explicit
-    caller choice, never a rerun default).
+    caller choice, never a rerun default). An install that lost files is skipped the same way, since it may
+    hold edits too; ``force`` reinstalls it even when upstream has nothing newer.
     """
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import check_for_skill_updates
@@ -1297,9 +1310,12 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     for entry in checked:
         if entry.get("status") == "source_unsearched":
             c.print(f"[yellow]Not updated:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
-    updates = [entry for entry in checked if entry.get("status") == "update_available"]
+    damaged = [] if force else [entry for entry in checked if entry.get("missing_files")]
+    _print_incomplete(c, damaged)
+    updates = [entry for entry in checked
+               if entry.get("status") in {"update_available", "incomplete"} and entry not in damaged]
     if not updates:
-        if not any(entry.get("status") == "source_unsearched" for entry in checked):
+        if not damaged and not any(entry.get("status") == "source_unsearched" for entry in checked):
             c.print("[dim]No updates available.[/]\n")
         return False if _print_revoked(c, checked) else None
 

@@ -87,6 +87,7 @@ The terminal tool can execute commands in different environments:
 | `ssh` | Remote server | Sandboxing, keep agent away from its own code |
 | `singularity` (plugin) | HPC containers | Cluster computing, rootless |
 | `sprites` (plugin) | Stateful Fly.io cloud sandbox | Persistent cloud environments with checkpoint & restore |
+| `e2b` (plugin) | E2B cloud sandbox | Cloud execution with pause/resume persistence |
 | `modal` | Cloud execution | Serverless, scale |
 | `daytona` | Cloud sandbox workspace | Persistent remote dev environments |
 | `vercel_sandbox` | Vercel Sandbox cloud microVM | Cloud execution with snapshot-backed filesystem persistence |
@@ -96,7 +97,7 @@ The terminal tool can execute commands in different environments:
 ```yaml
 # In ~/.hermes/config.yaml
 terminal:
-  backend: local    # or: docker, ssh, modal, daytona, vercel_sandbox, or a plugin backend (singularity, sprites)
+  backend: local    # or: docker, ssh, modal, daytona, vercel_sandbox, or a plugin backend (singularity, sprites, e2b)
   cwd: "."          # Working directory
   timeout: 180      # Command timeout in seconds
 ```
@@ -178,6 +179,18 @@ hermes plugins install NousResearch/hermes-plugin-sprites --enable
 hermes config set terminal.backend sprites
 # Add SPRITES_TOKEN to ~/.hermes/.env
 ```
+
+### E2B
+
+A plugin ([`e2b`](https://github.com/e2b-dev/hermes-plugin-e2b)) that runs terminal, file, and `execute_code` calls in [E2B](https://e2b.dev) cloud sandboxes. A persistent sandbox is reconnected on the next command rather than recreated, so installed packages and files written to the workspace survive between calls.
+
+```bash
+hermes plugins install e2b-dev/hermes-plugin-e2b --enable
+hermes config set terminal.backend e2b
+# Add E2B_API_KEY to ~/.hermes/.env
+```
+
+The install asks before it adds the plugin's Python dependency (`e2b>=2.46,<3`); run `pip install 'e2b>=2.46,<3'` yourself if you would rather manage it.
 
 ### Modal (Serverless Cloud)
 

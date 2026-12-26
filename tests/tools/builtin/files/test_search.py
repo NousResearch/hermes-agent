@@ -567,5 +567,5 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     result = ShellFileOperations(env).search("*.py", path="/repo", target="files")
     rg_commands = [c for c in env.commands if "--files" in c]
     assert result.files
-    assert "'/c/remote-tools/rg' --files" in rg_commands[0]
+    assert "'/c/remote-tools/rg' --no-config --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]

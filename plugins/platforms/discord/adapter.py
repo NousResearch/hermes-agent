@@ -6208,7 +6208,7 @@ def _define_discord_view_classes() -> None:
             # Don't pop: the gateway text-intercept needs the entry until the user types.
             try:
                 from approval.clarify_gateway import mark_awaiting_text
-                mark_awaiting_text(self.clarify_id)
+                mark_awaiting_text(self.clarify_id, literal=True)
             except Exception as exc:
                 logger.warning("Discord clarify mark_awaiting_text failed (id=%s): %s", self.clarify_id, exc)
             display_name = getattr(getattr(interaction, "user", None), "display_name", "user")

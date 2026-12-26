@@ -133,18 +133,19 @@ const hand = {
   cloudAccountId: link.accountId, cloudMachineId: link.machineId
 }
 
-test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
+test.each(['linked', 'linked, id left out', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
   const { root, userData } = scratch()
   const store = storeFor(root, userData)
   const { url } = hand
   writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
   const cache = createNativeTokenCache(store.nativeTokenIo(), u => u)
-  const linked = mode === 'linked'
+  const linked = mode.startsWith('linked')
   cache.store(url, { ...tokenSet('before'), loginId: linked ? 'native:A' : undefined })
   const coordinator = createNativeAccessTokenCoordinator({
     loadTokens: cache.load, clearTokens: cache.clear, storeTokens: cache.store,
     commitRefresh: cache.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => true,
-    isRefreshAuthRejection: () => false, refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: old.loginId })
+    isRefreshAuthRejection: () => false,
+    refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: mode === 'linked' ? old.loginId : undefined })
   })
   const logins = new RemoteLogins(() => {}, cache)
   const first = logins.dial(url, 'test')
@@ -163,11 +164,15 @@ test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves 
     cache.store(url, tokenSet('other'))
     assert.throws(() => logins.dial(url, 'test'))
   }
+  const post = vi.fn(async (_url: string, _body: unknown) => ({ revoked: true }))
   const result = await logins.logout(url, {
-    clear: coordinator.clearTokens, cloud: () => false, post: async () => ({ revoked: true }),
+    clear: coordinator.clearTokens, cloud: () => false, post,
     clearCookies: async () => true, liveCookies: async () => false
   })
   assert.equal(result.remoteConfirmed, linked)
+  assert.deepEqual(post.mock.calls.map(call => call[1]), linked
+    ? [{ token: 'rt-rotated', access_token: 'rotated', login_id: 'native:A' }]
+    : [])
   assert.equal(loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken, mode === 'legacy replacement' ? 'other' : undefined)
 })
 

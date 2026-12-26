@@ -1169,3 +1169,25 @@ def test_hub_install_strips_catalog_markers_from_the_bundle(spelling):
     ok, message = uninstall_skill('managed')
     assert ok, message
     assert not install_dir.exists()
+
+
+def test_ownership_check_inspects_only_skills_that_carry_a_marker(monkeypatch):
+    """Every skill write runs ``refuse`` over the whole library: a skill with no marker costs one marker look."""
+    from hermes_cli.skill_catalog import provenance
+
+    root = get_hermes_home() / 'skills'
+    for name in ('cat/plain-a', 'cat/plain-b', 'cat/marked'):
+        (root / name).mkdir(parents=True)
+        (root / name / 'SKILL.md').write_text('---\nname: x\ndescription: d\n---\nbody')
+    (root / 'cat/marked' / provenance.MARKER).write_text('{}')
+    inspected, real = set(), Path.is_file
+
+    def is_file(self, *args, **kwargs):
+        if self.name == 'SKILL.md':
+            inspected.add(self.parent.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'is_file', is_file)
+    provenance.refuse(root / 'cat/plain-a')
+    assert 'marked' in inspected
+    assert not {'plain-a', 'plain-b'} & inspected

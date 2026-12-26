@@ -23,7 +23,9 @@ from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
+from agent.intent_ack_wording import ACTION_RE, FUTURE_RE, WORKSPACE_RE, waits_on_user
 from agent.agent_init_session import agent_interface
+from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
@@ -816,12 +818,10 @@ def drop_thinking_only_and_merge_users(
         content = _UNMERGEABLE
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
-        if content is _UNMERGEABLE:
+        if prev is None or content is _UNMERGEABLE:
             merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
-            merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
-            if m.get("_delegated_brief"):  # prefill can end on a user row
-                merged[-1]["_delegated_brief"] = True
+            merged[-1] = merged_user_copy(prev, m, content)
             merges += 1
     if dropped == 0 and merges == 0:
         return messages
@@ -1102,8 +1102,8 @@ def dump_api_request_debug(
         dump_file = agent.logs_dir / f"request_dump_{safe_sid}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
         # Redact secrets first (this fires on every API error with the full request body), leaf-wise:
         # a whole-JSON pass can eat a string's closing quote and the dump would be dropped.
-        from agent.redact_structured import redact_structured
-        _redacted_payload = redact_structured(dump_payload)
+        from agent.redact_structured import omit_base64, redact_structured
+        _redacted_payload = redact_structured(omit_base64(dump_payload))
         atomic_json_write(dump_file, _redacted_payload, default=str)
         agent._vprint(f"{agent.log_prefix}🧾 Request debug dump written to: {dump_file}")
         if env_var_enabled("HERMES_DUMP_REQUEST_STDOUT"):
@@ -1625,7 +1625,7 @@ def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
     """Resolve ``(api_mode, base_url, destination_capabilities)`` for the switch target."""
     from hermes_cli.providers import determine_api_mode, is_actual_route
-    from agent.native_compaction import resolve_native_compaction_capabilities
+    from agent.compaction.native_compaction import resolve_native_compaction_capabilities
     from hermes_cli.models import opencode_provider_family
     # Pass model so dual-wire providers (Nous Portal anthropic/* -> Messages) resolve correctly.
     if not api_mode:
@@ -1840,7 +1840,7 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
         raise
     # Outside the rollback guard: a probe hiccup must not undo a good switch. Eager, so the aux
     # clamp lands before the first compaction on the new window, not after it (#114707).
-    from agent.conversation_compression_feasibility import revalidate_compression_feasibility
+    from agent.compaction.conversation_compression_feasibility import revalidate_compression_feasibility
     revalidate_compression_feasibility(agent)
 
 
@@ -2583,17 +2583,6 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     return _realign_tool_result_names(_dedupe_tool_call_ids(_pair_tool_calls_positionally(messages)))
 
 
-_ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")
-_ACK_ACTION_MARKERS = (
-    "look into", "look at", "inspect", "scan", "check", "analyz", "review", "explore", "read", "open",
-    "run", "test", "fix", "debug", "search", "find", "walkthrough", "report back", "summarize",
-)
-_ACK_WORKSPACE_MARKERS = (
-    "directory", "current directory", "current dir", "cwd", "repo", "repository", "codebase",
-    "project", "folder", "filesystem", "file tree", "files", "path",
-)
-
-
 def looks_like_codex_intermediate_ack(
     agent, user_message: Any, assistant_content: str, messages: list[dict[str, Any]],
     require_workspace: bool = True,
@@ -2608,6 +2597,8 @@ def looks_like_codex_intermediate_ack(
         return False
     assistant_text = agent._strip_think_blocks(assistant_content or "").strip().lower()
     if not assistant_text or len(assistant_text) > 1200:
+        return False
+    if waits_on_user(assistant_text):
         return False
     # Some tool-using providers narrate the next action in terse log style: "Brief written. Creating the
     # session now." Bare gerunds are too ambiguous ("Reading the traceback explains the failure" is a final
@@ -2730,11 +2721,9 @@ def looks_like_codex_intermediate_ack(
                 continue
             has_pronounless_action = True
             break
-    if not (_ACK_FUTURE_RE.search(assistant_text) or has_pronounless_action):
+    if not (FUTURE_RE.search(assistant_text) or has_pronounless_action):
         return False
-    if not has_pronounless_action and not any(
-        marker in assistant_text for marker in _ACK_ACTION_MARKERS
-    ):
+    if not has_pronounless_action and not ACTION_RE.search(assistant_text):
         return False
     # Opted-in (all-api_mode) path: future-ack + action verb + no prior tool call suffices.
     if not require_workspace:
@@ -2744,10 +2733,10 @@ def looks_like_codex_intermediate_ack(
     from agent.codex_responses_adapter import _summarize_user_message_for_log
     user_text = _summarize_user_message_for_log(user_message).strip().lower()
     return (
-        any(marker in user_text for marker in _ACK_WORKSPACE_MARKERS)
+        bool(WORKSPACE_RE.search(user_text))
         or "~/" in user_text
         or "/" in user_text
-        or any(marker in assistant_text for marker in _ACK_WORKSPACE_MARKERS)
+        or bool(WORKSPACE_RE.search(assistant_text))
     )
 
 
@@ -2820,7 +2809,7 @@ def trailing_continue_intent(text: str) -> bool:
     t = (text or "").strip()
     if not t or len(t) > _TRAILING_CONTINUE_INTENT_MAX_CHARS:
         return False
-    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:]))
+    return bool(_TRAILING_CONTINUE_INTENT_RE.search(t[-160:])) and not waits_on_user(t)
 
 
 # Broader tail detector for PROMOTED REASONING only (reasoning-only clean stop with tools offered

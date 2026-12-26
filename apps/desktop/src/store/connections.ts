@@ -49,7 +49,6 @@ import {
 import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/session-open-intent'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import { isPeerInstanceWindow, isRestartedWindow, windowProfileOverride } from '@/store/windows'
-import { activateConnectionSkins } from '@/themes/backend-sync'
 
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
@@ -128,10 +127,8 @@ const $activeConnectionProfile = computed(
 // request scope (setApiRequestConnection) moved, so the refetches land on the
 // backend the tags now name. `listen` (not `subscribe`) skips the mount-time
 // fire, and the computed dedupes equal ids, so this only runs on a real switch.
-$activeConnectionId.listen(id => {
+$activeConnectionId.listen(() => {
   invalidateProfileScopedQueries()
-  // Same-named custom skins on two gateways: the picked one paints its own palettes.
-  activateConnectionSkins(id)
   // The star map is a scan of one backend's skills and memory; same-named
   // profiles on two gateways are different graphs.
   resetStarmapGraph()

@@ -85,6 +85,7 @@ export const zhHantArtifacts = {
     largeBody: (label, size) => `${label} 大小為 ${size}。載入大檔案可能需要片刻。`,
     previewAnyway: '仍然預覽',
     truncated: '預覽已依大小上限截斷。',
+    notUtf8: '此檔案不是 UTF-8 編碼，部分字元無法顯示，因此在此處為唯讀。',
     noInlineTitle: '沒有行內預覽',
     noInlineBody: mimeType => `${mimeType || '此檔案類型'} 仍可作為脈絡附件。`,
     edit: '編輯',

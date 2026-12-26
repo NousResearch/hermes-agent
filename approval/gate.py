@@ -938,7 +938,7 @@ def _gateway_notify_cb(session_key: str):
 
 
 def _ask_result_approver(spec, command: str, description: str, keys: list[str], *, findings=None,
-                         effect: Any = None, once_only: bool = False) -> dict | None:
+                         effect: Any = None, once_only: bool = False, preview=None) -> dict | None:
     route = get_current_session_key()
     if (not approval_context.is_executing_result_owner(route) or _is_single_query_approval_context()
             or not _is_unattended_turn_approval_context() or detached_fork_origin()):
@@ -958,7 +958,8 @@ def _ask_result_approver(spec, command: str, description: str, keys: list[str], 
         return _approved()
     return _human_decision(spec, command=command, description=description, pattern_key=keys[0],
                            pattern_keys=keys, session_key=route, approval_callback=None,
-                           is_cli=False, is_gateway=True, is_ask=False, effect=effect, once_only=once_only)
+                           is_cli=False, is_gateway=True, is_ask=False, effect=effect, once_only=once_only,
+                           preview=preview)
 
 
 def _pending_result(spec, session_key: str, *, command: str, description: str,
@@ -1613,7 +1614,7 @@ def _run_approval_gate(
         contexts, denial = _unattended_scan()
         if denial is not None:
             if answer := _ask_result_approver(_ACTION_GATE, display_target, description, pattern_keys or [pattern_key],
-                                               effect=effect, once_only=once_only):
+                                               effect=effect, once_only=once_only, preview=preview):
                 return answer
             message = deny_messages[denial.name]
             if not message and denial.name == "unattended":

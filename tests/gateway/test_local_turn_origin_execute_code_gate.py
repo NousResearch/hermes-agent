@@ -210,7 +210,7 @@ async def test_result_turn_honours_the_owners_session_answer(tmp_path, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['approve', 'generation', 'notifier', 'profile', 'fork', 'once-only'])
+@pytest.mark.parametrize('case', ['approve', 'generation', 'notifier', 'profile', 'fork', 'once-only', 'file-write'])
 async def test_result_turn_replaces_only_its_own_unattended_refusal(tmp_path, monkeypatch, case):
     from agent.runtime_scope import bind_profile_scope
     from agent.turn_facade import bind_detached_fork_origin
@@ -218,8 +218,13 @@ async def test_result_turn_replaces_only_its_own_unattended_refusal(tmp_path, mo
     from tools.connectors.effects import Effect
 
     effect = Effect(action='send', recipients=('ana@example.com',))
+    file_diff = {'path': '~/.ssh/config', 'diff': '+Host box'}
 
     def ask(authority, sid, route):
+        if case == 'file-write':
+            return [gate._run_approval_gate(
+                pattern_key='ssh_config_write', description='Write to SSH config', display_target='<write to ~/.ssh/config>',
+                autoapprove_log_prefix='write', preview=lambda label: ('edit ~/.ssh/config', file_diff))]
         if case == 'once-only':
             gate.approve_session(route, f'plugin_rule:mail#{effect.fingerprint()}')
             return [gate.request_tool_approval('mail', 'send', rule_key='mail', effect=effect)]
@@ -235,6 +240,11 @@ async def test_result_turn_replaces_only_its_own_unattended_refusal(tmp_path, mo
 
     decisions, cards = await _local_result_turn(tmp_path, monkeypatch, 'completion', ask,
                                                unattended='approve' if case == 'approve' else 'deny')
+    if case == 'file-write':
+        (card,) = cards
+        assert (card['command'], card['file_diff']) == ('edit ~/.ssh/config', file_diff)
+        assert decisions[0]['approved']
+        return
     if case == 'once-only':
         (card,) = cards
         assert card['effect'] == effect.to_wire()

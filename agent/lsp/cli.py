@@ -26,6 +26,8 @@ _SUBCOMMANDS = [
      lambda a: _cmd_install_all(getattr(a, "include_manual", False))),
     ("restart", "Tear down running LSP clients (next edit re-spawns)", None, lambda a: _cmd_restart()),
     ("which", "Print binary path for a server", ("server", {"help": "Server id"}), lambda a: _cmd_which(a.server)),
+    ("inspect", "Show a file's disk diagnostics, plus an editor's own inspections with --editor-mcp",
+     ("file", {"help": "File to inspect"}), lambda a: _cmd_inspect(a.file, getattr(a, "editor_mcp", None))),
 ]
 _COMMANDS = {name: handler for name, _, _, handler in _SUBCOMMANDS}
 
@@ -42,6 +44,9 @@ def register_subparser(subparsers: argparse._SubParsersAction) -> None:
         p = sub.add_parser(name, help=help_text)
         if arg is not None:
             p.add_argument(arg[0], **arg[1])
+        if name == "inspect":
+            p.add_argument("--editor-mcp", metavar="NAME", default=None,
+                           help="Also read this mcp_servers entry's editor inspections (read-only tools only)")
     parser.set_defaults(func=run_lsp_command)
 
 
@@ -202,6 +207,74 @@ def _cmd_which(server_id: str) -> int:
         return 0
     sys.stderr.write(f"{server_id}: not installed\n")
     return 1
+
+
+def _cmd_inspect(file: str, editor_mcp: Optional[str]) -> int:
+    """Disk LSP diagnostics for ``file``; with ``editor_mcp`` also that editor's own inspections."""
+    from agent.lsp import editor_inspections, get_service
+    from agent.lsp.servers import find_server_for_file
+    abs_path = os.path.abspath(file)
+    if not os.path.isfile(abs_path):
+        sys.stderr.write(f"not a file: {file}\n")
+        return 2
+    rel_path = os.path.relpath(abs_path)
+    server = find_server_for_file(abs_path, _all_servers())
+    svc = get_service()
+    lsp_diags = None  # None = no disk verdict: say so instead of printing an empty (clean-looking) block
+    if server is None:
+        label = "no language server for this file type"
+    elif svc is None or not svc.enabled_for(abs_path):
+        label = f"{server.server_id} not running here (LSP disabled, not a git workspace, or server missing)"
+    else:
+        label, lsp_diags = server.server_id, svc.get_diagnostics_sync(abs_path, delta=False)
+    editor = _editor_inspection(editor_mcp, abs_path, rel_path) if editor_mcp else None
+    print(editor_inspections.render(rel_path, lsp_diags, editor, lsp_label=label))
+    return 0
+
+
+def _editor_inspection(name: str, abs_path: str, rel_path: str):
+    """Call the named server's read-only inspection tool for one file; any failure is 'unavailable'."""
+    import asyncio
+    from agent.lsp.editor_inspections import READ_TOOLS, from_host_reply, tool_arguments, unavailable
+    from hermes_cli.mcp_config import (_get_mcp_servers, _redact_probe_exception, _resolve_mcp_server_config,
+                                       probe_connect_timeout)
+    config = _get_mcp_servers().get(name)
+    if not isinstance(config, dict):
+        return unavailable(name, "no mcp_servers entry with this name")
+    from tools.mcp.connection import _ensure_mcp_sdk
+    if not _ensure_mcp_sdk():
+        return unavailable(name, "the mcp Python SDK is not installed")
+    from tools.mcp.manager import _connect_server
+    from tools.mcp.models import mcp_field
+    from tools.mcp.runtime import _ensure_mcp_loop, _run_on_mcp_loop, _stop_mcp_loop_if_idle
+    config = _resolve_mcp_server_config(config)
+    timeout = probe_connect_timeout(config)
+
+    async def _ask():
+        server = await asyncio.wait_for(_connect_server(name, config), timeout=timeout)
+        try:
+            tool = next((t for t in READ_TOOLS if t in {x.name for x in server._tools}), None)
+            if tool is None or server.session is None:
+                return unavailable(name, f"server exposes no {' or '.join(READ_TOOLS)} tool")
+            result = await asyncio.wait_for(server.session.call_tool(tool, tool_arguments(tool, abs_path, rel_path)),
+                                            timeout=timeout)
+            text = "".join(getattr(c, "text", "") for c in result.content or [])
+            if mcp_field(result, "is_error", "isError", False):
+                return unavailable(name, f"{tool} failed: {text[:200]}")
+            return from_host_reply(name, tool, text)
+        finally:
+            await server.shutdown()
+
+    _ensure_mcp_loop()
+    try:
+        return _run_on_mcp_loop(_ask(), timeout=timeout + 5)
+    except Exception as exc:  # connection refused, timeout, SDK missing: the host did not answer
+        import logging
+        logging.getLogger("agent.lsp.cli").debug("editor inspection via %s failed", name, exc_info=True)
+        detail = str(_redact_probe_exception(exc)).splitlines()[0][:160] if str(exc) else type(exc).__name__
+        return unavailable(name, f"could not reach the server: {detail}")
+    finally:
+        _stop_mcp_loop_if_idle()
 
 
 # server_id → install-recipe key, where the two differ.

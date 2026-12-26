@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     _err: Callable[..., dict]
     _resolve_model: Callable[[], str]
     _model_picker_context: Callable[..., Any]
+    _deferred_build_agent_kwargs: Callable[..., dict]
 
 _registry = HandlerRegistry()
 method = _registry.method

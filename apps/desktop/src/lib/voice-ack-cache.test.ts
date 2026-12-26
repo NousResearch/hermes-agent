@@ -69,7 +69,7 @@ beforeEach(() => {
   vi.stubGlobal('AudioContext', FakeAudioContext)
   FakeAudioContext.sources = []
   tts.synthesize.mockClear()
-  $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' })
+  $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, sessionId: null, source: null, status: 'idle' })
 })
 
 afterEach(() => {

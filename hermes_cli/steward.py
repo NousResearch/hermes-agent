@@ -13,8 +13,8 @@ facts this branch already ships:
 
 A sealed tree (no ``.git``) belongs to a steward: only the steward removes
 or replaces its code. The refusal messages below always leave the user a
-working next step for their data (``hermes uninstall --data`` / the
-desktop app's Settings -> About page).
+working next step for their data (``hermes uninstall --data``; the
+desktop app has no delete-data entry of its own).
 """
 
 from __future__ import annotations
@@ -83,7 +83,6 @@ _STEWARD_UPDATE_FALLBACK = (
 # differently.
 _STEWARD_DELETE_DATA_PREAMBLE = "To delete your Hermes data (chats, configuration, etc),\n"
 _STEWARD_DELETE_DATA_CLI = "run:\n$ hermes uninstall --data\n"
-_STEWARD_DELETE_DATA_DESKTOP = "Open Hermes Desktop, go to Settings -> About, and delete your data from there.\n"
 
 _STEWARD_UNINSTALL_MESSAGES = {
     STEWARD_DOCKER: (
@@ -124,14 +123,14 @@ _STEWARD_DESKTOP_UNINSTALL_BY_PLATFORM = {
         "\n"
         "Remove the app from Windows Settings → Apps → Installed apps.\n" +
         _STEWARD_DELETE_DATA_PREAMBLE +
-        _STEWARD_DELETE_DATA_DESKTOP
+        _STEWARD_DELETE_DATA_CLI
     ),
     "darwin": (
         _STEWARD_MANAGED_BY_DESKTOP +
         "\n"
         "Quit the app and drag Hermes.app from Applications to the Trash.\n" +
         _STEWARD_DELETE_DATA_PREAMBLE +
-        _STEWARD_DELETE_DATA_DESKTOP
+        _STEWARD_DELETE_DATA_CLI
     ),
 }
 
@@ -141,7 +140,7 @@ _STEWARD_DESKTOP_UNINSTALL_DEFAULT = (
     "Delete the Hermes AppImage (or app directory) from wherever you\n"
     "saved it.\n" +
     _STEWARD_DELETE_DATA_PREAMBLE +
-    _STEWARD_DELETE_DATA_DESKTOP
+    _STEWARD_DELETE_DATA_CLI
 )
 
 _STEWARD_UNINSTALL_FALLBACK = (

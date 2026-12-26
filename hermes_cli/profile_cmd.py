@@ -203,7 +203,7 @@ def _refuse_create_args(args, clone_from: Optional[str], cloned: bool) -> None:
 def _profile_create(args):
     from hermes_cli.profile_provision import CREATE_REFUSALS, ProfileCreateReceipt, ProfileCreateRequest, provision_profile
     from hermes_cli.profile_provision_gateway import GatewayCreateError, create_through_gateway
-    from hermes_cli.profiles import _get_wrapper_dir, _is_wrapper_dir_in_path
+    from hermes_cli.profiles import _get_wrapper_dir, _is_wrapper_dir_in_path, _wrapper_dir_path_hint
     name = args.profile_name
     clone = getattr(args, "clone", False)
     clone_all = getattr(args, "clone_all", False)
@@ -259,8 +259,8 @@ def _profile_create(args):
             print(f"Wrapper created: {made.alias_path}")
             if not _is_wrapper_dir_in_path():
                 print(f"\n⚠ {_get_wrapper_dir()} is not in your PATH.")
-                print("  Add to your shell config (~/.bashrc or ~/.zshrc):")
-                print('    export PATH="$HOME/.local/bin:$PATH"')
+                for line in _wrapper_dir_path_hint():
+                    print(line)
     _print_mirrored(made.mirrored, made.launch_label, made.source_label,
                     isolate_hint=not getattr(args, "isolated_auth", False) and not getattr(args, "no_credentials", False))
     for warning in made.warnings:

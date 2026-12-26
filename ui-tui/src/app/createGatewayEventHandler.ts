@@ -3,7 +3,7 @@ import { execFile } from 'child_process'
 import { forceRedraw, onTerminalBackground, onTerminalForeground } from '@hermes/ink'
 import { stripAnsi } from '@hermes/shared/ansi'
 import { relativeLuminance } from '@hermes/shared/color'
-import type { MessageDeltaPayload, SubagentStatus, Usage } from '@hermes/shared/gateway-events'
+import type { MessageDeltaPayload, SubagentStatus, ToolStartPayload, Usage } from '@hermes/shared/gateway-events'
 import type {
   AnyGatewayEvent,
   ConfigFullResponse,
@@ -79,6 +79,15 @@ import { readReplyAloud } from './voiceReadAloud.js'
 import { isWakeUserDisabled } from './wakeState.js'
 
 const NO_PROVIDER_RE = /\bNo (?:LLM|inference) provider configured\b/i
+
+const onToolStart = (payload: ToolStartPayload) =>
+  turnController.recordToolStart(
+    payload.tool_id,
+    payload.name ?? 'tool',
+    payload.context ?? '',
+    payload.args_text ? stripAnsi(String(payload.args_text)) : undefined,
+    payload.labels ?? undefined
+  )
 
 const NOTICE_LEVELS: readonly NoticeLevel[] = ['error', 'info', 'success', 'warn']
 const isNoticeLevel = (value: unknown): value is NoticeLevel => NOTICE_LEVELS.includes(value as NoticeLevel)
@@ -1651,13 +1660,13 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           return
         }
 
-        turnController.recordToolStart(
-          ev.payload.tool_id,
-          ev.payload.name ?? 'tool',
-          ev.payload.context ?? '',
-          ev.payload.args_text ? stripAnsi(String(ev.payload.args_text)) : undefined,
-          ev.payload.labels ?? undefined
-        )
+        onToolStart(ev.payload)
+
+        return
+      case 'tool.progress':
+        if (ev.payload) {
+          turnController.recordToolProgress(ev.payload.tool_id, ev.payload.percent, ev.payload.message)
+        }
 
         return
       case 'tool.complete': {

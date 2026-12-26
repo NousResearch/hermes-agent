@@ -1,3 +1,4 @@
+import { stripAnsi } from '@hermes/shared/ansi'
 import type { MessageCompletePayload, SubagentEventPayload, ToolLabel } from '@hermes/shared/gateway-events'
 import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
 
@@ -15,6 +16,7 @@ import { hasReasoningTag, openReasoningBlock, splitReasoning } from '../lib/reas
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
+  compactPreview,
   estimateTokensRough,
   formatToolCall,
   formatToolLabel,
@@ -1071,6 +1073,19 @@ class TurnController {
     this.activeTools = [...this.activeTools, { context, id: toolId, labels, name, startedAt: Date.now(), verboseArgs }]
 
     patchTurnState({ toolTokens: this.toolTokenAcc, tools: this.activeTools })
+  }
+
+  recordToolProgress(toolId: string, percent?: null | number, message?: null | string) {
+    // The text is a third-party server's: one line, no escape sequences.
+    const status = compactPreview(stripAnsi(message ?? ''), 64)
+    const progress = [percent == null ? '' : `${Math.round(percent)}%`, status].filter(Boolean).join(' · ')
+
+    if (!progress || !this.activeTools.some(tool => tool.id === toolId && tool.progress !== progress)) {
+      return
+    }
+
+    this.activeTools = this.activeTools.map(tool => (tool.id === toolId ? { ...tool, progress } : tool))
+    patchTurnState({ tools: this.activeTools })
   }
 
   reset() {

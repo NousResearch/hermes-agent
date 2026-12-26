@@ -48,6 +48,16 @@ const fmtElapsed = (ms: number) => {
   return sec < 10 ? `${sec.toFixed(1)}s` : `${Math.round(sec)}s`
 }
 
+/** ` (3.0s) 50% · deploying shard 3 of 6` after a running tool's label. */
+function RunningToolStatus({ now, t, tool }: { now: number; t: Theme; tool: ActiveTool }) {
+  return (
+    <>
+      {tool.startedAt ? ` (${fmtElapsed(now - tool.startedAt)})` : ''}
+      {tool.progress ? <Text color={t.color.muted}> {tool.progress}</Text> : null}
+    </>
+  )
+}
+
 type TreeBranch = 'mid' | 'last'
 type TreeRails = readonly boolean[]
 
@@ -917,7 +927,7 @@ export const ToolTrail = memo(function ToolTrail({
       content: (
         <>
           <Spinner color={t.color.tool} variant="tool" /> {label}
-          {tool.startedAt ? ` (${fmtElapsed(now - tool.startedAt)})` : ''}
+          <RunningToolStatus now={now} t={t} tool={tool} />
         </>
       )
     })

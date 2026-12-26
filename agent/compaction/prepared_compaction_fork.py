@@ -23,7 +23,7 @@ import weakref
 from dataclasses import replace
 from typing import Any, Optional
 
-from agent.prepared_compaction import (
+from agent.compaction.prepared_compaction import (
     _WAIT_POLL_SECONDS,
     PreparedCompaction,
     PreparedSummary,
@@ -41,6 +41,20 @@ def _weak_or_none(obj: Any) -> Optional[weakref.ref[Any]]:
         return weakref.ref(obj)
     except TypeError:
         return None
+
+
+def _entry_supports_borrow(entry: Any) -> bool:
+    """True when *entry* carries the ``borrowed`` field (false for a pre-update ``PreparedSummary``)."""
+    return hasattr(entry, "borrowed")
+
+
+def _pending_supports_borrow(pending: Any) -> bool:
+    """True when *pending* supports fork waiter hooks and ``published`` (false for a pre-update ``_PendingPass``)."""
+    return (
+        callable(getattr(pending, "add_waiter", None))
+        and callable(getattr(pending, "remove_waiter", None))
+        and hasattr(pending, "published")
+    )
 
 
 class ForkPreparedCompaction(PreparedCompaction):
@@ -111,8 +125,9 @@ class ForkPreparedCompaction(PreparedCompaction):
         if entry is not None:
             return entry, None
         if pending is not None and (pending.done.is_set() or pending.cancelled.is_set()):
-            if pending.published is not None:
-                return pending.published, None
+            published = getattr(pending, "published", None)
+            if published is not None:
+                return published, None
             pending = None
 
         # Peek the live parent only if it still owns the same PreparedCompaction object
@@ -132,7 +147,7 @@ class ForkPreparedCompaction(PreparedCompaction):
                 pending = live_pending
 
         if pending is not None and pending.done.is_set():
-            return pending.published, None
+            return getattr(pending, "published", None), None
         return None, pending
 
     def _await_borrowed(
@@ -182,8 +197,8 @@ class ForkPreparedCompaction(PreparedCompaction):
 
         # Read pending.published directly: a concurrent parent take() may already have consumed
         # parent._entry and set pending.cancelled in its finally after a successful publish.
-        published = pending.published
-        if published is None or published.identities != pending.window.identities:
+        published = getattr(pending, "published", None)
+        if published is None or not _entry_supports_borrow(published) or published.identities != pending.window.identities:
             return None, _Miss("pass_failed_while_waiting", "parent running pass failed")
         return replace(published, session_id=session_id, restored=False, borrowed=True), None
 
@@ -197,21 +212,28 @@ class ForkPreparedCompaction(PreparedCompaction):
         waited: Optional[float] = None
         reason: Optional[_Miss] = None
         if entry is not None:
-            rebound = replace(entry, session_id=session_id, restored=False, borrowed=True)
-            reason = _mismatch(rebound, messages, session_id, start)
-            if reason is None and not self._tail_cut_fits(messages, start, rebound.compress_end):
-                reason = _Miss("shape_changed", "prepared cut would leave exempt tool rounds before a user turn")
-            entry = rebound
+            if not _entry_supports_borrow(entry):
+                reason = _Miss("incompatible_entry", "parent prepared summary predates fork borrowing")
+                entry = None
+            else:
+                rebound = replace(entry, session_id=session_id, restored=False, borrowed=True)
+                reason = _mismatch(rebound, messages, session_id, start)
+                if reason is None and not self._tail_cut_fits(messages, start, rebound.compress_end):
+                    reason = _Miss("shape_changed", "prepared cut would leave exempt tool rounds before a user turn")
+                entry = rebound
         elif pending is not None:
-            rebound_window = replace(pending.window, session_id=session_id)
-            reason = _mismatch(rebound_window, messages, session_id, start)
-            if reason is None and not self._tail_cut_fits(messages, start, rebound_window.compress_end):
-                reason = _Miss("shape_changed", "running pass cut would leave exempt tool rounds before a user turn")
-            if reason is None:
-                wait_started = time.monotonic()
-                with pending.clock.share_with_waiter():
-                    entry, reason = self._await_borrowed(pending, session_id)
-                waited = time.monotonic() - wait_started
+            if not _pending_supports_borrow(pending):
+                reason = _Miss("incompatible_pending", "parent running pass predates fork borrowing")
+            else:
+                rebound_window = replace(pending.window, session_id=session_id)
+                reason = _mismatch(rebound_window, messages, session_id, start)
+                if reason is None and not self._tail_cut_fits(messages, start, rebound_window.compress_end):
+                    reason = _Miss("shape_changed", "running pass cut would leave exempt tool rounds before a user turn")
+                if reason is None:
+                    wait_started = time.monotonic()
+                    with pending.clock.share_with_waiter():
+                        entry, reason = self._await_borrowed(pending, session_id)
+                    waited = time.monotonic() - wait_started
         else:
             return None
 

@@ -1168,7 +1168,7 @@ def build_cache_parity_fork(
         _inherit_parent_tool_surface(review_agent, agent)
     _detach_fork_compression(review_agent)
     if not _routed and review_agent.compression_enabled:
-        from agent.prepared_compaction_fork import share_for_fork
+        from agent.compaction.prepared_compaction_fork import share_for_fork
         share_for_fork(agent, review_agent)
     # Compaction bounds a single request; this bounds the WHOLE review (checked in
     # conversation_loop via _review_input_budget_exhausted).

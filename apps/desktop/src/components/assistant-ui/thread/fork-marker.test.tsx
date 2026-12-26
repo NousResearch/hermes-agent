@@ -305,6 +305,8 @@ describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => 
       .filter(slot => slot === 'aui_message-group' || slot === 'branch-fork-marker')
 
     expect(slots).toEqual(['aui_message-group', 'branch-fork-marker', 'aui_message-group'])
+    // Only the row above the divider gives up its bottom gap.
+    expect([...container.querySelectorAll('[data-before-fork]')]).toEqual([markers[0].previousElementSibling])
 
     const parentButton = screen.getByRole('button', { name: 'Open parent chat: Auth refactor' })
 

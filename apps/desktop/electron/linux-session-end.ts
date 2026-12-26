@@ -5,12 +5,12 @@ import type { EventEmitter } from 'node:events'
 // Electron turns those signals into a normal quit too, but the lost display can end the process before that starts,
 // so `end` has to record the exit as its first step.
 export interface LinuxSessionEndOptions {
-  /** Runs at the first sign of the session ending. Must not wait for the user. */
+  /** Runs at every sign of the session ending, so more than once. Must not wait for the user. */
   end: (reason: string) => void
   platform?: NodeJS.Platform
   /** Electron's powerMonitor. Its own types omit the `shutdown` event's argument. */
   powerMonitor: Pick<EventEmitter, 'on'>
-  signals?: { once(signal: 'SIGHUP' | 'SIGTERM', listener: () => void): unknown }
+  signals?: { on(signal: 'SIGHUP' | 'SIGTERM', listener: () => void): unknown }
 }
 
 export function onLinuxSessionEnd({
@@ -30,7 +30,8 @@ export function onLinuxSessionEnd({
     end('system shutdown')
   })
 
+  // `on`, not `once`: with no listener left, a repeated signal would kill Hermes while it quits.
   for (const signal of ['SIGTERM', 'SIGHUP'] as const) {
-    signals.once(signal, () => end(signal))
+    signals.on(signal, () => end(signal))
   }
 }

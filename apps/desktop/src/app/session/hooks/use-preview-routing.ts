@@ -19,9 +19,11 @@ import { $activeSessionId, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import {
   $focusedRuntimeId,
+  $sessionStates,
   $sessionTiles,
   previewScopeForRuntime,
   runtimeSessionOwner,
+  storedSessionCwd,
   storedSessionIdForRuntimeId
 } from '@/store/session-states'
 
@@ -43,6 +45,25 @@ function sessionIsOnScreen(sessionId: string): boolean {
     sessionId === $activeSessionId.get() ||
     $sessionTiles.get().some(tile => tile.runtimeId === sessionId)
   )
+}
+
+/** An open from a hidden chat is kept as that chat's own tab, never shown over
+ *  the one in view. It needs a stored id to belong to: without one the tab
+ *  would have no drawer to wait in. */
+function acceptsPreviewOpen(sessionId: string): boolean {
+  return sessionIsOnScreen(sessionId) || storedSessionIdForRuntimeId(sessionId) !== null
+}
+
+/** The folder a relative target resolves in: a hidden chat's own, since the
+ *  one on screen may be another project. */
+function previewCwdForEvent(sessionId: string | undefined, currentCwd: string): string | undefined {
+  const storedId = sessionId && !sessionIsOnScreen(sessionId) ? storedSessionIdForRuntimeId(sessionId) : null
+
+  if (sessionId && storedId) {
+    return storedSessionCwd(storedId, $sessionStates.get()[sessionId]?.cwd) || undefined
+  }
+
+  return $currentCwd.get() || currentCwd || undefined
 }
 
 /** The stored id whose drawer an agent's preview event belongs to: the session
@@ -104,13 +125,14 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         // the user's click had moved focus to a different zone by the time
         // the tool ran (an "open reddit" they explicitly asked for). A
         // session that is NOT visible anywhere still can't yank the pane
-        // open (offer, don't hijack). Routes through the same normalizer as
+        // open (offer, don't hijack): its tab waits in its own drawer until
+        // the user opens that chat. Routes through the same normalizer as
         // the file browser so URLs, localhost, and file paths all resolve.
         const { url, label } = asRecord(event.payload)
         const target = typeof url === 'string' ? url.trim() : ''
 
-        if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
-          void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(
+        if (target && (!event.session_id || acceptsPreviewOpen(event.session_id))) {
+          void normalizeOrLocalPreviewTarget(target, previewCwdForEvent(event.session_id, currentCwd)).then(
             async resolved => {
               if (!resolved) {
                 return

@@ -461,7 +461,7 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
     to the resolver the way the main agent hands it ``model.base_url``: the provider keeps its own key on it."""
     configured_provider = v["provider"]
     try:
-        from hermes_cli.runtime_provider import resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
+        from hermes_cli.runtime_provider import _is_other_provider_inference_host, resolve_runtime_with_fallback  # health: allow PLC0415 -- keep model_tools startup lazy (~150 ms)
         runtime, backup = resolve_runtime_with_fallback(
             {"fallback_providers": v.get("fallback_providers")}, requested=configured_provider,
             target_model=v["model"], explicit_base_url=explicit_base_url)
@@ -510,7 +510,10 @@ def _runtime_provider_credentials(v: dict, explicit_request_overrides, explicit_
         command=pinned_command, args=list(runtime.get("args") or []),
     )
 
-    if explicit_base_url and not backup:
+    # openai-codex ignores another provider's endpoint left on delegation.base_url (the resolver warns): the child
+    # runs on the Codex route, as it would without that URL, instead of being refused for it.
+    leftover = runtime.get("provider") == "openai-codex" and _is_other_provider_inference_host("openai-codex", explicit_base_url or "")
+    if explicit_base_url and not backup and not leftover:
         _apply_primary_endpoint(named, v)
     return named
 

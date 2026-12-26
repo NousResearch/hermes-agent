@@ -3,8 +3,9 @@
 The installer's example config ships ``model.base_url: https://openrouter.ai/api/v1``; switching
 ``model.provider`` to ``openai-codex`` without clearing it must keep the Codex bearer on its own
 endpoint on every route that reads ``model.base_url`` (chat pool row, singleton OAuth credential,
-auxiliary client) and when a session saved with that URL is resumed (CLI, TUI/Desktop), while an
-arbitrary proxy or a local relay stays the override.
+auxiliary client), when a session saved with that URL is resumed (CLI, TUI/Desktop) and when a
+session starts on a keyless fallback entry carrying it, while an arbitrary proxy or a local relay
+stays the override.
 """
 
 import json
@@ -112,6 +113,68 @@ def test_resumed_codex_session_drops_another_providers_saved_endpoint(monkeypatc
 @pytest.mark.parametrize("proxy", PROXIES)
 def test_resumed_codex_session_keeps_its_saved_proxy(monkeypatch, proxy):
     assert _resumed_routes(monkeypatch, proxy) == {"cli": (proxy, KEY), "tui": (proxy, KEY)}
+
+
+def _fallback_start_route(monkeypatch, row: dict) -> tuple:
+    """The (endpoint, credential) a session gets when its primary has no credentials and it starts on ``row``."""
+    from hermes_cli.runtime_provider import resolve_runtime_with_fallback
+
+    _write_pool(_home(monkeypatch, CHATGPT))
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    entry = {"provider": "openai-codex", "model": "gpt-5.5", **row}
+    runtime, used = resolve_runtime_with_fallback({"fallback_providers": [entry]}, requested="anthropic")
+    assert used is not None and runtime["provider"] == "openai-codex"
+    return runtime["base_url"], runtime["api_key"]
+
+
+@pytest.mark.parametrize("leftover", LEFTOVER[:3])
+def test_fallback_entry_keeps_the_codex_credential_off_another_providers_endpoint(monkeypatch, leftover):
+    """A fallback entry switched to openai-codex in an editor can keep the previous provider's ``base_url``."""
+    row = {"base_url": leftover, "api_mode": "chat_completions"}
+    assert _fallback_start_route(monkeypatch, row) == (CHATGPT, KEY)
+
+
+@pytest.mark.parametrize("proxy", PROXIES)
+def test_fallback_entry_keeps_its_codex_proxy(monkeypatch, proxy):
+    assert _fallback_start_route(monkeypatch, {"base_url": proxy}) == (proxy, KEY)
+
+
+def test_fallback_entry_with_its_own_key_keeps_its_endpoint(monkeypatch):
+    """A key written on the entry is the caller's own for that endpoint; the stored login is not involved."""
+    row = {"base_url": LEFTOVER[0], "api_key": "sentinel-entry-key"}
+    assert _fallback_start_route(monkeypatch, row) == (LEFTOVER[0], "sentinel-entry-key")
+
+
+def test_ignored_fallback_entry_url_is_logged_by_host_once(monkeypatch, caplog):
+    with caplog.at_level("WARNING", logger="hermes_cli.runtime_provider"):
+        for _ in range(2):
+            _fallback_start_route(monkeypatch, {"base_url": "https://api.deepseek.com/v1/"})
+    warnings = [r.getMessage() for r in caplog.records if "Ignoring base_url" in r.getMessage()]
+    assert len(warnings) == 1 and "api.deepseek.com" in warnings[0]
+
+
+def _delegation_route(monkeypatch, base_url: str) -> tuple:
+    """The (endpoint, credential, protocol) a subagent gets for ``delegation.provider: openai-codex`` with this URL."""
+    from types import SimpleNamespace
+
+    from agent.subagents.config import _resolve_delegation_credentials
+
+    _write_pool(_home(monkeypatch, CHATGPT))
+    config = {"provider": "openai-codex", "model": "gpt-5.5", "base_url": base_url, "api_mode": "chat_completions"}
+    child = _resolve_delegation_credentials(config, SimpleNamespace(api_key="sentinel-parent-key", request_overrides=None))
+    return child["base_url"], child["api_key"], child["api_mode"]
+
+
+def test_delegation_keeps_the_codex_credential_off_another_providers_endpoint(monkeypatch):
+    """The subagent runs on the Codex route, as it would without the leftover URL and its protocol."""
+    assert _delegation_route(monkeypatch, LEFTOVER[0]) == (CHATGPT, KEY, "codex_responses")
+
+
+@pytest.mark.parametrize("proxy", [PROXIES[0], "http://127.0.0.1:1234/v1"])
+def test_delegation_keeps_its_codex_proxy(monkeypatch, proxy):
+    """A relay keeps its URL and its configured protocol, also on a port a local provider uses by default."""
+    assert _delegation_route(monkeypatch, proxy) == (proxy, KEY, "chat_completions")
 
 
 @pytest.fixture

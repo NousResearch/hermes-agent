@@ -457,10 +457,10 @@ def _is_other_provider_inference_host(provider: str, base_url: str) -> bool:
 
 
 @functools.lru_cache(maxsize=64)
-def _warn_ignored_codex_base_url(hermes_home: str, host: str) -> None:
+def _warn_ignored_codex_base_url(hermes_home: str, host: str, setting: str = "model.base_url") -> None:
     """Once per profile and host: the leftover URL is re-read on every credential resolution."""
-    logger.warning("Ignoring model.base_url on %s for provider 'openai-codex': it is another provider's endpoint "
-                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", host)
+    logger.warning("Ignoring %s on %s for provider 'openai-codex': it is another provider's endpoint "
+                   "(left over from a provider switch?). Set HERMES_CODEX_BASE_URL to route Codex through a proxy.", setting, host)
 
 
 def _codex_config_base_url(model_cfg: dict[str, Any]) -> str:
@@ -1037,6 +1037,11 @@ def _resolve_explicit_runtime(*, provider: str, requested_provider: str, model_c
                               target_model: Optional[str] = None) -> Optional[dict[str, Any]]:
     explicit_api_key = str(explicit_api_key or "").strip()
     explicit_base_url = str(explicit_base_url or "").strip().rstrip("/")
+    if provider == "openai-codex" and not explicit_api_key and _is_other_provider_inference_host(provider, explicit_base_url):
+        # A keyless route (a fallback row, a saved session) naming another provider's endpoint would send
+        # the stored Codex login there: resolve the ordinary Codex route, as for a leftover model.base_url.
+        _warn_ignored_codex_base_url(str(get_hermes_home()), (base_url_hostname(explicit_base_url) or "").lower(), "base_url")
+        return None
     if not explicit_api_key and not explicit_base_url:
         return None
     resolver = _EXPLICIT_RESOLVERS.get(provider)

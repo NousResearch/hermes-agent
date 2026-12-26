@@ -996,6 +996,30 @@ mcp_servers:
 
 The 5-minute default timeout mirrors the gateway approval default so users on async surfaces have time to respond before the server gives up. Once it passes, the server is told the request was cancelled and no further question of that form is asked; a question already on screen stays until you answer or dismiss it (or the clarify timeout ends it), and that late answer is discarded. Per-server metrics (requests, accepted, declined, errors) are tracked on the handler.
 
+## File transfer (experimental)
+
+Some MCP servers have tools that take or return files. Hermes supports the
+[`io.modelcontextprotocol/files` extension](https://github.com/modelcontextprotocol/experimental-ext-file-uploads)
+for servers that advertise it on protocol `2026-07-28`. The extension is still a working-group draft, so servers and
+Hermes may need to change together. There is nothing to turn on.
+
+- **Sending.** Ask for what you want ("attach ./report.pdf to that ticket"). The agent passes the local path, Hermes
+  shows you the file, its size and the server, and sends it once you approve. Small files go inside the tool call;
+  larger ones go straight to the upload address the server gives. The contents never enter the conversation.
+- **Approval.** *Session* and *Always* cover every later file sent to that server. `/yolo` and `approvals.mode: off`
+  skip the question. Where nobody can answer (cron jobs, `hermes chat -q`) the file is not sent. Credential files,
+  executables and small text files that contain a secret are always refused.
+- **Receiving.** Files a tool returns are saved in the document cache (up to 20 files and 200 MB per result) and the
+  agent gets their paths.
+- **Addresses.** Upload and download addresses must be `https` on the public internet, or a path under the server's own
+  address. Redirects are refused. A server you run yourself with storage on a private network has to use the second form.
+- **Failures.** When an upload fails, the agent is told that the tool did not run. When the server's answer is lost
+  after the upload, it is told that the outcome is unknown, and Hermes does not send the call again.
+
+The upload counts toward the server's `timeout`. Files are limited to 100 MB unless the tool declares its own limit
+(1 GB at most). Interrupted transfers start over, and files can only be sent from the machine (or mounted Docker
+folder) Hermes works in.
+
 ## MCP Events (experimental)
 
 Some MCP servers can notify an agent when something happens upstream (a new email, an incident, a

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Iterable
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
+from tools.mcp import files as _files
 from tools.mcp import schema as _schema
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
@@ -542,13 +543,20 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
     uses), so the user gets the same form, and ``elicitation.enabled: false`` and unattended declines hold.
     The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,
     echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
-    only to the server, never to the log or the model."""
-    responses, state, rounds = None, None, 0
+    only to the server, never to the log or the model. A request for the call's files (``tools.mcp.files``)
+    has no ``input_requests`` either, so it is told apart from a state-only round first."""
+    responses, state, rounds, uploaded = None, None, 0, False
+    files = _files.CURRENT.get() or _files.FileCall()
     request = _REQUEST_OUT.get() or {}
     while True:
         request["sent"] = True
-        result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
-                                         request_state=state, allow_input_required=True, **extra)
+        try:
+            result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
+                                             request_state=state, allow_input_required=True, **extra)
+        except Exception as exc:
+            if uploaded and (unknown := files.lost_retry(exc)) is not None:
+                return unknown
+            raise
         if getattr(result, "result_type", None) != "input_required":
             return result
         if rounds == _MAX_INPUT_REQUIRED_ROUNDS:
@@ -556,6 +564,11 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
                                f"{rounds} answered rounds; stopped without a result")
         rounds += 1
         request["sent"] = False  # the server answered; running out of time on the user is not a lost reply
+        if files.is_upload_request(result):
+            if (failure := await files.upload(result, again=uploaded)) is not None:
+                return failure
+            uploaded, responses, state = True, None, result.request_state
+            continue
         responses = await _answer_input_requests(session, server_name, tool_name, result.input_requests or {}, rounds)
         state = result.request_state
 
@@ -776,12 +789,14 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
     yield
 
 
-def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
+def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False,
+                       file_schema: Optional[dict] = None):
     """Sync handler (``handler(args_dict, **kwargs)``) calling an MCP tool via the background loop. Always a JSON
     string, except with ``native_images`` (the registry handler the agent loop dispatches): a result carrying
     images then becomes the ``_multimodal`` envelope when the active route takes images in tool results.
     Direct callers (plugins' ``ctx.call_mcp``) keep the string contract, the ``MEDIA:`` paths and the SDK's
-    ``structuredContent`` wrapper, which only the model view collapses."""
+    ``structuredContent`` wrapper, which only the model view collapses. *file_schema* (``files.file_schema``) names
+    the arguments that arrive as local paths."""
     op = f"tools/call {tool_name}"
 
     def _handler(args: dict, **kwargs) -> Any:
@@ -796,7 +811,16 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             for charge in booked:
                 charge.refund()
             return error
-        read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
+        files = _files.FileCall(server, tool_name, _files.server_files(server))
+        if file_schema is not None:
+            try:
+                args = files.prepare(server_name, file_schema, args, kwargs.get("task_id") or "default")
+            except _files.FileTransferError as exc:
+                for charge in booked:
+                    charge.refund()
+                return tool_error(files.not_run(exc))
+        # Once files went out of band the call may not be repeated, whatever the tool says about itself.
+        read_only = (classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY and not files.pending)
         with _store.lock:
             parallel = _caller_policy_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
@@ -817,6 +841,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             nonlocal reached_server
             request["sent"] = False
             _REQUEST_OUT.set(request)
+            _files.CURRENT.set(files)
             statuses.clear()
             rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
@@ -836,6 +861,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
             image_paths.clear()
+            files.received(result)
             return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
 
         def _on_failure(exc):
@@ -863,6 +889,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if not reached_server:
                 for charge in booked:
                     charge.refund()
+        if files.sending:  # stopped or timed out in the middle of the upload, before the call was repeated
+            return tool_error(files.not_run("the upload was stopped or took too long"))
+        text = files.save_downloads(text)
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
     return _handler
 
@@ -1305,17 +1334,19 @@ class _Candidate:
 
 
 def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[[str], bool],
-                     tool_timeout) -> list[_Candidate]:
+                     tool_timeout, *, file_inputs: bool = False) -> list[_Candidate]:
     """Native tools (live SDK objects or cache stand-ins) -> candidates. The injection scan runs on
-    BOTH paths: the cache file is user-writable JSON."""
+    BOTH paths: the cache file is user-writable JSON. *file_inputs*: the server offers MCP file transfer, so
+    its file arguments are shown to the model as local paths."""
     out: list[_Candidate] = []
     for t in tools:
         if not should_register(t.name):
             logger.debug("MCP server '%s': skipping tool '%s' (filtered by config)", name, t.name)
             continue
         _schema._scan_mcp_description(name, t.name, t.description or "")
-        schema = _schema._convert_mcp_schema(name, t)
-        handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
+        files = _files.file_schema(mcp_field(t, "input_schema", "inputSchema")) if file_inputs else None
+        schema = _schema._convert_mcp_schema(name, t, _files.model_parameters(files) if files else None)
+        handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True, file_schema=files)
         out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
     return out
 
@@ -1431,7 +1462,8 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
                            for e in _select_utility_schemas(name, server, config)]
         cache_meta = getattr(server, "_list_cache_meta", None) or {}
         write_cache_entry(name, config_fingerprint(config), tools=tools_payload, utility_tools=utility_payload,
-                          ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"))
+                          ttl_ms=cache_meta.get("ttl_ms"), cache_scope=cache_meta.get("cache_scope"),
+                          file_inputs=_files.server_files(server) is not None)
     except Exception as exc:
         logger.debug("MCP schema cache write failed for '%s': %s", name, exc)
 
@@ -1444,7 +1476,8 @@ def _register_server_tools(name: str, server: "MCPServerTask", config: dict) -> 
     key = _server_key_for_task(server)
     _record_tool_trust_metadata(name, config, server._tools, key)
     _warn_unknown_cost_keys(name, key, [t.name for t in server._tools if getattr(t, "name", None)])
-    candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
+    candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout,
+                                  file_inputs=_files.server_files(server) is not None)
     candidates += _utility_candidates(name, _select_utility_schemas(name, server, config), server.tool_timeout)
     if (_models._server_registry_scope(key) or '').startswith('editor-session:'):
         import json
@@ -1655,7 +1688,8 @@ def restore_adopter_overlay_for_server(
             ):
                 _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout,
+                                      file_inputs=_files.server_files(server) is not None)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         resolved_candidates = _resolve_name_collisions(name, candidates)
@@ -1789,7 +1823,8 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         _record_scope_trust(name, config, scope)
         if registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout,
+                                      file_inputs=_files.server_files(server) is not None)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         names = _register_candidates(
@@ -1819,7 +1854,8 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     tool_timeout = _resolve_tool_timeout(config)
     cached_tools = _cached_tools(tools_from_cache_entry(entry))
     _record_tool_trust_metadata(name, config, cached_tools)
-    candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout)
+    candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout,
+                                  file_inputs=entry.get("file_inputs") is True)
     candidates += _utility_candidates(name, utility_tools_from_cache_entry(entry), tool_timeout)
     registered = _register_candidates(
         name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,

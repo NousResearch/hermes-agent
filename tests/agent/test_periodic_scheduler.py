@@ -138,3 +138,168 @@ def test_worker_start_failure_keeps_timer(monkeypatch):
         assert not handle.cancelled
     finally:
         handle.cancel(wait=1.0)
+
+
+def test_schedule_does_not_hold_cond_while_starting_thread(monkeypatch):
+    sched = PeriodicScheduler()
+    start_entered = threading.Event()
+    release_start = threading.Event()
+    orig_start = threading.Thread.start
+
+    def slow_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME:
+            start_entered.set()
+            release_start.wait(2.0)
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_start)
+
+    t1 = threading.Thread(target=lambda: sched.schedule(lambda: None, 0.05))
+    t1.start()
+    assert start_entered.wait(2.0)
+
+    done = threading.Event()
+
+    def concurrent():
+        h = sched.schedule(lambda: None, 0.05)
+        h.cancel()
+        done.set()
+
+    t2 = threading.Thread(target=concurrent)
+    t2.start()
+    assert done.wait(1.0), "concurrent schedule()/cancel() deadlocked on _cond during Thread.start()"
+    release_start.set()
+    t1.join(2.0)
+    t2.join(2.0)
+
+
+def test_dispatch_does_not_hold_cond_while_starting_callback_worker(monkeypatch):
+    sched = PeriodicScheduler()
+    worker_start_entered = threading.Event()
+    release_worker_start = threading.Event()
+    orig_start = threading.Thread.start
+
+    def slow_worker_start(self):
+        if self.name.startswith(periodic_scheduler._CALLBACK_THREAD_PREFIX):
+            worker_start_entered.set()
+            release_worker_start.wait(2.0)
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", slow_worker_start)
+
+    h1 = sched.schedule(lambda: None, 0.01)
+    assert worker_start_entered.wait(2.0)
+
+    done = threading.Event()
+
+    def concurrent():
+        h2 = sched.schedule(lambda: None, 0.05)
+        h2.cancel()
+        done.set()
+
+    t = threading.Thread(target=concurrent)
+    t.start()
+    assert done.wait(1.0), "concurrent schedule()/cancel() deadlocked on _cond during callback runner.start()"
+    release_worker_start.set()
+    t.join(2.0)
+    h1.cancel(wait=1.0)
+
+
+def test_failed_schedule_thread_start_retires_handle(monkeypatch):
+    import pytest
+
+    sched = PeriodicScheduler()
+    first_fired = []
+    second_fired = []
+    orig_start = threading.Thread.start
+    fail_once = {"done": False}
+
+    def flaky_timer_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME and not fail_once["done"]:
+            fail_once["done"] = True
+            raise RuntimeError("can't start scheduler thread")
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_timer_start)
+
+    with pytest.raises(RuntimeError, match="can't start scheduler thread"):
+        sched.schedule(lambda: first_fired.append(1), 0.01)
+
+    h2 = sched.schedule(lambda: second_fired.append(1), 0.01)
+    try:
+        assert _wait_until(lambda: len(second_fired) >= 3, timeout=2.0)
+        assert first_fired == [], "orphaned handle from failed schedule() still fired"
+    finally:
+        h2.cancel(wait=1.0)
+
+
+def test_concurrent_schedule_during_failed_start_still_fires(monkeypatch):
+    import pytest
+
+    sched = PeriodicScheduler()
+    in_first_start = threading.Event()
+    allow_first_fail = threading.Event()
+    second_fired = threading.Event()
+    orig_start = threading.Thread.start
+    calls = {"n": 0}
+
+    def flaky_start(self):
+        if self.name == periodic_scheduler._THREAD_NAME:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                in_first_start.set()
+                allow_first_fail.wait(2.0)
+                raise RuntimeError("transient start failure")
+        return orig_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", flaky_start)
+
+    exc_box = []
+
+    def caller_a():
+        try:
+            sched.schedule(lambda: None, 0.01)
+        except RuntimeError as e:
+            exc_box.append(e)
+
+    ta = threading.Thread(target=caller_a)
+    ta.start()
+    assert in_first_start.wait(2.0)
+
+    # Concurrent caller B queues handle_b while A is in Thread.start(), before A fails.
+    hb = sched.schedule(lambda: second_fired.set(), 0.01)
+    allow_first_fail.set()
+    ta.join(2.0)
+    try:
+        assert len(exc_box) == 1
+        assert second_fired.wait(2.0), "concurrent handle_b starved after caller_a start() failed"
+    finally:
+        hb.cancel(wait=1.0)
+
+
+def test_cancel_between_prepare_and_start_runner_skips_callback():
+    sched = PeriodicScheduler()
+    fired = []
+    h = sched.schedule(lambda: fired.append(1), 0.01)
+    # Simulate _prepare_dispatch followed by _cancel before _start_runner runs.
+    with sched._cond:
+        runner, started = sched._prepare_dispatch(h)
+    h.cancel(wait=0.2)
+    sched._start_runner(h, runner, started)
+    assert fired == []
+
+
+def test_cancel_wait_respects_single_budget():
+    sched = PeriodicScheduler()
+    started = threading.Event()
+    runner = threading.Thread(target=lambda: started.wait(1.0), daemon=True)
+    h = sched.schedule(lambda: None, 10.0)
+    with sched._cond:
+        h._runner = runner
+        h._runner_started = started
+    t0 = time.monotonic()
+    h.cancel(wait=0.15)
+    elapsed = time.monotonic() - t0
+    started.set()
+    assert elapsed < 0.28, f"cancel(wait=0.15) exceeded single budget: {elapsed:.3f}s"
+    h.cancel()

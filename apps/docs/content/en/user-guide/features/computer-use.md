@@ -491,11 +491,12 @@ Hermes applies multi-layer guardrails:
 - Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork
   bombs, etc.
 - **Sensitive-app blocklist**: trading/brokerage apps, cryptocurrency
-  wallets, and password managers are denied by default — both when the
-  agent targets them explicitly (`app=`) and when one of them is the
-  current sticky input target. The denial is deterministic name matching
-  at the tool boundary, before any approval prompt. Extend, exempt, or
-  disable it:
+  wallets, and password managers are denied by default: they can't be
+  named with `app=`, and a window that turns out to belong to one (picked
+  by bundle ID, partial name, `pid`/`window_id`, or because it is in front)
+  is not captured, raised, or typed into. Full-screen captures
+  (`app="screen"`) still show whatever is visible, and an app the driver
+  can't name is not blocked. Extend, exempt, or disable it:
 
   ```yaml
   computer_use:

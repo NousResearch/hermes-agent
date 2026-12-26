@@ -617,6 +617,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         if session_id:
             _reset_screenshot_dedup(_scoped_sid(session_id))
         return _refused(e)
+    except app_blocklist.AppBlocked as e:
+        return str(e)
     except Exception as e:
         logger.exception("computer_use %s failed", action)
         return json.dumps({"error": f"{action} failed: {e}"})
@@ -884,7 +886,7 @@ def _observe(backend, args, target, fence, session_id, report, verify_pattern=No
         return result
     except Exception as exc:  # health: allow BLE001 -- never mask already dispatched input on a lost follow-up
         fence()  # a takeover must discard both the observation and receipt
-        return _observation_failure(backend, report, type(exc).__name__)
+        return _observation_failure(backend, report, str(exc) if isinstance(exc, app_blocklist.AppBlocked) else type(exc).__name__)
 
 
 def _bind_window(backend, args, step, fence, session_id, state, output):
@@ -1651,6 +1653,10 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
             cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
         else:
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
+    except app_blocklist.AppBlocked as e:  # the input landed; its window may not be shown
+        refusal = json.loads(str(e))
+        return json.dumps({**_action_payload(res), "code": refusal["code"], "observation_error": refusal["error"],
+                           "hint": f"The input was already delivered; do not repeat it. {refusal['hint']}"})
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")

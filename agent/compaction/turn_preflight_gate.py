@@ -25,6 +25,7 @@ def run_preflight_gate(
     final_response: Any, failed: Any, _turn_exit_reason: Any, _compression_timeout_exhausted: Any,
     _preflight_compression_blocked: Any, _provider_overflow_recovery_pending: Any,
     _last_preflight_pressure: Any, turn_compaction_guard: Any, current_turn_user_idx: Any = None,
+    recheck_prepared_fit: bool = False,
 ) -> PreflightGateVerdict:
     """Run the pre-API guard chain in the original order. ``_last_preflight_pressure`` is
     consumed here (set to None) and re-armed only by a compression pass, so a blocked
@@ -100,4 +101,5 @@ def run_preflight_gate(
         user_message=user_message, max_compression_attempts=max_compression_attempts,
         effective_task_id=effective_task_id, turn_compaction_guard=turn_compaction_guard,
         turn_start=current_turn_user_idx if isinstance(current_turn_user_idx, int) else None,
+        recheck_prepared_fit=recheck_prepared_fit,
     )

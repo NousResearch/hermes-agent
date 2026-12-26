@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
@@ -471,7 +473,8 @@ def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, 
     assert getattr(agent, "_deferred_prepared_pass", None) is None
 
 
-def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reset_retry_count", [False, True])
+def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch, reset_retry_count):
     """Attempt 1 fits and hits a transient provider error; retry 2 middleware expands
     extra_body.max_tokens over window -> RequestDeferred refuses retry 2 before send."""
     base_msgs = _messages(24)
@@ -482,6 +485,10 @@ def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, mon
     )
     res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
 
+    if reset_retry_count:
+        # Transport recovery starts a fresh retry counter, not a fresh logical call.
+        agent._api_max_retries = 1
+        monkeypatch.setattr(agent, "_try_recover_primary_transport", lambda *a, **kw: True)
     mw_calls = 0
 
     def _expand_on_retry(payload, **_kw):
@@ -489,7 +496,7 @@ def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, mon
         mw_calls += 1
         mutated = dict(payload)
         if mw_calls >= 2:
-            mutated["extra_body"] = {"max_tokens": context_length}
+            mutated["extra_body"] = {"max_tokens": context_length - 1 if reset_retry_count else context_length}
         return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
 
     provider_calls = 0
@@ -516,6 +523,7 @@ def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, mon
         wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
 
     assert provider_calls == 1, "oversized retry attempt 2 must be refused before provider send"
+    assert mw_calls == 2 and res1["api_calls"] == 1
     assert res1["compression_deferred"] and not res1["failed"]
 
 
@@ -585,6 +593,64 @@ def _run_turn(agent, message: str, history: list[dict]) -> dict:
         patch.object(agent, "_cleanup_task_resources"),
     ):
         return agent.run_conversation(message, conversation_history=history)
+
+
+@pytest.mark.parametrize("fits_after_splice, paused", [(True, False), (True, True), (False, False)])
+def test_prepared_wire_refusal_rebuilds_the_same_turn(tmp_path, monkeypatch, fits_after_splice, paused):
+    """The pending summary gets one chance to make room for input added after preflight."""
+    base = _messages(128)
+    threshold = int(estimate_messages_tokens_rough(base) * 1.08)
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=3 * threshold, threshold_tokens=threshold,
+    )
+    seed, release, summaries = _seed_running_worker(agent, cc, base, prompt_tokens=threshold + 200)
+    if paused:
+        # A pause only permits skipping elective summaries for requests that fit.
+        monkeypatch.setattr(TurnCompactionGuard, "admits_skip", lambda *args: True)
+    original_wait = PreparedCompaction._await
+    builds = []
+    thinking = []
+    agent.thinking_callback = thinking.append
+    # At four characters per estimated token, leave a quarter of the window
+    # for the compacted history and reply, or no space at all.
+    suffix = "abcd" * (9 * threshold // 4 if fits_after_splice else 3 * threshold)
+
+    def release_on_wait(self, pending):
+        release.set()
+        return original_wait(self, pending)
+
+    def add_input(payload, **kwargs):
+        builds.append("REAL-PREPARED-SUMMARY" in str(payload["messages"]))
+        *history, user = payload["messages"]
+        enriched = {**user, "content": user["content"] + suffix}
+        body = {**payload, "messages": [*history, enriched]}
+        return SimpleNamespace(payload=body, original_payload=payload, trace=[])
+
+    create = agent.client.chat.completions.create
+    create.reset_mock()
+    create.side_effect = [_loop_response(1500, "finished")]
+    try:
+        with (
+            patch.object(PreparedCompaction, "_await", release_on_wait),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=add_input),
+        ):
+            result = _run_turn(agent, "keep going " + "payload " * 1200, seed["messages"])
+    finally:
+        release.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert builds == [False, True] and summaries == [True]
+    assert [bool(status) for status in thinking if isinstance(status, str)][:2] == [True, False]
+    if not fits_after_splice:
+        assert result["compression_deferred"] and not result["failed"]
+        assert result["api_calls"] == 0
+        create.assert_not_called()
+        return
+
+    assert not result.get("compression_deferred")
+    assert result["completed"] and result["api_calls"] == 1
+    create.assert_called_once()
+    assert "keep going" in str(create.call_args.kwargs["messages"])
 
 
 def test_default_output_cap_that_leaves_no_room_waits_for_the_pass(tmp_path, monkeypatch):

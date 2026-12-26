@@ -364,6 +364,46 @@ const UserBubbleActions: FC<UserBubbleActionsProps> = ({
   )
 }
 
+/** A tap is a press-and-release with no travel and no selection when the press
+ *  landed. The bubble's edit opens on tap; a drag-select ends in the same
+ *  click, so the selection guard must tell them apart. A tap on a touch host
+ *  can itself leave a selection behind by click time (Firefox Android selects
+ *  under the finger), so the click reads the pointerdown-time record instead
+ *  of the live selection — otherwise a plain tap reads as a drag-select and
+ *  the edit never opens. */
+function useTapToEditGuard() {
+  const startRef = useRef<{ hadSelection: boolean; x: number; y: number } | null>(null)
+  const armedRef = useRef(false)
+
+  const onPointerDown = (event: { clientX: number; clientY: number }) => {
+    startRef.current = { hadSelection: hasTextSelection(), x: event.clientX, y: event.clientY }
+  }
+
+  const onPointerUp = (event: { clientX: number; clientY: number }) => {
+    const start = startRef.current
+
+    startRef.current = null
+
+    if (start && !start.hadSelection && Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 10) {
+      armedRef.current = true
+    }
+  }
+
+  // True when this click must not open the editor: a drag-select, or a click
+  // with no preceding pointer (keyboard activation reads the live selection).
+  const suppressClick = () => {
+    if (armedRef.current) {
+      armedRef.current = false
+
+      return false
+    }
+
+    return hasTextSelection()
+  }
+
+  return { onPointerDown, onPointerUp, suppressClick }
+}
+
 interface TouchUserBubbleProps {
   children: ReactNode
   className: string
@@ -377,10 +417,11 @@ interface TouchUserBubbleProps {
 }
 
 /** Touch bubble: the prose stays plain selectable text, so a long press keeps
- *  the platform's selection handles and Copy, and editing is an explicit button
- *  below it instead of a tap on the bubble. A clamped prompt gets an explicit
- *  expand toggle in the same row. The row leaves room for the Stop/Restore
- *  cluster pinned over its end. */
+ *  the platform's selection handles and Copy. A short tap on the bubble edits,
+ *  like the desktop bubble — the tap-to-edit guard keeps a drag-select from
+ *  opening the editor. The explicit edit button below stays as a discoverable
+ *  affordance. A clamped prompt gets an explicit expand toggle in the same row.
+ *  The row leaves room for the Stop/Restore cluster pinned over its end. */
 function TouchUserBubble({
   children,
   className,
@@ -393,12 +434,38 @@ function TouchUserBubble({
   showStop
 }: TouchUserBubbleProps) {
   const copy = useI18n().t.assistant.thread
+  const tapToEdit = useTapToEditGuard()
 
   return (
     <>
-      <div className={cn(className, 'cursor-text')} data-selectable-text="true">
-        {children}
-      </div>
+      {editable ? (
+        <ActionBarPrimitive.Edit asChild>
+          <div
+            className={cn(className, 'cursor-text')}
+            data-selectable-text="true"
+            onClick={event => {
+              if (tapToEdit.suppressClick()) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+            }}
+            onPointerDown={event => {
+              tapToEdit.onPointerDown(event)
+
+              if (!hasTextSelection()) {
+                notifyThreadEditOpen()
+              }
+            }}
+            onPointerUp={tapToEdit.onPointerUp}
+          >
+            {children}
+          </div>
+        </ActionBarPrimitive.Edit>
+      ) : (
+        <div className={cn(className, 'cursor-text')} data-selectable-text="true">
+          {children}
+        </div>
+      )}
       <div className={cn('flex justify-end', (showStop || showRestore) && 'pr-11')}>
         {pinnable && <PromptPinButton touch />}
         {expandable && (
@@ -682,6 +749,7 @@ export const UserMessage: FC<{
   // edited, restored, or stopped from here. The bubble stays a button that
   // toggles the 2-line clamp so long prompts are still fully readable.
   const readOnly = isWatchWindow()
+  const tapToEdit = useTapToEditGuard()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
   useClampLineDirection(clampInnerRef)
   const pinnable = usePromptPinOffered()
@@ -837,13 +905,15 @@ export const UserMessage: FC<{
                   // Always editable — clicking opens the edit composer even while a
                   // turn streams; sending the edit reverts (interrupt + rewind).
                   // A live text highlight wins: finishing a drag-select must not
-                  // open the editor and throw the selection away.
+                  // open the editor and throw the selection away. A short tap
+                  // arms the edit instead, so a selection the tap itself leaves
+                  // behind does not read as a drag-select.
                   <ActionBarPrimitive.Edit asChild>
                     <button
                       aria-label={copy.editMessage}
                       className={bubbleClassName}
                       onClick={event => {
-                        if (hasTextSelection()) {
+                        if (tapToEdit.suppressClick()) {
                           event.preventDefault()
                           event.stopPropagation()
 
@@ -859,13 +929,16 @@ export const UserMessage: FC<{
 
                         triggerHaptic('selection')
                       }}
-                      onPointerDown={() => {
+                      onPointerDown={event => {
+                        tapToEdit.onPointerDown(event)
+
                         if (hasTextSelection()) {
                           return
                         }
 
                         notifyThreadEditOpen()
                       }}
+                      onPointerUp={tapToEdit.onPointerUp}
                       type="button"
                     >
                       {bubbleContent}

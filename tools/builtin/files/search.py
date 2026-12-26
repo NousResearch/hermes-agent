@@ -332,6 +332,13 @@ _FIND_MODIFIED_ORDER_ERROR = (
     "-printf support; install ripgrep 14+ or use order='discovery'.")
 
 
+def _glob_below_root(glob: str, root: str, cwd: str) -> str:
+    """An absolute glob inside the search root (``/repo/src/*.py`` with root ``/repo``), rewritten
+    from that root (``/src/*.py``): rg reads a glob's leading ``/`` as the root, not the filesystem."""
+    base = posixpath.normpath(posixpath.join(cwd, root)).rstrip("/") + "/"
+    return "/" + glob.removeprefix(base) if glob.startswith(base) else glob
+
+
 def _matches_directory_glob(relative: str, pattern: str) -> bool:
     """Match a POSIX path from the search root, not an arbitrary suffix.
 
@@ -643,6 +650,10 @@ class Searcher:
             if multi is not None:
                 return multi
             return self._path_not_found_result(path)
+        if target == "files":
+            pattern = _glob_below_root(pattern, path, self.shell.cwd)
+        elif file_glob:
+            file_glob = _glob_below_root(file_glob, path, self.shell.cwd)
         result = self._dispatch_search(pattern, path, target, file_glob, limit, offset,
                                        output_mode, context, order)
         exclusions = self._macos_search_exclusions(path)
@@ -1430,6 +1441,8 @@ class Searcher:
                 return SearchResult(error=capability_error)
         rg = self._quote_executable(rg_executable)
         sort_arg = " --sortr=modified" if order == "modified" else ""
+        root_args = " ".join(self.shell.quote_native(root) for root in command_roots)
+        cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
         anchor = None
         if len(roots) == 1 and not scoped_common:
             glob_pattern, anchor = self._glob_anchor(glob_pattern, roots[0])
@@ -1438,8 +1451,8 @@ class Searcher:
             cwd = scoped_common or self.shell.lookup_cwd() or self.shell.cwd
             globs = self._rooted_rg_globs(glob_pattern, command_roots, cwd)
         glob_args = " ".join(f"-g {self.shell.quote(g)}" for g in globs)
-        root_args = "." if anchor else " ".join(self.shell.quote_native(root) for root in command_roots)
-        cd_prefix = f"cd {self.shell.quote(scoped_common)} && " if scoped_common else ""
+        if anchor:
+            root_args = "."
         # ``--`` terminates options so a dash-prefixed root is never parsed as a flag.
         rg_cmd = (f"{rg} --files{sort_arg} {glob_args}"
                   f"{exclusion_args} -- {root_args}")

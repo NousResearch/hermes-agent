@@ -170,3 +170,16 @@ def test_recursive_basename_includes_matching_directories(tmp_path):
     result = ops.search("**/*.txt", path=str(tmp_path), target="files")
     assert result.error is None
     assert set(result.files) == {str(tmp_path / p) for p in ("notes.txt", "nested/notes.txt", "plain.txt")}
+
+
+@pytest.mark.parametrize("path", [".", "repo"])
+def test_absolute_glob_inside_the_root_finds_its_files(tmp_path, path):
+    for name in ("repo/src/a.py", "repo/lib/b.py", "repo/src/deep/c.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("hello\n", encoding="utf-8")
+    ops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)))
+    glob = str(tmp_path / "repo/src/*.py")
+    listed = ops.search(glob, path=path, target="files").files
+    matched = [m.path for m in ops.search("hello", path=path, file_glob=glob).matches]
+    assert [os.path.normpath(f) for f in listed] == ["repo/src/a.py"]
+    assert [os.path.normpath(f) for f in matched] == ["repo/src/a.py"]

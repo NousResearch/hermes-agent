@@ -535,9 +535,9 @@ def test_launchd_enabled_probe_failure_is_not_reported_as_on(tmp_path, monkeypat
         setup_service.service_enabled("launchd")
 
 
-def test_keep_running_checks_only_the_scope_it_disabled_and_refuses_inside_the_gateway(monkeypatch):
+def test_keep_running_checks_only_the_scope_it_disabled_inside_the_gateway(monkeypatch):
     """With user and system units both present, turning off the user unit succeeds even while the
-    system unit stays enabled; from inside the gateway process it refuses like ``uninstall``."""
+    system unit stays enabled; disabling login start does not stop the gateway."""
     from argparse import Namespace
     from gateway import systemd_scope
 
@@ -548,9 +548,7 @@ def test_keep_running_checks_only_the_scope_it_disabled_and_refuses_inside_the_g
     monkeypatch.setattr(setup_service, "_systemd_unit_enabled", lambda gw, system: system)
     setup_service.disable_login_service(Namespace(system=False))
     monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
-    with pytest.raises(SystemExit) as exc:
-        setup_service.disable_login_service(Namespace(system=False))
-    assert exc.value.code == 1
+    setup_service.disable_login_service(Namespace(system=False))
 
 
 @pytest.mark.platforms("linux")

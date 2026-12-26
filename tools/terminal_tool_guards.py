@@ -10,6 +10,7 @@ keeps resolving.
 """
 
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -20,6 +21,10 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from hermes_cli import gateway as gateway_cli
+from hermes_cli.gateway_process_context import _gateway_lifecycle_guard_pid
+from hermes_platform.host.facts import has_interface_address
+from terminal_backends.ssh import SSHEnvironment
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -558,6 +563,52 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     return None
 
 
+def _systemd_autostart_only_command(command: str) -> bool:
+    """Recognize only the CLI's non-stopping uninstall form as one simple command.
+
+    Never borrow a flag from a wrapper, another statement or an expansion. Unknown
+    options and compound commands retain the full lifecycle scan. This exemption
+    is systemd-only, matching disable_login_service's descendant-safe path.
+    """
+    if "\n" in command or "\r" in command:
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    if words[:3] != ["hermes", "gateway", "uninstall"]:
+        return False
+    flags = words[3:]
+    if "--keep-running" not in flags or any(
+        flag not in {"--keep-running", "--decline", "--system"} for flag in flags
+    ):
+        return False
+    return gateway_cli._service_backend() == "systemd"
+
+
+def _ssh_targets_distinct_host(env: SSHEnvironment) -> bool:
+    """Exempt only non-local IP literals; names/aliases need the lifecycle scan.
+
+    No DNS: an unknown name can resolve back to this gateway host, and a
+    resolver failure must not grant an exemption or stall terminal execution.
+    """
+    host = getattr(env, "host", None)
+    if not isinstance(host, str):
+        return False
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_loopback or address.is_unspecified or address.is_multicast or address.is_link_local:
+        return False
+    try:
+        return not has_interface_address(str(address).partition("%")[0])
+    except (OSError, ValueError):
+        return False
+
+
 def gateway_lifecycle_block(
     *,
     command: str,
@@ -567,26 +618,39 @@ def gateway_lifecycle_block(
     workdir: Optional[str],
     session_key: str,
 ) -> Optional[str]:
-    """Refuse gateway lifecycle commands issued from inside the supervised gateway.
+    """Refuse gateway lifecycle commands inside a supervised gateway or its descendants.
 
     ``systemctl``/``launchctl``/``hermes gateway restart|stop|uninstall``
     targeting hermes-gateway would SIGTERM the gateway — and this very
     subprocess — before completing, so the service may never come back.
-    Applies unconditionally (``force=True`` cannot bypass it). Gated on the
-    SUPERVISED-gateway probe, not the raw ``_HERMES_GATEWAY`` marker: that
-    marker leaks into every process that merely imports gateway.run (hermes
-    serve, CLI, web server), which must still be able to restart the gateway;
-    an unsupervised foreground ``hermes gateway run`` has no KeepAlive to turn
-    a self-restart into a respawn loop, so it passes too.
+    Applies unconditionally (``force=True`` cannot bypass it). Descendants
+    are identified by validated gateway ancestry even without inherited markers.
+    The raw ``_HERMES_GATEWAY`` marker alone is not authority: unrelated
+    processes and the unsupervised foreground gateway itself still pass.
     Returns the JSON error string when blocked, else None.
     """
     from terminal_backends.hosted_scope import hosted_scope
-    from gateway.systemd_scope import _is_supervised_gateway_process
     from tools.terminal_tool import _resolve_command_cwd, get_session_cwd
 
-    # A hosted command runs in the agent's remote sandbox, which cannot reach this gateway; the
-    # scan below would read the scripts it names on this host.
-    if hosted_scope() is not None or not _is_supervised_gateway_process():
+    # Hosted commands run in the agent's remote sandbox.
+    if hosted_scope() is not None:
+        return None
+    # SSH sends the whole command as remote shell input. Require the acquired
+    # backend as well as policy: _acquire_env can retain a cached local backend
+    # after policy changes. Both foreground and background execution use it.
+    if env_type == "ssh" and not isinstance(env, SSHEnvironment):
+        return _blocked_json(
+            "Blocked: terminal is configured for SSH but the acquired backend is not SSH. "
+            "The command was not run; start a new session to acquire the configured backend.",
+            "error",
+        )
+    gateway_pid = _gateway_lifecycle_guard_pid()
+    if gateway_pid is None:
+        return None
+    # SSH can connect back to the owning gateway host. Only a distinct numeric
+    # target skips the scanner; same-host and unverified targets keep it without
+    # inheriting the local gateway PID into the SSH execution namespace.
+    if env_type == "ssh" and _ssh_targets_distinct_host(env):
         return None
     from cron.lifecycle_guard import (
         _MAX_REFERENCED_SCRIPT_BYTES,
@@ -596,6 +660,9 @@ def gateway_lifecycle_block(
         lifecycle_scan_root_within_budget,
         scan_gateway_lifecycle,
     )
+    if (env_type == "local" and lifecycle_scan_root_within_budget(command)
+            and _systemd_autostart_only_command(command)):
+        return None
     # Keep the specific launchctl diagnostic when this optional pre-scan fits the
     # budget. The full fail-closed guard below still runs when it does not, so
     # oversized roots never reach shlex here.
@@ -620,9 +687,9 @@ def gateway_lifecycle_block(
     unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
-        # Local backend only: the command shares this process's PID namespace, and the probe above
-        # proved this process IS the supervised gateway (#149944).
-        gateway_pid=os.getpid() if env_type == "local" else None,
+        # Only the local backend shares the gateway's PID namespace. The protected PID may be
+        # an ancestor rather than this process when a gateway descendant invokes the tool.
+        gateway_pid=gateway_pid if env_type == "local" else None,
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
     )
     if unsafe and refusal:

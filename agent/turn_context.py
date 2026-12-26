@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from agent.conversation_compression import recover_rotated_compression_session
+from agent.delegated_runtime import is_delegated_runtime as _is_delegated_api_mode
 from agent.iteration_budget import IterationBudget
 from agent.wire_projection import project_tool_calls
 from agent.memory_context import build_memory_context_block, sanitize_context
@@ -1324,8 +1325,8 @@ def _stamp_turn_user_row(
     plugin_block_message: Any, original_user_message: Any, *, preflight_compressed: bool,
 ) -> None:
     """What the turn's user row records beside its content: the withheld prompt, the injected context
-    (sidecar skipped for codex_app_server; list content carries it as a part in every mode) and, in
-    every mode, the spoken transcript of a live-voice delegation."""
+    (sidecar skipped for delegated runtimes (codex_app_server and registered ones); list content
+    carries it as a part in every mode) and, in every mode, the spoken transcript of a live-voice delegation."""
     if not (0 <= idx < len(messages) and messages[idx].get("role") == "user"):
         return
     if plugin_block_message:
@@ -1335,7 +1336,7 @@ def _stamp_turn_user_row(
         _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
                                    preflight_compressed=preflight_compressed)
         _stamp_multimodal_memory_note(agent, messages[idx])
-    elif getattr(agent, "api_mode", None) != "codex_app_server":
+    elif not _is_delegated_api_mode(getattr(agent, "api_mode", None)):
         _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
                                    preflight_compressed=preflight_compressed)
     _record_voice_transcript(agent, messages[idx])

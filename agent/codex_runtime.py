@@ -539,12 +539,20 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 
 
 def _close_codex_session(agent) -> None:
-    """Drop the session so the next turn respawns codex instead of reusing a dead client. A compaction verdict
-    still pending belongs to the thread going away: the next thread is seeded fresh, so its first reading must
-    neither wait for nor be judged against a compaction it never had."""
-    with suppress(Exception):
-        agent._codex_session.close()
-    agent._codex_session = None
+    """Close and detach ``agent._codex_session`` idempotently.
+
+    Clears ``agent._codex_session`` before invoking ``close()`` so a concurrent
+    reader cannot grab a half-closed session and a raising ``close()`` still
+    leaves the attribute detached. A compaction verdict still pending belongs
+    to the thread going away: the next thread is seeded fresh, so its first
+    reading must neither wait for nor be judged against a compaction it never
+    had.
+    """
+    codex_session = getattr(agent, "_codex_session", None)
+    if codex_session is not None:
+        agent._codex_session = None
+        with suppress(Exception):
+            codex_session.close()
     from agent.turn_usage import discard_pending_compaction_verdict
     discard_pending_compaction_verdict(getattr(agent, "context_compressor", None))
 

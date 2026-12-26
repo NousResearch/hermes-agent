@@ -303,6 +303,8 @@ class CommandDispatchResult(Result):
     display: str | None = None
     name: str | None = None
     status: str | None = None
+    # ``/review`` and ``/refine`` only: true once the command's agent took the text's ``@`` references.
+    attachments_used: bool | None = None
 
 
 method("command.dispatch", params=CommandDispatchParams, result=CommandDispatchResult,

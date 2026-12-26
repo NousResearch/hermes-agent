@@ -9,14 +9,18 @@ verbatim user quotes, the session-history recovery footer, the session-log instr
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from agent.compaction.anchors import build_anchor_index
 from agent.compaction.compression_marker import ELISION_MARKER_MAX_LEN, elide
 from agent.compaction.context_compressor_budget import _redact_compaction_text, _tc_get
-from agent.compaction.context_compressor_handoff import _ACTIVE_TASK_MAX_CHARS, _typed_user_text
-from agent.compaction.context_compressor_prompt_rules import OLD_QUOTE_LABEL, format_user_quotes, is_before_summary
+from agent.compaction.context_compressor_handoff import (
+    _ACTIVE_TASK_MAX_CHARS,
+    OLD_QUOTE_LABEL,
+    _typed_user_text,
+    is_before_summary,
+)
 from agent.compaction.context_compressor_prune import _json_dict
 from agent.compaction.context_compressor_tail import is_demoted_stub
 from agent.compaction.context_compressor_tool_summaries import (
@@ -53,6 +57,21 @@ def skill_view_names_by_call_id(messages: list[Message]) -> dict[str, str]:
 def _skill_view_call_sites(messages: list[Message]) -> list[tuple[int, str]]:
     """``(message_index, skill_name)`` for every ``skill_view`` tool call, in transcript order."""
     return [(i, skill) for i, _, skill in _skill_view_calls(messages)]
+
+
+def format_user_quotes(heading: str, collected: Sequence[str], opening_only: bool = False) -> str:
+    """The quoted user messages with the precedence rule that fits them."""
+    if not collected:
+        return ""
+    if opening_only:
+        note = "Only the opening user messages, shortened. Each still applies unless a later change is recorded above."
+    else:
+        note = ("Every real user message from the compacted region, quoted verbatim. These are the user's actual words "
+                "and override any paraphrase of them above")
+        if any(block.startswith(OLD_QUOTE_LABEL) for block in collected):
+            note += f", except that a quote under {OLD_QUOTE_LABEL} loses to any later change recorded above"
+        note += "."
+    return "\n\n" + heading + "\n" + "\n\n".join(collected) + f"\n({note})"
 
 
 def _collect_ghosted_skill_names(turns: list[Message]) -> list[str]:

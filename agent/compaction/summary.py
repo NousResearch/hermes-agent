@@ -1,18 +1,38 @@
-"""Summary generation, static fallback, prompt assembly, and failure handling mixin for ``agent/compaction/``."""
+"""Compaction summary: prompt rules, failure classification, deterministic fallback and salvage, LLM dispatch.
+
+One owner for everything between "these turns must be folded" and "here is the summary text":
+
+1. Prompt rules: the summarizer's instruction text, epistemic-stance and before-summary rules.
+2. Error classification: refusal detection, transient/terminal failure kinds, cooldown ladder.
+3. Deterministic salvage: mechanical transcript shrinking and persistence-marker helpers used
+   when the LLM summary is unavailable or the candidate grew.
+4. LLM dispatch: ``SummaryDispatchMixin`` (route pinning, cancellation rollback) and
+   ``SummaryGenerationMixin`` (prompt assembly, the aux call, static fallback, failure handling).
+
+Row-ordering marks (``is_before_summary`` and friends) live in ``context_compressor_handoff`` and
+``_last_index_with_role`` in ``context_compressor_budget``: both modules sit below this one, so
+importing them here keeps the dependency graph acyclic.
+"""
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.auxiliary_client import (
+    CODEX_STREAM_STALL_MARKER,
     AuxiliaryExplicitCancellation,
+    _coerce_llm_message,
+    _message_field,
     aux_interrupt_protection,
     extract_content_or_reasoning,
 )
+from agent.compaction.anchors import _LEAN_ANCHOR_HEADING
 from agent.compaction.compression_marker import elide
 from agent.compaction.context_compressor_budget import (
     _bullets,
@@ -20,22 +40,20 @@ from agent.compaction.context_compressor_budget import (
     _collect_paths_from_jsonish,
     _compact_fallback_turn,
     _extract_tool_call_name_and_args,
+    _last_index_with_role,
     _memory_provider_section,
     _redact_compaction_text,
     _tc_get,
 )
-from agent.compaction.context_compressor_handoff import _typed_user_text
-from agent.compaction.context_compressor_prompt_rules import (
-    BEFORE_SUMMARY_RULE,
-    EPISTEMIC_STANCE_RULE,
+from agent.compaction.context_compressor_handoff import (
+    AFTER_SUMMARY_LABEL,
+    BEFORE_SUMMARY_LABEL,
     OLD_QUOTE_LABEL,
-    UNVERIFIED_HYPOTHESES_SECTION,
-    _today_for_prompt,
-    carried_task,
+    _NO_USER_TASK_SENTINEL,
+    _typed_user_text,
     is_before_summary,
 )
-from agent.compaction.context_compressor_prune import fallback_tool_action
-from agent.compaction.context_compressor_salvage import _NO_USER_TASK_SENTINEL
+from agent.compaction.context_compressor_prune import fallback_tool_action, unfinished_outcome
 from agent.compaction.skills import (
     _LEAN_RECOVERY_HEADING,
     _LEAN_SESSION_LOG_SECTION,
@@ -47,31 +65,100 @@ from agent.compaction.skills import (
     _collect_ghosted_skill_names,
     _reinject_pruned_skill_markers,
 )
-from agent.compaction.context_compressor_summary_errors import (
-    _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION,
-    _TRUNCATED_SUMMARY_MARKER,
-    _SummaryFailureKind,
-    _classify_summary_failure,
-    _is_refusal_response,
-    _is_summary_access_or_quota_error,
-    _next_timeout_cooldown,
-    _response_finish_reason,
-    _short_error_text,
-)
-from agent.compaction.context_compressor_tail import demote_stale_tail_tools
+from agent.compaction.context_compressor_tail import demote_stale_tail_tools, elide_keeping_skill_safety_rule
 from agent.compaction.context_compressor_tool_summaries import (
     _MAX_PRUNED_SKILL_MARKERS,
+    _PRUNE_MIN_CHARS,
+    _PRUNED_TOOL_PLACEHOLDER,
     _extract_pruned_skill_names,
 )
-from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
-from agent.error_classifier import FailoverReason, classify_api_error
+from agent.compaction.summary_input import TYPED_TURNS_POINTER, typed_summary_messages
+from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
 from agent.message_metadata import data_use_requirement
+from agent.model_metadata import estimate_messages_tokens_rough
 from agent.redact import redact_sensitive_text
+from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
-from session_rules.turns import HISTORICAL_TASK_HEADING
+from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
+from session_rules.turns import (
+    COMPRESSED_SUMMARY_METADATA_KEY,
+    HISTORICAL_TASK_HEADING,
+    _DB_PERSISTED_MARKER,
+    _HISTORICAL_TASK_SECTION_RE,
+    _MERGED_PRIOR_CONTEXT_HEADER,
+    _SUMMARY_END_MARKER,
+    tool_call_id_variants,
+    tool_result_id_variants,
+)
+
+if TYPE_CHECKING:
+    from agent.context_compressor import _HandoffScan
 
 logger = logging.getLogger(__name__)
+
+# ---- 1. Prompt rules -----------------------------------------------------------------------------
+
+# Epistemic stance: compression sheds qualifier words first ("probably", "I suspect", "unconfirmed"),
+# which either hardens an untested hypothesis into a fact the resumed agent acts on, or drops it and
+# loses the investigative thread. Asking for stance as an explicit labelled field rather than an inline
+# aside keeps it through compression (arXiv:2608.06953). These strings are interpolated into the
+# summarizer prompt only (never the system prompt or the persisted handoff prefix), so the cached prefix
+# is untouched; f-string interpolation does not re-parse them, so braces in them are safe.
+UNVERIFIED_SECTION_HEADING = "## Unverified / Working Hypotheses"
+
+EPISTEMIC_STANCE_RULE = (
+    "Never restate an uncertain claim (suspicion, hypothesis, unverified inference) as fact: list "
+    f'each under {UNVERIFIED_SECTION_HEADING} as "UNVERIFIED: <claim> — <basis>". '
+)
+
+UNVERIFIED_HYPOTHESES_SECTION = f"""
+
+{UNVERIFIED_SECTION_HEADING}
+[UNVERIFIED: <claim> — <basis so far>, one per line. If none, write "None."]"""
+
+
+def _today_for_prompt() -> str:
+    """Date-only (user tz) for temporal anchoring; "" when the clock fails. Cache-safe: the summary is outside the prefix."""
+    try:
+        # Date-only granularity matches system_prompt.py:337 (PR #20451) and the user's configured timezone
+        # via hermes_time.now(). The compaction summary is a mid-conversation message that is NOT part of
+        # the cached prefix, so a date here never affects prompt-cache stability. Resolved defensively — a
+        # clock failure must never block compaction.
+        from hermes_time import now as _hermes_now
+        return _hermes_now().strftime("%Y-%m-%d")
+    except Exception:  # pragma: no cover - clock resolution is best-effort
+        return ""
+
+
+BEFORE_SUMMARY_RULE = (
+    f"{BEFORE_SUMMARY_LABEL} applies only to the marked record, never to subsequent unmarked turns. "
+    "That record predates the previous summary. Keep what still holds, but where it conflicts with the previous summary or a later turn, it loses."
+)
+
+
+def label_records_before_summary(turns: Sequence[dict[str, Any]], records: Sequence[str]) -> list[str]:
+    """Label the serialized *records* (1:1 with *turns*) of marked rows after their role prefix, and the first
+    newer row: adjacent user rows are merged, so an unlabelled correction would read as part of the old turn."""
+    out, was_before = [], False
+    for turn, record in zip(turns, records):
+        before = is_before_summary(turn)
+        if before or was_before:
+            label = BEFORE_SUMMARY_LABEL if before else AFTER_SUMMARY_LABEL
+            record = record.replace("]: ", f"]: {label} ", 1)
+        out.append(record)
+        was_before = before
+    return out
+
+
+def carried_task(previous_summary: Optional[str]) -> str:
+    """The task the previous summary recorded, for a fallback whose window holds no newer request."""
+    if not previous_summary:
+        return ""
+    match = _HISTORICAL_TASK_SECTION_RE.search(previous_summary)
+    task = match.group(0).partition("\n")[2].strip() if match else ""
+    return elide(task, 1_400) or "No newer request in the compacted turns; see the previous summary below."
+
 
 _SUMMARY_FAILURE_COOLDOWN_SECONDS = 600
 _FALLBACK_SUMMARY_MAX_CHARS = 8_000
@@ -138,6 +225,599 @@ Describe agent/tool work only as completed actions, state, or historical work.]"
         "resolved_questions": "[Write exactly: None. No user-authored questions exist.]",
     },
 }
+
+# ---- 2. Error / refusal classification and the timeout cooldown ladder ---------------------------
+
+_SUMMARY_PERMANENT_QUOTA_MARKERS: tuple[str, ...] = (
+    "insufficient_quota",
+    "quota exceeded",
+    "quota_exceeded",
+    "out of funds",
+    "out of credits",
+    "out of credit",
+    "out of extra usage",
+)
+
+_SUMMARY_MISSING_CREDENTIAL_MARKERS: tuple[str, ...] = (
+    "no api key was found",
+    "no api key found",
+    "no credentials were found",
+)
+
+_HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS: tuple[str, ...] = (
+    "session hygiene compression timed out",
+    "hygiene compression deferred: turn-hold budget expired",
+)
+
+# RuntimeError marker raised when the summarizer's generation stopped on the output-token cap
+# (``finish_reason == "length"``). Keep raise sites and classifier in sync.
+_TRUNCATED_SUMMARY_MARKER = "finish_reason=length"
+
+_SUMMARY_REFUSAL_PREFIX_RE = re.compile(
+    r"^\s*(?:(?:sorry|i(?:['’]m| am)\s+sorry|i\s+apologi[sz]e|as\s+an\s+ai)"
+    r"\s*[,;:]?\s*(?:but\s+)?)?(?:i|we)\s+"
+    r"(?:can(?:\s*not|['’]t)|could\s*not|couldn['’]t|won['’]t|will\s+not|must\s+decline|"
+    r"refuse\s+to|am\s+unable\s+to|am\s+not\s+able\s+to)\b"
+    r"|^\s*(?:i['’]?m|i\s+am)\s+(?:unable|not\s+able)\b",
+    re.IGNORECASE,
+)
+
+# Summary failures that abort compress() regardless of abort_on_summary_failure, in precedence
+# order: (flag attribute, telemetry failure_class, user-facing warning with %d preserved messages).
+_TERMINAL_SUMMARY_FAILURES = (
+    (
+        "_last_summary_auth_failure",
+        "summary_auth_failure",
+        "Summary generation failed with a terminal access or quota error — aborting compression. %d "
+        "message(s) preserved unchanged; the session was NOT rotated. Check the provider credential, "
+        "permission, quota, or inference endpoint, then retry with /compress or start fresh with /new.",
+    ),
+    (
+        "_last_summary_network_failure",
+        "summary_network_failure",
+        "Summary generation failed with a network/connection error — aborting compression. %d message(s) "
+        "preserved unchanged; the session was NOT rotated. This is transient: retry with /compress once "
+        "connectivity recovers, or continue the conversation as-is.",
+    ),
+    (
+        "_last_summary_truncated_failure",
+        "summary_truncated_failure",
+        "Summary generation failed (output hit the token cap; summary is incomplete) — aborting compression. "
+        "%d message(s) preserved unchanged; the session was NOT rotated. A truncated summary would silently "
+        "lose context: retry with /compress, or raise the summarizer's output budget.",
+    ),
+    (
+        "_last_summary_empty_content_failure",
+        "summary_empty_content_failure",
+        "Summary generation failed (LLM returned empty content) — aborting compression. %d message(s) "
+        "preserved unchanged; the session was NOT rotated. This indicates upstream provider degradation: "
+        "retry with /compress once the provider recovers, or continue the conversation as-is.",
+    ),
+    (
+        "_last_summary_overload_failure",
+        "summary_overload_failure",
+        "Summary generation failed because the provider is overloaded — aborting compression. %d message(s) "
+        "preserved unchanged; the session was NOT rotated. Retry with /compress once capacity recovers, "
+        "or continue the conversation as-is.",
+    ),
+    (
+        "_last_summary_server_failure",
+        "summary_server_failure",
+        "Summary generation failed with a provider server error — aborting compression. %d message(s) "
+        "preserved unchanged; the session was NOT rotated. Retry with /compress once the provider recovers, "
+        "or continue the conversation as-is.",
+    ),
+)
+
+_TIMEOUT_COOLDOWN_LADDER = (60, 300, 900)
+_CONSECUTIVE_OVERLOAD_ABORT_ESCALATION = 3
+
+
+def _is_hygiene_preagent_only_cooldown(error: object) -> bool:
+    """Return True for a cooldown that belongs only to pre-agent hygiene."""
+    text = str(error or "").strip().casefold()
+    return any(marker in text for marker in _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS)
+
+
+def _response_finish_reason(response: Any) -> str:
+    """Lowercased ``choices[0].finish_reason`` of a dict- or object-shaped response; ``""`` when unreadable."""
+    try:
+        if isinstance(response, dict):
+            first = (response.get("choices") or [{}])[0]
+            reason = first.get("finish_reason") if isinstance(first, dict) else getattr(first, "finish_reason", None)
+        else:
+            choices = getattr(response, "choices", None) or []
+            reason = getattr(choices[0], "finish_reason", None) if choices else None
+        return str(reason).strip().lower() if reason else ""
+    except Exception:
+        return ""
+
+
+def _is_summary_refusal(content: str) -> bool:
+    """Return whether a complete response is a refusal instead of a summary."""
+    normalized = " ".join(content.split())
+    if not _SUMMARY_REFUSAL_PREFIX_RE.match(normalized):
+        return False
+    if re.search(r"(?m)^##\s", content):
+        return False
+    return any(term in normalized[:400].casefold() for term in ("summar", "checkpoint"))
+
+
+def _response_refusal_text(response: Any) -> str:
+    """Explicit provider ``choices[0].message.refusal`` (str, or dict with message/reason/text); ``""`` when absent."""
+    refusal = _message_field(_coerce_llm_message(response), "refusal")
+    if isinstance(refusal, dict):
+        refusal = refusal.get("message") or refusal.get("reason") or refusal.get("text")
+    return refusal.strip() if isinstance(refusal, str) else ""
+
+
+def _is_refusal_response(response: Any, content: str) -> bool:
+    """Single refusal predicate for both summarizer paths."""
+    return bool(_response_refusal_text(response)) or _is_summary_refusal(content)
+
+
+def _exc_status_code(exc: Exception) -> Any:
+    """HTTP status carried on the exception itself or on its ``response``."""
+    return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[ClassifiedError] = None) -> bool:
+    """Return True for non-retryable summary auth, permission, or quota errors."""
+    try:
+        from agent.secret_scope import UnscopedSecretError
+    except Exception:  # pragma: no cover - import guard
+        UnscopedSecretError = ()  # type: ignore[assignment]
+    if UnscopedSecretError and isinstance(exc, UnscopedSecretError):
+        return True
+    reason = (verdict or classify_api_error(exc)).reason
+    if reason is FailoverReason.rate_limit:
+        return False
+    if reason in {FailoverReason.auth, FailoverReason.auth_permanent}:
+        return True
+    err_text = str(exc).lower()
+    return (
+        any(marker in err_text for marker in _SUMMARY_MISSING_CREDENTIAL_MARKERS)
+        or _exc_status_code(exc) in {401, 402, 403}
+        or any(marker in err_text for marker in _SUMMARY_PERMANENT_QUOTA_MARKERS)
+    )
+
+
+def _short_error_text(e: Exception, limit: int = 220) -> str:
+    """Error text (or class name) capped for durable cooldown rows and telemetry."""
+    text = str(e).strip() or e.__class__.__name__
+    return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
+
+
+@dataclass
+class _SummaryFailureKind:
+    """Transient-failure classes of a summary call (several may hold at once)."""
+
+    model_not_found: bool
+    timeout: bool
+    json_decode: bool
+    streaming_closed: bool
+    empty_content: bool
+    truncated: bool
+    overloaded: bool
+    server_error: bool
+
+    def fallback_reason(self) -> str:
+        """Reason string for the one-shot main-model retry log line, most specific first."""
+        reasons = (
+            (self.json_decode, "returned invalid JSON"),
+            (self.truncated, "returned a truncated summary (output token cap)"),
+            (self.empty_content, "returned empty content"),
+            (self.overloaded, "was overloaded"),
+            (self.model_not_found, "unavailable"),
+            (self.streaming_closed, "closed stream prematurely"),
+            (self.timeout, "timed out"),
+            (self.server_error, "returned a server error"),
+        )
+        return next((reason for flagged, reason in reasons if flagged), "failed")
+
+
+def _classify_summary_failure(e: Exception, verdict: ClassifiedError) -> _SummaryFailureKind:
+    """Classify a summary-call exception by status code / message shape."""
+    status = _exc_status_code(e)
+    err = str(e).lower()
+    stall = isinstance(e, TimeoutError) and CODEX_STREAM_STALL_MARKER in str(e)  # health: allow HX014 -- moved verbatim from context_compressor.py
+    return _SummaryFailureKind(
+        model_not_found=status in {404, 503}  # health: allow HX014 -- moved verbatim from context_compressor.py
+        or any(m in err for m in ("model_not_found", "does not exist", "no available channel")),  # health: allow HX014 -- moved verbatim from context_compressor.py
+        timeout=stall or status in {408, 429, 502, 504} or "timeout" in err or "timed out" in err,  # health: allow HX014 -- moved verbatim from context_compressor.py
+        json_decode=isinstance(e, json.JSONDecodeError) or "expecting value" in err,  # health: allow HX014 -- moved verbatim from context_compressor.py
+        streaming_closed=(
+            verdict.reason is FailoverReason.ssl_cert_verification or bool(verdict.error_context.get("transport"))
+        )
+        and not stall,
+        empty_content=getattr(e, "code", None) == "gemini_prompt_blocked"
+        or (
+            isinstance(e, RuntimeError)
+            and any(
+                m in err  # health: allow HX014 -- moved verbatim from context_compressor.py
+                for m in (
+                    "empty content",
+                    "refusal content",
+                    "llm returned none response",
+                    "llm returned invalid response",
+                )
+            )
+        ),
+        truncated=isinstance(e, RuntimeError) and _TRUNCATED_SUMMARY_MARKER in err,  # health: allow HX014 -- moved verbatim from context_compressor.py
+        overloaded=verdict.reason is FailoverReason.overloaded
+        or any(marker in err for marker in ("overloaded", "at capacity", "over capacity")),  # health: allow HX014 -- moved verbatim from context_compressor.py
+        server_error=verdict.reason is FailoverReason.server_error,
+    )
+
+
+def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout_failures") -> int:
+    """Bump ``compressor.<counter>`` and return the ladder rung for it."""
+    n = getattr(compressor, counter, 0) + 1
+    setattr(compressor, counter, n)
+    return _TIMEOUT_COOLDOWN_LADDER[min(n, len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
+
+# ---- 3. Deterministic salvage, checkpoint shadowing, watermark and persistence markers -----------
+
+PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR = {
+    PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY: None,
+    PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY: None,
+}
+
+# Sidecars whose shadowed compaction checkpoints are dropped from stale turns.
+_STALE_REPLAY_PRUNE_KEYS = ("codex_reasoning_items",)
+
+_SALVAGE_SUMMARY_MAX_CHARS = 8_000
+_SALVAGE_KEEP_RECENT_TOOLS = 2
+
+
+def _strip_persistence_markers(messages: list[dict[str, Any]]) -> None:
+    """Enforce the invariant: no assembled message carries a persistence marker."""
+    for msg in messages:
+        if isinstance(msg, dict):
+            msg.pop(_DB_PERSISTED_MARKER, None)
+
+
+class StaleHeldHistory(RuntimeError):
+    """The history a lease-less rewrite holds is no longer the session's live generation."""
+
+
+def _archive_watermark_for(
+    session_db: Any,
+    session_id: str,
+    held: list[dict[str, Any]],
+    start_watermark: Optional[int] = None,
+    *,
+    persistence: Any = None,
+) -> Optional[int]:
+    """The archive watermark for a commit that rewrites the history this process holds."""
+    if persistence is not None:
+        if start_watermark is None:
+            start_watermark = int(persistence.messages.active_watermark(session_id).last_active or 0)
+    else:
+        watermark_of = getattr(session_db, "get_active_message_watermark", None)
+        if not callable(watermark_of) or not callable(getattr(session_db, "get_message_role", None)):
+            return None
+        if start_watermark is None:
+            start_watermark = watermark_of(session_id)
+    from agent.compaction.conversation_compression_watermark import held_archive_watermark
+
+    return held_archive_watermark(
+        session_db,
+        session_id,
+        start_watermark,
+        held,
+        stale_raises=True,
+        persistence=persistence,
+    )
+
+
+def stamp_db_persisted_markers(messages: list[dict[str, Any]]) -> None:
+    """Fulfil the post-commit contract of ``SessionDB.archive_and_compact()``."""
+    for msg in messages:
+        if isinstance(msg, dict):
+            msg[_DB_PERSISTED_MARKER] = True
+
+
+def _set_sidecar(msg: dict[str, Any], key: str, kept: list[Any]) -> None:
+    """Filter items, never leave an empty sidecar behind."""
+    if kept:
+        msg[key] = kept
+    else:
+        msg.pop(key, None)
+
+
+def drop_shadowed_checkpoints(
+    messages: list[dict[str, Any]],
+    key: str = "codex_reasoning_items",
+    *,
+    before: Optional[int] = None,
+) -> list[int]:
+    """Drop ``type: "compaction"`` items from every assistant row older than the newest carrier."""
+    newest = newest_checkpoint_carrier(messages, key)
+    stop = newest if before is None else min(newest, before)
+    rewritten: list[int] = []
+    for i in range(max(stop, 0)):
+        msg = messages[i]
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        items = msg.get(key)
+        kept = without_checkpoints(items)
+        if kept is None:
+            continue
+        _set_sidecar(msg, key, kept)
+        rewritten.append(i)
+    return rewritten
+
+
+def _prune_stale_reasoning_replay(messages: list[dict[str, Any]]) -> int:
+    """Drop shadowed ``type: "compaction"`` checkpoints from assistant turns older than the active one."""
+    last_user_idx = _last_index_with_role(messages, "user")
+    if last_user_idx < 0:
+        return 0
+    pruned = set()
+    for key in _STALE_REPLAY_PRUNE_KEYS:
+        pruned.update(drop_shadowed_checkpoints(messages, key, before=last_user_idx))
+    return len(pruned)
+
+
+def _looks_like_compaction_summary(msg: dict[str, Any], content: str) -> bool:
+    role = msg.get("role")
+    if (
+        not content.rstrip().endswith(_SUMMARY_END_MARKER)
+        or content.startswith(_MERGED_PRIOR_CONTEXT_HEADER)
+        or role == "tool"
+        or (role in ("user", "assistant") and not msg.get(COMPRESSED_SUMMARY_METADATA_KEY))
+    ):
+        return False
+    head = content[:280]
+    return bool(msg.get(COMPRESSED_SUMMARY_METADATA_KEY)) or "CONTEXT COMPACTION" in head or "Conversation Summary" in head
+
+
+def _salvage_reduce_todo_snapshot(out: list[dict[str, Any]]) -> None:
+    """Last-resort shrink: drop the synthetic todo snapshot, keeping only a pruned-skill reload notice if present."""
+    from agent.conversation_compression import _PRUNED_SKILL_RELOAD_NOTICE_HEADER
+
+    for i in range(len(out) - 1, -1, -1):
+        msg = out[i]
+        if not isinstance(msg, dict) or not (msg.get("_todo_snapshot_synthetic") and msg.get("role") == "user"):
+            continue
+        content = msg.get("content")
+        notice_idx = content.find(_PRUNED_SKILL_RELOAD_NOTICE_HEADER) if isinstance(content, str) else -1
+        if isinstance(content, str) and notice_idx >= 0:
+            msg["content"] = content[notice_idx:]
+        else:
+            del out[i]
+        return
+
+
+def salvage_grown_transcript(
+    original: list[dict[str, Any]],
+    candidate: list[dict[str, Any]],
+    budget: Optional[int] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Mechanically shrink a compression candidate (copies, cheapest loss first); ``None`` unless strictly smaller."""
+    if not candidate or not original:
+        return None
+    if budget is None:
+        budget = estimate_messages_tokens_rough(original)
+    if budget <= 0:
+        return None
+
+    out = [dict(msg) if isinstance(msg, dict) else msg for msg in candidate]
+    tool_indices = [i for i, msg in enumerate(out) if isinstance(msg, dict) and msg.get("role") == "tool"]
+    keep_tools = set(tool_indices[-_SALVAGE_KEEP_RECENT_TOOLS:])
+    for index, msg in enumerate(out):
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "tool" and index not in keep_tools:
+            content = msg.get("content")
+            if isinstance(content, str) and len(content) > _PRUNE_MIN_CHARS:
+                msg["content"] = _PRUNED_TOOL_PLACEHOLDER
+        content = msg.get("content")
+        if (
+            isinstance(content, str)
+            and len(content) > _SALVAGE_SUMMARY_MAX_CHARS
+            and _looks_like_compaction_summary(msg, content)
+        ):
+            msg["content"] = (
+                elide_keeping_skill_safety_rule(content, _SALVAGE_SUMMARY_MAX_CHARS) + "\n\n" + _SUMMARY_END_MARKER
+            )
+    _prune_stale_reasoning_replay(out)
+    if estimate_messages_tokens_rough(out) >= budget:
+        _salvage_reduce_todo_snapshot(out)
+    has_user = any(isinstance(message, dict) and message.get("role") == "user" for message in out)
+    return out if has_user and estimate_messages_tokens_rough(out) < budget else None
+
+# ---- 4. LLM dispatch: route pinning, cancellation rollback, tool-call rendering ------------------
+
+def accepts_keyword_argument(callable_obj: Any, name: str, *, explicit: bool = False, positional: int = 0) -> bool:
+    """Return whether an inspectable callable accepts ``name`` as a keyword beside ``positional`` leading arguments."""
+    try:
+        signature = inspect.signature(callable_obj)
+        taken = signature.bind_partial(*[None] * positional).arguments
+    except (TypeError, ValueError):
+        return False
+    parameters = signature.parameters
+    if name in taken:
+        return False
+    if not explicit and any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+        return True
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.kind in (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+
+
+class SummaryDispatchMixin:
+    """Summary route pinning, main-credential adoption, and the cancellation-safe summary call."""
+
+    if TYPE_CHECKING:
+        _derive_auto_focus_topic: Any
+        _generate_summary: Any
+        api_key: Any
+        base_url: Any
+        model: Any
+        provider: Any
+        summary_model: Any
+
+    def adopt_main_credential(self, agent: Any) -> None:
+        """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).
+
+        The summary call carries a copy of the main route's key (``main_runtime``, and the pinned route
+        once the aux model fell back). Pool rotation and out-of-process refreshes move the agent's key
+        without moving that copy; Anthropic revokes a rotated OAuth token, so the copy 401s every
+        compaction while the main loop keeps working. Only a copy of the SAME provider and endpoint is
+        replaced: a compressor tracking another route keeps its own key.
+        """
+        from hermes_cli.route_identity import normalize_route_base_url
+
+        anthropic = getattr(agent, "api_mode", None) == "anthropic_messages"
+        live = getattr(agent, "_anthropic_api_key" if anthropic else "api_key", None) or getattr(agent, "api_key", None)
+        if not live or live == self.api_key:
+            return
+        same_provider = str(self.provider or "").strip().lower() == str(getattr(agent, "provider", "") or "").strip().lower()
+        if same_provider and normalize_route_base_url(self.base_url) == normalize_route_base_url(
+                getattr(agent, "base_url", "")):
+            self.api_key = live
+
+    def _clear_fallback_latch_after_access_error(self) -> None:
+        """An auth/quota error on the already-pinned main route: drop the latch so the next attempt
+        re-reads ``auxiliary.compression`` instead of re-pinning a dead main route for hours (#138469)."""
+        if getattr(self, "_summary_model_fallen_back", False):
+            self._summary_model_fallen_back = False
+            logger.info("Compression: main-route summary hit an auth/quota error; auxiliary.compression applies again")
+
+    def _apply_summary_route(self, call_kwargs: dict, pinned: Optional[dict[str, Any]] = None) -> None:
+        """Pin the summary route onto ``call_kwargs`` for both compression entry points.
+
+        After a fallback, an omitted route is NOT "use the main model": ``call_llm`` re-resolves
+        ``auxiliary.compression`` from config — the model that just failed — and a second fallback
+        is refused, so every later attempt aborts (#123362). Name the main runtime explicitly.
+        A stall-fallback ``pinned`` route replaces the whole route: merged over the main runtime, the
+        main api_key/base_url would ride into the fallback entry's call (to its host, or instead of it).
+        The main route is complete even with empty fields: an authoritative task keeps compression
+        policy but never fills an unset endpoint/key/wire mode from the failed aux route (#130895).
+        """
+        if pinned:
+            # Clear first: a keyless pin (local server) resolves its own credential, never the main one.
+            for key in ("provider", "model", "base_url", "api_key", "api_mode"):
+                call_kwargs.pop(key, None)
+            call_kwargs.update(pinned)
+            return
+        if self.summary_model:
+            call_kwargs["model"] = self.summary_model
+            return
+        if not getattr(self, "_summary_model_fallen_back", False):
+            return
+        from agent.auxiliary_task_config import authoritative_auxiliary_task
+
+        call_kwargs["task"] = authoritative_auxiliary_task(call_kwargs.get("task") or "compression")
+        for key, value in (
+            ("provider", self.provider),
+            ("model", self.model),
+            ("base_url", self.base_url),
+            ("api_key", self.api_key),
+            ("api_mode", getattr(self, "api_mode", "")),
+        ):
+            if value:
+                call_kwargs[key] = value
+
+    def _summarize_window(
+        self, messages: list[dict[str, Any]], turns_to_summarize: list[dict[str, Any]], scan: _HandoffScan,
+        focus_topic: Optional[str], memory_context: str, bypass_cooldown: bool,
+    ) -> Optional[str]:
+        """Run the summary LLM; a cancellation rolls back the handoff scan's self-heal mutation first.
+        A deterministic pin (repeated stall, #112420) skips the LLM: ``None`` lets Phase 3 insert the static
+        fallback summary, or abort under ``abort_on_summary_failure`` exactly like a failed summary call."""
+        from agent.context_compressor import take_deterministic_summary_pin
+        if take_deterministic_summary_pin():
+            # A detached stale attempt must not stamp error state or mutate the shared telemetry dict
+            # the fallback owns; unwind as a cancellation before any write lands.
+            from agent.conversation_compression import _raise_if_stale_attempt
+
+            _raise_if_stale_attempt(self)
+            # Surfaces through the fallback summary's reason line and the host's one-shot user warning.
+            self._last_summary_error = (
+                "summary model stalled on every route; deterministic fallback summary inserted"
+            )
+            telemetry = getattr(self, "_active_compression_telemetry", None)
+            if isinstance(telemetry, dict):
+                telemetry["failure_class"] = "stall_deterministic_fallback"
+            return None
+        # Focus-topic derivation scans user turns; only pay when a summary is generated.
+        summary_kwargs: dict[str, Any] = {
+            "focus_topic": focus_topic or self._derive_auto_focus_topic(messages),
+            "memory_context": memory_context,
+        }
+        if accepts_keyword_argument(self._generate_summary, "bypass_cooldown"):
+            summary_kwargs["bypass_cooldown"] = bypass_cooldown
+        try:
+            return self._generate_summary(turns_to_summarize, **summary_kwargs)
+        except AuxiliaryExplicitCancellation:
+            # Cancellation is a true no-op: restore the scan's mutation before the exception escapes.
+            # Guard by THIS attempt's ownership: a detached stale attempt (a fallback already claimed
+            # and is working the compressor) must not revert summary state the newer attempt advanced.
+            # The caller's own generation rides a ContextVar because shared compressor attributes can
+            # only name the current owner, never the caller's attempt. Working-attempt comparison (not
+            # the entry generation) so a no-op claim does not suppress the owning attempt's rollback.
+            from agent.conversation_compression import _caller_attempt_is_current
+
+            if _caller_attempt_is_current(self):
+                self._previous_summary = scan.previous_summary_before
+                self._summary_has_user_turn = scan.has_user_turn_before
+            raise
+
+
+def _tool_call_name(tc: Any) -> str:
+    """Name of a dict- or object-shaped tool call; ``""`` when absent."""
+    return str(_tc_get(_tc_get(tc, "function", None) or {}, "name", "") or "")
+
+
+def render_tool_call_for_summary(tc: Any, render_args: Callable[[Any], str], index: Optional[int] = None) -> str:
+    """``  #N name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
+    prefix = f"  #{index} " if index is not None else "  "
+    if not isinstance(tc, dict):
+        return f"{prefix}{_tool_call_name(tc) or '?'}(...)"
+    fn = tc.get("function", {})
+    return f"{prefix}{fn.get('name', '?')}({render_args(fn.get('arguments', ''))})"
+
+
+def format_tool_result_for_summary(
+    msg: dict[str, Any], call_index: dict[str, tuple[int, str]], content: str,
+) -> str:
+    """Format a tool result record using ``#N <name>`` when its call ID pairs with an indexed call. The row's
+    ``effect_disposition`` never reaches the summarizer, so an unfinished call states it in words."""
+    call_id = str(msg.get("tool_call_id") or "")
+    name = str(msg.get("name") or msg.get("tool_name") or "")
+    matched = next((call_index[v] for v in tool_result_id_variants(call_id) if v in call_index), None)
+    call_name = ""
+    if matched is not None:
+        num, call_name = matched
+        label = f"#{num} {name or call_name}".rstrip()
+    else:
+        label = f"{call_id} {name}".strip()
+    disposition = msg.get("effect_disposition")
+    if disposition and (outcome := unfinished_outcome(name or call_name, content, disposition)) and outcome not in content:
+        content += f"\n[{outcome}]"
+    return f"[TOOL RESULT {label}]: {content}"
+
+
+def render_tool_calls_for_summary(
+    tool_calls: list[Any],
+    render_call: Callable[[Any, int], str],
+    call_index: dict[str, tuple[int, str]],
+    call_count: int,
+) -> tuple[str, int]:
+    """Render an assistant message's tool calls with sequential ``#N`` numbers and index all ID variants."""
+    rendered = []
+    for tc in tool_calls:
+        call_count += 1
+        call_name = _tool_call_name(tc)
+        for variant in tool_call_id_variants(tc):
+            call_index[variant] = (call_count, call_name)
+        rendered.append(render_call(tc, call_count))
+    return "\n[Tool calls:\n" + "\n".join(rendered) + "\n]", call_count
 
 
 class SummaryGenerationMixin:
@@ -449,11 +1129,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         # the conversation's memory — the cut-off text replaces the real middle turns AND is fed back into
         # every subsequent iterative update prompt, compounding the loss across compactions. Treat it as a
         # failure so it routes through the same main-model fallback + abort machinery as other degraded
-        # responses instead of becoming a checkpoint. (Ported from earendil-works/pi#7048.)
+        # responses instead of becoming a checkpoint.
         # A length stop means the merged rolling summary is partial — persisting it would silently drop the
         # tail of the merge and feed the cut-off text into every later micro-compact pass. Leave the
-        # exchange unabsorbed instead; a later pass retries it. (Same class as _generate_summary's guard;
-        # pi#7048.)
+        # exchange unabsorbed instead; a later pass retries it.
         if _response_finish_reason(response) == "length":
             raise RuntimeError(
                 f"Context compression summary was truncated ({_TRUNCATED_SUMMARY_MARKER}): generation hit the output "
@@ -559,8 +1238,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         competes with a *user* message, not with the summarizer's own instructions; it is also the
         canonical shape for Chat Completions and the Responses ``instructions``/``input`` pair, and
         it keeps the static instruction block a cacheable prefix across compactions. Every other
-        auxiliary caller (titles, smart approval, MCP sampling) already sends this shape. Ported
-        from OpenHands/software-agent-sdk#5143. Focus guidance goes last so it takes precedence.
+        auxiliary caller (titles, smart approval, MCP sampling) already sends this shape.
+        Focus guidance goes last so it takes precedence.
         """
         _memory_section = _memory_provider_section(memory_context)
         _section = _SECTION_INSTRUCTIONS[bool(has_user_turn)]
@@ -776,4 +1455,3 @@ Write only the summary body. Do not include any preamble or prefix."""
             _transient_cooldown,
         )
         return None
-

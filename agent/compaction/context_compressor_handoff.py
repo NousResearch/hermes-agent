@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Optional
 
 from agent.compaction.compression_marker import elide
@@ -17,14 +18,6 @@ from agent.compaction.context_compressor_budget import (
     _request_text_as_typed,
     _restated_request_text,
     _tc_get,
-)
-from agent.compaction.context_compressor_prompt_rules import mark_rows_before_summary
-from agent.compaction.context_compressor_salvage import (
-    _COMPACTION_TAIL_MARKER,
-    _NO_USER_TASK_SENTINEL,
-    _fresh_compaction_message_copy,
-    _last_template_visible_role,
-    _template_visible_role,
 )
 from agent.compaction.context_compressor_tail import lean_trigger_limit, tail_cut_pricer, tail_cut_progress_floor
 from agent.compaction.cut_plan import (
@@ -46,6 +39,7 @@ from session_rules.turns import (
     _HISTORICAL_SUMMARY_PREFIXES,
     _HISTORICAL_TASK_SECTION_RE,
     _INFLIGHT_TASK_REPLAY_HEADER,
+    _DB_PERSISTED_MARKER,
     _MERGED_SUMMARY_DELIMITER,
     _SUMMARY_END_MARKER,
     _content_text_for_contains,
@@ -61,6 +55,64 @@ _AUTO_FOCUS_TURN_MAX_CHARS = 260
 _AUTO_FOCUS_MAX_CHARS = 700
 _ACTIVE_TASK_MAX_CHARS = 1400
 _MAX_TAIL_MESSAGE_FLOOR = 8
+# Carried-forward tail rows archive as rewind-style (active=0, compacted=0) so
+# they don't duplicate live copies in recall; never persisted (unknown column).
+_COMPACTION_TAIL_MARKER = "_compaction_tail"
+_NO_USER_TASK_SENTINEL = "None. This session contains no user-authored turns."
+
+
+def _fresh_compaction_message_copy(msg: dict[str, Any]) -> dict[str, Any]:
+    """Copy a message for compaction assembly without persistence markers."""
+    fresh = msg.copy()
+    fresh.pop(_DB_PERSISTED_MARKER, None)
+    return fresh
+
+
+def _template_visible_role(message: Any) -> Optional[str]:
+    """Role as counted by strict chat-template alternation checks."""
+    if not isinstance(message, dict):
+        return None
+    role = message.get("role")
+    return None if role == "tool" or (role == "assistant" and message.get("tool_calls")) else role
+
+
+def _last_template_visible_role(messages: list[dict[str, Any]]) -> Optional[str]:
+    """Last role a strict alternation template would count in *messages*."""
+    return next(
+        (role for role in (_template_visible_role(m) for m in reversed(messages)) if role is not None),
+        None,
+    )
+
+
+# Order of rows older than the summary they are folded into. The first compaction keeps the opening rows
+# verbatim ahead of its summary; the second folds those rows too, so they reach the summarizer after a
+# summary that may already record their correction.
+_BEFORE_SUMMARY_KEY = "_before_previous_summary"  # summarizer-window copies only; never assembled or stored
+BEFORE_SUMMARY_LABEL = "[OLDER THAN PREVIOUS SUMMARY]"
+AFTER_SUMMARY_LABEL = "[NEWER THAN PREVIOUS SUMMARY]"
+OLD_QUOTE_LABEL = "[SENT BEFORE AN EARLIER SUMMARY]"  # stays true when the quote itself is folded again
+
+
+def is_before_summary(message: dict[str, Any]) -> bool:
+    return bool(message.get(_BEFORE_SUMMARY_KEY))
+
+
+def _timestamp(message: dict[str, Any]) -> Optional[float]:
+    value = message.get("timestamp")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else None
+
+
+def mark_rows_before_summary(rows: Sequence[Optional[dict[str, Any]]], summary: dict[str, Any]) -> list:
+    """Mark copies of the *rows* standing ahead of *summary*. A row stamped later than the summary is newer
+    (a re-inserted request), and without a user row the lead may be tail tool calls: both stay unmarked."""
+    if not any(row and row.get("role") == "user" for row in rows):
+        return list(rows)
+    limit = _timestamp(summary)
+    return [
+        row if row is None or (limit is not None and (_timestamp(row) or 0) > limit)
+        else {**row, _BEFORE_SUMMARY_KEY: True}
+        for row in rows
+    ]
 
 
 def _typed_user_text(content: str) -> str:

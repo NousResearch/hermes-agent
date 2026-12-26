@@ -69,37 +69,21 @@ from agent.compaction.context_compressor_tool_summaries import (
     _summarize_tool_result,
     _summarize_tool_result_unguarded,
 )
-from agent.compaction.context_compressor_summary_errors import (
-    _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
-    _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,
-    _SUMMARY_REFUSAL_PREFIX_RE, _TERMINAL_SUMMARY_FAILURES, _TIMEOUT_COOLDOWN_LADDER,
-    _TRUNCATED_SUMMARY_MARKER, _SummaryFailureKind, _classify_summary_failure,
-    _exc_status_code, _is_hygiene_preagent_only_cooldown, _is_refusal_response,
-    _is_summary_access_or_quota_error, _is_summary_refusal, _next_timeout_cooldown,
-    _response_finish_reason, _response_refusal_text, _short_error_text,
-)
-from agent.compaction.context_compressor_salvage import (
-    PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
-    _SALVAGE_KEEP_RECENT_TOOLS, _SALVAGE_SUMMARY_MAX_CHARS, _STALE_REPLAY_PRUNE_KEYS,
-    StaleHeldHistory, _archive_watermark_for, _fresh_compaction_message_copy,
-    _last_index_with_role, _last_template_visible_role, _looks_like_compaction_summary,
-    _prune_stale_reasoning_replay, _salvage_reduce_todo_snapshot, _set_sidecar,
-    _strip_persistence_markers, _template_visible_role, drop_shadowed_checkpoints,
-    salvage_grown_transcript, stamp_db_persisted_markers,
-)
 from agent.compaction.context_compressor_budget import (
     _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
     _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
     _append_text_to_content, _authored_request_text, _bullets, _collect_path_mentions,
     _collect_paths_from_jsonish, _compact_fallback_turn, _content_length_for_budget,
     _dedupe_append, _estimate_msg_budget_tokens, _extract_tool_call_name_and_args,
-    _is_text_only_content, _last_assistant_index, _memory_provider_section,
+    _is_text_only_content, _last_assistant_index, _last_index_with_role, _memory_provider_section,
     _model_threshold_key_rank, _pending_tool_round, _reasoning_details_text_chars,
     _redact_compaction_text, _request_text_as_typed, _restated_request_text,
     _serialized_length_for_budget, _tc_get, _tool_calls_by_id, resolve_model_threshold,
 )
 from agent.compaction.context_compressor_handoff import (
-    HandoffAndInflightMixin, _HandoffScan, _typed_user_text,
+    OLD_QUOTE_LABEL, _COMPACTION_TAIL_MARKER, _NO_USER_TASK_SENTINEL,
+    HandoffAndInflightMixin, _HandoffScan, _typed_user_text, _fresh_compaction_message_copy, _last_template_visible_role,
+    _template_visible_role, is_before_summary, mark_rows_before_summary,
 )
 from agent.compaction.skills import (
     LEAN_TAIL_CAP_TOKENS, LEAN_TAIL_FLOOR_TOKENS, TAIL_MAX_CONTEXT_FRACTION,
@@ -108,21 +92,30 @@ from agent.compaction.skills import (
     _PRUNED_SKILLS_SECTION_HEADING, _SKILL_PRUNE_RECENT_WINDOW, _SYNTHETIC_USER_ROW_PREFIXES,
     _build_anchor_index, _build_recovery_footer, _build_verbatim_user_section,
     _collect_ghosted_skill_names, _collect_protected_skill_names, _reinject_pruned_skill_markers,
-    _skill_view_call_sites, _synthetic_user_row, skill_view_names_by_call_id,
+    _skill_view_call_sites, _synthetic_user_row, format_user_quotes, skill_view_names_by_call_id,
 )
-from agent.compaction.context_compressor_summary_gen import SummaryGenerationMixin, _SECTION_INSTRUCTIONS
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.compaction.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
     ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.compaction.context_compressor_summary import (
-    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
-)
-from agent.compaction.context_compressor_prompt_rules import (
-    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, OLD_QUOTE_LABEL, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt, carried_task,
-    format_user_quotes, is_before_summary, label_records_before_summary, mark_rows_before_summary,
+from agent.compaction.summary import (
+    _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
+    _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,
+    _SUMMARY_REFUSAL_PREFIX_RE, _TERMINAL_SUMMARY_FAILURES, _TIMEOUT_COOLDOWN_LADDER,
+    _TRUNCATED_SUMMARY_MARKER, _SummaryFailureKind, _classify_summary_failure,
+    _exc_status_code, _is_hygiene_preagent_only_cooldown, _is_refusal_response,
+    _is_summary_access_or_quota_error, _is_summary_refusal, _next_timeout_cooldown,
+    _response_finish_reason, _response_refusal_text, _short_error_text,
+    PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR, _SALVAGE_KEEP_RECENT_TOOLS, _SALVAGE_SUMMARY_MAX_CHARS,
+    _STALE_REPLAY_PRUNE_KEYS, StaleHeldHistory, _archive_watermark_for, _looks_like_compaction_summary,
+    _prune_stale_reasoning_replay, _salvage_reduce_todo_snapshot, _set_sidecar, _strip_persistence_markers,
+    drop_shadowed_checkpoints, salvage_grown_transcript, stamp_db_persisted_markers,
+    BEFORE_SUMMARY_RULE, EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _SECTION_INSTRUCTIONS,
+    _today_for_prompt, carried_task, label_records_before_summary,
+    SummaryDispatchMixin, SummaryGenerationMixin,
+    format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.summary_input import (
     TYPED_TURNS_POINTER, PreLlmSkipMixin, SummaryInputSamplingMixin, typed_summary_messages,

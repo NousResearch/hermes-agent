@@ -23,12 +23,16 @@ async def test_native_stop_acts_as_stop_in_its_thread_for_authorized_users_only(
     client.agents_sessions_setStatus.reset_mock()
     adapter._app = object()
     adapter._get_client = lambda *a, **kw: client
+    adapter._team_clients = {"T1": client}
     adapter._authorization_check = lambda *a, **kw: authorized
     adapter.handle_message = AsyncMock()
     event = {"type": "agent_session_stopped", "channel": "C1", "user": "U1",
              "thread_ts": "1700.0001", "streaming_message_ts": [], "event_ts": "1700.0009"}
 
-    await handle_agent_session_stopped(adapter, event, {"team_id": "T1", "event": event})
+    # Org-wide install: the envelope names a workspace the app is not installed in, and the turn is
+    # keyed to the installed one, so a stop keyed to the envelope would miss it (#143792).
+    await handle_agent_session_stopped(
+        adapter, event, {"team_id": "T_ORG", "authorizations": [{"team_id": None}], "event": event})
 
     if not authorized:
         adapter.handle_message.assert_not_awaited()

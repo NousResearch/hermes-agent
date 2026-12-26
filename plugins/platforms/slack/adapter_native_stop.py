@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from gateway.platforms.helpers import authorization_ready
+
 logger = logging.getLogger(__name__)
 
 
@@ -21,10 +23,11 @@ async def handle_agent_session_stopped(adapter: Any, event: dict, body: Optional
     if not (channel_id and thread_ts and user_id):
         logger.debug("[Slack] agent_session_stopped without channel/thread/user: %s", event)
         return
-    team_id = adapter._event_team_id(event, body)
+    team_id = adapter._event_team_id(event, body, install_set=getattr(adapter, "_team_clients", None))
     # A click from a gated channel or an unauthorized user changes nothing, status included.
-    if adapter._slash_channel_gated(channel_id) or adapter._early_reject_unauthorized(
-            user_id, channel_id, channel_id.startswith("D"), thread_id=thread_ts):
+    if adapter._slash_channel_gated(channel_id) or await authorization_ready(adapter) and (
+            adapter._early_reject_unauthorized(
+                user_id, channel_id, channel_id.startswith("D"), thread_id=thread_ts)):
         return
     # A typed /stop in the same thread: same session key and command handling.
     await adapter._handle_slash_command({

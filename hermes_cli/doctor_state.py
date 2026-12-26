@@ -4,8 +4,8 @@ Split out of ``hermes_cli/doctor.py``, which re-exports every name so ``hermes_c
 from __future__ import annotations
 
 import os
-import subprocess
 from pathlib import Path
+from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_info, check_ok, check_warn, doctor_check, ensure_dir,
     warn_on_error,
@@ -147,14 +147,7 @@ def check_legacy_desktop_checkout() -> None:
     def _git(*args: str):
         if not git_usable:
             return None
-        try:
-            return subprocess.run(
-                ["git", "-C", str(checkout), *args],
-                capture_output=True, text=True, encoding="utf-8", timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
+        return bounded_probe_run(["git", "-C", str(checkout), *args], timeout=10)
 
     status = _git("status", "--porcelain")
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
@@ -569,11 +562,8 @@ def _gh_authenticated() -> bool:
 
     if not _safe_which("gh"):
         return False
-    try:
-        result = subprocess.run(["gh", "auth", "status"], capture_output=True, timeout=10, check=False)
-        return result.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    result = bounded_probe_run(["gh", "auth", "status"], timeout=10)
+    return result is not None and result.returncode == 0
 
 
 @doctor_check()

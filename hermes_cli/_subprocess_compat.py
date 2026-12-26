@@ -1300,6 +1300,7 @@ def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
     raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+    encoding: str = "utf-8",
 ) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
@@ -1339,7 +1340,7 @@ def bounded_probe_run(
         proc, job = spawn_server(
             list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-            text=text, encoding="utf-8" if text else None, errors=errors if text else None,
+            text=text, encoding=encoding if text else None, errors=errors if text else None,
             env=dict(env) if env is not None else None, cwd=cwd, **_popen_kwargs)
     except Exception:
         if raise_on_spawn_failure:

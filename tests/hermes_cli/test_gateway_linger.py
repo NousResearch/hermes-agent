@@ -46,7 +46,8 @@ class TestEnsureLingerEnabled:
         _stub_linger_file(monkeypatch, tmp_path, exists=True)
 
         calls = []
-        monkeypatch.setattr(gateway.subprocess, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+        monkeypatch.setattr(gateway, "bounded_probe_run",
+                            lambda *args, **kwargs: calls.append((args, kwargs)))
 
         gateway._ensure_linger_enabled()
 
@@ -62,15 +63,15 @@ class TestEnsureLingerEnabled:
 
         run_calls = []
 
-        def fake_run(cmd, capture_output=False, text=False, check=False, **kwargs):
-            run_calls.append((cmd, capture_output, text, check))
+        def fake_probe(argv, **kwargs):
+            run_calls.append(list(argv))
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+        monkeypatch.setattr(gateway, "bounded_probe_run", fake_probe)
 
         gateway._ensure_linger_enabled()
 
-        assert run_calls == [(["loginctl", "enable-linger", "testuser"], True, True, False)]
+        assert run_calls == [["loginctl", "enable-linger", "testuser"]]
 
 
     def test_loginctl_failure_shows_manual_guidance(self, monkeypatch, capsys, tmp_path):
@@ -81,8 +82,8 @@ class TestEnsureLingerEnabled:
         monkeypatch.setattr(gateway, "get_systemd_linger_status", lambda username=None: (False, ""))
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/loginctl")
         monkeypatch.setattr(
-            gateway.subprocess,
-            "run",
+            gateway,
+            "bounded_probe_run",
             lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="Permission denied"),
         )
 
@@ -100,11 +101,11 @@ class TestEnsureLingerEnabled:
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/loginctl")
         run_calls = []
 
-        def fake_run(cmd, **kwargs):
-            run_calls.append(cmd)
+        def fake_probe(argv, **kwargs):
+            run_calls.append(list(argv))
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-        monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+        monkeypatch.setattr(gateway, "bounded_probe_run", fake_probe)
 
         assert gateway._ensure_linger_enabled("alice", system=True) is True
 
@@ -120,7 +121,7 @@ class TestEnsureLingerEnabled:
         monkeypatch.setattr(gateway, "get_systemd_linger_status", lambda username=None: (False, ""))
         monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/loginctl")
         monkeypatch.setattr(
-            gateway.subprocess, "run",
+            gateway, "bounded_probe_run",
             lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="Permission denied"),
         )
 
@@ -176,18 +177,18 @@ def test_systemd_install_calls_linger_helper(monkeypatch, tmp_path, capsys):
 
     calls = []
 
-    def fake_run(cmd, check=False, **kwargs):
-        calls.append((cmd, check))
+    def fake_probe(argv, **kwargs):
+        calls.append(list(argv))
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
     helper_calls = []
-    monkeypatch.setattr(gateway.subprocess, "run", fake_run)
+    monkeypatch.setattr(gateway, "bounded_probe_run", fake_probe)
     monkeypatch.setattr(gateway, "_ensure_linger_enabled", lambda: helper_calls.append(True))
 
     gateway.systemd_install(force=False)
 
     assert unit_path.exists()
-    assert [cmd for cmd, _ in calls] == [
+    assert calls == [
         ["systemctl", "--user", "daemon-reload"],
         ["systemctl", "--user", "enable", gateway.get_service_name()],
     ]

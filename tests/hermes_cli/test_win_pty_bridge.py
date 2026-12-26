@@ -15,8 +15,11 @@ actually live on native Windows.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +31,7 @@ import pytest
 # returns False when pywinpty isn't usable.  Importing the module itself
 # must never raise, otherwise the web_server import branch becomes a trap.
 from hermes_cli import win_pty_bridge
+from hermes_cli.gateway import _absorb_windows_console_controls
 from hermes_cli.win_pty_bridge import PtyUnavailableError, WinPtyBridge
 from tests.waiting import async_wait_until
 
@@ -451,6 +455,66 @@ class TestWinPtyBridgeIO:
             assert got_none, "WinPtyBridge.read did not return None after child EOF"
         finally:
             bridge.close()
+
+
+@pytest.mark.platforms("windows")
+class TestWinPtyBridgeCtrlC:
+    """A detached gateway ignores Ctrl+C, and Windows children inherit that."""
+
+    @pytest.fixture(autouse=True)
+    def _detached_gateway(self):
+        previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGBREAK)}
+        _absorb_windows_console_controls()
+        yield
+        ctypes.windll.kernel32.SetConsoleCtrlHandler(None, 0)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+    @staticmethod
+    def _other_child() -> str:
+        """What Ctrl+C does to an ordinary child, on a console of its own."""
+        script = (
+            "import ctypes, time\n"
+            "try:\n"
+            "    ctypes.windll.kernel32.GenerateConsoleCtrlEvent(0, 0)\n"
+            "    time.sleep(1)\n"
+            "    print('ignored')\n"
+            "except KeyboardInterrupt:\n"
+            "    print('interrupted')\n"
+        )
+        return subprocess.run(
+            [sys.executable, "-c", script], creationflags=subprocess.CREATE_NO_WINDOW,
+            capture_output=True, text=True, timeout=30, check=False).stdout.strip()
+
+    def test_the_gateway_and_its_children_ignore_ctrl_c(self):
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        assert signal.getsignal(signal.SIGBREAK) is signal.SIG_IGN
+        assert self._other_child() == "ignored"
+
+    @pytest.mark.asyncio
+    async def test_ctrl_c_stops_the_program_and_other_children_still_ignore_it(self):
+        # Split markers: the terminal echoes nothing here, but a traceback could quote the script.
+        script = (
+            "import time\n"
+            "print('REA' + 'DY', flush=True)\n"
+            "try:\n"
+            "    time.sleep(20)\n"
+            "except KeyboardInterrupt:\n"
+            "    print('STOP' + 'PED', flush=True)\n"
+        )
+        bridge = WinPtyBridge.spawn([sys.executable, "-c", script])
+        try:
+            assert b"READY" in _read_until(bridge, b"READY")
+            assert await bridge.write(b"\x03") is True
+            assert b"STOPPED" in _read_until(bridge, b"STOPPED")
+        finally:
+            bridge.close()
+        assert self._other_child() == "ignored"
+
+    def test_a_failed_spawn_leaves_ctrl_c_ignored(self, tmp_path):
+        with pytest.raises((OSError, RuntimeError)):
+            WinPtyBridge.spawn([str(tmp_path / "missing.exe")])
+        assert self._other_child() == "ignored"
 
 
 @pytest.mark.platforms("windows")

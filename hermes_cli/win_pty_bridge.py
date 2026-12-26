@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import logging
 import select
+import signal
 import sys
-from typing import Optional, Sequence
+import threading
+from contextlib import contextmanager
+from typing import Iterator, Optional, Sequence
 
 try:
     from winpty import PtyProcess  # type: ignore
@@ -27,6 +31,7 @@ _MAX_COLS = 2000
 _MAX_ROWS = 1000
 _WRITE_TIMEOUT = 10.0
 _WRITE_SHUTDOWN_GRACE = 1.0
+_ctrl_c_lock = threading.Lock()
 
 
 def _clamp(value: int, maximum: int) -> int:
@@ -35,6 +40,25 @@ def _clamp(value: int, maximum: int) -> int:
     except (TypeError, ValueError, OverflowError):
         return _MIN_DIMENSION
     return max(_MIN_DIMENSION, min(n, maximum))
+
+
+@contextmanager
+def _ctrl_c_on() -> Iterator[None]:
+    """Start a shell inside this, and Ctrl+C can stop the programs in it.
+
+    Windows children inherit "ignore Ctrl+C". A detached gateway sets it on itself, and
+    CREATE_NEW_PROCESS_GROUP sets it on the new process, so it is cleared for this one spawn. Windows
+    has no call that reads it back: it is set again where SIGINT is ignored too, as in that gateway,
+    which SIG_IGN protects in the meantime.
+    """
+    ignore_ctrl_c = ctypes.windll.kernel32.SetConsoleCtrlHandler  # ty: ignore[missing-attribute] -- Windows-only
+    with _ctrl_c_lock:
+        ignore_ctrl_c(None, 0)
+        try:
+            yield
+        finally:
+            if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+                ignore_ctrl_c(None, 1)
 
 
 class PtyUnavailableError(RuntimeError):
@@ -71,7 +95,8 @@ class WinPtyBridge:
             if env is None else dict(env))
         spawn_env["TERM"] = spawn_env.get("TERM") or "xterm-256color"
         # pywinpty mirrors ptyprocess: dimensions=(rows, cols).
-        return cls(PtyProcess.spawn(list(argv), cwd=cwd, env=spawn_env, dimensions=(rows, cols)))  # type: ignore[union-attr]
+        with _ctrl_c_on():
+            return cls(PtyProcess.spawn(list(argv), cwd=cwd, env=spawn_env, dimensions=(rows, cols)))  # type: ignore[union-attr]
 
     @property
     def pid(self) -> int:

@@ -30,11 +30,14 @@ _COOLDOWN_ROW_SQL = (
 )
 
 
-_CHAIN_STEP_SQL = f"""
+def _chain_step_sql(*, correlated: bool = False) -> str:
+    """Share the exact child selection and ranking for walks and receipt validation."""
+    parent_id = "node.id" if correlated else "?"
+    return f"""
                     SELECT child.id
                     FROM sessions parent
                     JOIN sessions child ON child.parent_session_id = parent.id
-                    WHERE parent.id = ?
+                    WHERE parent.id = {parent_id}
                       AND parent.end_reason = 'compression'
                       AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
@@ -52,6 +55,10 @@ _CHAIN_STEP_SQL = f"""
                       child.id DESC
                     LIMIT 1
                     """
+
+
+_CHAIN_STEP_SQL = _chain_step_sql()
+_LINEAGE_STEP_SQL = _chain_step_sql(correlated=True)
 # A reader never migrates, so a store from before ``created_source`` lacks the column; none of its rows can
 # then be subagent-created without the ``_delegate_from`` marker the step already excludes.
 _CHAIN_STEP_SQL_WITHOUT_CREATED = _CHAIN_STEP_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")

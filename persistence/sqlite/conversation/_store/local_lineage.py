@@ -9,7 +9,7 @@ import itertools
 
 
 def validate_local_lineage(conn, receipt):
-    from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
+    from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL, _LINEAGE_STEP_SQL
     from persistence.authority.bindings import local_session_id
     if ('legacy_session_id' not in receipt and
             receipt['session_id'] != local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id'])):
@@ -20,19 +20,34 @@ def validate_local_lineage(conn, receipt):
     if (not isinstance(lineage, list) or not lineage or len(set(lineage)) != len(lineage)
             or lineage[0] != root or lineage[-1] != receipt['entry']['session_id']):
         raise AuthorityRefusal('storage_unavailable')
-    for parent_id, child_id in itertools.pairwise(lineage):
-        parent = conn.execute('SELECT end_reason FROM sessions WHERE id=?', (parent_id,)).fetchone()
-        child = conn.execute('SELECT parent_session_id,model_config FROM sessions WHERE id=?', (child_id,)).fetchone()
-        if parent is None or child is None or child['parent_session_id'] != parent_id:
+    if len(lineage) == 1:
+        if conn.execute(_CHAIN_STEP_SQL, (root,)).fetchone() is not None:
+            raise AuthorityRefusal('storage_unavailable')
+        return root
+
+    # One bound parameter regardless of depth. Keep missing hops visible and
+    # validate the preferred successor of the tip in the same snapshot.
+    rows = conn.execute(f"""
+        SELECT node.id, node.parent_session_id, node.end_reason,
+               CASE WHEN prev.end_reason = 'session_reset' THEN node.model_config END AS reset_config,
+               ({_LINEAGE_STEP_SQL}) AS successor
+          FROM json_each(?) AS hop
+          LEFT JOIN sessions AS node ON node.id = hop.value
+          LEFT JOIN sessions AS prev ON prev.id = node.parent_session_id
+         ORDER BY hop.key
+    """, (json.dumps(lineage),)).fetchall()
+    if [row['id'] for row in rows] != lineage:
+        raise AuthorityRefusal('storage_unavailable')
+    for parent, child in itertools.pairwise(rows):
+        if child['parent_session_id'] != parent['id']:
             raise AuthorityRefusal('storage_unavailable')
         if parent['end_reason'] == 'session_reset':
-            valid = json.loads(child['model_config'] or '{}').get('_reset_from') == parent_id
+            valid = json.loads(child['reset_config'] or '{}').get('_reset_from') == parent['id']
         else:
-            tip = conn.execute(_CHAIN_STEP_SQL, (parent_id,)).fetchone()
-            valid = parent['end_reason'] == 'compression' and tip is not None and tip['id'] == child_id
+            valid = parent['end_reason'] == 'compression' and parent['successor'] == child['id']
         if not valid:
             raise AuthorityRefusal('storage_unavailable')
-    if conn.execute(_CHAIN_STEP_SQL, (lineage[-1],)).fetchone() is not None:
+    if rows[-1]['successor'] is not None:
         raise AuthorityRefusal('storage_unavailable')
     return lineage[-1]
 

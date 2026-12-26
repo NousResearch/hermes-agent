@@ -1173,10 +1173,8 @@ class _TargetDelivery:
     live_adapter_ready: bool = False
     force_document: bool = False  # [[as_document]]: images go unrecompressed
     live_error: Optional[str] = None  # the live lane's own rejection string, e.g. "send_path_degraded"
-    # The adapter's SendResult.retryable verdict for live_error (carried by DeliverySendError on the
-    # exception arm, read off the SendResult on the unconfirmed arm). The string alone is ambiguous —
-    # Telegram's "Not connected" is retryable while the bot client rebuilds, permanent when the fatal
-    # is not — so the queue gate keys on this flag, not on widening a string set.
+    # SendResult.retryable, not the error string: "Not connected" is retryable while the client
+    # rebuilds and permanent when the fatal error is not. The queue gate keys on this flag.
     live_retryable: Optional[bool] = None
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
@@ -1349,12 +1347,9 @@ def _live_send_text(
     router = DeliveryRouter(t.config, t.target_adapters)
     route_target = DeliveryTarget(
         platform=t.platform, chat_id=str(t.chat_id), thread_id=route_thread_id, is_explicit=True)
-    # Thread routing goes via the target (the router's Telegram DM-topic detection needs thread keys
-    # absent from metadata). Send through the already-authorized transport: re-resolving from
-    # target_adapters loses the SharedRouteAdapters satellite grant and drops the send (#115656).
-    # cancel() cannot tell "never started" from "in flight": a run_coroutine_threadsafe future stays
-    # PENDING until the coroutine finishes, so cancel() returns True mid-send AND kills it. The send
-    # records its own start under a lock; a timeout abandons it only if it never began.
+    # Thread routing goes via the target. Re-resolving target_adapters drops the satellite grant
+    # (#115656). cancel() is true for a pending run_coroutine_threadsafe future and kills the send,
+    # so the coroutine records its own start; a timeout abandons it only if it never began.
     dispatch_lock = threading.Lock()
     dispatch = {"started": False, "abandoned": False}
     import contextvars as _cv, functools as _ft  # chunk ids tagged at send end, in THIS profile
@@ -1375,9 +1370,7 @@ def _live_send_text(
     try:
         send_result = future.result(timeout=_LIVE_SEND_CONFIRM_TIMEOUT_SECS)
     except TimeoutError:
-        # Slow confirmation != failure. Never started (loop wedged): nothing was sent, so fall through
-        # to standalone or it is silently dropped. Started: in flight (a paced multi-chunk send can
-        # legitimately outlast the wait) — leave it running; a standalone resend would DUPLICATE.
+        # Never started: fall through to standalone. Started: leave it running — a resend duplicates.
         with dispatch_lock:
             dispatch["abandoned"] = not dispatch["started"]
         if dispatch["abandoned"]:
@@ -1401,16 +1394,14 @@ def _live_send_text(
             f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
         return True, False, None
     except Exception as ex:
-        # Real send error (not a slow confirmation): fall through to standalone. The router raises
-        # a failed SendResult's error string, so this is where send_path_degraded arrives. The
-        # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
+        # A real send error (this is where send_path_degraded arrives) falls through to standalone.
+        # Retryability rides DeliverySendError.send_retryable, None when the adapter didn't say.
         t.live_error = str(ex)
         t.live_retryable = getattr(ex, "send_retryable", None)
         target_errors.append(f"live adapter send failed: {ex}")
         raise
 
-    # _deliver_to_platform returns a SendResult, or a plain dict {"success": True, "delivered":
-    # False, ...} when the silence-narration filter drops the message.
+    # SendResult, or {"success": True, "delivered": False} when the silence filter drops it.
     send_raw_response = _result_field(send_result, "raw_response")
     delivered_message_id = _result_field(send_result, "message_id")
     _evidence_gap: list = []
@@ -1470,7 +1461,8 @@ def _resolve_named_dm_topic(t: _TargetDelivery, topic_name: str, metadata: dict,
 
 def _live_send_media(
     t: _TargetDelivery, media_metadata: dict, media_files: list, delivery_errors: list,
-    unverified_targets: list, topic_name: Optional[str] = None) -> None:
+    unverified_targets: list, topic_name: Optional[str] = None,
+) -> list[tuple[str, bool, str]]:
     """Send extracted media as native attachments with the same routing as the text send."""
     routed_media_metadata = dict(media_metadata or {})
     if t.is_relay:
@@ -1481,22 +1473,24 @@ def _live_send_media(
                 routed_media_metadata["user_id"] = logical_home.user_id
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
-    _media_errors = _send_media_via_adapter(
+    failures = _send_media_via_adapter(
         t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
         platform=t.platform, force_document=t.force_document,
     )
-    if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
+    if (topic_name and len(media_files) == sum(
+            "thread not found" in err.lower() for _p, _v, err in failures)
             and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
                                         len(media_files), refresh=True)):
         # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
-        _media_errors = _send_media_via_adapter(
+        failures = _send_media_via_adapter(
             t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
             platform=t.platform, force_document=t.force_document)
     if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
         unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
-    for _me in _media_errors:
-        delivery_errors.append(f"{_me} (target {t.where})")
+    for _path, _is_voice, error in failures:
+        delivery_errors.append(f"{error} (target {t.where})")
+    return failures
 
 
 def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> None:
@@ -1514,9 +1508,8 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
             **seed_kwargs,
         )
         thread_seeded = True
-    # in_channel: CREATE + seed the flat session (the mirror only APPENDS to an existing one). Same
-    # `inchannel_continuable` gate as the flatten in _deliver_result (must not drift). Origin
-    # seed without mirror opt-in; others only via _inchannel_seed_allowed (user-less seed = orphan).
+    # in_channel creates the flat session (mirror only appends). Same continuable gate as
+    # _deliver_result: origin seeds without opt-in; others need _inchannel_seed_allowed.
     if t.in_channel_surface and t.inchannel_continuable and not thread_seeded:
         inchannel_seeded = _seed_cron_channel_session(
             job, t.runtime_adapter, t.platform_name, t.chat_id, t.mirror_text,
@@ -1526,8 +1519,7 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
                 "Job '%s': in_channel seed did NOT land on %s:%s "
                 "— a plain reply will not see this brief",
                 job["id"], t.platform_name, t.chat_id)
-        # Companion THREAD seed: a reply in the brief's own thread keys to (chat, thread=<ts>),
-        # which the flat seed never touches. Seed it too so BOTH reply surfaces continue the job.
+        # Also seed (chat, thread=<ts>): the flat seed never covers a reply in the brief's thread.
         if delivered_message_id:
             _seed_cron_thread_session(
                 job, t.runtime_adapter, t.platform_name, t.chat_id, str(delivered_message_id),
@@ -1552,16 +1544,16 @@ def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> No
 def _deliver_via_live_adapter(
     t: _TargetDelivery, cleaned_text: str, media_files: list, *, target_errors: list,
     delivery_errors: list, unverified_targets: list,
-) -> bool:
-    """Deliver one target via the live gateway adapter; True once delivered. ``target_errors`` =
-    this lane's soft failures (surfaced only if standalone also fails); ``delivery_errors`` =
-    partial failures (media, thread fallback) that surface even on success."""
+) -> tuple[bool, list]:
+    """Return ``(delivered, fallback_media)``. Standalone retries that list only when delivery
+    failed: never-started sends and hard failures, not in-flight timeouts. ``target_errors``
+    surface only if standalone also fails; ``delivery_errors`` surface even on success."""
     job = t.job
     route_thread_id, route_metadata, media_metadata = _live_route_metadata(t)
     delivered = False
+    fallback_media = list(media_files)
     try:
-        # Send cleaned text (MEDIA tags stripped) through the gateway's DeliveryRouter so it gets
-        # the same platform routing as live messages (Telegram's three-mode topic routing).
+        # MEDIA tags are already stripped; the router applies the same routing as a live send.
         text_to_send = cleaned_text.strip()
         adapter_ok, timed_out, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
@@ -1577,14 +1569,19 @@ def _deliver_via_live_adapter(
                 unverified_targets=unverified_targets,
             )
 
-        # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
-        # contended loop would also stall each media send for 30s (#38922): assume the text
-        # landed, skip attachments and record the loss.
+        # Named DM topics follow the text route (#22773). A confirmation timeout skips media:
+        # the loop is contended, and the text is already assumed delivered (#38922).
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
         if adapter_ok and not timed_out and media_files:
-            _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
+            media_failures = _live_send_media(
+                t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
+            if media_failures:
+                fallback_media = [
+                    (path, is_voice) for path, is_voice, _e in media_failures
+                ]
+                adapter_ok = False
         elif timed_out and media_files:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
@@ -1603,7 +1600,7 @@ def _deliver_via_live_adapter(
         if not any(err_msg in err for err in target_errors):
             target_errors.append(err_msg)
         _warn_live_lane_failure(job, err_msg, t.is_relay)
-    return delivered
+    return delivered, fallback_media
 
 
 def _deliver_standalone(
@@ -1635,9 +1632,7 @@ def _deliver_standalone(
         # A partial split send: replies to the chunks that landed are framed as a past report too.
         record_cron_delivery(t.platform_name, t.chat_id, content.strip(), result or {})
         if t.standalone_in_flight:
-            # The payload may be on screen (in full or in part); queueing it would let the
-            # redelivery sweep post it twice. Possible loss over certain duplication: surface the
-            # window loudly instead of queueing.
+            # The payload may already be on screen; queueing it would let the sweep post it twice.
             logger.warning(
                 "Job '%s': NOT queueing %s for post-reconnect redelivery — the standalone "
                 "send may have delivered the payload; a replay could duplicate it",
@@ -1646,11 +1641,9 @@ def _deliver_standalone(
             # A satellite profile's worker has no platform token, so standalone cannot stand in
             # for a live adapter that is only waiting to reconnect: keep the payload for that adapter.
             return _queue_for_live_reconnect(t, content, media_files, delivery_errors)
-        # A partial send's head is on screen at this target, so the run did reach someone; so may
-        # a send whose answer was lost (explicit ``uncertain``, or no result at all: timeout, raise).
+        # A partial send, or one whose answer was lost, still reached this target.
         return partial or (t.standalone_in_flight and (result is None or result.get("delivery") == "uncertain"))
-    # Standalone senders report per-file attachment failures in ``warnings`` while returning
-    # success; surface them so a vanished attachment doesn't mark the run ok.
+    # Per-file attachment failures arrive in ``warnings`` on an otherwise successful send.
     for _w in (result.get("warnings") if isinstance(result, dict) else None) or []:
         msg = f"delivery warning: {_w} (target {t.where})"
         logger.error("Job '%s': %s", job["id"], msg)
@@ -1970,10 +1963,14 @@ def _deliver_result(
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
-        delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files, target_errors=target_errors,
-            delivery_errors=delivery_errors, unverified_targets=unverified_targets)
-        reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
+        if t.live_adapter_ready:
+            delivered, fallback_media = _deliver_via_live_adapter(
+                t, cleaned_delivery_content, media_files, target_errors=target_errors,
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
+        else:
+            delivered, fallback_media = False, media_files
+        reached += bool(delivered or _deliver_standalone(
+            t, cleaned_delivery_content, fallback_media, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was
     # suppressed sent nothing, so there is no drop to report.

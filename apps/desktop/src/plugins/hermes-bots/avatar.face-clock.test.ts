@@ -241,4 +241,17 @@ describe('the SDK budgeted-loop path', () => {
     expect(calls.created).toBe(1)
     expect(calls.wake).toBeGreaterThanOrEqual(1)
   })
+
+  it('never walks the whole document with querySelectorAll("*")', async () => {
+    const { captured } = captureLoop()
+    const spy = vi.spyOn(document, 'querySelectorAll')
+    const { startFaceClock } = await loadClock()
+
+    mountFace()
+    startFaceClock()
+    captured.draw!(1000)
+
+    expect(spy).not.toHaveBeenCalledWith('*')
+    spy.mockRestore()
+  })
 })

@@ -246,3 +246,42 @@ describe('approval card (#91706)', () => {
     }
   })
 })
+
+describe('uncontrolled textarea (zero childList churn)', () => {
+  it('does not replace the textarea child text node while typing into a seeded draft', async () => {
+    const { input } = await mount('initial draft')
+    const mutations: MutationRecord[] = []
+    const observer = new MutationObserver(records => mutations.push(...records))
+    observer.observe(input, { characterData: true, childList: true, subtree: true })
+
+    fireEvent.change(input, { target: { value: 'initial draft a' } })
+    fireEvent.change(input, { target: { value: 'initial draft ab' } })
+    fireEvent.change(input, { target: { value: 'initial draft abc' } })
+    await Promise.resolve()
+    observer.disconnect()
+
+    expect(input.value).toBe('initial draft abc')
+    expect(mutations).toHaveLength(0)
+  })
+
+  it('mirrors external value changes (reply tag prepend and send clear) into the DOM', async () => {
+    const { GroupMentionInput } = await import('./group-chat-parts')
+    const onChange = vi.fn()
+
+    const { rerender } = render(
+      <GroupMentionInput aria-label="Message Core" members={MEMBERS} onChange={onChange} value="hello" />
+    )
+    const input = screen.getByLabelText('Message Core') as HTMLTextAreaElement
+    expect(input.value).toBe('hello')
+
+    rerender(
+      <GroupMentionInput aria-label="Message Core" members={MEMBERS} onChange={onChange} value="@alpha hello" />
+    )
+    expect(input.value).toBe('@alpha hello')
+
+    rerender(
+      <GroupMentionInput aria-label="Message Core" members={MEMBERS} onChange={onChange} value="" />
+    )
+    expect(input.value).toBe('')
+  })
+})

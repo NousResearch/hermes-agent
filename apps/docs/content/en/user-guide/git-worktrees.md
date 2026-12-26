@@ -334,6 +334,33 @@ in (including the shell you run the command from), one a resumable subagent owns
 followed. When the disk is completely full, Hermes first deletes its
 [emergency disk reserve](./configuration.mdx#emergency-disk-reserve) so this command has room to run.
 
+### Folders that are not Git repositories
+
+`hermes -w` outside a Git repository stops with an error by default, and Hermes never runs
+`git init` to get around that. To isolate such folders (another version-control tool, or plain
+copies), name your own trusted commands in `config.yaml`. Only your config is read; nothing in
+the project folder can set or change these commands.
+
+```yaml
+worktrees:
+  adapter:
+    create: ["/path/to/my-workspace-tool", "create"]
+    remove: ["/path/to/my-workspace-tool", "remove"]
+    timeout_s: 60
+```
+
+- `create` runs in the project folder with `HERMES_WORKSPACE_SOURCE` and `HERMES_WORKSPACE_NAME`
+  set, makes a new directory, and prints `{"path": "/abs/new/dir", "handle": "optional"}` as JSON.
+  The session runs there.
+- Hermes refuses a path that existed before `create` ran, the project folder itself, your home
+  or Hermes home, the filesystem root, or any parent of those. A failing or invalid `create`
+  stops the launch; Hermes never falls back to working in the original folder.
+- At exit Hermes runs `remove` with `HERMES_WORKSPACE_PATH` and `HERMES_WORKSPACE_HANDLE`, but
+  only for a directory it recorded as created by `create` (same directory, not replaced since).
+  Hermes deletes nothing itself. To keep a workspace (for example, it holds unsaved work), have
+  `remove` leave the directory in place; a failing `remove` keeps it and says so. Without a
+  `remove` command the workspace is always kept.
+
 ## Putting It All Together
 
 - Use **git worktrees** to give each Hermes session its own clean checkout.

@@ -423,9 +423,7 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     """
     repo_root = repo_root or _git_repo_root()
     if not repo_root:
-        _cprint("\033[31m✗ --worktree requires being inside a git repository.\033[0m")
-        print("  cd into your project repo first, then run hermes -w")
-        return None
+        return _setup_adapter_workspace(name)
 
     wt_name = ((name and re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._")[:40])
                or f"hermes-{uuid.uuid4().hex[:8]}")
@@ -473,6 +471,28 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
     return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
+
+
+def _setup_adapter_workspace(name: Optional[str]) -> Optional[dict]:
+    """Outside a git repo: the trusted adapter from the user's config makes the workspace (never a
+    `git init`); without one, or when it fails, the launch stops instead of running unisolated."""
+    from hermes_cli.worktree_adapter import AdapterError, adapter_settings, create_workspace
+    settings = adapter_settings()
+    if settings is None:
+        _cprint("\033[31m✗ --worktree requires being inside a git repository.\033[0m")
+        print("  cd into your project repo first, then run hermes -w")
+        print("  (or set worktrees.adapter in config.yaml to isolate non-Git folders)")
+        return None
+    wt_name = name or f"hermes-{uuid.uuid4().hex[:8]}"
+    try:
+        info = create_workspace(os.getcwd(), wt_name, settings)
+    except AdapterError as exc:
+        _cprint(f"\033[31m✗ {exc}\033[0m")
+        print("  Not starting without isolation. Fix the adapter or run without -w.")
+        return None
+    _cprint(f"\033[32m✓ Workspace created by adapter:\033[0m {info['path']}")
+    print(f"  Source: {info['source']}")
+    return {**info, "branch": None, "repo_root": None}
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")

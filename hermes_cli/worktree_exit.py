@@ -34,8 +34,8 @@ def worktree_state(info: dict) -> Optional[str]:
     """``"dirty"``, ``"unpushed"`` or None (clean and pushed / gone)."""
     from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty
     path, repo_root = info.get("path", ""), info.get("repo_root", "")
-    if not path or not os.path.isdir(path):
-        return None
+    if not path or not os.path.isdir(path) or info.get("adapter"):
+        return None  # an adapter workspace's own remove command decides what to keep
     if _worktree_is_dirty(path, repo_root, timeout=10):
         return "dirty"
     if _worktree_has_unpushed_commits(path, timeout=10):

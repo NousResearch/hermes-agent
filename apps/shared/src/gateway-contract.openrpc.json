@@ -11063,6 +11063,29 @@
             "default": null,
             "title": "Restored"
           },
+          "runs_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Runs On"
+          },
+          "boundary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalBoundary"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "why": {
             "anyOf": [
               {

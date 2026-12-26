@@ -46,6 +46,14 @@ export interface ApprovalCopy {
     alwaysDescription: string
     timedOutSystemLine: string
     editTitle: string
+    editBefore: string
+    editAfter: string
+    editSchedule: string
+    editTimeZone: string
+    editNextRun: string
+    editRequest: string
+    editSuggested: string
+    editFullRequest: string
     editTimedOutSystemLine: string
     batchTitle: string
     batchSelected: (kept: number, total: number) => string

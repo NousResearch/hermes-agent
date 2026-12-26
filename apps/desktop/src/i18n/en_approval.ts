@@ -73,6 +73,14 @@ export const enApproval: ApprovalCopy = {
     timedOutSystemLine:
       'Approval timed out — the job was not created. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
     editTitle: 'Change this job?',
+    editBefore: 'Before',
+    editAfter: 'After',
+    editSchedule: 'Schedule',
+    editTimeZone: 'Time zone',
+    editNextRun: 'Next run',
+    editRequest: 'Your message',
+    editSuggested: 'Hermes suggested this. You didn’t ask for a job in this turn.',
+    editFullRequest: 'Full request',
     editTimedOutSystemLine:
       'Approval timed out — the job was not changed. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
     batchTitle: 'Schedule these jobs?',

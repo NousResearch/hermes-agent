@@ -59,6 +59,14 @@ export const frApproval: Partial<ApprovalCopy> = {
     timedOutSystemLine:
       'Délai d’approbation dépassé — la tâche n’a pas été créée. Demandez à Hermes de réessayer, ou augmentez la limite dans Réglages → Sécurité → Délai d’approbation.',
     editTitle: 'Modifier cette tâche ?',
+    editBefore: 'Avant',
+    editAfter: 'Après',
+    editSchedule: 'Planification',
+    editTimeZone: 'Fuseau horaire',
+    editNextRun: 'Prochaine exécution',
+    editRequest: 'Votre message',
+    editSuggested: 'Hermes a proposé cette modification. Vous n’avez pas demandé de tâche dans ce message.',
+    editFullRequest: 'Demande complète',
     editTimedOutSystemLine:
       'Délai d’approbation dépassé — la tâche n’a pas été modifiée. Demandez à Hermes de réessayer, ou augmentez la limite dans Réglages → Sécurité → Délai d’approbation.',
     batchTitle: 'Planifier ces tâches ?',

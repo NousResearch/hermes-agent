@@ -62,6 +62,14 @@ export const esApproval: Partial<ApprovalCopy> = {
     timedOutSystemLine:
       'La aprobación caducó: no se creó la tarea. Pide a Hermes que lo intente de nuevo o sube el límite en Ajustes → Seguridad → Tiempo de aprobación.',
     editTitle: '¿Cambiar esta tarea?',
+    editBefore: 'Antes',
+    editAfter: 'Después',
+    editSchedule: 'Programación',
+    editTimeZone: 'Zona horaria',
+    editNextRun: 'Próxima ejecución',
+    editRequest: 'Tu mensaje',
+    editSuggested: 'Hermes propuso este cambio. No pediste una tarea en este mensaje.',
+    editFullRequest: 'Solicitud completa',
     editTimedOutSystemLine:
       'La aprobación caducó: no se cambió la tarea. Pide a Hermes que lo intente de nuevo o sube el límite en Ajustes → Seguridad → Tiempo de aprobación.',
     batchTitle: '¿Programar estas tareas?',

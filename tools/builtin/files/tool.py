@@ -32,6 +32,7 @@ from tools.builtin.files.models import (
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
+from tools.builtin.files.search import SEARCH_INTERRUPTED
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
@@ -1312,7 +1313,12 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message
         # providers) — #90322.
-        if result_dict.get("truncated"):
+        if result_dict.get("limit_reason") == SEARCH_INTERRUPTED:
+            result_dict["_hint"] = (
+                "The search was interrupted before it finished: these results are partial, and a missing "
+                "match proves nothing. Run it again if you still need the full answer."
+            )
+        elif result_dict.get("truncated"):
             result_dict["_hint"] = (
                 f"Results truncated. Use offset={offset + limit} to see more, "
                 "or narrow with a more specific pattern or file_glob."

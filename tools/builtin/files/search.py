@@ -124,12 +124,16 @@ _ADMISSION_INTERRUPTED_ERROR = (
     "search on the same root. Retry when ready.")
 
 _SEARCH_TIMEOUT_MARKER_RE = re.compile(r"\n?\[Command timed out after \d+s\]\s*$")
+_SEARCH_INTERRUPT_MARKER_RE = re.compile(r"\n?\[Command interrupted[^\]]*\]\s*$")
+SEARCH_INTERRUPTED = "search_interrupted"
 
 
 def _search_stdout_and_limit(result: ExecuteResult) -> tuple[str, Optional[str]]:
-    """Return stdout cleaned for parsing and a limit reason for search timeouts."""
+    """Return cleaned stdout and a limit reason for timed-out or interrupted searches."""
     if result.exit_code == 124:
         return _SEARCH_TIMEOUT_MARKER_RE.sub("", result.stdout), "search_timeout"
+    if result.exit_code == 130:
+        return _SEARCH_INTERRUPT_MARKER_RE.sub("", result.stdout), SEARCH_INTERRUPTED
     return result.stdout, None
 
 
@@ -357,7 +361,7 @@ def _find_exit_verdict(exit_code: int, raw_files: list[str], diagnostics: list[s
     payload is a real failure unless every diagnostic is such a skip (bad expressions
     and BSD find's missing -printf also exit 1)."""
     bounded_sigpipe = exit_code == 141 and len(raw_files) >= fetch_limit
-    if exit_code not in {0, 1, 124} and not bounded_sigpipe:
+    if exit_code not in {0, 1, 124, 130} and not bounded_sigpipe:
         if order == "modified":
             return SearchResult(error=_FIND_MODIFIED_ORDER_ERROR), None
         return SearchResult(error="File search failed while running bounded find traversal."), None
@@ -945,6 +949,7 @@ class Searcher:
                 merged.counts.update(sub.counts)
                 merged.total_count += sub.total_count
                 merged.truncated = merged.truncated or sub.truncated
+                merged.limit_reason = merged.limit_reason or sub.limit_reason
             merged.matches = merged.matches[:limit]
             merged.files = merged.files[:limit]
         note = f"path contained {len(parts)} entries; searched {len(existing)} that exist"
@@ -1379,7 +1384,7 @@ class Searcher:
                 f if posixpath.isabs(f) else posixpath.normpath(posixpath.join(scoped_common, f))
                 for f in all_files]
         bounded_sigpipe = result.exit_code == 141 and len(all_files) >= fetch_limit
-        if (result.exit_code not in {0, 1, 124} and not bounded_sigpipe
+        if (result.exit_code not in {0, 1} and not limit_reason and not bounded_sigpipe
                 and not permission_only):
             detail = diagnostics.strip() or "no diagnostics"
             if order == "modified":
@@ -1394,10 +1399,10 @@ class Searcher:
                 f"File search failed while running ripgrep: {detail}"))
         # rg --files lists files only; supplement with matching directories so
         # empty directories stay discoverable (#54347). Skip the extra traversal
-        # when rg already timed out — partial file results must not be presented
+        # when rg already timed out or was interrupted — partial file results must not be presented
         # as a coherent page. Only the single-root path supplements (a multi-root
         # walk is already the merged view across roots).
-        if limit_reason != "search_timeout" and isinstance(path, str):
+        if not limit_reason and isinstance(path, str):
             dirs, directory_limit_reason = self._search_directories_with_find(glob_pattern, path, fetch_limit)
             if dirs:
                 existing = set(all_files)
@@ -1428,7 +1433,7 @@ class Searcher:
             return SearchResult(
                 error="Content search requires ripgrep (rg) or grep. "
                       "Install ripgrep: https://github.com/BurntSushi/ripgrep#installation")
-        if (not result.error and result.total_count == 0
+        if (not result.error and result.limit_reason != SEARCH_INTERRUPTED and result.total_count == 0
                 and not result.matches and not result.files and not result.counts):
             try:
                 hint = self._zero_match_probe(pattern, path, file_glob)

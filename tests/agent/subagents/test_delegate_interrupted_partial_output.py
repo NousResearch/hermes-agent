@@ -58,3 +58,26 @@ def test_a_continue_stopped_before_its_turn_does_not_report_the_earlier_answer()
     assert summary() == "new partial"
     del result["current_turn_user_idx"]
     assert summary() == "Operation interrupted."
+
+
+def test_interrupted_child_placeholder_rows_do_not_become_the_summary():
+    """An interrupted child whose final_response is a healed interrupt placeholder has no real
+    partial output. The placeholder must never become the ``summary``: the async-completion
+    notice would carry it into the parent and the chat verbatim."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+
+    banner = _INTERRUPTED_PLACEHOLDER
+    messages = [
+        {"role": "user", "content": "research task"},
+        {"role": "assistant", "content": _INTERRUPTED_PLACEHOLDER},
+    ]
+    result = {"final_response": banner, "messages": messages, "api_calls": 1,
+              "completed": False, "interrupted": True}
+    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
+                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
+
+    entry = _build_result_entry(child, result, 0, 5.0, _SchemaOutcome(None, None, [], 0))
+
+    assert entry["status"] == entry["exit_reason"] == "interrupted"
+    assert entry["summary"] == ""
+    assert entry["error"] == "Operation interrupted."

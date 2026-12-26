@@ -754,6 +754,7 @@ class SessionListingMixin:
             target_id = (receipt.get("entry") or {}).get("session_id") if isinstance(receipt, dict) else None
             target = table.get(target_id) if isinstance(target_id, str) else None
             rows[SessionId(sid)] = LiveListingRow(
+                last_active=self._last_active(scope, table[sid]),
                 id=record.session_id, source=record.source, title=record.title, started_at=record.started_at,
                 ended_at=record.ended_at, message_count=record.message_count, model=record.model, hidden=record.hidden,
                 archived=record.archived, runtime_revision=record.runtime_revision, runtime_generation=record.runtime_generation,

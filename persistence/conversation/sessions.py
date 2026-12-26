@@ -860,7 +860,7 @@ class ReplaceSessionConfig:
 
 @dataclass(frozen=True, slots=True)
 class LiveListingRow:
-    """The live listing's columns of one row, with the ``ended_at`` of its local receipt's current target."""
+    """The live listing's columns, including session recency and the ``ended_at`` of its local receipt's current target."""
 
     id: SessionId
     source: str
@@ -874,6 +874,7 @@ class LiveListingRow:
     runtime_revision: int
     runtime_generation: int
     target_ended_at: Optional[float]
+    last_active: Optional[float]
 
 
 @dataclass(frozen=True, slots=True)

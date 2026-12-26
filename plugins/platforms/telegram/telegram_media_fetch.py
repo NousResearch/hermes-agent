@@ -28,6 +28,20 @@ FETCH_RETRY_DELAYS = (2.0, 5.0)
 TYPED_ATTR = "_telegram_typed_text"
 VOICE_TYPED_ATTR = "_telegram_replied_voice_typed_text"
 
+# Refusal notes for replied-to statuses that never cache anything ("ok" returns in the function;
+# statuses outside the dicts, such as "none", stay silent as before). Log texts are .format-ded.
+_REPLIED_REFUSAL_NOTES = {
+    "oversized": "[Replied-to Telegram attachment too large or unverifiable, not cached. Maximum: {limit_mb} MB.]",
+    "refused": "[Replied-to Telegram attachment was refused by the configured attachment admission policy.]",
+    "failed": "[Replied-to Telegram attachment could not be downloaded, not cached.]",
+    "unreadable": "[Replied-to Telegram attachment could not be read, not cached.]",
+}
+_REPLIED_REFUSAL_LOGS = {
+    "oversized": "[Telegram] Replied-to attachment skipped (size={size})",
+    "refused": "[Telegram] Replied-to Telegram attachment refused by the attachment admission policy",
+    "unreadable": "[Telegram] Replied-to attachment unreadable, not cached",
+}
+
 
 def replied_voice_typed_text(event: Any) -> str | None:
     """The typed clarify answer the adapter recorded for *event*, or ``None``."""
@@ -127,17 +141,14 @@ async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:
             note += " [Any transcript quoted above is that replied-to voice note, not this message.]"
         adapter._attach_cached(event, cached, note, "[Telegram] Cached replied-to %s at %s", retype=not spoken)
         return
-    if status == "oversized":
-        limit_mb = getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024) // (1024 * 1024)
-        note = f"[Replied-to Telegram attachment too large or unverifiable, not cached. Maximum: {limit_mb} MB.]"
-        logger.info("[Telegram] Replied-to attachment skipped (size=%s)", cached)
-    elif status == "failed":
-        note = "[Replied-to Telegram attachment could not be downloaded, not cached.]"
-    elif status == "unreadable":
-        note = "[Replied-to Telegram attachment could not be read, not cached.]"
-        logger.info("[Telegram] Replied-to attachment unreadable, not cached")
-    else:
+    note = _REPLIED_REFUSAL_NOTES.get(status)
+    if note is None:  # "none" and unknown statuses stay silent, as before
         return
+    if status == "oversized":
+        note = note.format(limit_mb=getattr(adapter, "_max_doc_bytes", 20 * 1024 * 1024) // (1024 * 1024))
+    log_text = _REPLIED_REFUSAL_LOGS.get(status)
+    if log_text:
+        logger.info(log_text.format(size=cached))
     event.text = adapter._append_observed_note(event.text, note)
 
 

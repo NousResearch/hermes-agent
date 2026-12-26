@@ -108,6 +108,8 @@ hermes config set cron.output_retention 100
 | `telegram.extra.rich_messages` | `false` | 在支持的客户端上使用富文本消息。 |
 | `telegram.extra.rich_drafts` | `false` | 私聊中使用实验性富文本草稿预览。 |
 | `telegram.extra.allow_cjk_rich_messages` | `false` | 客户端能正确显示时允许中日韩文本使用富文本格式。 |
+| `telegram.extra.attachment_admission` | `false` | 可选启用的入站 Telegram 附件准入门：被拒绝的附件会在会话记录中标注，且不会被下载、缓存或注入模型上下文。 |
+| `telegram.extra.attachment_admit_exts` | `""` | 准入门开启时被允许的扩展名及 `type/` MIME 前缀（逗号或空格分隔，例如 `pdf, png, text/`）。开启且列表为空时拒绝所有附件。 |
 | `gateway.restart_loop_guard.window_seconds` | `60` | 将连续重启计为一组的最小时间窗口（秒）。 |
 | `gateway.restart_loop_guard.max_gap_seconds` | `300` | 连续重启之间的最大间隔（秒），不小于上述窗口。频繁重启可暂停自动恢复，但不阻止接收消息。 |
 | `gateway.scale_to_zero.idle_timeout_minutes` | `2` | 允许按需退出的网关在闲置多少分钟后退出。非正数或非有限值采用默认值。 |

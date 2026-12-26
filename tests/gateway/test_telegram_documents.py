@@ -27,7 +27,8 @@ from gateway.platforms.event import MessageEvent, MessageType
 # Mock the telegram package if it's not installed
 # ---------------------------------------------------------------------------
 # Now we can safely import
-from plugins.platforms.telegram.adapter import TelegramAdapter
+from plugins.platforms.telegram.adapter import MAX_TEXT_INJECT_BYTES, TelegramAdapter
+from plugins.platforms.telegram.telegram_media_fetch import cache_replied_media
 from tests.waiting import async_wait_until
 
 
@@ -188,7 +189,15 @@ class TestDocumentDownloadBlock:
 
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("content, inlined", [(b"small text", True), (b"x" * (200 * 1024), False)], ids=["small", "large"])
+    @pytest.mark.parametrize(
+        "content, inlined",
+        [
+            (b"small text", True),
+            (b"x" * MAX_TEXT_INJECT_BYTES, True),
+            (b"x" * (MAX_TEXT_INJECT_BYTES + 1), False),
+            (b"x" * (200 * 1024), False),
+        ],
+        ids=["small", "cap", "cap-plus-one", "large"])
     async def test_document_marks_media_text_inlined(self, adapter, content, inlined):
         """The per-attachment flag must track whether the text was injected, so the document
         note never claims the content is inlined when the >100 KB gate skipped it."""
@@ -607,3 +616,136 @@ class TestSendVideo:
 
         call_kwargs = connected_adapter._bot.send_video.call_args[1]
         assert call_kwargs["message_thread_id"] == 789
+
+
+# ---------------------------------------------------------------------------
+# TestAttachmentAdmission (opt-in attachment admission, stage A)
+# ---------------------------------------------------------------------------
+
+def _admission_adapter(**extra):
+    """An adapter with the operator's ``attachment_admission`` opt-in switched on."""
+    config = PlatformConfig(enabled=True, token="fake-token", extra={"attachment_admission": True, **extra})
+    a = TelegramAdapter(config)
+    a.handle_message = AsyncMock()
+    a._is_callback_user_authorized = lambda user_id, **_kw: True
+    return a
+
+
+async def _document_event(adapter, doc, caption=None):
+    await adapter._handle_media_message(_make_update(_make_message(document=doc, caption=caption)), MagicMock())
+    return adapter.handle_message.call_args[0][0]
+
+
+class TestAttachmentAdmission:
+    @pytest.mark.asyncio
+    async def test_document_admission_off_by_default(self, adapter):
+        """With no admission opt-in the small text document flows exactly as before."""
+        content = b"file text"
+        doc = _make_document(
+            file_name="doc.txt", mime_type="text/plain",
+            file_size=len(content), file_obj=_make_file_obj(content),
+        )
+        event = await _document_event(adapter, doc, caption="Please summarize")
+        assert "[Content of" in event.text
+        assert "Please summarize" in event.text
+        assert doc.get_file.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_document_admission_refuses_unadmitted_ext_before_fetch(self, tmp_path):
+        """A refused document is noted and never fetched, cached or inlined."""
+        file_obj = _make_file_obj(b"secret plan text")
+        doc = _make_document(
+            file_name="plan.dat", mime_type="application/octet-stream",
+            file_size=16, file_obj=file_obj,
+        )
+        event = await _document_event(_admission_adapter(attachment_admit_exts="pdf"), doc)
+        assert doc.get_file.await_count == 0
+        assert "[Content of" not in event.text
+        assert "was not admitted by the attachment admission policy." in event.text
+        assert event.media_urls == []
+        assert event.media_text_inlined == []  # nothing was cached, nothing was tracked
+        cached_files = list((tmp_path / "doc_cache").rglob("*")) if (tmp_path / "doc_cache").exists() else []
+        assert not [p for p in cached_files if p.is_file()]
+
+    @pytest.mark.asyncio
+    async def test_document_admission_empty_list_refuses_everything(self):
+        """A switched-on gate with no admitted types is fail-closed: every attachment is refused."""
+        file_obj = _make_file_obj(b"file text")
+        doc = _make_document(
+            file_name="doc.txt", mime_type="text/plain",
+            file_size=9, file_obj=file_obj,
+        )
+        event = await _document_event(_admission_adapter(), doc)
+        assert doc.get_file.await_count == 0
+        assert "was not admitted by the attachment admission policy." in event.text
+        assert "[Content of" not in event.text
+
+    @pytest.mark.asyncio
+    async def test_document_admission_admitted_text_still_caches_and_inlines(self):
+        """An admitted text document keeps the normal cache + inline flow under the gate."""
+        content = b"file text"
+        doc = _make_document(
+            file_name="doc.txt", mime_type="text/plain",
+            file_size=len(content), file_obj=_make_file_obj(content),
+        )
+        event = await _document_event(_admission_adapter(attachment_admit_exts=".pdf, text/"), doc)
+        assert doc.get_file.await_count == 1
+        assert "[Content of" in event.text
+        assert event.media_urls
+
+    @pytest.mark.asyncio
+    async def test_document_size_branch_still_refuses_when_admission_is_on(self):
+        """With the gate on, the size refusal note is byte-identical to the pre-existing one."""
+        doc = _make_document(
+            file_name="doc.txt", mime_type="text/plain",
+            file_size=21 * 1024 * 1024, file_obj=_make_file_obj(b"bytes"),
+        )
+        event = await _document_event(_admission_adapter(attachment_admit_exts="txt"), doc)
+        assert doc.get_file.await_count == 0
+        assert "is too large or its size could not be verified. Maximum: 20 MB." in event.text
+
+    @pytest.mark.asyncio
+    async def test_observed_media_refused_by_admission(self):
+        """An unmentioned group attachment outside the admission list is noted, never fetched."""
+        file_obj = _make_file_obj(b"secret plan text")
+        doc = _make_document(
+            file_name="plan.dat", mime_type="application/octet-stream",
+            file_size=16, file_obj=file_obj,
+        )
+        group_msg = _make_message(document=doc)
+        adapter = _admission_adapter(attachment_admit_exts="pdf")
+        event = MessageEvent(text="group chatter")
+        await adapter._cache_observed_media(group_msg, event)
+        assert doc.get_file.await_count == 0
+        assert "was refused by the configured attachment admission policy." in event.text
+
+    @pytest.mark.asyncio
+    async def test_replied_media_refused_by_admission(self):
+        """A replied-to attachment outside the admission list is noted, never fetched."""
+        file_obj = _make_file_obj(b"secret plan text")
+        doc = _make_document(
+            file_name="plan.dat", mime_type="application/octet-stream",
+            file_size=16, file_obj=file_obj,
+        )
+        msg = MagicMock()
+        msg.reply_to_message = _make_message(document=doc)
+        adapter = _admission_adapter(attachment_admit_exts="pdf")
+        event = MessageEvent(text="the clarify answer")
+        await cache_replied_media(adapter, msg, event)
+        assert doc.get_file.await_count == 0
+        assert "was refused by the configured attachment admission policy." in event.text
+        assert event.media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_observed_photo_stays_size_only_under_admission(self):
+        """A nameless/MIME-less photo cache (observed group screenshot) is not a document:
+        under the gate it keeps today's size-only handling and is cached as before."""
+        file_obj = _make_file_obj(b"photo-bytes")
+        photo = [_make_photo(file_obj=file_obj)]
+        photo[0].file_size = 12  # verifiable size: today's size-only observed path admits it
+        group_msg = _make_message(photo=photo)
+        adapter = _admission_adapter()
+        event = MessageEvent(text="group chatter")
+        await adapter._cache_observed_media(group_msg, event)
+        assert photo[0].get_file.await_count == 1  # fetched, not refused by the admission gate
+        assert "refused by" not in event.text

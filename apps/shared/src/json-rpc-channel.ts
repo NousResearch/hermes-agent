@@ -235,6 +235,7 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  method: string
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
@@ -329,6 +330,8 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  private backendReplayPaging = false
+  private readonly answeredRequests = new Set<string>()
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -439,6 +442,8 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
+    this.backendReplayPaging = false
+    this.answeredRequests.clear()
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -462,8 +467,15 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
     this.announcedTo = null
+    this.backendReplayPaging = false
+    this.answeredRequests.clear()
     this.capabilitiesReady = null
     this.rejectAllPending(error)
+  }
+
+  /** The bound backend takes a size limit on a reconnect replay (`gateway.ready.replay_paging`). */
+  get replayPaging(): boolean {
+    return this.backendReplayPaging
   }
 
   /** True while `transport` is the bound generation (owners gate stale socket callbacks on this). */
@@ -512,6 +524,7 @@ export class JsonRpcRequestChannel {
       }
 
       const pending: PendingCall = {
+        method,
         resolve: value => {
           detachAbort()
           resolve(value as T)
@@ -588,11 +601,15 @@ export class JsonRpcRequestChannel {
    * dropped socket.
    */
   deliverRequest(id: string, method: string, params: ServerRequestParams, replayed = false): boolean {
+    if (this.answeredRequests.has(id)) {
+      return true
+    }
+
     let settled = false
 
     // Settles only once a frame reached a transport. With none bound (or a send that throws) the
     // generation is gone and the backend still waits: report it so the caller keeps the card up.
-    const send = (frame: Record<string, unknown>): boolean => {
+    const send = (frame: Record<string, unknown>, markAnswered: boolean): boolean => {
       if (settled) {
         return true
       }
@@ -611,6 +628,10 @@ export class JsonRpcRequestChannel {
 
       settled = true
 
+      if (markAnswered) {
+        this.answeredRequests.add(id)
+      }
+
       return true
     }
 
@@ -619,11 +640,11 @@ export class JsonRpcRequestChannel {
       method,
       params,
       replayed,
-      respond: result => send({ result }),
-      fail: (code, message) => send({ error: { code, message } }),
+      respond: result => send({ result }, true),
+      fail: (code, message) => send({ error: { code, message } }, true),
       decline: message => {
         if (this.backendCountsDeclines) {
-          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } })
+          void send({ error: { code: JSON_RPC_SESSION_NOT_SHOWN, message } }, false)
         }
       }
     }
@@ -666,7 +687,7 @@ export class JsonRpcRequestChannel {
     return false
   }
 
-  private deliverOpenRequests(result: unknown): void {
+  private deliverOpenRequests(result: unknown, authoritative = false): void {
     const open = (result as { open_requests?: unknown } | null)?.open_requests
 
     if (!Array.isArray(open)) {
@@ -675,6 +696,11 @@ export class JsonRpcRequestChannel {
 
     for (const entry of open as Array<{ id?: unknown; method?: unknown; params?: unknown }>) {
       if (typeof entry?.id === 'string' && typeof entry.method === 'string') {
+        if (authoritative) {
+          // A socket write is not acceptance: when attach still lists a request open, allow re-delivery.
+          this.answeredRequests.delete(entry.id)
+        }
+
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
         this.deliverRequest(entry.id, entry.method, params, true)
       }
@@ -725,7 +751,7 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    this.deliverOpenRequests(frame.result, call.method === 'session.resume' || call.method === 'session.activate')
     call.resolve(frame.result)
   }
 
@@ -794,6 +820,7 @@ export class JsonRpcRequestChannel {
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
+    this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake
 

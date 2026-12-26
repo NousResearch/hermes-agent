@@ -206,7 +206,17 @@ when available. Return the original `Forward` even when its view is unavailable.
 
 For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the host whether the active profile has a plugin registered in that slot. The query works in a hosted CLI too. It does not check credentials or contact the service.
 
-Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes `ModelProvider` or `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
+Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes `ModelProvider` or `ProviderProfile` instances.
+
+Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
+
+To check credentials before initialization, give the factory one required positional argument.
+For example, register `plugin.memory(Notes)` with a constructor `def __init__(self, secrets: SecretsReader)`
+and save `self.secrets = secrets`. Import `SecretsReader` from `hermes_sdk`. Both `is_available()`
+and `initialize()` can then call `self.secrets.get("NOTES_TOKEN")` in either isolation mode.
+Declare the name in `requires_env` or `optional_env`. An unset name returns `None` and an undeclared
+name raises `ValueError`. The reader has no `set` method. A CLI command can save a `requires_env`
+value through `ctx.services.secrets.set(...)`. Factories that accept zero arguments still receive none.
 
 `plugin.platform(Platform(name="relay", label="Relay", available=available, create=create))` registers a gateway transport.
 The gateway calls `create(services)` for each adapter. Return a `PlatformAdapter` that

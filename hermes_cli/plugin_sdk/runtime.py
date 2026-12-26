@@ -20,6 +20,19 @@ if TYPE_CHECKING:
 
 class _MemoryRegistry(Protocol):
     def register_memory_provider(self, provider: "MemoryProvider") -> object: ...
+    def declared_secret(self, name: str) -> str | None: ...
+    def secret_location(self) -> str: ...
+
+
+class _MemorySecrets:
+    def __init__(self, ctx: _MemoryRegistry) -> None:
+        self._ctx = ctx
+
+    def get(self, name: str) -> str | None:
+        return self._ctx.declared_secret(name)
+
+    def location(self) -> str:
+        return self._ctx.secret_location()
 
 
 def _declaration(module: object) -> "Plugin | None":
@@ -129,15 +142,14 @@ def memory_registration(module: object) -> Callable[[_MemoryRegistry], None] | N
     declaration = _declaration(module)
     if declaration is None:
         return None
-    factory = declaration.memory_factory
-
-    if factory is None:
+    memory = declaration._memory
+    if memory is None:
         raise ValueError("A memory package must declare plugin.memory(factory)")
 
     def collect(ctx: _MemoryRegistry) -> None:
         from hermes_sdk.providers import MemoryProvider
 
-        provider = factory()
+        provider = memory.build(_MemorySecrets(ctx))
         if not isinstance(provider, MemoryProvider):
             raise TypeError("A memory factory must return a MemoryProvider")
         ctx.register_memory_provider(provider)

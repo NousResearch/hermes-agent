@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Callable, List, Optional, Tuple, TYPE_CHECKING
 
 from hermes_cli.config import cfg_get
-from hermes_cli.plugin_sdk import memory_registration
+from hermes_cli.plugin_sdk import category_context, memory_registration
 from plugins import plugin_loader as _loader
 
 if TYPE_CHECKING:
@@ -353,7 +353,8 @@ def _load_provider_from_entry_point(entry_point, *, register_skills: bool = True
             pass
     collector = None
     if (collect := memory_registration(loaded)) is not None:
-        collector = _ProviderCollector(entry_point.name, register_skills=register_skills)
+        collector = _ProviderCollector(entry_point.name, register_skills=register_skills,
+                                       directory=_entry_point_package_dir(entry_point))
         collect(collector)
         return collector.provider
     if hasattr(loaded, "register"):
@@ -388,15 +389,15 @@ def _load_provider_from_dir(provider_dir: Path, *, register_skills: bool = True,
     host = None if _is_bundled(provider_dir) else (
         manager._plugin_host() if manager is not None else user_plugin_host())
     if host is not None:
-        return _ProviderCollector(name, register_skills=register_skills, manager=manager).collect_in_host(
-            host, provider_dir, _module_name(provider_dir, name))
+        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager, directory=provider_dir)
+        return collector.collect_in_host(host, provider_dir, _module_name(provider_dir, name))
     mod = _load_package(provider_dir, name)  # adopts dependencies published since boot (load_plugin_module)
     if mod is None:
         return None
 
     collector = None
     if (collect := memory_registration(mod)) is not None:
-        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager)
+        collector = _ProviderCollector(name, register_skills=register_skills, manager=manager, directory=provider_dir)
         collect(collector)
         return collector.provider
     if hasattr(mod, "register"):
@@ -457,13 +458,15 @@ class _ProviderCollector:
     (the one call the activation path owns) and delegates other ``register_*``
     calls to a real ``PluginContext`` so providers have the full plugin surface."""
 
-    def __init__(self, name: str, *, register_skills: bool = True, manager=None):
+    def __init__(self, name: str, *, register_skills: bool = True, manager=None, directory: Path | None = None):
         self.name = name
         self.provider = None
         self._register_skills = register_skills
         self._context = None
         self._manager = manager  # None: the active profile's plugin manager
         self._hook_source = None
+        # Pin the package and profile at load, without changing legacy registration identities.
+        self._secret_owner = category_context(directory, self._plugin_context()._manager) if directory else None
 
     def collect(self, register, *, source=None):
         """Run ``register`` with this collector; hooks it registers form the fallback group that
@@ -511,6 +514,22 @@ class _ProviderCollector:
         with context._manager._discovery_lock:
             return context._manager._register_fallback_hook(
                 context, self._hook_source, hook_name, callback, hold_stream=hold_stream)
+
+    def declared_secret(self, name: str) -> str | None:
+        from agent.runtime_scope import bind_state, scope_for_profile
+        from agent.secret_scope import current_secret_scope, is_multiplex_active
+
+        owner = self._secret_owner
+        if owner is None:
+            raise ValueError("Declare memory provider secrets in a plugin manifest")
+        if current_secret_scope() is not None or is_multiplex_active():
+            return owner.policy.declared_secret(name)
+        # Standalone discovery may run before the CLI has loaded the profile's .env.
+        with bind_state(scope_for_profile(owner._manager.owner_home), hydrate_secrets=False, terminal=False):
+            return owner.declared_secret(name)
+
+    def secret_location(self) -> str:
+        return self._plugin_context().policy.secret_location()
 
     def register_memory_provider(self, provider):
         self.provider = provider

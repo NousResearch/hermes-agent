@@ -29,7 +29,7 @@ from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
 from .platform import Button, ButtonHandler, HttpMethod, HttpRoute, Platform, RouteHandler
-from .services import ModelServices, Services, SetupContext
+from .services import ModelServices, SecretsReader, Services, SetupContext
 
 if TYPE_CHECKING:
     from cron.blueprint_catalog import BlueprintSlot
@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar("_F", bound=Callable[..., object])
+MemoryFactory = Callable[[], "MemoryProvider"] | Callable[[SecretsReader], "MemoryProvider"]
 ModelFactory = Callable[[ModelServices], "ProviderProfile | ModelProvider"]
 ProviderFactory = Callable[[Services], "Provider"]
 SpeechFactory = Callable[[Services], "TTSProvider | TranscriptionProvider"]
@@ -136,6 +137,12 @@ class Blueprint:
     tags: tuple[str, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _MemoryDeclaration:
+    factory: MemoryFactory
+    build: Callable[[SecretsReader], "MemoryProvider"]
+
+
 class Plugin:
     """Export a module-level `plugin` to declare tools and event handlers."""
 
@@ -153,7 +160,7 @@ class Plugin:
         self._factories: list[ProviderFactory] = []
         self._optional: list[Provider | ProviderFactory] = []
         self._speech: list[SpeechFactory] = []
-        self._memory: Callable[[], MemoryProvider] | None = None
+        self._memory: _MemoryDeclaration | None = None
         self._blueprints: dict[str, Blueprint] = {}
 
     def include(self, group: "Plugin") -> None:
@@ -255,17 +262,36 @@ class Plugin:
         """Speech provider factories in registration order."""
         return tuple(self._speech)
 
-    def memory(self, factory: Callable[[], "MemoryProvider"]) -> None:
-        """Give each memory manager its own provider instead of sharing a session-bound instance."""
+    def memory(self, factory: MemoryFactory) -> None:
+        """Give each memory manager a fresh provider.
+
+        A factory with one required positional argument receives a read-only
+        `SecretsReader` for the active profile. Factories callable without
+        arguments still receive none, including those with optional parameters.
+        """
         if self._memory is not None:
             raise ValueError("Only one memory factory is allowed")
-        declaration(factory).bind()
-        self._memory = factory
+        signature = declaration(factory)
+        needs_reader = any(
+            p.default is Parameter.empty
+            and p.kind in (Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD)
+            for p in signature.parameters.values()
+        )
+        if needs_reader:
+            signature.bind(None)
+            build = cast(Callable[[SecretsReader], "MemoryProvider"], factory)
+        else:
+            signature.bind()
+
+            def build(_secrets: SecretsReader) -> "MemoryProvider":
+                return cast(Callable[[], "MemoryProvider"], factory)()
+
+        self._memory = _MemoryDeclaration(factory, build)
 
     @property
-    def memory_factory(self) -> Callable[[], "MemoryProvider"] | None:
+    def memory_factory(self) -> MemoryFactory | None:
         """The declared memory provider factory, if any."""
-        return self._memory
+        return self._memory.factory if self._memory is not None else None
 
     @property
     def extensions(self) -> tuple[Extension, ...]:
@@ -747,7 +773,7 @@ class Plugin:
 
     def owns(self, callback: Callable[..., object]) -> bool:
         """Whether this callback is already part of the declaration."""
-        if self._setup is callback or self._memory is callback:
+        if self._setup is callback or self.memory_factory is callback:
             return True
         if any(
             factory is callback

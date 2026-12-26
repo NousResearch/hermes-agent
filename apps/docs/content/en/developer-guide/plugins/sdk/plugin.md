@@ -144,23 +144,23 @@ Plugin.speech_factories: tuple[SpeechFactory, ...]
 
 ### Plugin.memory [#plugin-memory]
 
-Give each memory manager its own provider instead of sharing a session-bound instance.
+Give each memory manager a fresh provider.
+
+A factory with one required positional argument receives a read-only
+`SecretsReader` for the active profile. Factories callable without
+arguments still receive none, including those with optional parameters.
 
 ```python
-Plugin.memory(factory: Callable[[], MemoryProvider]) -> None
+Plugin.memory(factory: MemoryFactory) -> None
 ```
-
-See [`MemoryProvider`](./providers.md#memory-provider).
 
 ### Plugin.memory_factory [#plugin-memory-factory]
 
 The declared memory provider factory, if any.
 
 ```python
-Plugin.memory_factory: Callable[[], MemoryProvider] | None
+Plugin.memory_factory: MemoryFactory | None
 ```
-
-See [`MemoryProvider`](./providers.md#memory-provider).
 
 ### Plugin.extensions [#plugin-extensions]
 
@@ -541,6 +541,7 @@ These local type names describe callbacks and declarations. They are not imports
 ```python
 OutputHandler = Callable[[HookContext, ModelOutput], str | None]
 _F = TypeVar('_F', bound=Callable[..., object])
+MemoryFactory = Callable[[], 'MemoryProvider'] | Callable[[SecretsReader], 'MemoryProvider']
 ModelFactory = Callable[[ModelServices], 'ProviderProfile | ModelProvider']
 ProviderFactory = Callable[[Services], 'Provider']
 SpeechFactory = Callable[[Services], 'TTSProvider | TranscriptionProvider']

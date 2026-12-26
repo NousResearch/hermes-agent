@@ -808,6 +808,7 @@ _PLATFORM_HINT = (
 def register(ctx) -> None:
     """Plugin entry point — called by the Hermes plugin system."""
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
+    from .send_targets import SEND_ENTRY_KWARGS  # send_message target syntax (chat[:root_post] threads)
     ctx.register_platform(
         name="mattermost", label="Mattermost", adapter_factory=MattermostAdapter,
         dashboard_description="Connect Hermes to Mattermost channels and direct messages.",
@@ -824,4 +825,5 @@ def register(ctx) -> None:
         display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
+        **SEND_ENTRY_KWARGS,  # target_ref_syntax_fn: "<channel_id>[:<root_post_id>]" thread targets
     )

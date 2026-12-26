@@ -117,3 +117,24 @@ def run(leg):
     ts = open_file(leg, folder / "message.ts")
     leg.record("ts_overflow", ts["overflow"])
     leg.shot("ts-read")
+
+    # Edit view, scrolled right: the code must not show through the line numbers.
+    leg.click("Edit")
+    time.sleep(1.5)
+    gutter = """(() => { const s = [...document.querySelectorAll('.cm-scroller')].find(e => e.checkVisibility({visibilityProperty: true}));
+        s.scrollLeft = 120; const g = s.querySelector('.cm-gutters');
+        const c = document.createElement('canvas').getContext('2d'); c.fillStyle = getComputedStyle(g).backgroundColor; c.fillRect(0, 0, 1, 1);
+        return {scrolled: s.scrollLeft, alpha: c.getImageData(0, 0, 1, 1).data[3]} })()"""
+    state = leg.eval(gutter)
+    leg.record("ts_edit_scrolled_px", state["scrolled"])
+    leg.record("ts_edit_gutter_alpha", state["alpha"])
+    time.sleep(0.5)
+    leg.shot("ts-edit-scrolled")
+    leg.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
+    time.sleep(1.5)
+    leg.shot("ts-edit-scrolled-dark")
+    leg.cdp("Emulation.setEmulatedMedia", features=[])
+    leg.eval("(document.documentElement.setAttribute('data-hermes-glass', ''), 1)")
+    leg.record("ts_edit_gutter_alpha_glass", leg.eval(gutter)["alpha"])
+    leg.eval("(document.documentElement.removeAttribute('data-hermes-glass'), 1)")
+    leg.click("Cancel")

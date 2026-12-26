@@ -226,6 +226,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # "heredoc" (embedded in the command; no built-in backend, plugins only).
     _stdin_mode: str = "pipe"  # "pipe" | "payload" | "heredoc"
 
+    # False when stdin travels as a JSON string: bytes that are not valid UTF-8 (``str`` carries them as
+    # surrogateescape) may arrive replaced, so the file tools must not send them there.
+    stdin_carries_bytes: bool = True
+
     # True only when commands execute on the SAME host as the Hermes process
     # (LocalEnvironment); controller-host facts then describe the execution target.
     is_local: bool = False

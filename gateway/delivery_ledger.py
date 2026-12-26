@@ -245,7 +245,7 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
                             thread_id: Optional[str], content: str, since: float,
-                            adapter_profile: Optional[str] = None) -> None:
+                            adapter_profile: Optional[str] = None, routing_metadata: Optional[dict] = None) -> None:
     """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
     claims it, and 'attempting', because a streamed reply may already be on screen: it is
     redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
@@ -253,7 +253,9 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
     with _DB_LOCK, _store() as store:
         store.coordination.record_crash_left_reply(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
-            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile)
+            thread_id=thread_id, content=content, since=since, adapter_profile=adapter_profile,
+            routing_metadata=json.dumps(_routing_snapshot(
+                routing_metadata, discord_anchor=platform == "discord" and not thread_id)))
 
 
 def mark_attempting(obligation_id: str) -> None:
@@ -298,18 +300,35 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
             obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
-def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
+def relay_turn_route(source) -> Optional[dict[str, str]]:
+    """Bind the relay route to this message. One session can span several authors or DM threads."""
+    if getattr(source, "delivered_via_upstream_relay", False) is not True:
+        return None
+    route = _routing_snapshot(source.to_dict())
+    if source.thread_id:
+        route["thread_id"] = str(source.thread_id)
+    elif source.platform.value == "discord" and source.prospective_thread_id:
+        # The connector creates the thread on the first reply to its anchor message.
+        route["reply_to_message_id"] = str(source.prospective_thread_id)
+    return route
+
+
+def _routing_snapshot(metadata: Optional[dict], *, discord_anchor: bool = False) -> dict[str, str]:
     """Persist only the routing discriminators, never arbitrary outbound metadata."""
-    return {key: value for key in ("scope_id", "user_id", "profile")
-            if isinstance(value := (metadata or {}).get(key), str) and value.strip()}
+    if not isinstance(metadata, dict):
+        return {}
+    keys = ("scope_id", "user_id", "profile")
+    return {key: value for key in (keys + ("reply_to_message_id",) if discord_anchor else keys)
+            if isinstance(value := metadata.get(key), str) and value.strip()}
 
 
-def _decode_routing_snapshot(raw: Optional[str]) -> dict[str, str]:
+def _decode_routing_snapshot(row: ClaimedObligation) -> dict[str, str]:
+    raw = row.routing_metadata
     try:
         value = json.loads(raw) if raw else None
     except (TypeError, ValueError):
         return {}
-    return _routing_snapshot(value) if isinstance(value, dict) else {}
+    return _routing_snapshot(value, discord_anchor=row.platform == "discord" and not row.thread_id)
 
 
 def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
@@ -326,7 +345,7 @@ def _claimed_dict(row: ClaimedObligation) -> dict[str, Any]:
     return {**head, "needs_marker": row.needs_marker, **({"marker": row.marker} if row.marker else {}),
             "profile": row.profile, **({"runtime_recovery": True} if row.runtime_recovery else {}),
             **({"last_error": row.last_error} if row.last_error else {}), "attempts": row.attempts,
-            "routing_metadata": _decode_routing_snapshot(row.routing_metadata)}
+            "routing_metadata": _decode_routing_snapshot(row)}
 
 
 def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Optional[set] = None,

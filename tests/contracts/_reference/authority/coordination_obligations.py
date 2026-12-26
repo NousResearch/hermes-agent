@@ -51,7 +51,7 @@ def _claimed_row(row: dict[str, Any], profile: str, *, needs_marker: bool, runti
         obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
         thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"] + 1,
         needs_marker=needs_marker, marker=marker if needs_marker and marker else None, runtime_recovery=runtime,
-        last_error=last_error or None)
+        last_error=last_error or None, routing_metadata=row.get("routing_metadata"))
 
 
 class ObligationLedger:
@@ -78,7 +78,7 @@ class ObligationLedger:
             for row in ordered[:len(rows) - OBLIGATION_MAX_ROWS]:
                 del rows[row["obligation_id"]]
 
-    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
+    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None, routing_metadata: Optional[str] = None) -> None:
         now = time.time()
         rows = self._obligations()
         if obligation_id in rows or any(row["session_key"] == session_key and row["content"] == content and row["created_at"] >= since for row in rows.values()):
@@ -87,7 +87,7 @@ class ObligationLedger:
             "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
             "thread_id": str(thread_id) if thread_id else None, "content": content, "state": "attempting", "attempts": 0,
             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
-            "last_error": None, "adapter_profile": _profile(adapter_profile)}
+            "last_error": None, "adapter_profile": _profile(adapter_profile), "routing_metadata": routing_metadata}
 
     def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
         row = self._obligations().get(obligation_id)

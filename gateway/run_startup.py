@@ -776,12 +776,12 @@ class GatewayStartupMixin:
         with store._lock:
             marked = [
                 (e.session_key, e.session_id, e.active_turn_token, e.active_turn_started_at, e.origin,
-                 e.transport_profile)
+                 e.transport_profile, e.active_turn_routing)
                 for e in store._entries.values()
                 if e.active_turn_token and e.active_turn_started_at and e.origin and not e.suspended
             ]
         ledgered = 0
-        for key, session_id, token, started_at, origin, profile in marked:
+        for key, session_id, token, started_at, origin, profile, routing in marked:
             started = started_at.timestamp()  # aware UTC marker; a pre-upgrade naive one reads as local
             if started < cutoff:
                 continue
@@ -795,7 +795,8 @@ class GatewayStartupMixin:
                     record_crash_left_reply,
                     obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
+                    thread_id=routing.get("thread_id") if routing is not None else origin.thread_id,
+                    content=text, since=started, adapter_profile=profile, routing_metadata=routing)
             if await self.async_session_store.clear_turn_active(key, token) and text:
                 ledgered += 1
         return ledgered

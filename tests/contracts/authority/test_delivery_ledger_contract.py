@@ -69,11 +69,13 @@ def test_crash_left_reply_is_unowned_attempting_and_idempotent(backend, scope_a,
     coord = backend.open(scope_a).coordination
     record(coord, "o-ledgered", content="hello")
     coord.record_crash_left_reply(obligation_id="o-crash-1", session_key="sk-o-ledgered", platform="telegram", chat_id="42", thread_id=None, content="hello", since=NOW - 1)
-    coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="hello", since=NOW - 1)
+    routing = '{"user_id":"author"}'
+    coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="hello", since=NOW - 1, routing_metadata=routing)
     coord.record_crash_left_reply(obligation_id="o-crash-2", session_key="sk-new", platform="telegram", chat_id="42", thread_id="7", content="other", since=NOW + 1)
     assert coord.list_obligation_owners() == frozenset({RecordedOwner(11, 111), RecordedOwner(None, None)})
     claimed = coord.sweep_recoverable_obligations(owner=ME, dead_owners=frozenset({RecordedOwner(None, None)}))
     assert [(c.obligation_id, c.thread_id, c.content, c.needs_marker) for c in claimed] == [("o-crash-2", "7", "hello", True)]
+    assert claimed[0].routing_metadata == routing
 
 
 def test_an_abandoned_row_is_owed_to_nobody(backend, scope_a, clock):

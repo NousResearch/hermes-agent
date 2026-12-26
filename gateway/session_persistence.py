@@ -29,7 +29,8 @@ _DB_UNPINNED = object()
 RESUME_RESET: dict[str, Any] = dict(
     resume_pending=False, resume_reason=None, last_resume_marked_at=None)
 OWNER_HAND_BACK_RESET: dict[str, Any] = dict(
-    active_turn_token=None, active_turn_started_at=None, **RESUME_RESET, suspended=False)
+    active_turn_token=None, active_turn_started_at=None, active_turn_routing=None,
+    **RESUME_RESET, suspended=False)
 _HAND_BACK_FIELDS = ("session_id", *OWNER_HAND_BACK_RESET)
 
 # Self-documenting sentinel written first into sessions.json; "_" keys are skipped on load.

@@ -21,6 +21,7 @@ from agent.session_activity import format_iteration_progress
 from approval.slash_confirm import approval_input_words  # catalog plugins import it from here (scripts/ci/catalog_core_imports)
 from gateway.config import Platform
 from gateway.run_compression_hold import CompressionLockRead, compression_active_for_decision
+from gateway.run_turn_setup_guard import rotate_durable_active_turn
 from gateway.platforms.base import EphemeralReply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
@@ -423,36 +424,8 @@ class GatewayBusySessionMixin:
     async def _rotate_durable_active_turn(
             self, session_key: Optional[str], private: bool, source: SessionSource,
             follow_up: MessageEvent, pending: Optional[str]) -> bool:
-        """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
-        on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
-        follow-up drops it. A normal one never sets it: after a private turn the transcript's
-        unanswered tail is that turn's input until the follow-up's own is stored, and a resume
-        would answer it in the channel. The token stays on the opener, whose cleanup clears it.
-        From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
-        the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
-        event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
-        A refused hand-off leaves their verdicts as they were: the public turn still runs.
-
-        False when the follow-up must not run in-band now: it is private and the opener's marker
-        may still stand (``_private_turn_may_start``), or a shutdown already under way may have
-        marked the session for resume while the public opener ran. It goes back to the queue head,
-        like one the recursion cap refuses; a fresh turn passes the same check again."""
-        state = self._peek_session_state(session_key) if session_key else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        opener = state.turn.event if state is not None else None
-        running = state.turn.running_event() if state is not None else None  # what shutdown reads: a drained follow-up's event
-        running_skipped = running is not None and self._turn_resume_skipped(running)
-        held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
-        if not (opener is not None and private and self._draining and not running_skipped):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            for event in (opener, running, follow_up):
-                if event is not None:
-                    event._no_restart_resume = private or running_skipped
-            if opener is None or not private or await self._private_turn_may_start(session_key, opener):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                return True
-            for event, verdict in held:
-                event._no_restart_resume = verdict
-        logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
-        self._requeue_at_depth_cap(session_key, source, follow_up, pending)
-        return False
+        """Rotate or clear the durable active-turn marker for an in-band follow-up turn."""
+        return await rotate_durable_active_turn(self, session_key, private, source, follow_up, pending)
 
     async def _private_turn_may_start(self, session_key: Optional[str], owner: Any = None) -> bool:
         """A private-reply turn starts only once no durable active-turn marker stands for its session:

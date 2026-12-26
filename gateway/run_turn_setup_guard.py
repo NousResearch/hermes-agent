@@ -24,6 +24,7 @@ from typing import Any, Literal, Optional
 
 from agent.i18n import t
 from agent.stream_diag import turn_trace_begin, turn_trace_mark
+from gateway.delivery_ledger import relay_turn_route
 from gateway.turn_setup_io import run_store_setup
 
 logger = logging.getLogger("gateway.run")
@@ -274,10 +275,18 @@ async def mark_durable_active_turn(
     event._gateway_marker_cancel = cancel
     token = None
     try:
-        token = await run_store_setup(
-            runner, runner.async_session_store.mark_turn_active,
-            session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
-        )
+        routing = relay_turn_route(getattr(event, "source", None))
+        if routing is not None:
+            token = await run_store_setup(
+                runner, runner.async_session_store.mark_turn_active,
+                session_key, token=pending, expected_session_id=expected_session_id,
+                cancel_event=cancel, routing=routing,
+            )
+        else:
+            token = await run_store_setup(
+                runner, runner.async_session_store.mark_turn_active,
+                session_key, token=pending, expected_session_id=expected_session_id, cancel_event=cancel,
+            )
     except Exception as exc:
         logger.warning("Could not persist active-turn marker for %s: %s", session_key, exc, exc_info=True)
     except BaseException:
@@ -302,6 +311,73 @@ async def save_unsaved_touch(runner: Any, event: Any) -> None:
     if key:
         event._unsaved_touch = None
         await run_store_setup(runner, runner.async_session_store._save_entry, key)
+
+
+async def advance_durable_active_relay_turn(
+    runner: Any, key: str, token: str, source: Any, follow_up: Any,
+) -> bool:
+    """Move an active relay recovery marker onto a queued follow-up turn's route."""
+    try:
+        routing = relay_turn_route(getattr(follow_up, "source", None))
+        if routing is None and getattr(source, "delivered_via_upstream_relay", False) is not True:
+            return True
+        return await runner.async_session_store.advance_relay_turn(key, token, routing)
+    except Exception:
+        logger.warning("Could not move the relay recovery marker to the queued turn", exc_info=True)
+        return False
+
+
+def _active_turn_events(runner: Any, session_key: Optional[str]) -> tuple[Any, Any]:
+    state = runner._peek_session_state(session_key) if session_key else None
+    if state is None:
+        return None, None
+    return state.turn.event, state.turn.running_event()
+
+
+async def rotate_durable_active_turn(
+    runner: Any,
+    session_key: Optional[str],
+    private: bool,
+    source: Any,
+    follow_up: Any,
+    pending: Optional[str],
+) -> bool:
+    """The durable active-turn marker judges the turn about to run in-band (*private*, the verdict
+    on its resolved event *follow_up*, ``_follow_up_turn_event``), not the opener: a private
+    follow-up drops it. A normal one never sets it: after a private turn the transcript's
+    unanswered tail is that turn's input until the follow-up's own is stored, and a resume
+    would answer it in the channel. An existing relay marker moves to the follow-up's
+    sender and start time. The token stays on the opener, whose cleanup clears it.
+    From here on the shutdown resume mark takes the same verdict (``_restart_resume_skipped``):
+    the follow-up carries it, and the opener and the turn running now (a drained follow-up: the
+    event shutdown reads) carry it for the gap until the follow-up runs, set before any await.
+    A refused hand-off leaves their verdicts as they were: the public turn still runs.
+
+    False when the follow-up must not run in-band now: it is private and the opener's marker
+    may still stand (``_private_turn_may_start``), or a shutdown already under way may have
+    marked the session for resume while the public opener ran, or the relay route write failed.
+    It goes back to the queue head like one the recursion cap refuses; a fresh turn
+    passes the same check again."""
+    opener, running = _active_turn_events(runner, session_key)
+    running_skipped = running is not None and runner._turn_resume_skipped(running)
+    token = getattr(opener, "_gateway_active_turn_token", None)
+    if session_key and token and not private and not running_skipped:
+        if not await advance_durable_active_relay_turn(runner, session_key, token, source, follow_up):
+            runner._requeue_at_depth_cap(session_key, source, follow_up, pending)
+            return False
+    if not (opener is not None and private and runner._draining and not running_skipped):
+        held = [(event, getattr(event, "_no_restart_resume", False)) for event in (opener, running) if event is not None]
+        skip_resume = private or running_skipped
+        for event in (opener, running, follow_up):
+            if event is not None:
+                event._no_restart_resume = skip_resume
+        if opener is None or not private or await runner._private_turn_may_start(session_key, opener):
+            return True
+        for event, verdict in held:
+            event._no_restart_resume = verdict
+    logger.info("Holding back a private-reply follow-up for session %s: a restart could resume its opener", session_key)
+    runner._requeue_at_depth_cap(session_key, source, follow_up, pending)
+    return False
 
 
 # Bound how long /stop, /new, and turn finalizers wait on a tracked durable CAS cleanup task

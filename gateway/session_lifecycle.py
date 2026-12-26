@@ -278,6 +278,7 @@ class SessionLifecycleMixin(SessionStoreHost):
         *, expected_token: Optional[str] = None,
         expected_session_id: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        routing: Optional[dict[str, str]] = None,
     ) -> bool:
         """Persist the active-turn pair outside ``_lock`` BEFORE publishing it in memory.
         ``cancel_event`` is checked in ``_prepare``; if a prior attempt already wrote a candidate
@@ -293,6 +294,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             candidate = entry.to_dict()
             candidate["active_turn_token"] = token
             candidate["active_turn_started_at"] = _iso(started_at)
+            candidate["active_turn_routing"] = routing
             touched = _now() if started_at is not None else None
             if touched is not None:
                 # Keeps the legacy 120s startup heuristic working for an older binary during a
@@ -307,6 +309,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                 return False
             current.active_turn_token = token
             current.active_turn_started_at = started_at
+            current.active_turn_routing = routing
             if touched is not None:
                 current.updated_at = touched
             return True
@@ -317,6 +320,7 @@ class SessionLifecycleMixin(SessionStoreHost):
         self, session_key: str, *, token: Optional[str] = None,
         expected_session_id: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
+        routing: Optional[dict[str, str]] = None,
     ) -> Optional[str]:
         """Persist exact ownership of the running agent turn; returns the opaque token for
         :meth:`clear_turn_active`. Re-marking replaces the previous token so a stale asynchronous
@@ -326,7 +330,7 @@ class SessionLifecycleMixin(SessionStoreHost):
         # epoch transcript timestamps and may run in another zone (DST, container vs unit TZ).
         ok = self._persist_turn_marker(
             session_key, token, datetime.now(UTC),
-            expected_session_id=expected_session_id, cancel_event=cancel_event,
+            expected_session_id=expected_session_id, cancel_event=cancel_event, routing=routing,
         )
         if not ok:
             return None
@@ -336,6 +340,11 @@ class SessionLifecycleMixin(SessionStoreHost):
             self.clear_turn_active(session_key, token)
             return None
         return token
+
+    def advance_relay_turn(self, session_key: str, token: str, routing: Optional[dict[str, str]]) -> bool:
+        """Keep the opener's cleanup token, but never recover its reply under the next sender's route."""
+        return self._persist_turn_marker(
+            session_key, token, datetime.now(UTC), expected_token=token, routing=routing)
 
     def clear_turn_active(self, session_key: str, token: str) -> bool:
         """Compare-and-swap clear an active-turn marker; ``False`` when the entry disappeared or a
@@ -419,6 +428,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                     promoted += 1
             entry.active_turn_token = None
             entry.active_turn_started_at = None
+            entry.active_turn_routing = None
             return True
 
         self._update_all_entries_locked(_promote)
@@ -431,6 +441,7 @@ class SessionLifecycleMixin(SessionStoreHost):
                 return False
             entry.active_turn_token = None
             entry.active_turn_started_at = None
+            entry.active_turn_routing = None
             return True
         return self._update_all_entries_locked(_discard)
 
@@ -532,6 +543,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             if clear_token:
                 candidate["active_turn_token"] = None
                 candidate["active_turn_started_at"] = None
+                candidate["active_turn_routing"] = None
             if clear_rp:
                 candidate.update(RESUME_RESET)
             return ("write", candidate, (clear_token, clear_rp))
@@ -544,6 +556,7 @@ class SessionLifecycleMixin(SessionStoreHost):
             if clear_token:
                 current.active_turn_token = None
                 current.active_turn_started_at = None
+                current.active_turn_routing = None
             if clear_rp:
                 _reset_resume(current)
             cleared_token, cleared_resume = clear_token, clear_rp

@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
+from .common import ApprovalFileDiff, ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -156,6 +156,8 @@ class CanonicalPendingPrompt(Result):
     # A connector approval's effect summary (tools/connectors/effects.py::redact_effect), so a resumed
     # viewer redraws the same card. Absent for every other prompt and from an owner that predates it.
     effect: dict[str, JsonValue] | None = None
+    # A file write's change. Absent for every other prompt and from an owner that predates it.
+    file_diff: ApprovalFileDiff | None = None
 
 
 class CanonicalSnapshotInfo(SessionInventoryFields):

@@ -5882,6 +5882,31 @@
         "title": "ApprovalEffectAction",
         "type": "string"
       },
+      "ApprovalFileDiff": {
+        "additionalProperties": false,
+        "description": "A file write awaiting approval (tools/builtin/files/guards.py): the full target path(s) and a\nunified diff, secrets already masked. ``partial``: too long to send whole, its middle is left out.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "diff": {
+            "title": "Diff",
+            "type": "string"
+          },
+          "partial": {
+            "default": false,
+            "title": "Partial",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "diff"
+        ],
+        "title": "ApprovalFileDiff",
+        "type": "object"
+      },
       "ApprovalJob": {
         "additionalProperties": false,
         "description": "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names.",
@@ -6230,6 +6255,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ApprovalEffect"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
               },
               {
                 "type": "null"
@@ -11051,6 +11087,17 @@
             ],
             "default": null,
             "title": "Effect"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -30286,6 +30333,17 @@
             ],
             "default": null,
             "title": "Why"
+          },
+          "file_diff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ApprovalFileDiff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "rule_proposal": {
             "anyOf": [

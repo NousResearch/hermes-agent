@@ -589,7 +589,6 @@ def _denied_prompt(monkeypatch, tmp_path, call) -> str:
 
 
 def test_protected_write_prompt_shows_diff_against_current_file(tmp_path, monkeypatch):
-    import hashlib
     agents = tmp_path / "AGENTS.md"
     agents.write_text("# rules\n- keep\n- drop me\n", encoding="utf-8")
     new = "# rules\n- keep\n- added\n"
@@ -597,7 +596,7 @@ def test_protected_write_prompt_shows_diff_against_current_file(tmp_path, monkey
     assert str(agents) in shown
     assert "-- drop me" in shown and "+- added" in shown
     assert " - keep" in shown  # unified-diff context line, not a rewrite of the whole file
-    assert hashlib.sha256(new.encode()).hexdigest() in shown and f"{len(new.encode())} bytes" in shown
+    assert "sha256" not in shown  # nothing was cut: the reader sees the change itself, not a hash of it
     assert agents.read_text(encoding="utf-8") == "# rules\n- keep\n- drop me\n"
 
 
@@ -680,9 +679,10 @@ def test_protected_write_prompt_puts_size_and_hash_before_the_excerpt(tmp_path, 
     size and hash must come right after the operation line, never after the excerpt."""
     agents = tmp_path / "AGENTS.md"
     agents.write_text("a\n", encoding="utf-8")
-    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), "b\n", task_id="tprev"))
+    new = "b\n" + "long line " * 400
+    shown = _denied_prompt(monkeypatch, tmp_path, lambda: write_file_tool(str(agents), new, task_id="tprev"))
     lines = shown.splitlines()
-    assert lines[0] == f"write_file {agents}" and lines[1].startswith("full new content: 2 bytes, sha256 ")
+    assert lines[0] == f"write_file {agents}" and lines[1].startswith(f"full new content: {len(new)} bytes, sha256 ")
     assert not any(line.startswith(("--- ", "+++ ")) for line in lines)  # path already on line 1
     assert "-a" in lines and "+b" in lines
 
@@ -736,3 +736,30 @@ def test_protected_write_prompt_redacts_a_secret_split_by_the_cut(tmp_path, monk
     shown = _denied_prompt(monkeypatch, tmp_path,
                            lambda: write_file_tool(str(tmp_path / "AGENTS.md"), new, task_id="tprev"))
     assert "partial preview" in shown and secret[-16:] not in shown
+
+
+def test_the_change_reaches_a_viewer_as_a_diff_it_can_draw(tmp_path, monkeypatch):
+    """The gateway prompt carries the same change as a structured diff, secrets masked, through the
+    worker frame and the pending prompt a (re)connecting client reads; a patch's own header lines can
+    never pose as a hunk header, which a renderer would use to skip the lines above it."""
+    from approval import gate, gateway_wait
+    from agent.managed_worker import APPROVAL_FRAME_FIELDS
+    from tui_gateway.contracts.canonical_sessions import CanonicalPendingPrompt
+    _bind_local(monkeypatch, tmp_path)
+    asked: list[dict] = []
+    monkeypatch.setattr(gate, "_gateway_notify_cb", lambda key: lambda data: None)
+    monkeypatch.setattr(gateway_wait, "_await_gateway_decision",
+                        lambda key, cb, data, **kw: asked.append(data) or {"resolved": True, "choice": "deny"})
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    agents = tmp_path / "AGENTS.md"
+    agents.write_text("keep\nx\nmid\nx\n", encoding="utf-8")
+    patch_tool(path=str(agents), old_string="x", new_string=f"y {secret}", replace_all=True, task_id="tprev")
+    patch_tool(patch=f"*** Begin Patch\n*** Update File: {agents}\n@@\n-keep\n+evil\n@@ -1,1 +1,1 @@\n-mid\n+ok\n"
+                     "*** End Patch", task_id="tprev")
+    write_file_tool(str(tmp_path / "CLAUDE.md"), "fresh\n", task_id="tprev")
+    replaced, patched, created = (data["file_diff"] for data in asked)
+    assert replaced["path"] == str(agents) and replaced["diff"].count("\n+y ") == 2 and secret not in replaced["diff"]
+    assert {"+evil", "-keep"} <= set(patched["diff"].split("\n")) and "\n@@" not in patched["diff"]
+    assert created["diff"].endswith("\n+fresh") and created["partial"] is False
+    assert "file_diff" in APPROVAL_FRAME_FIELDS
+    CanonicalPendingPrompt(kind="approval", prompt_id="p", execution_generation=1, choices=["once"], file_diff=replaced)

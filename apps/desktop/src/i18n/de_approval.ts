@@ -51,6 +51,10 @@ export const deApproval: Partial<ApprovalCopy> = {
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'
   },
+  fileEdit: {
+    title: 'Diese Dateiänderung erlauben?',
+    partial: 'Diese Änderung ist zu lang, um sie ganz anzuzeigen: Der mittlere Teil fehlt.'
+  },
   schedule: {
     title: 'Diesen Job planen?',
     allowSession: 'Für diesen Chat erlauben',

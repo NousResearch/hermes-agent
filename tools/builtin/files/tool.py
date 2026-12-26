@@ -872,41 +872,56 @@ def _write_precheck_error(paths: list[str], content_paths: list[str], task_id: s
         if err:
             return err
     return (_check_protected_instruction_write(paths, task_id, preview)
-            or _check_approval_required_write(paths, task_id))
+            or _check_approval_required_write(paths, task_id, preview))
+
+
+def _current_text(path: str, task_id: str) -> str | None:
+    """The file's text before a write, read through the task's own file ops (the backend the write
+    targets): ``""`` for a file that does not exist yet, None when it cannot be read as text."""
+    try:
+        result = _get_file_ops(task_id).read_file_raw(path)
+        if result.not_found:
+            return ""
+        return None if result.error or result.is_binary else result.content
+    except Exception:  # boundary: any backend failure only downgrades the diff to the full content
+        logger.debug("protected-write preview: current file unreadable", exc_info=True)
+        return None
 
 
 def _write_file_preview(path: str, content: str, task_id: str):
     """Approval-prompt preview for a protected ``write_file`` (#101655): a diff against the current
-    file, read through the task's own file ops (the backend the write targets); the whole new content
-    when there is no readable current text. Built lazily, only once the gate fires."""
-    def build() -> str:
-        old = None
-        try:
-            result = _get_file_ops(task_id).read_file_raw(_resolve_or_none(path, task_id) or path)
-            if not getattr(result, "error", None) and not getattr(result, "is_binary", False):
-                old = result.content if isinstance(result.content, str) else None
-        except Exception:  # boundary: any backend failure only downgrades the diff to the full content
-            logger.debug("protected-write preview: current file unreadable", exc_info=True)
-            old = None
+    file, or the whole new content when that cannot be read. Built lazily, only once the gate fires."""
+    def build() -> tuple[str, dict | None]:
+        target = _resolve_or_none(path, task_id) or path
+        old = _current_text(target, task_id)
         if old is None:
             return _write_guards._protected_instruction_preview(
-                "write_file", path, content, body=f"(new file, or the current file could not be read)\n{content}")
-        return _write_guards._protected_instruction_preview("write_file", path, content, old=old)
+                "write_file", target, content, body=f"(the current file could not be read)\n{content}")
+        return _write_guards._protected_instruction_preview(
+            "write_file" if old else "write_file (new file)", target, content, old=old)
     return build
 
 
 def _patch_preview(path: str | None, old_string: str | None, new_string: str | None, patch: str | None,
-                   paths: list[str], replace_all: bool = False):
-    """Approval-prompt preview for a protected ``patch`` (#101655): the find/replace as a diff, or the
-    V4A patch as sent."""
-    def build() -> str:
+                   paths: list[str], task_id: str, replace_all: bool = False):
+    """Approval-prompt preview for a protected ``patch`` (#101655): the V4A patch as sent, or the
+    find/replace diffed in the file it edits (just the two strings when they do not match verbatim)."""
+    def build() -> tuple[str, dict | None]:
         if patch is not None:
+            targets = ", ".join(dict.fromkeys(_resolve_or_none(p, task_id) or p for p in paths))
             return _write_guards._protected_instruction_preview(
-                "patch", ", ".join(dict.fromkeys(paths)), patch, body=patch, payload_label="full patch")
+                "patch", targets, patch, body=patch, patch=True, payload_label="full patch")
+        target = _resolve_or_none(path or "", task_id) or path or ""
+        old, new = old_string or "", new_string or ""
+        current = _current_text(target, task_id) or ""
+        found = current.count(old) if old else 0
+        if found == 1 or (found and replace_all):
+            edited = current.replace(old, new)
+            if _write_guards.can_diff(current, edited):
+                old, new = current, edited
         return _write_guards._protected_instruction_preview(
-            "patch (replace all occurrences)" if replace_all else "patch (replace)", path or "",
-            new_string or "", old=old_string or "",
-            payload_label="replacement text")
+            "patch (replace all occurrences)" if replace_all else "patch (replace)", target,
+            new_string or "", old=old, new=new, payload_label="replacement text")
     return build
 
 
@@ -1056,10 +1071,11 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     cross-PROFILE guard it was named for no longer exists).
     """
     # write_file checks the binary-document guard before the mirror guard.
+    preview = _write_file_preview(path, content, task_id)
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
-           or _check_protected_instruction_write([path], task_id, _write_file_preview(path, content, task_id))
-           or _check_approval_required_write([path], task_id)
+           or _check_protected_instruction_write([path], task_id, preview)
+           or _check_approval_required_write([path], task_id, preview)
            or (None if cross_profile else _check_cross_profile_path(path, task_id)))
     if not err and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
@@ -1179,7 +1195,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     precheck_err = _write_precheck_error(
         _paths_to_check, _content_write_paths, task_id, cross_profile,
         _patch_preview(path, old_string, new_string, patch if shape is PatchShape.V4A else None, _paths_to_check,
-                       replace_all))
+                       task_id, replace_all))
     if precheck_err:
         return tool_error(precheck_err)
     try:

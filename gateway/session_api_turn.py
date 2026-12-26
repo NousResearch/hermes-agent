@@ -2,7 +2,7 @@
 import asyncio
 import contextvars
 from contextvars import ContextVar
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 import hmac
 import json
@@ -16,6 +16,7 @@ from gateway.session_api import bind_api_steps, restore_api_session, run_steps, 
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
 from gateway.session_results import admission_result
+from persistence.authority.vocabulary import STEERING
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal
 
@@ -413,7 +414,8 @@ async def observe_api_turn(admitted, **kwargs):
     status = row['status'] if current is None else current.status
     if status == 'unknown':
         raise AuthorityRefusal('unknown_execution')
-    if status == 'terminal':
+    # A row handed to the running claim (``transfer_to_running``) settles with that claim: wait for it.
+    if status == 'terminal' and (current is None or current.outcome != STEERING):
         result, usage = _settled_api_result(authority, row['admission_id'])
         callback = kwargs.get('stream_delta_callback')
         if callback:
@@ -455,8 +457,12 @@ def _settled_api_result(authority, admission_id):
     saved = admission_result(store, admission_id)
     if saved is None:
         current = store.admissions.get(admission_id=admission_id)
-        if current.outcome == 'cancelled':
+        if current.outcome in ('cancelled', 'interrupted'):
+            # ``interrupted``: its text was steered into a turn that then did not complete.
             return {'final_response': '', 'interrupted': True, 'completed': False}, {}
+        if current.outcome == 'steered':
+            # Delivered into the running turn (``if_busy: steer``): that turn's run carries the answer.
+            return {'final_response': '', 'completed': True, 'steered': True}, {}
         raise AuthorityRefusal('unknown_execution')
     return saved['result'], saved['usage']
 
@@ -566,6 +572,20 @@ def _notify_observers(authority, session_id, key, *args, **kwargs):
     return accepted
 
 
+def observed_status_callback(owner, status):
+    """*status* (may be None) with this admission's API observers ahead of it, fenced like the rest."""
+    authority, session_id, generation = owner
+
+    def status_callback(kind, message=None):
+        with suppress(AuthorityRefusal):
+            authority.with_running_generation(
+                session_id, generation,
+                lambda: _notify_observers(authority, session_id, 'status_callback', kind, message))
+        if status is not None:
+            status(kind, message)
+    return status_callback
+
+
 def wire_api_observers(agent, owner, want_interim):
     """Hand this admission's API observers (Chat/Responses SSE, runs) the agent's reasoning,
     status, commentary and tool progress callbacks, the ones the direct API path gave the agent
@@ -580,12 +600,7 @@ def wire_api_observers(agent, owner, want_interim):
         except AuthorityRefusal:
             return False
 
-    status, interim = agent.status_callback, agent.interim_assistant_callback
-
-    def status_callback(kind, message=None):
-        publish('status_callback', kind, message)
-        if status is not None:
-            status(kind, message)
+    interim = agent.interim_assistant_callback
 
     def interim_assistant_callback(text, *, already_streamed=False):
         publish('interim_assistant_callback', text, already_streamed=already_streamed)
@@ -599,7 +614,7 @@ def wire_api_observers(agent, owner, want_interim):
         if progress is not None:
             return progress(event_type, *args, **kwargs)
     agent.reasoning_callback = lambda text: publish('reasoning_callback', text)
-    agent.status_callback = status_callback
+    agent.status_callback = observed_status_callback(owner, agent.status_callback)
     agent.tool_progress_callback = tool_progress_callback
     if want_interim:
         agent.interim_assistant_callback = interim_assistant_callback

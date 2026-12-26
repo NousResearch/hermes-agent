@@ -1,6 +1,7 @@
 """Behavior contracts for pooled-worker cross-file state isolation."""
 from __future__ import annotations
 
+import signal
 import sys
 import types
 from pathlib import Path
@@ -129,6 +130,32 @@ def test_cross_file_teardown_restores_uvicorn_logging(monkeypatch):
             lg.disabled = disabled
 
 
+def test_a_file_starts_with_the_signal_handlers_the_worker_started_with():
+    """Importing ``tui_gateway.entry`` ignores Ctrl-C for the rest of the process; a later file that
+    waits for one then hangs until the whole batch is killed."""
+    item = types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py"))
+    next_file = types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py"))
+    before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def ignore_all() -> None:
+        for sig in before:
+            signal.signal(sig, signal.SIG_IGN)
+
+    try:
+        reset_test_state_after_teardown(item, next_file)
+        ignore_all()  # after the last teardown: collection imports a batch's files before any test runs
+        capture_initial_singletons_before_test()
+        assert {sig: signal.getsignal(sig) for sig in before} == before
+
+        ignore_all()
+        reset_test_state_after_teardown(next_file, next_file)
+        capture_initial_singletons_before_test()
+        assert signal.getsignal(signal.SIGINT) == signal.SIG_IGN, "a file keeps its own handlers"
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+
+
 def test_teardown_ends_an_update_attempt_left_past_its_commit_point():
     """An in-process ``cmd_update`` that armed its commit point must not make the next test's
     fleet restart read as past it (the stale system-unit check is skipped there)."""
@@ -221,6 +248,20 @@ def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monke
     reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
                                     types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
     assert not plugin_catalog.live_fetch_recently_failed()
+
+
+def test_cross_file_teardown_forgets_the_inherited_path(monkeypatch):
+    """The next file's doctor PATH check reads its own PATH, not the previous file's."""
+    from pm import environments
+
+    monkeypatch.setenv("PATH", "/previous-file")
+    monkeypatch.setattr(environments, "_inherited_path", None)
+    environments.remember_inherited_path()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    monkeypatch.setenv("PATH", "/next-file")
+    assert environments.inherited_path() == "/next-file"
 
 
 def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):

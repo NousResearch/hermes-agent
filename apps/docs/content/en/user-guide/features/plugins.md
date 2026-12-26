@@ -205,6 +205,9 @@ plugins:
   # stuck thread is abandoned. Default 10; set 0 to disable; values above 600
   # are clamped.
   load_timeout_seconds: 10
+  # Optional: characters all plugin system-prompt sections share in one prompt.
+  # Default 0: the limit a context file such as AGENTS.md gets for the session's model.
+  system_prompt_sections_max_chars: 0
 ```
 
 Three ways to flip state:
@@ -981,6 +984,15 @@ What changes in `host` mode:
   overwrite the dashboard's cookies. This also applies to another agent's plugins, which always run in
   a host.
 
+**What the launcher confines.** `plugins.host.launcher` confines the plugin's own process: the files it opens, the programs it starts and
+the connections it makes, as far as your sandbox runner restricts them. That includes the locale files it
+passes to `ctx.register_locale` and `ctx.register_locale_dir`, which the host reads itself.
+
+It does not confine what a plugin asks Hermes to do through `ctx`. A tool the plugin calls with
+`ctx.dispatch_tool` runs where Hermes runs that tool, and variables it registers with
+`ctx.register_session_env` are set for the commands your agent's tools start. So a launcher does not
+replace reviewing a plugin before you install it, and the terminal needs an isolated backend of its own.
+
 **Locking it for a shared deployment.** `plugins.isolation` is ordinary agent config, so whoever can
 edit an agent's `config.yaml` can turn it off. When the agents belong to people you are isolating from
 each other, pin it in the [managed scope](../managed-scope.md) instead; the managed value wins over every
@@ -994,8 +1006,8 @@ plugins:
     launcher: [...]      # pin the sandbox runner too, if you use one
 ```
 
-Run the agents' terminal on an isolated backend (Docker, SSH, ...) as well, so the agent itself cannot
-reach the operator's files.
+Run the agents' terminal on an isolated backend (Docker, SSH, ...) as well: the launcher does not cover
+it, and without one the agent's terminal commands can reach the operator's files.
 
 `hermes plugins validate <dir>` and `hermes plugins show <name>` report whether a plugin runs in the host
 and, if not, why. Across the plugin catalog at the time of writing, 299 of 348 entries run in the host
@@ -1408,7 +1420,7 @@ else:
 
 **Signature:** `ctx.call_mcp(server: str, tool: str, arguments: dict | None = None, timeout: float = 30) -> dict`
 
-Returns a stable envelope: `{"ok": True, "result": ...}` (plus `structuredContent` when the server provides it) or `{"ok": False, "error": "..."}`. Results over ~64 KB are truncated and flagged with `"truncated": True`.
+Returns a stable envelope: `{"ok": True, "result": ...}` (plus `structuredContent` when the server provides it) or `{"ok": False, "error": "..."}`. A JSON result or `structuredContent` always arrives whole and parseable. A text result or error over 100,000 characters is cut with a visible marker and flagged with `"truncated": True`.
 
 ### Security: default-off, per-server allowlist
 

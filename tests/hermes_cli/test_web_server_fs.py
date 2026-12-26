@@ -344,30 +344,6 @@ def test_fs_readers_reject_sensitive_resolved_ssh_path_before_reading(client, mo
 
 
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
-def test_fs_ssh_readers_read_the_resolved_path_they_vetted(client, monkeypatch, endpoint):
-    """The preview reads the resolved target the sensitive-path check judged, not the link again."""
-    reads = []
-
-    class FakeSshFs:
-        def normalize(self, path):  # identity: this fake takes the request as sent
-            return path
-
-        def inspect_file(self, _path):
-            return "/srv/repos/notes.txt", 2
-
-        def read_bytes(self, path, *, max_bytes, read_limit=None):
-            reads.append(path)
-            return b"hi", 2, path
-
-    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
-
-    response = client.get(endpoint, params={"path": "/srv/repos/safe-link", "profile": "remote-dev"})
-
-    assert response.status_code == 200
-    assert reads == ["/srv/repos/notes.txt"]
-
-
-@pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url"])
 def test_fs_ssh_preview_keeps_html_alias_mime_after_resolving_link(client, monkeypatch, endpoint):
     """An HTML symlink to an extensionless file still previews as HTML after its realpath is vetted."""
     alias = "/srv/repos/report.html"
@@ -546,15 +522,6 @@ def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeyp
     assert response.content == b"123456"
     assert response.headers["content-type"].startswith("application/pdf")
     assert "report%20with%20spaces.pdf" in response.headers["content-disposition"]
-
-
-def test_fs_download_rejects_sensitive_files(client, tmp_path):
-    target = tmp_path / ".env"
-    target.write_text("SECRET=1")
-
-    response = client.get("/api/fs/download", params={"path": str(target)})
-
-    assert response.status_code == 403
 
 
 @pytest.mark.platforms("windows")
@@ -833,6 +800,33 @@ def test_fs_write_text_never_decodes_percent_path(client, tmp_path):
     assert response.status_code == 200
     assert sibling.read_text() == "existing"
     assert (tmp_path / "report%20v2.md").read_text() == "new"
+
+
+@pytest.mark.parametrize("desktop", ["old", "new"])
+def test_fs_write_text_keeps_crlf_on_windows_for_old_and_new_desktops(client, tmp_path, monkeypatch, desktop):
+    """#175944: a new Desktop sends each line's own ending. An old one sends LF and relies on this host for CRLF."""
+    fdopen = os.fdopen
+
+    def windows_fdopen(fd, mode="r", *args, **kwargs):
+        if "b" not in mode and kwargs.get("newline") is None:
+            kwargs["newline"] = "\r\n"  # what text mode does there
+        return fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", windows_fdopen)
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    target = tmp_path / "notes.txt"
+    target.write_bytes(b"a\r\nb\r\n")
+
+    for expected in (b"aX\r\nb\r\n", b"aXX\r\nb\r\n"):
+        read = client.get("/api/fs/read-text", params={"path": str(target)}).json()
+        assert read["exactWrites"] is True
+        content = read["text"].replace("a", "aX", 1)
+        body = {"content": content, "exact": True} if desktop == "new" else {"content": content.replace("\r\n", "\n")}
+        saved = client.post("/api/fs/write-text", json={"path": str(target), **body})
+
+        assert saved.status_code == 200
+        assert target.read_bytes() == expected
+        assert saved.json()["byteSize"] == len(expected)
 
 
 @pytest.mark.parametrize("name", [".env", "config.yaml", "auth.json"])

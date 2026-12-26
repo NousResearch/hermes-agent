@@ -20,7 +20,10 @@ describe('activateTreeTabSlot indexes shown panes only', () => {
   })
 
   async function setup() {
-    const tree = await import('@/components/pane-shell/tree/store')
+    const tree = {
+      ...(await import('@/components/pane-shell/tree/store')),
+      ...(await import('@/components/pane-shell/tree/tab-zone-target'))
+    }
     const model = await import('@/components/pane-shell/tree/model')
     const { registry } = await import('@/contrib/registry')
 

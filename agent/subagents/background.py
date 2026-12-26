@@ -13,12 +13,15 @@ import collections
 import contextvars
 import logging
 import os
+import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
+from collections.abc import Collection
 from typing import Any, Callable, Dict, List, Optional
 
 from approval import notify_lease
@@ -35,7 +38,7 @@ from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.live_log import show_transcript_paths
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
-from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES, stalled_error_text
 from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
@@ -47,6 +50,10 @@ logger = logging.getLogger(__name__)
 _executor: Optional[ThreadPoolExecutor] = None
 _executor_lock = threading.Lock()
 _executor_max_workers: int = 0
+# Futures not yet done, wedged ones included: the pool grows to what is outstanding, so a new unit never queues
+# behind a stuck thread.
+_submitted_lock = threading.Lock()
+_submitted = 0
 
 _records_lock = threading.Lock()
 # delegation_id -> record dict; kept for the run plus a short completed tail.
@@ -135,24 +142,24 @@ _STALL_FIELD_MAP = (("_stall_quiet_seconds", "stalled_after_quiet_seconds"),
 
 
 # ── Durable ledger (the profile store's async_delegations) ──────────────────
-def _scope():
+def _scope(home: Optional[Path] = None):
     from persistence_assembly import profile_scope
-    return profile_scope()
+    return profile_scope(home=home) if home is not None else profile_scope()
 
 
-def _ledger_exists():
+def _ledger_exists(home: Optional[Path] = None):
     """Whether the ledger's store exists yet; a read or a sweep never creates it."""
     from persistence_assembly import store_exists
-    return store_exists(_scope())
+    return store_exists(_scope() if home is None else _scope(home))
 
 
-def _ledger():
+def _ledger(home: Optional[Path] = None):
     """A handle on the ledger's store through the profile's registered writer; the caller closes it."""
     from agent.runtime_session_store import WorkerPersistenceError, is_worker_process
     if is_worker_process():
         raise WorkerPersistenceError('worker_delegation_ledger_unavailable')
     from persistence_assembly import open_persistence
-    return open_persistence(_scope())
+    return open_persistence(_scope() if home is None else _scope(home))
 
 
 def _ledger_reader():
@@ -247,13 +254,19 @@ def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str
 def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optional[list[dict[str, Any]]]:
     """Per-task results for an abandoned unit: recorded children as they finished, the rest ``unknown``."""
     partial = stored if isinstance(stored, dict) else {}
-    if not (task.get("is_batch") and partial.get("partial") and partial.get("results")):
+    children = partial.get("results") if partial.get("partial") else None
+    if not (task.get("is_batch") and children):
         return None
-    recorded = {r["task_index"]: r for r in partial["results"] if isinstance(r.get("task_index"), int)}
+    recorded = {r["task_index"]: r for r in children if isinstance(r.get("task_index"), int)}
     indexes = task.get("task_indexes") or list(range(len(task.get("goals") or [])))
-    results = [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    results = [recorded.get(i) or _unfinished_entry(i, "unknown", error) for i in indexes]
     mark_shared_workspace(results)
     return results
+
+
+def _unfinished_entry(i: int, status: str, error: Any) -> dict[str, Any]:
+    """The stand-in result of task *i* that never reported."""
+    return {"task_index": i, "status": status, "summary": None, "error": error}
 
 
 def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
@@ -692,13 +705,13 @@ def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> None:
         fn(str(evt.get("delegation_id") or ""), claim_id)
 
 
-def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
+def get_durable_delegation(delegation_id: str, *, home: Optional[Path] = None) -> Optional[dict[str, Any]]:
     if remote := worker_ledger():
         saved = remote.read(delegation_id)
         if saved is not None and saved.get("result") is not None:
             return {**saved, "result": redact_child_result(saved["result"])}
         return saved
-    with _DB_LOCK, _ledger() as store:
+    with _DB_LOCK, (_ledger() if home is None else _ledger(home)) as store:
         record = store.coordination.get_delegation(delegation_id=delegation_id)
     return None if record is None else {
         "delegation_id": delegation_id, "origin_session": record.origin_session, "state": record.state,
@@ -708,7 +721,8 @@ def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
         "origin_session_id": record.origin_session_id}
 
 
-_FAILED_TASK_STATES = SUBAGENT_FAILURE_STATUSES | {"stalled", "unknown", "interrupted"}
+# ``cancelled``: a task stopped before it started; its work is undone like a failure's.
+_FAILED_TASK_STATES = SUBAGENT_FAILURE_STATUSES | {"stalled", "unknown", "interrupted", "cancelled"}
 
 
 def failed_delegations_for_session(
@@ -721,34 +735,151 @@ def failed_delegations_for_session(
     task (a batch unit that "completed" can still carry failed tasks) with ``delegation_id``,
     ``task_index``, ``goal``, ``status``, ``error``, ``dispatched_at`` and ``completed_at``. Either selector claims a row:
     the UI session id at dispatch, or the spawner's durable session id (survives a reload re-mint)."""
-    if not (origin_ui_session_id or parent_session_id):
-        return []
+    rows = _finished_rows(origin_ui_session_id, parent_session_id, limit, now)
+    return _failed_tasks(rows, limit)
+
+
+# Finished unit rows ``delegation_outcomes_for_session`` reads; only calls wholly inside the read are returned.
+_OUTCOME_ROW_LIMIT = 512
+
+
+def delegation_outcomes_for_session(
+    origin_ui_session_id: str = "", parent_session_id: str = "", *, failed_limit: int = 20,
+    now: Optional[float] = None, parent_session_ids: Collection[str] = (),
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(failed, outcomes)`` from ONE durable read. ``failed`` is exactly ``failed_delegations_for_session``.
+    ``outcomes`` is every finished task of the session's recent calls as ``{delegation_id, task_index, status}``,
+    so a fan-out card can settle after a process reload emptied the live roster. Oldest finished unit first,
+    the order a client's history appends live completions in, so a client bounding it by recency drops the
+    oldest calls. A call is never cut (``_uncut_calls``): no per-task cap, and a call whose unit was pruned or
+    finished outside the read is left out whole; one whose other units still run keeps its finished tasks.
+    *parent_session_ids*: more stored ids of the same conversation (a caller's trusted compression lineage),
+    read in that one newest-first bounded read, so calls dispatched before a rotating compression still settle."""
+    read = partial(_finished_rows, origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now, parent_session_ids)
+    rows = read()
+    if _missing_tasks(rows):
+        # A unit can finish between two reads. Rows only move inflight -> finished, so the running units read
+        # BEFORE a fresh finished read cover every unit that read misses; the other order hides the whole call.
+        running = _running_task_indexes()
+        rows = read()
+        rows = _uncut_calls(rows, running)
+    failed = _failed_tasks(rows[:failed_limit], failed_limit)
+    outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
+                for row in reversed(rows) for index, status, _entry, _result in _finished_tasks(row)]
+    return failed, outcomes
+
+
+def _missing_tasks(rows) -> dict[str, set[int]]:
+    """Per call: the expected tasks no finished row of *rows* covers."""
+    covered: dict[str, set[int]] = {}
+    expected: dict[str, set[int]] = {}
+    for row in rows:
+        call = _call_key(row.delegation_id)
+        covered.setdefault(call, set()).update(_task_indexes(row.task, "task_indexes"))
+        expected.setdefault(call, set()).update(_task_indexes(row.task, "call_task_indexes"))
+    return {call: want - covered[call] for call, want in expected.items() if want - covered[call]}
+
+
+def _uncut_calls(rows, running: dict[str, set[int]]) -> tuple:
+    """The rows of each call that is whole or still ongoing. A call expects the tasks it handed to units
+    (``call_task_indexes``; absent: every goal): a refused task never ran and is not expected, and a unit that
+    fell back inline records a row of its own (``persist_inline_unit``). A call missing an expected task is
+    ongoing when its running units hold every missing task, else truncated (a unit was pruned by the ledger's
+    terminal cap or finished outside the read window) and left out whole."""
+    missing = _missing_tasks(rows)
+    cut = {call for call, gap in missing.items() if not gap <= running.get(call, set())}
+    return tuple(row for row in rows if _call_key(row.delegation_id) not in cut)
+
+
+def _task_indexes(task: dict[str, Any], key: str) -> set[int]:
+    """The task indexes a payload names under *key*; absent: every task of the call (its ``goals``)."""
+    indexes = task.get(key)
+    if isinstance(indexes, list):
+        return set(indexes)
+    goals = task.get("goals")
+    return set(range(len(goals) if isinstance(goals, list) and goals else 1))
+
+
+def _running_task_indexes() -> dict[str, set[int]]:
+    """Task indexes held by still-running units, by call."""
     with _DB_LOCK, _ledger() as store:
-        rows = store.coordination.list_finished_delegations(
-            origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now)
+        inflight = store.coordination.list_inflight_delegations()
+    held: dict[str, set[int]] = {}
+    for row in inflight:
+        held.setdefault(_call_key(row.delegation_id), set()).update(_task_indexes(row.task, "task_indexes"))
+    return held
+
+
+def _call_key(delegation_id: str) -> str:
+    """The delegate_task call a unit row belongs to: split units are ``<call id>-<k>``."""
+    return re.sub(r"-\d+$", "", str(delegation_id))
+
+
+def _finished_rows(origin_ui_session_id: str, parent_session_id: str, limit: int, now: Optional[float],
+                   parent_session_ids: Collection[str] = ()):
+    if not (origin_ui_session_id or parent_session_id or any(parent_session_ids)):
+        return ()
+    with _DB_LOCK, _ledger() as store:
+        return store.coordination.list_finished_delegations(
+            origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id, limit=limit, now=now,
+            parent_session_ids=tuple(parent_session_ids))
+
+
+def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]]:
+    """``(task_index, status, entry, result)`` per settled task of one unit row; a task still waiting on its
+    automatic resume is not settled."""
+    task, result = row.task, redact_child_result(row.result)
+    tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
+    if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
+        return []
+    if not tasks and str(row.state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
+        tasks = [{"task_index": i, "error": result.get("error")} for i in sorted(_task_indexes(task, "task_indexes"))]
+    if task.get("is_batch"):
+        tasks = _indexed_entries(task, tasks)
+    settled = []
+    for entry in tasks:
+        if waiting_on_resume(entry):
+            continue
+        index = _task_index(entry)
+        status = str(entry.get("status") or row.state or "").lower()
+        settled.append((0 if index is None else index, status, entry, result))
+    return settled
+
+
+def _task_index(entry: Any) -> Optional[int]:
+    """*entry*'s ``task_index`` when it is a real index (an int, not a bool), else None."""
+    index = entry.get("task_index") if isinstance(entry, dict) else None
+    return index if isinstance(index, int) and not isinstance(index, bool) else None
+
+
+def _indexed_entries(task: dict[str, Any], entries: list) -> list:
+    """A batch row's entries, an entry that lost its ``task_index`` (corrupt or foreign row) dropped and every task
+    no readable entry covers then reported ``unknown`` (as ``_recovered_results`` does), never as task 0's."""
+    readable = [e for e in entries if _task_index(e) is not None]
+    if len(readable) == len(entries):
+        return entries
+    lost = [_unfinished_entry(i, "unknown", "its result entry was unreadable (no valid task_index)")
+            for i in sorted(_task_indexes(task, "task_indexes") - {e["task_index"] for e in readable})]
+    return sorted([*readable, *lost], key=lambda e: e["task_index"])
+
+
+def _failed_tasks(rows, limit: int) -> list[dict[str, Any]]:
     failed: list[dict[str, Any]] = []
     for row in rows:
-        delegation_id, state, dispatched_at, completed_at = row.delegation_id, row.state, row.dispatched_at, row.completed_at
-        task, result = row.task, redact_child_result(row.result)
-        goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
-        tasks = result["results"] if isinstance(result.get("results"), list) else [] if task.get("is_batch") else [result]
-        if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
+        task = row.task
+        if task.get("inline"):  # ran inside the tool call: its failures were returned there
             continue
-        if not tasks and str(state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
-            tasks = [{"task_index": i, "error": result.get("error")} for i in task.get("task_indexes") or [0]]
-        for entry in tasks:
-            status = str(entry.get("status") or state or "").lower()
-            if status not in _FAILED_TASK_STATES or waiting_on_resume(entry):
+        goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
+        for index, status, entry, result in _finished_tasks(row):
+            if status not in _FAILED_TASK_STATES:
                 continue
-            raw_index = entry.get("task_index")
-            index = raw_index if isinstance(raw_index, int) and not isinstance(raw_index, bool) else 0
             error = entry.get("error") or result.get("error")
             failed.append({
-                "delegation_id": delegation_id, "task_index": index, "status": status,
+                "delegation_id": row.delegation_id, "task_index": index, "status": status,
                 # ``goals`` is the whole call's list (split units store it too); task_index indexes it.
                 "goal": str((goals[index] if 0 <= index < len(goals) else goals[0]) or ""),
                 "error": str(error) if error else None,
-                "dispatched_at": dispatched_at, "completed_at": completed_at})
+                "dispatched_at": row.dispatched_at, "completed_at": row.completed_at})
     return failed[:limit]
 
 
@@ -765,6 +896,25 @@ def _get_executor(max_workers: int) -> ThreadPoolExecutor:
             _executor._max_workers = max_workers
             _executor_max_workers = max_workers
         return _executor
+
+
+def _submit_counted(job: Callable[[], None], max_async_children: int):
+    """Submit ``job`` on the shared pool sized to the futures actually outstanding (never below the slot count)."""
+    global _submitted
+    with _submitted_lock:
+        _submitted += 1
+        demand = _submitted
+    try:
+        return _get_executor(max(max_async_children, demand)).submit(job)
+    except BaseException:
+        _uncount()
+        raise
+
+
+def _uncount() -> None:
+    global _submitted
+    with _submitted_lock:
+        _submitted = max(0, _submitted - 1)
 
 
 def active_count(*, home: Optional[Path] = None) -> int:
@@ -989,9 +1139,13 @@ def _dispatch_record(
     parent_session_id: Optional[str], dispatched_at: float, origin_ui_session_id: str,
     origin_session_id: str, interrupt_fn: Optional[Callable[[], None]],
     progress_fn: Optional[Callable[[], tuple]], slot_key: Optional[str] = None,
-    task_indexes: Optional[list[int]] = None,
+    task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
+    never_started: Optional[Callable[[str], dict[str, Any]]] = None, children: tuple = (),
 ) -> dict[str, Any]:
+    """The in-memory record of one single (``goals is None``) or batch unit. ``never_started(why)``: the result of a
+    unit that was handed out but whose worker was cancelled before its runner ran; it releases what the runner would
+    have and reports each task."""
     is_batch = goals is not None
     return {
         "delegation_id": delegation_id, "goal": goal, **({"goals": list(goals)} if is_batch else {}),
@@ -1007,11 +1161,14 @@ def _dispatch_record(
            if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
+        # Which of the call's tasks its units run (None = all of them): refused tasks never get a unit.
+        **({"call_task_indexes": list(call_task_indexes)} if call_task_indexes is not None else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;
         # a forced finalization runs under the dispatcher's so it settles the same state.db.
         "_context": contextvars.copy_context(),
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
+        "_never_started": never_started, "_children": tuple(children),
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
 
 
@@ -1021,11 +1178,11 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     label = " batch" if is_batch else ""
     classify = _batch_status if is_batch else (lambda r: r.get("status") or "completed")
     crash_result = _batch_crash if is_batch else _single_crash
+    never_started = record.get("_never_started")
     try:
-        executor = _get_executor(pool_size)
         lease = notify_lease.acquire(record["session_key"])
     except Exception as exc:  # health: allow BLE001 -- the slot is released; the caller gets the rejection
-        # An executor or lease failure must release the slot too.
+        # A lease failure must release the slot too.
         _drop_unsubmitted(record, confirmed=True)
         logger.warning("Async delegation%s %s could not be admitted: %s", label, delegation_id, exc)
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
@@ -1053,17 +1210,34 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
 
     # The outer dispatch reservation prevents a freeze during this handoff. Retain a worker
     # reservation too: the stall monitor may finalize its registry record before it really exits.
+    retirement.acquire()
+    job = propagate_context_to_thread(_worker)
+    dispatch_context = record["_context"]
+
+    def never_ran(why: str) -> dict[str, Any]:
+        if never_started is not None:
+            try:
+                return never_started(why)
+            except Exception:  # health: allow BLE001 -- the unit must still settle and emit its completion
+                logger.warning("Async delegation%s %s: never-started cleanup failed", label, delegation_id, exc_info=True)
+        return crash_result(why, 0)
+
     def worker_done(completed):
         try:
             lease.release()
             if completed.cancelled():
-                _finalize(delegation_id, crash_result("Worker cancelled before start", 0), "interrupted")
+                # A pool callback thread carries no profile: clean up and settle under the dispatcher's Context.
+                dispatch_context.copy().run(
+                    lambda: _finalize(delegation_id, never_ran("Worker cancelled before start"), "interrupted"))
         finally:
+            _uncount()
             retirement.release()
 
-    retirement.acquire()
     try:
-        future = executor.submit(propagate_context_to_thread(_worker))
+        # Units of one call share a slot, so units can exceed slots: the pool is sized by outstanding submissions
+        # (never below the registered units) or a unit queues behind a full pool and the stale monitor kills it
+        # before its child ever starts.
+        future = _submit_counted(job, pool_size)
     except Exception as exc:
         logger.exception("Executor refused delegation %s", delegation_id)
         retirement.release()
@@ -1124,8 +1298,10 @@ def dispatch_async_delegation_batch(
     origin_ui_session_id: str = "", origin_session_id: str = "", interrupt_fn: Optional[Callable[[], None]] = None,
     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, delegation_id: Optional[str] = None,
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
-    task_indexes: Optional[list[int]] = None,
-    task_transcripts: Optional[dict[str, str]] = None, registration: Optional[Callable] = None,
+    task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
+    task_transcripts: Optional[dict[str, str]] = None,
+    never_started: Optional[Callable[[str], dict[str, Any]]] = None,
+    registration: Optional[Callable] = None, children: tuple = (),
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1138,7 +1314,8 @@ def dispatch_async_delegation_batch(
     if registration is not None:
         return registration(delegation_id, runner)
     unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
-                task_indexes=task_indexes, task_transcripts=task_transcripts)
+                task_indexes=task_indexes, call_task_indexes=call_task_indexes, task_transcripts=task_transcripts,
+                never_started=never_started, children=children)
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
@@ -1147,30 +1324,53 @@ def dispatch_async_delegation_batch(
         return submit(delegation_id, runner)
 
 
+def persist_inline_unit(
+    *, delegation_id: str, goals: list[str], task_indexes: list[int], call_task_indexes: Optional[list[int]],
+    results: list[dict[str, Any]], session_key: str, origin_ui_session_id: str, origin_session_id: str,
+    parent_session_id: Optional[str], dispatched_at: float,
+) -> None:
+    """Record a unit of an admitted call that ran inline (its async dispatch failed) as a delivered row, so the
+    call's durable outcomes stay whole. Its results already returned in the tool result: never offered.
+    Best-effort: a failed write leaves the call truncated in the outcome read, never a wrong outcome."""
+    record = {
+        "delegation_id": delegation_id, "goal": goals[task_indexes[0]] if task_indexes else "", "goals": list(goals),
+        "is_batch": True, "task_indexes": list(task_indexes), "inline": True, "session_key": session_key,
+        "origin_ui_session_id": origin_ui_session_id, "origin_session_id": origin_session_id,
+        "parent_session_id": parent_session_id, "dispatched_at": dispatched_at,
+        **({"call_task_indexes": list(call_task_indexes)} if call_task_indexes is not None else {})}
+    result = {"results": list(results)}
+    try:
+        _persist_dispatch(record)
+        _persist_completion({"type": "async_delegation", "delegation_id": delegation_id, "is_batch": True,
+                             "status": _batch_status(result), "completed_at": time.time(), "results": result["results"]},
+                            result, delivery="delivered")
+    except Exception:  # health: allow BLE001 -- the inline results were already returned to the model
+        logger.warning("Async delegation %s: could not record its inline unit", delegation_id, exc_info=True)
+
+
 # ── Finalization + completion events ────────────────────────────────────────
 def _keep_finished_children(record: dict[str, Any], result: Any, status: str) -> Any:
     """A batch unit that stalled or whose runner raised has no per-task results: children that already
     finished (``record_unit_child``) keep theirs, and only the rest take the unit's status."""
-    finished = record.get("_finished_children")  # only batch units record children
-    if not finished or result.get("results"):
+    finished = record.get("_finished_children") or {}
+    if result.get("results") or not finished:
         return result
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
-    results = [finished.get(i) or {"task_index": i, "status": status, "summary": None, "error": result.get("error")}
-               for i in indexes]
+    results = [finished.get(i) or _unfinished_entry(i, status, result.get("error")) for i in indexes]
     mark_shared_workspace(results)  # the unfinished ones may have edited: finished children's checks are not current
     return {**result, "results": results}
 
 
-def _finalize(delegation_id: str, result: Any, status: str) -> None:
+def _finalize(delegation_id: str, result: Any, status: str) -> bool:
     """Atomically claim terminal delivery, push the completion event, then mark ``status``.
     ``result`` is a dict or a callable receiving the record snapshot (stall path). The record
     stays active ("finalizing") until durable persistence and queue publication finish; otherwise
     process shutdown can kill this daemon worker after status flips but before SQLite commits.
-    A second call for the same id (late runner return after a forced stall) is a no-op."""
+    A second call for the same id (late runner return after a forced stall) is a no-op (False)."""
     with _records_lock:
         record = _records.get(delegation_id)
         if record is None or record.get("status") not in _ACTIVE_STATES:
-            return
+            return False
         # Read before the status flips: the stall monitor stopped this unit (``_push_completion_event``).
         record["_stall_stopped"] = record.get("status") == "stalling"
         record["status"] = "finalizing"
@@ -1188,9 +1388,12 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
             _records[delegation_id]["status"] = status
             # Only an active record is ever force-finalized under its dispatcher's Context; a
             # retained completed one would otherwise pin that turn's agent and history.
-            _records[delegation_id].pop("_context", None)
-            _records[delegation_id].pop("_finished_children", None)
+            # Execution-only references (they reach the call's _Batch, parent and credentials) only serve a live
+            # record: drop them once it is terminal.
+            for key in ("_context", "_finished_children", "_children", "_never_started"):
+                _records[delegation_id].pop(key, None)
         _prune_completed_locked()
+    return True
 
 
 def completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> tuple[dict, dict, bool]:
@@ -1405,18 +1608,6 @@ def _stale_monitor_loop() -> None:
             return
 
 
-def _stalled_error_text(event_record: dict[str, Any]) -> str:
-    """Human wording for a force-finalized stall. This string reaches the user (CLI timeline, Desktop
-    async-result card), so it names the task, how long it was silent, and what to do — no issue
-    numbers or worker internals (those stay in the log line and the stall_* metadata)."""
-    goal = " ".join(str(event_record.get("goal") or "").split())
-    label = f'Background task "{goal[:120]}"' if goal else "The background task"
-    quiet = float(event_record.get("_stall_quiet_seconds") or 0)
-    silence = f" after {round(quiet / 60)} min of no progress" if quiet >= 60 else ""
-    return (f"{label} stopped responding{silence} and was cancelled. Nothing else was affected; "
-            "ask me to run it again if you still need it.")
-
-
 def _stall_meta(event_record: dict[str, Any]) -> dict[str, Any]:
     """Structured stall context: lets parents/UIs tell a stall-monitor stop from other outcomes
     without parsing the error string."""
@@ -1432,7 +1623,7 @@ def _stalled_result(delegation_id: str, event_record: dict[str, Any]) -> dict[st
     """Synthetic terminal result for a stalling delegation whose runner never returned."""
     completed_at = event_record.get("completed_at") or time.time()
     duration = round(completed_at - (event_record.get("dispatched_at") or completed_at), 2)
-    error = _stalled_error_text(event_record)
+    error = stalled_error_text(event_record)
     logger.error("Async delegation %s force-finalized as stalled after %.0fs", delegation_id, duration)
     stall_meta = _stall_meta(event_record)
     if event_record.get("is_batch"):
@@ -1443,8 +1634,8 @@ def _stalled_result(delegation_id: str, event_record: dict[str, Any]) -> dict[st
 # ── Observability + control ─────────────────────────────────────────────────
 def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
     """Parse a progress token into per-child activity dicts (best-effort): child_run
-    emits one ``(api_call_count, current_tool, last_activity_ts)`` tuple per child;
-    foreign token shapes degrade to ``None`` entries."""
+    emits one ``(api_call_count, current_tool, last_activity_ts)`` tuple per child, a fan-out unit appends the
+    child's ``task_index`` (``batch._batch_progress_token``); foreign token shapes degrade to ``None`` entries."""
     try:
         parts = list(token)
     except TypeError:
@@ -1457,6 +1648,8 @@ def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
         entry: dict[str, Any] = {"api_calls": part[0], "current_tool": part[1]}
         if len(part) >= 3 and isinstance(part[2], (int, float)):
             entry["seconds_since_activity"] = round(max(0.0, now - float(part[2])), 1)
+        if len(part) >= 4 and isinstance(part[3], int):
+            entry["task_index"] = part[3]
         out.append(entry)
     return out
 
@@ -1584,12 +1777,14 @@ def _unfence(token: Any) -> None:
 
 def _reset_for_tests() -> None:
     """Test-only: clear all state and tear down the executor + monitor."""
-    global _executor, _executor_max_workers, _monitor_thread
+    global _executor, _executor_max_workers, _monitor_thread, _submitted
     with _executor_lock:
         if _executor is not None:
             _executor.shutdown(wait=False)
         _executor = None
         _executor_max_workers = 0
+    with _submitted_lock:
+        _submitted = 0
     _monitor_stop.set()
     with _monitor_lock:
         thread, _monitor_thread = _monitor_thread, None

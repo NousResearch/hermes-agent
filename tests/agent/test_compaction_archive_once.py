@@ -149,6 +149,44 @@ def test_a_stored_handoff_keeps_its_own_list_and_an_unstored_one_carries_it(home
         msgs = msgs + _next_batch(rnd + 1)
 
 
+@pytest.mark.parametrize("folder", ["user/my home", "Application Support/Hermes"])
+def test_a_home_with_spaces_archives_only_originals_and_keeps_each_one_named(tmp_path, monkeypatch, folder):
+    """A stub naming ``~/my home/cache/pruned/...`` must read as already archived: archiving the stub instead left
+    the original named by no message, and the retention sweep then deleted it under a live session."""
+    from tools.results import pruned_archive_refs
+    home = tmp_path / folder
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    msgs, originals = _transcript(), set()
+    for rnd in range(2):
+        originals |= {m["content"] for m in msgs if m.get("role") == "tool" and "full result: " not in m["content"]}
+        c = _compressor()
+        with _no_pointer_summary():
+            msgs = c.compress(msgs, current_tokens=c.threshold_tokens + 1)
+        files = _archived(home)
+        assert files and {f.read_text() for f in files} <= originals, rnd
+        assert {f"cache/pruned/{f.name}" for f in files} == pruned_archive_refs(msgs), rnd
+        msgs = msgs + _next_batch(rnd + 1)
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("~/my home/cache/pruned/a.txt", True), ("/srv/App Support/Hermes/cache/pruned/a.json", True),
+    ("C:/Hermes Data/cache/pruned/a.txt", True), ("~/.hermes/cache/pruned/a.txt", True),
+    ("see the files in cache/pruned/a.txt", False), ("~/my home/notes.txt\n/cache/pruned/a.txt", False),
+    ('~/x", "path": "/y/cache/pruned/a.txt', False)])
+def test_an_archive_pointer_is_a_rooted_path_on_one_line(text, expected):
+    from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+    assert has_archive_pointer(f"[terminal] ran `x`{ARCHIVE_POINTER_SEP}{text}") is expected
+
+
+def test_read_file_quoting_a_spaced_archive_pointer_is_still_a_new_result():
+    from tools.results import has_archive_pointer
+    stub = "[terminal] ran `x` — full result: ~/my home/cache/pruned/a.txt"
+    assert not has_archive_pointer(json.dumps({"content": stub + "\nDeployment notes"}, ensure_ascii=False))
+
+
 def test_an_unstored_handoff_in_the_protected_head_keeps_its_archives_listed():
     """Assembly drops a standalone handoff from the protected head; its archive paths must then move into
     the new list rather than be counted as "kept" by a row the committed transcript no longer has."""

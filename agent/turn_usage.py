@@ -15,14 +15,19 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.context_engine.contract import ContextEngine
 from agent.image_token_cost import calibrate_from_usage
+from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_finite_usd
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
-    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, positive_finite_usd, with_served_service_tier,
+    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
 )
+from hermes_cli.config_backend import ConfigBackendUnavailable
+from hermes_constants import PARTIAL_STREAM_STUB_ID
 
 logger = logging.getLogger("agent.conversation_loop")
+_USAGE_ALREADY_SETTLED_SENTINEL = object()
 
 
 def add_session_usage(agent: Any, usage: Any, *, prompt_tokens: int, completion_tokens: int,
@@ -105,13 +110,9 @@ def _agent_client(agent: Any) -> Any:
     return getattr(agent, "client", None)
 
 
-def _has_moa_accounting(client: Any) -> bool:
-    return client is not None and hasattr(client, "consume_reference_usage")
-
-
 def _pop_moa_reference_usage(moa_client: Any, *, retire: bool = False) -> tuple[Any, Optional[float]]:
     """Pop pending MoA advisor fan-out ``(CanonicalUsage, finite_positive_cost_or_None)`` once."""
-    if not _has_moa_accounting(moa_client):
+    if not has_moa_accounting(moa_client):
         return None, None
     from agent.moa_loop import MoAClient
 
@@ -142,36 +143,37 @@ def _is_current_origin(
     return True
 
 
-def _pop_moa_for_response(agent: Any) -> tuple[Any, list[Any], Any, Optional[float]]:
+def _pop_moa_for_response(agent: Any, moa_client: Any) -> tuple[list[Any], Any, Optional[float]]:
     """Pop MoA advisor spend + flush MoA trace for ``record_response_usage`` WITHOUT prematurely
     folding ownership-bearing entries before the ``session_totals_lock`` commit boundary.
-    Returns ``(moa_client, pending_entries, duck_usage, duck_cost)``."""
-    _moa_client = _agent_client(agent)
+    ``moa_client`` is None for a held stream receipt, which owns no advisor spend.
+    Returns ``(pending_entries, duck_usage, duck_cost)``."""
     entries: list[Any] = []
     duck_usage: Any = None
     duck_cost: Optional[float] = None
-    if _has_moa_accounting(_moa_client):
+    if has_moa_accounting(moa_client):
         from agent.moa_loop import MoAClient
 
-        if isinstance(_moa_client, MoAClient):
-            entries = _moa_client.consume_reference_entries()
+        if isinstance(moa_client, MoAClient):
+            entries = moa_client.consume_reference_entries()
         else:
-            duck_usage, duck_cost = _pop_moa_reference_usage(_moa_client)
-    if _moa_client is not None and hasattr(_moa_client, "consume_and_save_trace"):
+            duck_usage, duck_cost = _pop_moa_reference_usage(moa_client)
+    if moa_client is not None and hasattr(moa_client, "consume_and_save_trace"):
         try:
             # Streaming path: pass the streamed acting text so the trace is self-contained.
             _agg_streamed_text = getattr(agent, "_current_streamed_assistant_text", "") or ""
-            _moa_client.consume_and_save_trace(
+            moa_client.consume_and_save_trace(
                 agent.session_id, aggregator_output_fallback=_agg_streamed_text or None
             )
         except Exception as _moa_trace_exc:  # pragma: no cover - defensive
             logger.debug("MoA trace flush failed: %s", _moa_trace_exc, exc_info=True)
-    return _moa_client, entries, duck_usage, duck_cost
+    return entries, duck_usage, duck_cost
 
 
 def _commit_response_totals(
     agent: Any, canonical_usage: CanonicalUsage, cost_result: CostResult,
     moa_client: Any, moa_entries: list[Any], duck_cost: Optional[float],
+    receipt_task: Optional[str] = None,
 ) -> tuple[CanonicalUsage, Optional[float], Any, str]:
     """Validate MoA advisor entry ownership AND commit tokens + cost together under ONE
     ``session_totals_lock`` section. Settles any stale-session / different-task entries against
@@ -184,7 +186,7 @@ def _commit_response_totals(
     mismatched: list[Any] = []
     with session_totals_lock(agent):
         commit_session_id = vars(agent).get("session_id")
-        commit_task = _response_route_task(agent)
+        commit_task = _response_route_task(agent) if receipt_task is None else receipt_task
         for entry in moa_entries:
             if _is_current_origin(
                 agent, entry.session_id, entry.reset_epoch, entry.task,
@@ -216,9 +218,11 @@ def _commit_response_totals(
     return canonical_usage, cost_delta, commit_session_id, commit_task
 
 
-def _with_declared_write_tier(usage: Any, event: Any) -> Any:
+def _with_declared_write_tier(usage: Any, event: Any, declared_tier: str | None = None) -> Any:
     """A route that honours the tier it was sent but reports no split (OpenRouter Claude) bills its
     writes at the requested tier: name it so pricing charges a 1h write at the 1h rate."""
+    if declared_tier is not None:
+        return with_write_tier(usage, declared_tier)
     if event is None:
         return usage
     from agent.prompt_cache_clock import declared_write_tier
@@ -247,7 +251,7 @@ def book_moa_advisor_usage(
     Validates ``session_id`` and ``reset_epoch`` inside ``session_totals_lock`` so a late callback
     after a session switch/reset persists to the originating session without polluting the new one."""
     try:
-        has_tokens = isinstance(ref_usage, CanonicalUsage) and ref_usage.has_tokens
+        has_tokens = isinstance(ref_usage, CanonicalUsage) and has_token_usage(ref_usage)
     except Exception as exc:
         logger.debug("MoA pending usage inspection failed: %s", exc, exc_info=True)
         has_tokens = False
@@ -319,7 +323,7 @@ def flush_pending_moa_usage(
     context authority. When ``retire=True``, retires the facade; when ``interrupt=True``, bumps
     its interrupt generation so in-flight fan-outs settle directly. Idempotent."""
     client = _agent_client(agent) if moa_client is None else moa_client
-    if not _has_moa_accounting(client):
+    if not has_moa_accounting(client):
         return False
     from agent.moa_loop import MoAClient
 
@@ -343,11 +347,19 @@ def flush_pending_moa_usage(
     return book_moa_advisor_usage(agent, ref_usage, ref_cost, model=model, session_id=session_id)
 
 
-def retire_moa_facade(agent: Any, old_client: Any, new_client: Any = None, *, model: Optional[str] = None) -> bool:
-    """Flush and retire ``old_client`` when a route/client swap replaces or drops it."""
-    if old_client is None or old_client is new_client:
-        return False
-    return flush_pending_moa_usage(agent, moa_client=old_client, model=model, retire=True)
+def feed_compressor_usage(compressor: Any, usage: dict[str, Any]) -> None:
+    """Hand an accepted response's usage to the context engine and consume the pending compaction verdict.
+    The host arms ``awaiting_real_usage_after_compression`` on any engine, so the host consumes it: a plugin
+    engine only tracks tokens (``ContextEngine`` contract) and never clears it itself."""
+    compressor.update_from_response(usage)
+    compressor.awaiting_real_usage_after_compression = False
+
+
+def discard_pending_compaction_verdict(compressor: Any) -> None:
+    """The compacted thread or session was replaced (retired Codex thread, prompt/provider change, session
+    reset): drop the pending compaction verdict with it, on every ``ContextEngine``."""
+    if isinstance(compressor, ContextEngine):
+        compressor.discard_pending_compaction_verdict()
 
 
 def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool = True) -> None:
@@ -358,11 +370,22 @@ def unlatch_compressor_on_usage_less_response(compressor: Any, *, accepted: bool
     if getattr(compressor, "awaiting_real_usage_after_compression", False):
         # No usage -> cannot adjudicate the prior compaction; consume the
         # pending verdict so later readings aren't charged to it and
-        # preflight deferral isn't latched indefinitely.
-        compressor.update_from_response({})
+        # preflight deferral isn't latched indefinitely. Zeros, not {}: the
+        # contract promises engines prompt/completion/total_tokens.
+        feed_compressor_usage(compressor, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
     _note_usage_less = getattr(compressor, "note_usage_less_response", None)
     if callable(_note_usage_less):
         _note_usage_less()
+
+
+def _observe_usage_less_cache_miss(agent: Any, response: Any, receipt_route: tuple[str, str, str, str] | None) -> None:
+    """A live reply without usage still answered its request: its cache reading is "unreported", never the
+    previous reply's verdict. Held/discarded receipts leave the miss ledger alone, as they do the cache clock."""
+    if receipt_route is not None:
+        return
+    from agent.prompt_cache_clock import response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    observe_cache_miss_response(agent, None, upstream=response_upstream(response))
 
 
 def _record_usage_less_response(agent: Any, compressor: Any, api_duration: float, *, accepted: bool) -> None:
@@ -392,15 +415,67 @@ def usage_cost_or_unknown(model: str, usage: Any, **route: Any) -> CostResult:
     """Pricing is optional: a failed lookup books the call at unknown cost, never drops it."""
     try:
         return estimate_usage_cost(model, usage, **route)
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- pricing is optional (the outage is a SystemExit)
         logger.warning("Cost estimation failed for %s; recording unknown cost", model, exc_info=True)
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
+
+
+def _response_usage_already_settled(response: Any, receipt_route: tuple[str, str, str, str] | None) -> bool:
+    """True only for internally stamped partial-stream stubs already settled under their dispatch route."""
+    if receipt_route is not None:
+        return False
+    try:
+        return (
+            response.id == PARTIAL_STREAM_STUB_ID
+            and response._usage_already_settled is _USAGE_ALREADY_SETTLED_SENTINEL
+        )
+    except AttributeError:
+        return False
+
+
+def _record_cache_event_for_response(
+    agent: Any, response: Any, aggregator_usage: Any,
+    receipt_route: tuple[str, str, str, str] | None,
+    model: str, provider: str, base_url: str, api_mode: str,
+) -> Any:
+    """Fold live responses into the agent's prompt-cache clock and miss ledger; held/discarded receipts
+    never mutate live cache-clock or miss state (which may belong to a newly switched route or MoA client)."""
+    if receipt_route is not None:
+        return None
+    from agent.prompt_cache_clock import record_cache_response, response_upstream
+    from agent.prompt_cache_lifecycle.miss import observe_response as observe_cache_miss_response
+    from agent.prompt_cache_lifecycle.warmer import fold_reply
+    event = fold_reply(agent, lambda: record_cache_response(
+        agent, aggregator_usage, model=model, provider=provider, base_url=base_url,
+        api_mode=api_mode, upstream=response_upstream(response)))
+    observe_cache_miss_response(agent, aggregator_usage, upstream=response_upstream(response))
+    return event
+
+
+def _pricing_api_key(agent: Any, receipt_route: tuple[str, str, str, str] | None) -> str:
+    """Held/discarded receipts carry an immutable dispatch route and never read live agent.api_key."""
+    return "" if receipt_route is not None else getattr(agent, "api_key", "")
+
+
+def _resolve_aggregator_pricing_route(
+    agent: Any, moa_client: Any, model: str, provider: str, base_url: str,
+) -> tuple[str, str, str]:
+    """MoA virtual preset/'moa' has no pricing entry; price at the real aggregator slot."""
+    agg_slot = getattr(moa_client, "last_aggregator_slot", None) if moa_client is not None else None
+    if agg_slot and agg_slot.get("model"):
+        return (
+            agg_slot["model"],
+            agg_slot.get("provider") or agent.provider,
+            agg_slot.get("base_url") or agent.base_url,
+        )
+    return model, provider, base_url
 
 
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
-    accepted: bool = True,
+    accepted: bool = True, receipt_route: tuple[str, str, str, str] | None = None,
+    receipt_task: str | None = None, receipt_write_tier: str | None = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). Responses without usage still count as calls
@@ -411,6 +486,8 @@ def record_response_usage(
     output never joins the transcript as priced, so it must not become the context anchor
     or touch the compressor."""
     rearmed = False
+    if _response_usage_already_settled(response, receipt_route):
+        return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
     # Token/cost accounting below stays gated on real usage, but the request itself
@@ -418,16 +495,20 @@ def record_response_usage(
     agent.session_api_calls += 1
     agent._current_response_anchor = None
     if not (hasattr(response, 'usage') and response.usage):
+        _observe_usage_less_cache_miss(agent, response, receipt_route)
         _record_usage_less_response(agent, compressor, api_duration, accepted=accepted)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
+    # Preserve the dispatch identity across a concurrent /model, including during pricing.
+    model, provider, base_url, api_mode = receipt_route or (agent.model, agent.provider, agent.base_url, agent.api_mode)
     canonical_usage = with_served_service_tier(
-        normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode), response)
+        normalize_usage(response.usage, provider=provider, api_mode=api_mode), response)
     # Aggregator-only usage kept for context authority and pricing; defer destructive MoA
     # consumption until right before ``_commit_response_totals`` so an exception in context
     # engine, calibration, cache accounting or pricing cannot lose unconsumed advisor spend.
     aggregator_usage = canonical_usage
-    _moa_client = _agent_client(agent)
+    # A held stream receipt is booked off the dispatch route: MoA advisor spend is not its to fold.
+    _moa_client = _agent_client(agent) if receipt_route is None else None
     # Gemini long decode sums every hop's re-sent prefix into prompt_tokens (billing, session totals);
     # the context actually in the window is the first hop's prompt: compaction and the meter read that.
     _initial_prompt = getattr(response.usage, "initial_prompt_tokens", None)
@@ -456,7 +537,7 @@ def record_response_usage(
         _completed_compaction_pending = bool(
             getattr(compressor, "_verify_compaction_cleared_threshold", False)
         )
-        compressor.update_from_response(usage_dict)
+        feed_compressor_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate
@@ -505,29 +586,22 @@ def record_response_usage(
             compressor._context_probed = False
             compressor._context_probe_persistable = False
 
-    # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
-    # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
-    _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
-    if _agg_slot and _agg_slot.get("model"):
-        _agg_cost_model = _agg_slot["model"]
-        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
-        _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
-    from agent.prompt_cache_clock import record_cache_response, response_upstream
-    from agent.prompt_cache_lifecycle.warmer import fold_reply
-    # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
-    _cache_event = fold_reply(agent, lambda: record_cache_response(
-        agent, aggregator_usage, model=agent.model, provider=agent.provider, base_url=agent.base_url,
-        api_mode=agent.api_mode, upstream=response_upstream(response)))
-    cost_result = usage_cost_or_unknown(
-        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event), provider=_agg_cost_provider,
-        base_url=_agg_cost_base_url, api_key=getattr(agent, "api_key", ""),
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = _resolve_aggregator_pricing_route(
+        agent, _moa_client, model, provider, base_url,
     )
-    _moa_client, _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent)
+    _cache_event = _record_cache_event_for_response(
+        agent, response, aggregator_usage, receipt_route, model, provider, base_url, api_mode,
+    )
+    cost_result = usage_cost_or_unknown(
+        _agg_cost_model, _with_declared_write_tier(aggregator_usage, _cache_event, receipt_write_tier),
+        provider=_agg_cost_provider,
+        base_url=_agg_cost_base_url, api_key=_pricing_api_key(agent, receipt_route),
+    )
+    _moa_entries, _duck_usage, _duck_cost = _pop_moa_for_response(agent, _moa_client)
     if _duck_usage is not None:
         canonical_usage = canonical_usage + _duck_usage
     canonical_usage, _cost_delta, _commit_session_id, _commit_task = _commit_response_totals(
-        agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost,
+        agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost, receipt_task,
     )
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
@@ -558,12 +632,12 @@ def record_response_usage(
         _ident += f" upstream={_upstream}"
     logger.info(
         "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s%s%s",
-        agent.session_api_calls, agent.model, agent.provider or "unknown",
+        agent.session_api_calls, model, provider or "unknown",
         prompt_tokens, completion_tokens, total_tokens,
         api_duration, _cache_pct, _ident, api_timing_field(agent),
     )
-    # nous.anthropic_wire=auto: the session's wire is decided once, from this first response.
-    if agent.session_api_calls == 1 and (agent.provider or "") == "nous":
+    # nous.anthropic_wire=auto: the session's wire is decided once, from a live first response (never historical receipts).
+    if receipt_route is None and agent.session_api_calls == 1 and (agent.provider or "") == "nous":
         with suppress(Exception):
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
@@ -589,11 +663,11 @@ def record_response_usage(
                 estimated_cost_usd=_cost_delta,
                 cost_status=cost_result.status,
                 cost_source=cost_result.source,
-                billing_provider=agent.provider,
-                billing_base_url=agent.base_url,
+                billing_provider=provider,
+                billing_base_url=base_url,
                 billing_mode="subscription_included"
                 if cost_result.status == "included" else None,
-                model=agent.model,
+                model=model,
                 api_call_count=1,
                 task=_commit_task,
                 **cache_clock_column(_cache_event),

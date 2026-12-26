@@ -159,6 +159,11 @@ which removes both omissions in memory. Before relocation, framework repair
 and signing change anything, `afterPack` fails the pack unless the packaged
 payload has the prepared payload's entries, types, file sizes and link targets.
 
+electron-builder also rewrites the packaged Windows exe twice, seconds apart. An
+antivirus scanner can hold the fresh file in between, and Windows then refuses to
+open it. On Windows, `scripts/patch-electron-builder-held-exe.mjs` makes both
+rewrites wait up to about 30 seconds for the hold to clear.
+
 ## Local test build
 
 To build the commit you have checked out, without a tag and without pushing:

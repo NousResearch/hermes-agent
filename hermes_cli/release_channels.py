@@ -151,11 +151,14 @@ def validate_request(value: object, *, repository: str | None = None,
             raise ChannelError("Channel package version does not match sequence")
     else:
         _match(
-            r"v[0-9]+\.[0-9]+\.[0-9]+(?:\+canary\.20[0-9]{6}T[0-9]{6}Z)?",
+            # The retired v<stable>+canary.<stamp> shape stays readable for records already published.
+            r"(?:canary\.20[0-9]{6}T[0-9]{6}Z-)?v[0-9]+\.[0-9]+\.[0-9]+(?:\+canary\.20[0-9]{6}T[0-9]{6}Z)?",
             request.get("releaseTag"),
             "release tag",
         )
-        if request.get("version") != request["releaseTag"][1:]:
+        from hermes_cli.update_channel import published_release_version
+
+        if request.get("version") != published_release_version(request["releaseTag"]):
             raise ChannelError("Release package version mismatch")
         archive_ref = request.get("archiveRef")
         if archive_ref is not None:
@@ -262,16 +265,22 @@ _RETRY_READS: ContextVar[bool] = ContextVar("release_channel_read_retries", defa
 def retrying_reads():
     """Let channel reads inside the block wait out a CDN blip with PM's bounded retries.
 
-    Only an explicit ``hermes update`` opts in. Passive checks (``hermes --version``, the
-    banner, the Desktop/dashboard update check) make one attempt: offline also reads as
-    transient (DNS EAI_AGAIN, ENETUNREACH), so retrying there adds backoff to a synchronous
-    status line, stretches a hung CDN from 30 s to ~2 min and logs a WARNING per retry.
+    Covers the R2 channel records and the stable release lookup (GitHub API reads and the
+    origin tag probe in ``source_releases``). Only an explicit ``hermes update`` opts in.
+    Passive checks (``hermes --version``, the banner, the Desktop/dashboard update check)
+    make one attempt: offline also reads as transient (DNS EAI_AGAIN, ENETUNREACH), so
+    retrying there adds backoff to a synchronous status line, stretches a hung CDN from 30 s to ~2 min and logs a WARNING per retry.
     """
     token = _RETRY_READS.set(True)
     try:
         yield
     finally:
         _RETRY_READS.reset(token)
+
+
+def retries_requested() -> bool:
+    """True inside ``retrying_reads()``: an explicit update may wait out a network blip."""
+    return _RETRY_READS.get()
 
 
 class ChannelReader:
@@ -296,7 +305,7 @@ class ChannelReader:
                 return response.read(MAX_METADATA + 1)
 
         try:
-            body = retry_network(read) if _RETRY_READS.get() else read()
+            body = retry_network(read) if retries_requested() else read()
         except HTTPError as exc:
             if exc.code == 404:
                 raise ChannelNotFound(f"Channel object not found: {key}") from exc

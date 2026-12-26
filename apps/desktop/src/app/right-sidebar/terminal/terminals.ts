@@ -4,12 +4,17 @@ import type { Terminal } from '@xterm/xterm'
 import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
+import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
+import { $focusedWorkspaceCwd } from '@/store/session-states'
 
 import { setTerminalTakeover } from '../store'
 
 import { seedAgentTerminalCommand } from './agent-terminal-stream'
+import { forgetRemoteTerminalApi, terminalApiFor } from './remote-terminal-api'
 import type { TerminalGateway } from './terminal-gateway'
 
 // xterm WebGL terminals that share one glyph atlas (same font/theme/DPR) keep
@@ -118,7 +123,7 @@ export interface TerminalEntry {
    *  session/project state — the only thing they inherit is this initial cwd
    *  (the project root if opened in one, else the backend's default). Switching
    *  sessions never moves or recreates a terminal; at most it re-SELECTS a tab
-   *  already pointed at the session's cwd (see the $currentCwd listener). */
+   *  already pointed at the session's cwd (see the $frontChatCwd listener). */
   cwd: string
   /** Last observed working directory of the live shell (tracked via the PTY
    *  cwd probe / OSC 7). Used to reopen the tab where the user last `cd`'d
@@ -280,6 +285,18 @@ export const $activeTerminalId = atom<string | null>(restored.activeTerminalId)
 $terminals.subscribe(list => persistTerminals(list, $activeTerminalId.get()))
 $activeTerminalId.subscribe(active => persistTerminals($terminals.get(), active))
 
+// Closing a just-opened tab returns to the tab it was opened from (lib/tab-opener.ts); fronting
+// any other tab forgets that.
+let terminalOpener: null | TabOpener = null
+$activeTerminalId.subscribe(active => (terminalOpener = keepOpener(terminalOpener, active)))
+
+/** Front a tab just appended to the strip, remembering the tab it was opened from. */
+function frontNewTerminal(id: string): void {
+  const opener = $activeTerminalId.get()
+  $activeTerminalId.set(id)
+  terminalOpener = openedFrom(id, opener)
+}
+
 export const $activeTerminal = computed(
   [$terminals, $activeTerminalId],
   (list, id) => list.find(term => term.id === id) ?? null
@@ -294,15 +311,22 @@ let $defaultGateway: ReadableAtom<TerminalGateway | undefined> = atom(undefined)
 
 let unbindDefaultGateway = () => {}
 
-/** Append a fresh terminal and focus it. Captures the current cwd once (its only
+/** Folder of the chat in FRONT. `$currentCwd` alone is the first tab's; a tab whose own folder is
+ *  unknown gets none (the shell starts in home), never the first tab's. */
+const $frontChatCwd = computed(
+  [$focusedWorkspaceCwd, $focusedSessionIsTile, $currentCwd],
+  (front, isTile, main) => front || (isTile ? '' : main)
+)
+
+/** Append a fresh terminal and focus it. Captures the front chat's cwd once (its only
  *  tie to session/project state) and the gateway: an explicit one, else the one
  *  picked in Sessions now, so a failed first start can never retry elsewhere.
  *  Returns the id. */
-export function createTerminal(cwd: string = $currentCwd.get(), gateway?: TerminalGateway): string {
+export function createTerminal(cwd: string = $frontChatCwd.get(), gateway?: TerminalGateway): string {
   const id = newId()
   const owner = gateway ?? $defaultGateway.get()
   $terminals.set([...$terminals.get(), { id, title: 'Terminal', auto: true, cwd, kind: 'user', ...owner }])
-  $activeTerminalId.set(id)
+  frontNewTerminal(id)
 
   return id
 }
@@ -317,7 +341,8 @@ export function adoptTerminalGateway(id: string, gateway: TerminalGateway): void
   )
 }
 
-/** Mark tabs whose gateway is no longer registered. Sticky: see `gatewayRemoved`. */
+/** Mark tabs whose gateway is no longer registered. Sticky: see `gatewayRemoved`. Each such tab
+ *  ends its socket (`useTerminalApiStage`), and its gateway's client goes with its credential. */
 export function forgetRemovedTerminalGateways(registered: ReadonlySet<string>): void {
   const list = $terminals.get()
 
@@ -327,6 +352,31 @@ export function forgetRemovedTerminalGateways(registered: ReadonlySet<string>): 
   if (list.some(gone)) {
     $terminals.set(list.map(term => (gone(term) ? { ...term, gatewayRemoved: true } : term)))
   }
+
+  list.filter(gone).forEach(term => forgetRemoteTerminalApi(term.connectionId!))
+}
+
+/** How long removing a machine waits for its shells to end before it removes the machine anyway. */
+const MACHINE_CLOSE_WAIT_MS = 5_000
+
+/** Close every tab on `connectionId` and end its shells on that machine, while the connection can
+ *  still dial it: call this before removing the connection. Bounded, so an unreachable machine
+ *  still removes (its remote shells then end on the remote's own retention timer). */
+export async function closeMachineTerminals(connectionId: string): Promise<void> {
+  const tabs = $terminals.get().filter(term => term.kind === 'user' && term.connectionId === connectionId)
+  const closeSaved = terminalApiFor({ connectionId }, $connectionsRegistry.get())?.closeSaved
+
+  if (!tabs.length) {
+    return
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waited = new Promise<void>(resolve => (timer = setTimeout(resolve, MACHINE_CLOSE_WAIT_MS)))
+  const closing = Promise.allSettled(tabs.map(term => closeSaved?.(term.id)))
+
+  await Promise.race([closing, waited]).finally(() => clearTimeout(timer))
+  tabs.forEach(term => removeExitedTerminal(term.id))
+  forgetRemoteTerminalApi(connectionId)
 }
 
 /** True once user tabs run on more than one host: only then do This device
@@ -367,14 +417,16 @@ export function ensureAgentTerminal(procId: string, title: string): string | nul
 export function openAgentTerminal(procId: string, title: string): void {
   surfacedProcs.add(procId)
   seedAgentTerminalCommand(procId, title)
-  let id = findByProc(procId)?.id
+  const id = findByProc(procId)?.id
 
-  if (!id) {
-    id = newId()
-    $terminals.set([...$terminals.get(), { id, title: title || 'agent', auto: false, cwd: '', kind: 'agent', procId }])
+  if (id) {
+    $activeTerminalId.set(id)
+  } else {
+    const created = newId()
+    $terminals.set([...$terminals.get(), { id: created, title: title || 'agent', auto: false, cwd: '', kind: 'agent', procId }])
+    frontNewTerminal(created)
   }
 
-  $activeTerminalId.set(id)
   setTerminalTakeover(true)
 }
 
@@ -424,7 +476,7 @@ export function bindTerminalDefaultGateway(source: ReadableAtom<TerminalGateway 
   unbindDefaultGateway = source.listen(gateway => {
     if (gateway?.connectionId !== host) {
       host = gateway?.connectionId
-      followSessionCwd($currentCwd.get())
+      followSessionCwd($frontChatCwd.get())
     }
   })
 }
@@ -457,7 +509,7 @@ function followSessionCwd(cwd: string) {
   }
 }
 
-$currentCwd.listen(followSessionCwd)
+$frontChatCwd.listen(followSessionCwd)
 
 /** Move the active tab by `direction` (+1 next / -1 prev), wrapping around. */
 export function cycleTerminal(direction: 1 | -1): void {
@@ -477,13 +529,17 @@ export function cycleTerminal(direction: 1 | -1): void {
 
 const closingTerminals = new Set<string>()
 
-/** Drop a terminal. Focus slides to the neighbor that fills its slot; closing
+/** Drop a terminal. Focus returns to the tab it was opened from when it is the
+ *  tab just opened, else slides to the neighbor that fills its slot; closing
  *  the last one closes the whole pane. */
 export function closeTerminal(id: string): void {
   const entry = $terminals.get().find(term => term.id === id)
-  const closeSaved = window.hermesDesktop?.terminal?.closeSaved
+  // The shell lives where the tab runs: a remote gateway's host terminal closes there.
+  const gateway = entry?.connectionId ? { connectionId: entry.connectionId } : undefined
+  const closeSaved = terminalApiFor(gateway, $connectionsRegistry.get())?.closeSaved
 
-  if (entry?.kind !== 'user' || !closeSaved) {
+  // A removed machine's tab has no client left to close a shell with, and no other machine's may.
+  if (entry?.kind !== 'user' || entry.gatewayRemoved || !closeSaved) {
     removeExitedTerminal(id)
 
     return
@@ -510,7 +566,8 @@ export function removeExitedTerminal(id: string): void {
   $terminals.set(next)
 
   if ($activeTerminalId.get() === id) {
-    $activeTerminalId.set((next[index] ?? next[index - 1])?.id ?? null)
+    const slot = (next[index] ?? next[index - 1])?.id ?? null
+    $activeTerminalId.set(closeTarget(terminalOpener, id, next.map(term => term.id), slot))
   }
 
   if (!next.length) {

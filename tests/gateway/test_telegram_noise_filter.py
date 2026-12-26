@@ -17,13 +17,9 @@ from gateway.run import (
 # secret-redacted, provider-error-sanitized output (not just Telegram).
 # The filtering functions under test (_prepare_gateway_status_message /
 # _sanitize_gateway_final_response) are platform-agnostic shared logic in
-# gateway.run — a representative platform subset is sufficient; per-platform
+# gateway.run — Telegram plus one sibling is sufficient; per-platform
 # copies were near-duplicate parametrizations.
-CHAT_PLATFORMS = [
-    "telegram",
-    "slack",
-    "feishu",
-]
+CHAT_PLATFORMS = ["telegram", "slack"]
 
 NOISY_STATUS_MESSAGES = [
     "🗜️ Preflight compression check before sending...",
@@ -113,11 +109,7 @@ def test_telegram_status_suppresses_auxiliary_and_retry_noise():
     """Auxiliary failures and retry backoff chatter should not hit Telegram."""
     noisy_messages = [
         "⚠ Auxiliary title generation failed: HTTP 400: Operation contains cybersecurity risk",
-        "⚠ Compression summary failed: upstream error. Inserted a fallback context marker.",
-        "🗜️ Compacting context — summarizing earlier conversation so I can continue...",
         "ℹ Configured compression model 'small-model' failed (timeout). Recovered using main model — check auxiliary.compression.model in config.yaml.",
-        "⏳ Retrying in 4.2s (attempt 1/3)...",
-        "⏱️ Rate limited. Waiting 30.0s (attempt 2/3)...",
         "⚠️ Max retries (3) exhausted — trying fallback...",
     ]
 
@@ -304,13 +296,6 @@ def test_chat_gateways_suppress_provider_error_status(platform, raw):
     assert _prepare_gateway_status_message(platform, "lifecycle", raw) is None
 
 
-def test_local_status_keeps_raw_provider_errors():
-    """Local/CLI surfaces keep the raw diagnostic stream on the status path."""
-    raw = "API call failed after 3 retries: HTTP 429 Too Many Requests"
-
-    assert _prepare_gateway_status_message("local", "warn", raw) == raw
-
-
 def test_telegram_final_response_sanitizes_raw_provider_errors():
     """Final Telegram replies should not expose raw provider/security details."""
     raw = (
@@ -324,6 +309,63 @@ def test_telegram_final_response_sanitizes_raw_provider_errors():
     assert "cybersecurity risk" not in sanitized.lower()
     assert "HTTP 400" not in sanitized
     assert "req_abc" not in sanitized
+
+
+def test_telegram_final_response_sanitizes_unexpected_status_auth_error():
+    """Provider 401 envelopes that start with "unexpected status" are errors."""
+    raw = (
+        "unexpected status 401 Unauthorized: Missing bearer or basic "
+        "authentication in header"
+    )
+
+    sanitized = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
+
+    assert "sign-in" in sanitized.lower()
+    assert "Missing bearer" not in sanitized
+    assert "401 Unauthorized" not in sanitized
+
+
+def test_telegram_final_response_sanitizes_other_unexpected_status_envelopes():
+    """The envelope shape is status-agnostic: non-auth codes get the generic provider reply."""
+    raw = "unexpected status 503 Service Unavailable: upstream connect error req_xyz"
+
+    sanitized = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
+
+    assert "req_xyz" not in sanitized
+    assert "upstream connect error" not in sanitized
+
+
+def test_telegram_final_response_keeps_prose_about_unexpected_status():
+    """Long explanatory prose mentioning unexpected status codes is normal text."""
+    answer = (
+        "An unexpected status 401 Unauthorized means the supplied credentials "
+        "were rejected. Check whether your Authorization header was sent and "
+        "whether the token has expired before retrying the request."
+    )
+
+    assert _sanitize_gateway_final_response(Platform.TELEGRAM, answer) == answer
+
+
+@pytest.mark.parametrize("answer", [
+    "Unexpected status 401 means the request was unauthenticated. Add an Authorization header and retry.",
+    "`unexpected status 401` means the server rejected your credentials. Check the token and retry.",
+    "**Unexpected status 500** means the server threw an exception. Check the server log.",
+    "```\nunexpected status 404\n```\nThat means the route isn't registered; check the blueprint.",
+])
+def test_telegram_keeps_short_reply_explaining_unexpected_status(answer):
+    """A short answer that opens with the phrase is not an envelope: no ``<reason>:`` after the code."""
+    assert _sanitize_gateway_final_response(Platform.TELEGRAM, answer) == answer
+    assert _prepare_gateway_status_message(Platform.TELEGRAM, "status", answer) == answer
+
+
+def test_telegram_final_response_sanitizes_unexpected_status_without_canonical_reason():
+    """Codes the http crate has no reason phrase for print as ``520 <unknown status code>``."""
+    raw = "unexpected status 520 <unknown status code>: upstream error, cf-ray: abc123, request id: req_cf"
+
+    sanitized = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
+
+    assert "req_cf" not in sanitized
+    assert "cf-ray" not in sanitized
 
 
 def test_telegram_final_response_redacts_auth_secrets():

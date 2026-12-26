@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.chat_completion_helpers_tool_calls import _ToolCallAccumulator
-from agent.message_content import flatten_message_text
+from agent.reasoning_carriers import route_google_thought
 from agent.reasoning_summaries import separate_glued_reasoning_blocks
 
 
@@ -56,11 +56,11 @@ class RelayChatAccumulator:
             return
         if delta.get("role"):
             self._role = delta["role"]
-        text = flatten_message_text(delta.get("content"), sep="")
+        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+        text, reasoning = route_google_thought(delta, delta.get("content"), reasoning)
         if text:
             self._content.append(text)
         self._reasoning_details.extend(delta.get("reasoning_details") or [])
-        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
         if reasoning:
             self._reasoning.append(separate_glued_reasoning_blocks(
                 self._reasoning[-1] if self._reasoning else "", reasoning))

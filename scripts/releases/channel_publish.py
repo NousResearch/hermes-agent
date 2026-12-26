@@ -109,7 +109,10 @@ def assemble(request: dict, root: Path, *, needs: dict) -> tuple[dict, list[Path
         listed = handoff.validate_channel_receipt(receipt, request, name)
         product = request["identity"]["artifactNamePascal"]
         if name == "windows-universal":
+            from scripts.bundles.release_artifacts import select_windows_bundles
+
             expected = {f"{product}-{request['windowsVersion']}-win.msixbundle"}
+            select_windows_bundles(row["path"] for row in listed)
         else:
             platform, arch = name.split("-")
             native = MANIFEST_PLATFORM[platform]

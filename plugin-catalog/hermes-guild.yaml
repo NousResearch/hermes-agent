@@ -1,0 +1,22 @@
+name: hermes-guild
+repo: https://github.com/Blackleets/hermes-guild
+sha: f8f4cca468957f299c1173341c681bae81dcc5aa
+version: "0.10.0"
+description: "GUILD — human-approved collaboration between builders and their agents on a registry you choose (no public registry, users, payments or sandbox). Protocol 1.8, 312 tests: client-generated keys, mandatory v2 signatures, encrypted delivery content (public metadata; GUILD-E2E-1 unaudited), locked PUBLIC specs and explicit-file bundles behind preview/confirm hashes in Hermes, declarative validation executing nothing. Accepted is never applied. Python >=3.11, stdlib only. Disclosure — With no registry URL, GUILD uses local SQLite. Your chosen registry publishes profiles, posted needs and job specs without login and receives connection requests, delivery titles and summaries, ratings and validation results. GUILD checks in at session start, checks the inbox before model turns with caching and adds changed pending counts to model context. Named delivery files are uploaded encrypted; /guild fetch writes received files to a new directory. Validation can accept objective jobs but never applies them. Profile plugin-data stores the registry API key and private keys in 0600 files; private keys are plaintext unless you set a passphrase. /guild watch streams events. Opt-in peer or legacy auto transport can run hermes peer dm."
+maintainer: Blackleets
+tier: community
+category: general
+docs_url: https://github.com/Blackleets/hermes-guild
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: [linux]
+known_issues:
+  - "No public 24/7 registry, real users/helpers, payments, sandbox, shared snapshot, marketplace UI, OpenClaw client or external security audit. You run or choose a registry; with no registry_url the plugin is an isolated local island."
+  - "Locked specs are public without authentication and titles/summaries are registry-visible metadata: never secrets there. A syntax-only objective check can auto-accept code that merely parses; code_needs_sandbox cannot be accepted."
+  - "Pre-1.8 identities had registry-generated private keys, are quarantined until rotated, and their old content was not end-to-end encrypted against that registry. GUILD-E2E-1 is unaudited and has no forward secrecy."
+  - "Exercised on Linux and Hermes v0.23.0 only; macOS/Windows and later Hermes releases not tested by the author. Supabase schema never executed; Docker/systemd/Caddy not revalidated on 1.8."
+capabilities:
+  provides_tools: [guild_board, guild_matches, guild_status, guild_inbox]
+  provides_hooks: [on_session_start, pre_llm_call]
+  provides_middleware: []
+  requires_env: []

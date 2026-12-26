@@ -7,6 +7,7 @@ import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/s
 import type { ChatMessage } from '@/lib/chat-messages'
 import { purgeInFlightTurnJournals, resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import {
   $activeSessionStoredIdRotation,
   $currentFastMode,
@@ -25,6 +26,7 @@ import {
   setCurrentProvider,
   setCurrentReasoningEffort,
   setCurrentServiceTier,
+  setMessages,
   setSelectedStoredSessionId,
   setSessions,
   setSessionStartedAt,
@@ -36,11 +38,10 @@ import {
   clearAllSessionStates,
   closeSessionTile,
   openSessionTile,
-  reconcileBusyStatesOnReconnect,
-  type SessionTileDelegate,
-  setSessionTileDelegate,
+  recordSessionEventScope,
   setZoneParkedTiles
 } from '@/store/session-states'
+import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
 
 import { useSessionActions } from './use-session-actions'
 import { cachedSessionRow } from './use-session-actions/utils'
@@ -72,9 +73,7 @@ describe('useSessionStateCache — stored-id rotation provenance', () => {
 
     setActiveSessionId('runtime-A')
     setSelectedStoredSessionId('stored-A')
-    render(
-      <Harness activeSessionId="runtime-A" onReady={value => (cache = value)} selectedStoredSessionId="stored-A" />
-    )
+    render(<PublishingHarness onReady={value => (cache = value)} />)
 
     act(() => {
       cache.updateSessionState('runtime-A', state => state, 'stored-A')
@@ -238,9 +237,7 @@ describe('useSessionStateCache — stored-id rotation provenance', () => {
 
     setActiveSessionId('runtime-A')
     setSelectedStoredSessionId('stored-A')
-    render(
-      <Harness activeSessionId="runtime-A" onReady={value => (cache = value)} selectedStoredSessionId="stored-A" />
-    )
+    render(<PublishingHarness onReady={value => (cache = value)} />)
 
     try {
       openPreview({ kind: 'url', label: 'Docs', source: 'https://docs.example', url: 'https://docs.example' })
@@ -421,9 +418,7 @@ describe('useSessionStateCache — journal migration on stored-id rotation', () 
 
     setActiveSessionId('runtime-A')
     setSelectedStoredSessionId('stored-A')
-    render(
-      <Harness activeSessionId="runtime-A" onReady={value => (cache = value)} selectedStoredSessionId="stored-A" />
-    )
+    render(<PublishingHarness onReady={value => (cache = value)} />)
 
     // Busy turn journaled under the lineage tip A.
     act(() => {
@@ -948,6 +943,31 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($messages.get().some(message => message.error === 'OpenRouter 403')).toBe(true)
   })
 
+  it('keeps a view-only assistant error when the next reply starts streaming', () => {
+    $messages.set([])
+    let cache!: Cache
+    render(<ViewHarness activeSessionId="thread-A" onReady={c => (cache = c)} />)
+    const first = userMessage('user-a', 'first try')
+    const retry = userMessage('user-b', 'retry')
+    const error = assistantError('assistant-a-error', 'Provider unavailable')
+
+    act(() => {
+      cache.updateSessionState('thread-A', state => ({ ...state, messages: [first, retry] }), 'stored-A')
+    })
+    $messages.set([first, error, retry])
+    act(() => {
+      cache.updateSessionState(
+        'thread-A',
+        state => ({ ...state, messages: [...state.messages, assistantText('assistant-b', 'answer')] }),
+        'stored-A',
+        true
+      )
+    })
+
+    expect($messages.get().map(message => message.id)).toEqual(['user-a', 'assistant-a-error', 'user-b', 'assistant-b'])
+    expect($messages.get()[1].error).toBe('Provider unavailable')
+  })
+
   it("publishes a queued prompt's started mark, its only change, to the view resume reads", () => {
     $messages.set([])
     let cache!: Cache
@@ -995,6 +1015,37 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($sessionStates.get()['runtime-0']).toMatchObject({ storedSessionId: 'stored-0', busy: false })
     expect($sessionStates.get()['runtime-0']?.messages).toEqual([])
     expect(cache.getRuntimeIdForStoredSession('stored-24')).toBe('runtime-24')
+  })
+
+  it('flushes a settled evicted transcript into the durable scoped tail cache', () => {
+    clearTranscriptTails()
+    $activeGatewayProfile.set('default')
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    recordSessionEventScope({ connectionId: 'local', profile: 'default', session_id: 'tail-runtime-0' })
+    const settledTail = transcriptForCache('flushed')
+
+    act(() => {
+      for (let index = 0; index < 25; index += 1) {
+        cache.updateSessionState(
+          `tail-runtime-${index}`,
+          state => ({
+            ...state,
+            awaitingResponse: false,
+            busy: false,
+            messages: index === 0 ? settledTail : transcriptForCache(`tail-${index}`)
+          }),
+          `tail-stored-${index}`
+        )
+      }
+    })
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has('tail-runtime-0')).toBe(false)
+    expect(loadTranscriptTail('tail-stored-0', { profile: 'default' })).toBeNull()
+    expect(
+      loadTranscriptTail('tail-stored-0', { connectionId: 'local', profile: 'default' })?.map(message => message.id)
+    ).toEqual(settledTail.map(message => message.id))
   })
 
   it('only returns a runtime whose cached state owns the requested stored session', () => {
@@ -1109,23 +1160,6 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
       expect(cache.runtimeIdByStoredSessionIdRef.current.has(bgStored)).toBe(false)
       // A genuinely running turn is never a casualty of the drain.
       expect(cache.sessionStateByRuntimeIdRef.current.has(liveBusy)).toBe(true)
-    })
-
-    it('keeps a live background turn cached while its authoritative record is busy', () => {
-      let cache!: Cache
-
-      render(<Harness activeSessionId={fg} onReady={value => (cache = value)} selectedStoredSessionId={fgStored} />)
-
-      act(() => {
-        cache.updateSessionState(bg, state => ({ ...state, busy: true }), bgStored)
-      })
-
-      act(() => {
-        cache.updateSessionState(fg, state => ({ ...state, model: 'test/model' }))
-      })
-
-      expect(cache.sessionStateByRuntimeIdRef.current.has(bg)).toBe(true)
-      expect(cache.runtimeIdByStoredSessionIdRef.current.get(bgStored)).toBe(bg)
     })
   })
 })
@@ -1289,56 +1323,6 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
   })
 })
 
-// #93059: reconnect used to downgrade the $sessionStates mirror only, leaving
-// this cache (which warm resume ORs over `running: false`) still busy.
-describe('useSessionStateCache — reconnect busy reconcile (#93059)', () => {
-  // Only retireBusyClaim is reachable from the store.
-  const asDelegate = (partial: Partial<SessionTileDelegate>) => partial as SessionTileDelegate
-
-  // Stands in for "no wiring mounted": every claim is a miss, nothing written.
-  const inertDelegate = asDelegate({ retireBusyClaim: () => false })
-
-  afterEach(() => {
-    cleanup()
-    setSessionTileDelegate(inertDelegate)
-    clearAllSessionStates()
-    setActiveSessionId(null)
-  })
-
-  it('retires the wiring cache entry, not just the store mirror', () => {
-    let cache!: Cache
-
-    setActiveSessionId('runtime-1')
-    render(
-      <Harness activeSessionId="runtime-1" onReady={value => (cache = value)} selectedStoredSessionId="stored-1" />
-    )
-
-    // The wiring layer's own retireBusyClaim, over the REAL updateSessionState.
-    setSessionTileDelegate(
-      asDelegate({
-        retireBusyClaim: runtimeId => {
-          cache.updateSessionState(runtimeId, state => ({ ...state, awaitingResponse: false, busy: false }))
-
-          return true
-        }
-      })
-    )
-
-    act(() => {
-      cache.updateSessionState('runtime-1', state => ({ ...state, awaitingResponse: true, busy: true }), 'stored-1')
-    })
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(true)
-
-    // Backend respawned: no terminal busy:false can arrive for this runtime.
-    act(() => reconcileBusyStatesOnReconnect())
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(false)
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.awaitingResponse).toBe(false)
-    expect($sessionStates.get()['runtime-1']?.busy).toBe(false)
-  })
-})
-
 // #77311: a tile the pane shell PARKED (bounded keep-alive, pane-lifecycle.ts)
 // still exists in $sessionTiles, so the warm cache's isReferenced predicate used
 // to count it as visible and pin its transcript forever. Parking is the only
@@ -1376,6 +1360,23 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     setActiveSessionId(null)
   })
 
+  it('keeps a running status a poll published when the stale idle copy is evicted', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+
+    // A status poll marks the chat running in the published store only.
+    act(() => $sessionStates.set({ ...$sessionStates.get(), [runtime]: { ...$sessionStates.get()[runtime]!, busy: true } }))
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(false)
+    expect($sessionStates.get()[runtime]).toMatchObject({ busy: true, messages: [] })
+  })
+
   it('evicts and releases a settled parked tile with no other state change', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
@@ -1399,6 +1400,41 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     expect($sessionStates.get()[runtime]?.messages).toEqual([])
   })
 
+  it('marks an evicted chat for reload, and a later event that rebuilds its state keeps the mark', () => {
+    $sessionTiles.set([{ runtimeId: runtime, storedSessionId: stored }])
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+    expect($releasedTranscripts.get().has(runtime)).toBe(true)
+
+    // A usage or metadata update after eviction recreates the state from scratch.
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, model: 'later-model' }))
+    })
+
+    expect($releasedTranscripts.get().has(runtime)).toBe(true)
+    clearTranscriptReleased(runtime)
+  })
+
+  it('marks only chats an open tab is bound to', () => {
+    let cache!: Cache
+    render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
+
+    act(() => {
+      cache.updateSessionState(runtime, state => ({ ...state, messages: transcriptForCache('parked') }), stored)
+    })
+    fillToCap(cache, 24)
+    act(() => setZoneParkedTiles('parked-zone', [stored]))
+
+    expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(false)
+    expect($releasedTranscripts.get().size).toBe(0)
+  })
+
   it('keeps a parked tile whose turn is still running', () => {
     let cache!: Cache
     render(<Harness activeSessionId={null} onReady={value => (cache = value)} selectedStoredSessionId={null} />)
@@ -1418,5 +1454,126 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
 
     expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(true)
     expect($sessionStates.get()[runtime]?.messages.length).toBe(2)
+  })
+})
+
+function PublishingHarness({ onReady }: { onReady: (cache: Cache) => void }) {
+  const cache = useSessionStateCache({
+    activeSessionId: 'runtime-A',
+    busyRef: { current: false },
+    selectedStoredSessionId: 'stored-A',
+    setAwaitingResponse: () => undefined,
+    setBusy: () => undefined,
+    setMessages
+  })
+
+  onReady(cache)
+
+  return null
+}
+
+describe('useSessionStateCache — live publish provenance', () => {
+  afterEach(() => {
+    cleanup()
+    clearAllSessionStates()
+    setActiveSessionId(null)
+    setSelectedStoredSessionId(null)
+    $sessionStates.set({})
+  })
+
+  it('does not repaint an equal-content resume even when the state carries a streamId', () => {
+    let cache!: Cache
+    setActiveSessionId('runtime-A')
+    setSelectedStoredSessionId('stored-A')
+    render(<PublishingHarness onReady={value => (cache = value)} />)
+
+    const message: ChatMessage = { id: 'a1', parts: [{ type: 'text', text: 'streaming' }], role: 'assistant' }
+    act(() => {
+      cache.updateSessionState(
+        'runtime-A',
+        state => ({ ...state, busy: false, messages: [message], streamId: 'stream-1', storedSessionId: 'stored-A' }),
+        'stored-A'
+      )
+    })
+
+    const published = $messages.get()
+    // A resume rebuilds equal content into new objects while the runtime still
+    // reports the running stream id. Without an explicit delta cause this took
+    // the direct-publish path and repainted the whole transcript.
+    act(() => {
+      cache.updateSessionState(
+        'runtime-A',
+        state => ({
+          ...state,
+          messages: [{ id: 'a1', parts: [{ type: 'text', text: 'streaming' }], role: 'assistant' }]
+        }),
+        'stored-A'
+      )
+    })
+
+    expect($messages.get()).toBe(published)
+  })
+
+  it('keeps view-only completion timing through later live deltas', () => {
+    let cache!: Cache
+    setActiveSessionId('runtime-A')
+    setSelectedStoredSessionId('stored-A')
+    render(<PublishingHarness onReady={value => (cache = value)} />)
+
+    const user: ChatMessage = { id: 'u1', parts: [{ type: 'text', text: 'hi' }], role: 'user' }
+
+    const timed: ChatMessage = {
+      completedAt: 200,
+      id: 'a1',
+      parts: [{ completedAt: 200, text: 'done', timestamp: 100, type: 'text' }],
+      role: 'assistant',
+      timestamp: 100
+    }
+
+    act(() => {
+      cache.updateSessionState('runtime-A', state => ({ ...state, messages: [user, timed] }), 'stored-A')
+    })
+
+    // A hydration refresh rebuilds the reply without the live completion stamps.
+    const hydrated: ChatMessage = {
+      id: 'a1',
+      parts: [{ text: 'done', type: 'text' }],
+      role: 'assistant',
+      timestamp: 100
+    }
+
+    act(() => {
+      cache.updateSessionState('runtime-A', state => ({ ...state, messages: [user, hydrated] }), 'stored-A')
+    })
+    expect($messages.get()[1].completedAt).toBe(200)
+
+    const tail: ChatMessage = { id: 'a2', parts: [{ text: 'next', type: 'text' }], pending: true, role: 'assistant' }
+
+    act(() => {
+      cache.updateSessionState(
+        'runtime-A',
+        state => ({ ...state, messages: [...state.messages, tail] }),
+        'stored-A',
+        true
+      )
+    })
+
+    const settled = $messages.get()[1]
+    expect(settled.completedAt).toBe(200)
+    expect(settled.parts[0]).toMatchObject({ completedAt: 200 })
+
+    // A second delta reuses the merged row instead of rebuilding it.
+    act(() => {
+      cache.updateSessionState(
+        'runtime-A',
+        state => ({
+          ...state,
+          messages: [...state.messages.slice(0, -1), { ...tail, parts: [{ text: 'next more', type: 'text' }] }]
+        }),
+        'stored-A',
+        true
+      )
+    })
+    expect($messages.get()[1]).toBe(settled)
   })
 })

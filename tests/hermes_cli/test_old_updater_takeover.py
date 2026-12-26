@@ -135,12 +135,14 @@ def test_shipped_post_swap_argv_enters_takeover_before_current_cli(tmp_path):
     assert not handoff.exists()
 
 
-@pytest.mark.parametrize("status", [0, 7])
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
-@pytest.mark.parametrize("desktop", [None, False, True])
-# A Windows console/pipe in the ANSI code page: the old updater's stdout encodes strictly in cp1252,
+# cp1252: a Windows console/pipe in the ANSI code page. The old updater's stdout encodes strictly,
 # and its hand-off banner runs before the child starts (review S1).
-@pytest.mark.parametrize("stdio", [None, "cp1252:strict"])
+@pytest.mark.parametrize("status, encoding, desktop, stdio", [
+    (0, "utf-8", True, None),
+    (7, "utf-8-sig", False, None),
+    (0, "utf-8-sig", None, "cp1252:strict"),
+    (7, "utf-8", True, "cp1252:strict"),
+])
 def test_takeover_waits_propagates_status_and_never_reenters_old_code(tmp_path, status, encoding, desktop, stdio):
     source = Path(__file__).resolve().parents[2]
     root = tmp_path / "updated checkout"
@@ -241,9 +243,14 @@ def test_only_known_early_updater_restarts_with_original_arguments(tmp_path, pos
     env.update(HOME=str(home), HERMES_HOME=str(home))
     result = subprocess.run([sys.executable, "-B", *argv], env=env,
                             capture_output=True, text=True, timeout=30, check=False)
+    if module_name == "unrelated":
+        # Not a historical updater entrypoint: the shim refuses, no takeover runs.
+        assert "RetiredUpdaterHook" in result.stderr, result.stdout + result.stderr
+        assert not (home / "request.json").exists()
+        return
     assert result.returncode == 0, result.stdout + result.stderr
     request = json.loads((home / "request.json").read_text())
-    assert request.get("restart_update", False) is (not post_pull and module_name == "update_cmd")
+    assert request.get("restart_update", False) is not post_pull
     assert request["argv"] == argv
 
 

@@ -58,6 +58,15 @@ immediately. `--spawn` / `perf:serve` launch with their own `--user-data-dir`
 and their own `--remote-debugging-port`. Synthetic scenarios drive `$messages`
 directly via `window.__PERF_DRIVE__`, so no LLM credits are spent.
 
+The isolated home is seeded from `~/.hermes` (`config.yaml`, `.env`, `auth.json`)
+so it skips onboarding, with every messaging platform written back as
+`enabled: false` in canonical and overriding shorthand blocks (`lib/seed-home.mjs`),
+without changing unrelated YAML scalar values. Its gateway must never open a second
+Telegram/Discord/iMessage connection: a platform sidecar on a fixed port would
+reap the live gateway's and steal inbound messages. The first Electron spawn uses
+Desktop's normal display selector, including NVIDIA, X11 overrides and forwarded
+displays, so a platform-selection relaunch cannot contend for the CDP port.
+
 ## Scenarios
 
 | scenario | tier | measures | replaces |
@@ -67,6 +76,8 @@ directly via `window.__PERF_DRIVE__`, so no LLM credits are spent.
 | `keystroke` | ci | composer keystroke → paint latency | measure-latency, profile-typing, leak-typing |
 | `transcript` | ci | large-transcript mount + paint cost | (new) |
 | `render-churn` | ci | per-component render attribution + store churn while N tabs stream | (new) |
+| `idle-poll` | ci | quiet (non-streaming) idle commits, renders, unexpected mounts/remounts, atom churn, and long tasks across poll + focus-return | (new) |
+| `scroll` | ci | transcript scroll frame pacing (p95/p99, slow frames) + scroll & composer (`ChatBar`/`PortalComposer`) render attribution | (new) |
 | `idle-cost` | report | busy-but-silent tiles: idle commit rate, + fps while resizing / typing | (new) |
 | `right-pane` | report | file tree + persistent xterm tabs under chat/terminal output and split dragging | (new) |
 | `cold-start` | cold | launch → CDP → driver → first paint (fresh spawn/run) | (new) |

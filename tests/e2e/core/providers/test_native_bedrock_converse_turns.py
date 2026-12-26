@@ -12,7 +12,9 @@ fixture; each test asserts one property of the wire requests, ``state.db`` rows 
 from __future__ import annotations
 
 import json
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Callable
 
@@ -29,6 +31,7 @@ from tests.fakes.providers.bedrock_converse import (
 )
 
 MODEL = "deepseek.v3-v1:0"
+CONTEXT_LENGTH = 64_000
 
 # Red on current main for a tracked, open bug: key -> (the bug's own failure-message pattern, reason).
 KNOWN: dict[str, tuple[str, str]] = {
@@ -51,11 +54,13 @@ FINAL_B2 = "Still PELICAN-5501 after the resume."
 SUMMARY_TOKEN = "SUMMARY-OK-BEDROCK"
 FINAL_C = "Compaction scenario finished: DONE-C."
 COMPACTION_FILES = 8
+OVER_TRIGGER_AT = 6  # main request whose reply crosses the compaction trigger
+WINDOW_FULL_AT = 7  # main request whose reply leaves no room to send another without compacting
 
 
 def _home(root: Path, fake: FakeBedrock, extra_config: dict[str, Any] | None = None) -> NativeHome:
     """Bedrock home: fake static creds in the profile .env (the chain Hermes loads), endpoint via env."""
-    nh = make_home(root, {"provider": "bedrock", "default": MODEL, "context_length": 64000},
+    nh = make_home(root, {"provider": "bedrock", "default": MODEL, "context_length": CONTEXT_LENGTH},
                    env_file={"AWS_ACCESS_KEY_ID": ACCESS_KEY, "AWS_SECRET_ACCESS_KEY": SECRET_KEY,
                              "AWS_REGION": REGION},
                    extra_config=extra_config)
@@ -102,17 +107,24 @@ def _scenario_resume(root: Path) -> dict[str, Any]:
 
 
 def _compaction_responder(root: Path) -> Callable[[dict[str, Any]], Turn]:
-    """Main turns (with toolConfig) read files and report huge input usage; aux calls are summaries."""
+    """Main turns (with toolConfig) read files and report huge input usage; aux calls are summaries.
+
+    The summary is written in the background and a request that still fits the window does not wait for it,
+    so the first summary is held until that request arrives: the order is the same on every run."""
     main_calls: list[int] = []
+    sent_while_summarizing = threading.Event()
 
     def respond(rec: dict[str, Any]) -> Turn:
         if "toolConfig" not in rec["body"]:
+            sent_while_summarizing.wait(timeout=60)
             return Turn([Text(f"## Goal\nRead the files ({SUMMARY_TOKEN}).\n## Progress\n- files read so far\n")],
                         input_tokens=600)
         main_calls.append(1)
         n = len(main_calls)
+        if n > OVER_TRIGGER_AT:
+            sent_while_summarizing.set()
         # Small usage first so the transcript is long enough to compact, then far past the threshold.
-        usage = 40_000 if n >= 6 else 3_000
+        usage = CONTEXT_LENGTH if n == WINDOW_FULL_AT else 40_000 if n >= OVER_TRIGGER_AT else 3_000
         if n <= COMPACTION_FILES:
             return Turn([Reasoning(f"Step {n}: read f{n}.txt next and keep going through the list."),
                          ToolUse("read_file", {"path": str(root / "project" / f"f{n}.txt")})], input_tokens=usage)
@@ -296,12 +308,17 @@ def test_compaction_in_reasoning_session_keeps_every_request_converse_valid(runs
     _accepted(requests)  # tool pairs, signatures and final-assistant thinking checked on every request
     summaries = [i for i, r in enumerate(requests) if r["op"] == "Converse" and "toolConfig" not in r["body"]]
     assert summaries, "compaction never called the summarizer over Converse"
-    after = [r for r in _main(requests[summaries[0] + 1:])]
-    assert after, "no main request after the compaction summary"
-    before_len = max(len(r["body"]["messages"]) for r in _main(requests[:summaries[0]]))
-    assert all(SUMMARY_TOKEN in _blob(r) for r in after), "a post-compaction request lost the summary"
-    assert len(after[0]["body"]["messages"]) < before_len, "compaction did not shrink the wire history"
-    last = after[-1]["body"]["messages"]
+    mains = _main(requests)
+    histories = [r["body"]["messages"] for r in mains]
+    # Uncompacted up to the request that fills the window (the summary is still being written), compacted after it.
+    assert [SUMMARY_TOKEN in _blob(r) for r in mains] == [i >= WINDOW_FULL_AT for i in range(COMPACTION_FILES + 1)], (
+        "a request went out without the summary after the window filled up, or waited for it before")
+    for step, (sent, following) in zip(mains, pairwise(histories[:WINDOW_FULL_AT])):
+        assert following[:-1] == [*sent, {"role": "assistant", "content": step["emitted"]}], (
+            "history was dropped before the summary replaced it")
+        assert list(_results(following[-1])) == [use["toolUseId"] for use in _tool_uses(step["emitted"])]
+    assert len(histories[WINDOW_FULL_AT]) < len(histories[WINDOW_FULL_AT - 1]), "compaction did not shrink the wire history"
+    last = histories[-1]
     # The open tool loop's final assistant turn still leads with the signed reasoning Bedrock issued.
     assert "reasoningContent" in last[-2]["content"][0] and _results(last[-1]), last[-2:]
 

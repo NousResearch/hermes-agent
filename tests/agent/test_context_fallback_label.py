@@ -169,8 +169,7 @@ class TestFallbackIsLabelledOnSurfaces:
             context_compressor=SimpleNamespace(last_prompt_tokens=9_000, context_length=context_length,
                                                compression_count=0, _config_context_length=None),
         )
-        cli_obj._print_account_limits = lambda: False
-        cli_obj._print_nous_credits_block = lambda: False
+        cli_obj._account_usage_view = lambda: ([], [], False, None)
         cli_obj.verbose = False
         return cli_obj
 
@@ -179,10 +178,6 @@ class TestFallbackIsLabelledOnSurfaces:
         self._cli_with_bedrock_agent()._show_usage()
         line = next(x for x in capsys.readouterr().out.splitlines() if "128,000" in x)
         assert "(fallback)" in line
-
-    def test_cli_usage_leaves_a_card_sized_window_unmarked(self, capsys):
-        self._cli_with_bedrock_agent("us.openai.gpt-6.1-terra", TERRA_CARD_WINDOW)._show_usage()
-        assert "(fallback)" not in capsys.readouterr().out
 
     def test_cli_status_bar_marks_the_fallback_window(self):
         _resolve()

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $composerAttachments, addComposerAttachment, type ComposerAttachment, mainComposerScope } from './composer'
@@ -5,23 +6,24 @@ import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
   clearQueuedPrompts,
-  dequeueQueuedPrompt,
   enqueueQueuedPrompt,
   getFrozenQueuedTransport,
   getQueuedPrompts,
   isQueueParked,
+  isSteerableEntry,
   migrateQueuedPrompts,
   parkQueuedPrompts,
   promoteQueuedPrompt,
   queuedSubmissionId,
+  reconcileOwnerQueueHold,
   removeQueuedPrompt,
+  removeSentQueuedPrompt,
   resetFrozenQueuedTransportsForTests,
   resolveQueuedPromptTransport,
   shouldAutoDrain,
   simulateComposerQueueReloadForTests,
   unparkQueuedPrompts,
-  updateQueuedPrompt,
-  updateQueuedPromptText
+  updateQueuedPrompt
 } from './composer-queue'
 
 const SESSION_KEY = 'session-abc'
@@ -44,6 +46,15 @@ function stubRevokeObjectURL() {
 }
 
 describe('composer queue store', () => {
+  it('keeps edits and new arrivals while acknowledging the popped snapshot', () => {
+    const enqueue = (text: string) => enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text })!
+    const sent = [enqueue('one'), enqueue('two')]
+    updateQueuedPrompt(SESSION_KEY, sent[1]!.id, { text: 'edited' })
+    enqueue('late')
+    removeSentQueuedPrompt(SESSION_KEY, sent)
+    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['edited', 'late'])
+  })
+
   beforeEach(() => {
     window.localStorage.removeItem(QUEUE_STORAGE_KEY)
     $queuedPromptsBySession.set({})
@@ -117,15 +128,6 @@ describe('composer queue store', () => {
     expect(revokeObjectURL).not.toHaveBeenCalledWith(newUrl)
   })
 
-  it('queues prompts in FIFO order', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'first' })
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'second' })
-
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('first')
-    expect(dequeueQueuedPrompt(SESSION_KEY)?.text).toBe('second')
-    expect(dequeueQueuedPrompt(SESSION_KEY)).toBeNull()
-  })
-
   it('clones attachments when queueing', () => {
     const source = [attachment('a-1')]
     const queued = enqueueQueuedPrompt(SESSION_KEY, { attachments: source, text: 'check clones' })
@@ -133,20 +135,6 @@ describe('composer queue store', () => {
     expect(queued).not.toBeNull()
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).toEqual(source[0])
     expect(getQueuedPrompts(SESSION_KEY)[0]?.attachments[0]).not.toBe(source[0])
-  })
-
-  it('updates and removes queued entries by id', () => {
-    const first = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft one' })
-    const second = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'draft two' })
-
-    expect(first).not.toBeNull()
-    expect(second).not.toBeNull()
-
-    expect(updateQueuedPromptText(SESSION_KEY, first!.id, 'draft one edited')).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft one edited', 'draft two'])
-
-    expect(removeQueuedPrompt(SESSION_KEY, first!.id)).toBe(true)
-    expect(getQueuedPrompts(SESSION_KEY).map(entry => entry.text)).toEqual(['draft two'])
   })
 
   it('promotes a queued entry to the front', () => {
@@ -189,16 +177,6 @@ describe('composer queue store', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
     expect($queuedPromptsBySession.get()[SESSION_KEY]).toBeUndefined()
     expect(window.localStorage.getItem(QUEUE_STORAGE_KEY)).toBeNull()
-  })
-
-  it('persists queue entries into local storage', () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'persist me' })
-
-    const raw = window.localStorage.getItem(QUEUE_STORAGE_KEY)
-    expect(raw).toBeTruthy()
-
-    const parsed = JSON.parse(String(raw)) as Record<string, { text: string }[]>
-    expect(parsed[SESSION_KEY]?.[0]?.text).toBe('persist me')
   })
 })
 
@@ -282,6 +260,34 @@ describe('parked queue sessions', () => {
     expect(isQueueParked(SESSION_KEY)).toBe(true)
   })
 
+  // HADESK-57: the owner runs its own queued rows. Unless it holds them on a Stop (its snapshots
+  // carry `queue_held`), the panel must not say "paused" while the next one runs.
+  it('never parks a queue of owner rows the owner will run anyway', () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-legacy': [owned] })
+
+    expect(parkQueuedPrompts('owner-legacy')).toBe(false)
+    expect(isQueueParked('owner-legacy')).toBe(false)
+  })
+
+  it("mirrors the owner's queue hold, and lifts only the park it made", () => {
+    const owned = { attachments: [], id: 'adm-1', queuedAt: 0, serverStatus: 'queued', text: 'next' }
+    $queuedPromptsBySession.set({ 'owner-holds': [owned] })
+
+    reconcileOwnerQueueHold('owner-holds', true)
+    expect(isQueueParked('owner-holds')).toBe(true)
+
+    // Resumed on the owner (another window's Resume, or new input): every window flows again.
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(false)
+
+    // A park this window made for its own entries is not the owner's to lift.
+    enqueueQueuedPrompt('owner-holds', { attachments: [], text: 'local' })
+    parkQueuedPrompts('owner-holds')
+    reconcileOwnerQueueHold('owner-holds', false)
+    expect(isQueueParked('owner-holds')).toBe(true)
+  })
+
   it('unparks explicitly', () => {
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'held back' })
     parkQueuedPrompts(SESSION_KEY)
@@ -343,6 +349,17 @@ describe('hidden entries', () => {
       { text: '[setup] links opened', displayKind: 'hidden' },
       { text: 'Start without connections.', displayKind: undefined }
     ])
+  })
+})
+
+describe('steerable entries', () => {
+  const entry = { attachments: [], text: 'next prompt' }
+
+  it('does not steer a quote reply, but steers the same words without one', () => {
+    const replyTo = { author: 'user' as const, excerpt: 'the earlier question', messageId: 'user-1' }
+
+    expect(isSteerableEntry({ ...entry, replyTo })).toBe(false)
+    expect(isSteerableEntry(entry)).toBe(true)
   })
 })
 
@@ -537,11 +554,6 @@ describe('composer queue terminal payload persistence', () => {
     expect(getFrozenQueuedTransport(first!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(second!.id)).toBeDefined()
 
-    const dequeued = dequeueQueuedPrompt(SESSION_KEY)
-
-    expect(dequeued?.id).toBe(second!.id)
-    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
-
     const third = enqueueQueuedPrompt(SESSION_KEY, {
       attachments: [],
       text: TERMINAL_CHIP_DRAFT,
@@ -551,6 +563,7 @@ describe('composer queue terminal payload persistence', () => {
 
     clearQueuedPrompts(SESSION_KEY)
 
+    expect(getFrozenQueuedTransport(second!.id)).toBeUndefined()
     expect(getFrozenQueuedTransport(third!.id)).toBeUndefined()
     expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
   })

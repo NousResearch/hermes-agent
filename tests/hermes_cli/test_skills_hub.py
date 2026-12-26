@@ -81,6 +81,26 @@ def _capture(source_filter: str = "all") -> str:
 
 
 
+@pytest.mark.parametrize("disabled", ["brief", "office/brief"])
+def test_list_disabled_duplicates_by_name_or_path(tmp_path, monkeypatch, disabled):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    for category in ("office", "personal"):
+        folder = tmp_path / "skills" / category / "brief"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text(
+            f"---\nname: brief\ndescription: Summarize {category} notes\n---\nSummarize {category} notes.",
+            encoding="utf-8",
+        )
+    (tmp_path / "config.yaml").write_text(f"skills:\n  disabled: [{disabled}]\n", encoding="utf-8")
+
+    listing = _capture("local")
+    assert "disabled" in next(line for line in listing.splitlines() if "office/brief" in line)
+    sink = StringIO()
+    do_list(source_filter="local", enabled_only=True, console=Console(file=sink, width=120))
+    assert "office/brief" not in sink.getvalue()
+    assert ("personal/brief" in sink.getvalue()) == (disabled == "office/brief")
+
+
 def test_do_list_platform_env_is_ignored(three_source_env, monkeypatch):
     """`hermes skills list` reads the active profile's config via
     HERMES_HOME (swapped by -p), so it must NOT pass a platform arg to

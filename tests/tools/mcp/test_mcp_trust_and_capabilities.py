@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -185,3 +186,50 @@ def test_disabled_server_in_config_never_spawns(hermes_home, tmp_path: Path) -> 
     assert not boot_marker.exists()
     assert "off" not in mcp_servers_ready()
     assert not register_mcp_servers({"off": stdio_server_config(extra={"enabled": False})})
+
+
+def test_schema_cache_ttl_only_expires_positive_server_hint(hermes_home, monkeypatch) -> None:
+    import tools.mcp.schema as mcp_schema
+
+    now = [1000.0]
+    monkeypatch.setattr(mcp_schema, "time", SimpleNamespace(time=lambda: now[0]))
+    fp = "ttl-fp"
+
+    # No server hint: entry stays valid until the config fingerprint changes.
+    write_cache_entry("ttl_srv", fp, tools=[{"name": "t"}])
+    assert get_cached_entry("ttl_srv", fp) is not None
+    now[0] += 10_000.0
+    assert get_cached_entry("ttl_srv", fp) is not None
+
+    # Explicit wire ttlMs: 0 is an immediate miss.
+    write_cache_entry("ttl_srv", fp, tools=[{"name": "t"}], ttl_ms=0)
+    assert get_cached_entry("ttl_srv", fp) is None
+
+    # Positive hint expires once elapsed reaches it.
+    write_cache_entry("ttl_srv", fp, tools=[{"name": "t"}], ttl_ms=1000)
+    assert get_cached_entry("ttl_srv", fp) is not None
+    now[0] += 1.0
+    assert get_cached_entry("ttl_srv", fp) is None
+
+
+def test_list_cache_hints_only_recorded_when_server_sent_them() -> None:
+    import asyncio
+
+    from mcp.types import ListToolsResult
+
+    from tools.mcp.connection import _paginate_full_list
+
+    def _meta(result) -> dict:
+        async def list_method():
+            return result
+
+        meta: dict = {}
+        asyncio.run(_paginate_full_list(list_method, "tools", "hint_srv", cache_meta_out=meta))
+        return meta
+
+    # mcp 2.x models default ttl_ms=0 / cache_scope="private": not server hints.
+    assert _meta(ListToolsResult(tools=[])) == {}
+    assert _meta(ListToolsResult.model_validate({"tools": []})) == {}
+    assert _meta(ListToolsResult.model_validate(
+        {"tools": [], "ttlMs": 0, "cacheScope": "public"}
+    )) == {"ttl_ms": 0, "cache_scope": "public"}

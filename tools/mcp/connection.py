@@ -186,7 +186,9 @@ class MCPServerTask:
         return "url" in self._config
 
     def _is_recycled_stdio(self) -> bool:
-        return not self._is_http() and self._recycled_reason is not None
+        # Covers every transport: a session recycled on idle_timeout_seconds / max_lifetime_seconds
+        # (HTTP/SSE included) keeps its registered tools and wakes on the next call.
+        return self._recycled_reason is not None
 
     def _advance_generation(self) -> int:
         self._generation = getattr(self, "_generation", 0) + 1
@@ -201,7 +203,9 @@ class MCPServerTask:
         self._advance_generation()
 
     def _stdio_recycle_deadlines(self):
-        if self._is_http() or self._rpc_lock.locked():
+        # Never recycle under a call: parallel HTTP calls release the RPC lock before they run,
+        # so also stay alive while any inflight task is pending.
+        if self._rpc_lock.locked() or any(not t.done() for t in self._inflight_tasks):
             return []
         limits = (
             (self._lifecycle_started_at, self._max_lifetime_seconds, "max_lifetime_seconds"),
@@ -741,7 +745,7 @@ class MCPServerTask:
             return False
         if lifecycle_reason == "recycle":
             logger.info(
-                "MCP server '%s': stdio session recycled after %s; waiting for lazy reconnect",
+                "MCP server '%s': session recycled after %s; waiting for lazy reconnect",
                 self.name,
                 self._recycled_reason,
             )
@@ -805,7 +809,7 @@ class MCPServerTask:
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
             logger.warning(
-                "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
+                "MCP server '%s': lazy reconnect after session recycle failed, marking unavailable while retrying: %s: %s",
                 self.name,
                 type(root).__name__,
                 root,
@@ -1111,7 +1115,7 @@ class MCPServerTask:
         try:
             async with transport_cm as streams:
                 async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
-                    return await self._serve_session(session, connect_timeout, label)
+                    return await self._serve_session(session, connect_timeout, label, mark_lifecycle=True)
         except BaseExceptionGroup as eg:
             return self._reconnect_or_reraise_group(eg)
 
@@ -1541,6 +1545,21 @@ def sdk_httpx():
     return None
 
 
+def _server_sent_hint(result, snake: str, camel: str):
+    """Return a SEP-2549 cache hint only when the server actually sent it.
+
+    mcp 2.x result models declare ``ttl_ms=0`` / ``cache_scope="private"`` as Pydantic defaults,
+    so reading the attribute unconditionally records SDK defaults as if the server had sent
+    them (a recorded ``ttl_ms=0`` expires every schema cache entry immediately).
+    """
+    if isinstance(result, dict):
+        return result.get(snake, result.get(camel))
+    fields = getattr(result, "model_fields_set", None)
+    if isinstance(fields, (set, frozenset)) and snake not in fields and camel not in fields:
+        return None
+    return mcp_field(result, snake, camel)
+
+
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                               cache_meta_out: Optional[dict] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
@@ -1575,7 +1594,7 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                 result = await list_method(cursor=cursor)
         if cache_meta_out is not None and not items:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
-                hint = mcp_field(result, snake, camel)
+                hint = _server_sent_hint(result, snake, camel)
                 if hint is not None:
                     cache_meta_out[key] = hint
         items.extend(getattr(result, items_attr, None) or [])

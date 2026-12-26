@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -18,7 +19,7 @@ from tests.tools.mcp.fixtures import (
 )
 from tools.mcp.errors import _resolve_client_cert
 from tools.mcp.manager import MCPManager, discover_mcp_tools, get_mcp_status, mcp_servers_ready, register_mcp_servers
-from tools.mcp.models import get_runtime_store
+from tools.mcp.models import _resolve_server_key, get_runtime_store
 from tools.mcp.runtime import reconcile_mcp_servers_with_config, refresh_live_mcp_server_tools
 from tools.registry import registry
 from tools.toolsets import resolve_toolset
@@ -521,3 +522,58 @@ def test_http_header_auth_401_park_wake_reconcile_and_lazy_connect(hermes_home) 
         hermes_home.write_config({"mcp_servers": {}}, merge=False)
         reconcile_mcp_servers_with_config()
         assert registry.get_entry("mcp__auth_park__read_item") is None
+
+
+def test_http_idle_recycle_closes_session_and_wakes_on_next_call() -> None:
+    def _server(name: str):
+        return get_runtime_store().servers.get(_resolve_server_key(name))
+
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({
+            "idle": {"url": srv.url, "trust": "full", "idle_timeout_seconds": 1},
+        })
+        first = _call("mcp__idle__read_item", {"item_id": "a1"})
+        assert json.loads(first["result"])["item_id"] == "a1"
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            recycled = _server("idle")
+            if recycled is not None and recycled._recycled_reason:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("HTTP session did not recycle after idle_timeout_seconds")
+        assert recycled._recycled_reason == "idle_timeout_seconds"
+        assert recycled.session is None
+        assert recycled._is_recycled_stdio()
+
+        # Tools stay registered while recycled; the next call wakes a fresh session.
+        assert registry.get_entry("mcp__idle__read_item") is not None
+        second = _call("mcp__idle__read_item", {"item_id": "b2"})
+        assert json.loads(second["result"])["item_id"] == "b2"
+        woken = _server("idle")
+        assert woken.session is not None
+        assert woken._recycled_reason is None
+
+
+def test_http_idle_recycle_skips_while_call_inflight() -> None:
+    with RunningFakeHttpMcpServer() as srv:
+        assert register_mcp_servers({
+            "idle_guard": {"url": srv.url, "trust": "full", "idle_timeout_seconds": 1},
+        })
+        _call("mcp__idle_guard__read_item", {"item_id": "g1"})
+        server = get_runtime_store().servers.get(_resolve_server_key("idle_guard"))
+        assert server is not None
+
+        # Parallel HTTP calls release the RPC lock before they run; a pending inflight task
+        # must still shield the session from recycling past idle_timeout_seconds.
+        class _Pending:
+            def done(self) -> bool:
+                return False
+
+        server._inflight_tasks.add(_Pending())
+        server._last_tool_call_at = time.monotonic() - 100.0
+        assert server._stdio_recycle_deadlines() == []
+        assert server._stdio_recycle_reason() is None
+        assert server._recycle_if_due() is False
+        assert server._recycled_reason is None

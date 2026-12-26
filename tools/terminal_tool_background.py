@@ -55,6 +55,62 @@ _AUTO_BACKGROUND_NOTE = (
     "process). Do NOT re-run it. Use process_manage (poll/log/wait/kill, session_id above) to check it."
 )
 
+_PROMOTED_NOTE = (
+    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
+    "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
+    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
+    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
+)
+
+_PROMOTED_NOTE_WAIT_ONLY = (
+    "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
+    "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
+)
+
+_PROMOTED_SLEEP_NOTE = (
+    "This command starts with a {seconds}s sleep, which would have blocked the foreground turn. It was "
+    "started as a tracked background process with notify_on_complete=true instead. Do NOT re-run it. Its "
+    "completion arrives as a notification; if you need it sooner, block on it with "
+    "process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
+)
+
+_PROMOTED_SLEEP_NOTE_WAIT_ONLY = (
+    "This command starts with a {seconds}s sleep, which would have blocked the foreground turn. It was "
+    "started as a tracked background process instead. Do NOT re-run it. This session cannot receive "
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
+)
+
+
+def _with_promoted_note(result_json: str, requested_timeout: int, cap: int) -> str:
+    """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
+    note only promises a notification when the spawn actually kept notify_on_complete (finite sessions
+    such as one-shot runners cannot route one back; the spawn already said so and cleared the flag)."""
+    try:
+        data = json.loads(result_json)
+    except (TypeError, ValueError):
+        return result_json
+    if not isinstance(data, dict) or data.get("error"):
+        return result_json
+    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
+    data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=cap)
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _with_promoted_sleep_note(result_json: str, seconds: int) -> str:
+    """Attach the long-foreground-sleep promotion note to a spawn result (unchanged on error)."""
+    try:
+        data = json.loads(result_json)
+    except (TypeError, ValueError):
+        return result_json
+    if not isinstance(data, dict) or data.get("error"):
+        return result_json
+    template = _PROMOTED_SLEEP_NOTE if data.get("notify_on_complete") else _PROMOTED_SLEEP_NOTE_WAIT_ONLY
+    data["promoted_from_foreground_sleep"] = template.format(seconds=seconds)
+    return json.dumps(data, ensure_ascii=False)
+
 _ASYNC_UNSUPPORTED_NOTE = (
     'notify_on_complete / watch_patterns are not available in this session — it cannot receive '
     'an async completion after the turn ends (a one-shot runner such as `hermes -z`, a /bg '

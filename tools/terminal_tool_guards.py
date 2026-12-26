@@ -490,6 +490,29 @@ def _approval_identity(command: str) -> tuple:
     )
 
 
+_SLEEP_DURATION_UNITS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+FOREGROUND_SLEEP_AUTO_BACKGROUND_SECONDS = 60
+
+
+def foreground_sleep_seconds(command: str) -> Optional[int]:
+    """Whole seconds of a long leading `sleep N` foreground command, else None.
+
+    A foreground sleep blocks the turn while nothing else runs; a long one is promoted to a
+    tracked background process (like an over-cap timeout) so the call returns at once and the
+    session is notified on exit. Only a single-line command beginning with `sleep <duration>`
+    qualifies; loops, conditionals and sleeps inside scripts stay foreground on purpose.
+    """
+    if not isinstance(command, str) or "\n" in command or "\r" in command:
+        return None
+    if _looks_like_help_or_version_command(command):
+        return None
+    match = re.match(r"^\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=$|[\s;&|])", command)
+    if match is None:
+        return None
+    seconds = int(float(match.group(1)) * _SLEEP_DURATION_UNITS[match.group(2)])
+    return seconds if seconds >= FOREGROUND_SLEEP_AUTO_BACKGROUND_SECONDS else None
+
+
 def trailing_amp_background_command(command: str) -> str | None:
     """The command without its trailing `&` when that `&` is its ONLY backgrounding, else None.
 

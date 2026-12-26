@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { clearNotifications, notify } from '@/store/notifications'
 import { stubResizeObserver } from '@/test/jsdom'
 
-import { NotificationStack } from './notifications'
+import { InlineNotice, NotificationStack } from './notifications'
 
 beforeAll(stubResizeObserver)
 
@@ -45,5 +45,37 @@ describe('toast titles', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.queryByText('It failed')).toBeNull())
     expect(onClick).toHaveBeenCalledOnce()
+  })
+})
+
+// The shell sets user-select: none on <body>; only [data-selectable-text] opts back in (styles.css).
+describe('error text people copy into a bug report', () => {
+  afterEach(() => {
+    cleanup()
+    clearNotifications()
+  })
+
+  it('keeps a toast title, message and inline notice selectable, but not their buttons', () => {
+    notify({
+      durationMs: 0,
+      id: 'err',
+      kind: 'error',
+      message: 'ECONNREFUSED 127.0.0.1:9119',
+      title: 'Gateway unreachable'
+    })
+    render(
+      <>
+        <NotificationStack />
+        <InlineNotice kind="error" title="Save failed">
+          disk full
+        </InlineNotice>
+      </>
+    )
+
+    for (const text of ['Gateway unreachable', 'ECONNREFUSED 127.0.0.1:9119', 'Save failed', 'disk full']) {
+      expect(screen.getByText(text).closest('[data-selectable-text="true"]'), text).not.toBeNull()
+    }
+
+    expect(screen.getByRole('button', { name: /Dismiss/ }).closest('[data-selectable-text="true"]')).toBeNull()
   })
 })

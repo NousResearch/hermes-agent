@@ -374,6 +374,7 @@ export async function extractBridgeEvent({
   downloadMedia,
   writeMediaFile,
   cacheDirs = {},
+  maxMediaBytes = 0,
   lookupQuotedMedia,
 }) {
   const messageContent = getMessageContent(msg);
@@ -427,10 +428,19 @@ export async function extractBridgeEvent({
 
   const mediaFailures = [];
 
+  // Same cap as the Python cache helpers (gateway.max_inbound_media_bytes; 0 = no cap).
+  const checkMediaSize = (size) => {
+    if (maxMediaBytes > 0 && Number(size) > maxMediaBytes) {
+      throw new Error(`payload is too large (${size} bytes > ${maxMediaBytes} bytes)`);
+    }
+  };
+
   const saveMedia = async ({ mediaMessage, dir, prefix, fallbackExt, fileName: name, type }) => {
     if (!downloadMedia) return;
     try {
+      checkMediaSize(mediaMessage?.fileLength); // declared size: refuse before downloading
       const buf = await downloadMedia(msg);
+      checkMediaSize(buf.length);
       const ext = mediaExtForMime(mediaMessage?.mimetype, fallbackExt);
       const writer = writeMediaFile || defaultWriteMediaFile;
       const saved = await writer({ buffer: buf, dir, prefix, ext, fileName: name });

@@ -315,9 +315,11 @@ class StoreHolder:
     _WRITE_RETRY_SLOW_MIN_S, _WRITE_RETRY_SLOW_MAX_S = 0.250, 1.000
     # PASSIVE WAL checkpoint every N successful writes.
     _CHECKPOINT_EVERY_N_WRITES = 50
-    # Bounded FTS ``'merge'`` (ms of lock each) instead of ``'optimize'`` (9-18s per index on a 10GB
-    # DB, longer than a writer's patience); up to _COMMANDS_PER_PASS per index, stopping on no-progress.
-    _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 500, 4
+    # Bounded FTS ``'merge'`` instead of ``'optimize'`` (9-18s per index on a 10GB DB, longer than a
+    # writer's patience): each command merges at most 32 output pages (a few ms of lock, re-acquired
+    # per command so writers interleave mid-pass); up to _COMMANDS_PER_PASS per index, stopping on
+    # no-progress.
+    _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 32, 4
     # Accounting workers retire when idle so a bound-method target can't keep an abandoned holder alive.
     _TOKEN_WRITER_IDLE_SECONDS = 30.0
     # Set by the backend on the holder that replaces one the shutdown sweep closed under a live handle.

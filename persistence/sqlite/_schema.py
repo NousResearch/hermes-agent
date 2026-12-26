@@ -1884,7 +1884,8 @@ def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_command
     once per instance) so a merge acts on ANY level with >= 2 segments; at the default
     4 a fragmented index cannot converge. Up to *max_commands* per index, stopping on
     the no-progress signal ``total_changes`` delta < 2 (the INSERT itself is 1). Each
-    command is its own implicit transaction, so processes interleave mid-pass. Missing
+    command is its own implicit transaction and the writer mutex is re-acquired per
+    command, so both processes and in-process writers interleave mid-pass. Missing
     tables are skipped (optimize_fts_storage drops + backfills them live); other SQLite
     errors propagate. Returns commands executed."""
     _positive_int("max_pages", max_pages)
@@ -1893,19 +1894,26 @@ def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_command
     _positive_int("max_commands", max_commands)
     executed = 0
     with holder._lock:
-        conn = holder._conn
-        if conn is None:
+        if holder._conn is None:
             return 0
-        for tbl in _present_fts_tables(holder):
-            if not holder._fts_usermerge_floor_applied:
-                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
-            for _ in range(max_commands):
+        tables = _present_fts_tables(holder)
+    floor_applied_this_pass: set[str] = set()
+    for tbl in tables:
+        for _ in range(max_commands):
+            with holder._lock:
+                conn = holder._conn
+                if conn is None:
+                    return executed
+                if not holder._fts_usermerge_floor_applied and tbl not in floor_applied_this_pass:
+                    conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
+                    floor_applied_this_pass.add(tbl)
                 before = conn.total_changes
                 conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
                 executed += 1
-                if conn.total_changes - before < 2:
-                    break
-        holder._fts_usermerge_floor_applied = True
+                progressed = conn.total_changes - before >= 2
+            if not progressed:
+                break
+    holder._fts_usermerge_floor_applied = True
     return executed
 
 

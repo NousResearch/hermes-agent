@@ -16,6 +16,7 @@ import logging
 import queue
 import threading
 import time
+from collections import deque
 
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NO_ANSWER, NOT_SENT, RESUME_KEY_MISMATCH,
                                        GatewayClientError, GatewayRPCError, cli_reply_surface)
@@ -127,6 +128,8 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
+        # The reader can close a blocking modal while the CLI worker cannot drain events.
+        self.settled_approvals: deque[tuple] = deque(maxlen=_REMEMBERED_ROWS)
         # The next-prompt suggestion's track (``hermes_cli.prompt_suggestion``), advanced here on the loop
         # thread so it sees every turn frame whichever consumer reads it; listeners repaint the composer.
         self.prompt_suggestion = prompt_suggestion.EMPTY_PROMPT_SUGGESTION
@@ -222,6 +225,8 @@ class SessionState:
             nested = payload.get("usage")
             flat = isinstance(payload.get("api_calls"), int) or not isinstance(nested, dict)
             self.apply_usage(payload if flat else nested)
+        elif kind == "approval.settled" and isinstance(payload, dict):
+            self.settled_approvals.append((payload.get("execution_generation"), payload.get("prompt_id")))
         elif kind == "request.cancel" and isinstance(payload, dict):
             for listener in list(self.request_listeners):
                 listener(payload)

@@ -2218,7 +2218,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # An active native stream that this content finalizes IS the final
             # message: seal it instead of posting a duplicate.
             stream_result = await self._try_finalize_stream(chat_id, content, metadata)
-            if stream_result is not None:
+            if isinstance(stream_result, str):
+                # The stream already holds the prefix. Route only the continuation
+                # through normal chunking, thread tracking and status cleanup.
+                content = stream_result
+                reply_to = None  # resolve the same thread as _stream_key
+            elif stream_result is not None:
                 return stream_result
             formatted = self.format_message(content)
             if not formatted or not formatted.strip():
@@ -2453,6 +2458,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     # Agents & AI Apps feature; a feature error sets ``_native_stream_unsupported`` → edit-based.
     # Cursor glyphs (streaming.cursor) are stripped before deltas because the API is append-only.
     _STREAM_CURSOR_GLYPHS = ("\u2589", "▍", "▌", "…")
+    # chat.startStream, appendStream and stopStream share one cumulative Markdown budget.
+    _STREAM_MARKDOWN_LIMIT = 12_000
+    # Append-only drafts become permanent messages. Keep previews prefix-stable
+    # (#159185) and reserve room to close a fenced block when sealing a head.
+    DRAFT_STREAM_PREFIX_STABLE: ClassVar[bool] = True
+    DRAFT_STREAM_LIMIT: ClassVar[int] = _STREAM_MARKDOWN_LIMIT - len("\n```")
     _NATIVE_STREAM_UNSUPPORTED_MARKERS = (
         "not_allowed", "missing_scope", "feature_not_enabled", "invalid_method", "unknown_method",
         "method_deprecated", "not_authed", "streaming_not_allowed")
@@ -2498,6 +2509,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 self._active_streams.pop(stream_key, None)
                 stream = None
             if stream is None:
+                if len(text) > self._STREAM_MARKDOWN_LIMIT:
+                    return SendResult(success=True, raw_response={"skipped": True})
                 return await self._start_stream(client, stream_key, draft_id, text, metadata)
             sent = stream.get("sent", "")
             if text == sent:
@@ -2508,10 +2521,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 await self._seal_stream(stream_key, stream)
                 self._active_streams.pop(stream_key, None)
                 return SendResult(success=False, error="stream prefix mismatch")
+            # Keep the last acknowledged prefix until the final send. Failing this
+            # frame would switch the consumer to posting the entire answer again.
+            if stream.get("full") or len(text) - stream["base"] > self._STREAM_MARKDOWN_LIMIT:
+                return SendResult(success=True, raw_response={"skipped": True})
             delta = text[len(sent) :]
             try:
                 await client.chat_appendStream(channel=chat_id, ts=stream["ts"], markdown_text=delta)
             except Exception as exc:
+                if _slack_error_is(exc, "msg_too_long"):
+                    stream["full"] = True
+                    return SendResult(success=True, raw_response={"skipped": True})
                 if not _slack_error_is(exc, "message_not_in_streaming_state"):
                     raise
                 # Same server-side seal the native task-card stream hits on a long turn
@@ -2627,24 +2647,30 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     ) -> bool:
         """Best-effort chat.stopStream for an open stream. ``delta`` is the exact unsent tail of
         the final content (the API is append-only: ``stopStream.markdown_text`` APPENDS). Returns
-        True on success."""
+        True on success. Mark the stream full only when the tail is known not to have landed."""
         team_id, chat_id, _ = key
         try:
             kwargs: dict[str, Any] = {"channel": chat_id, "ts": stream["ts"]}
             if delta and delta.strip():
+                used = len(stream["sent"]) - stream["base"]
+                if stream.get("full") or used + len(delta) > self._STREAM_MARKDOWN_LIMIT:
+                    stream["full"] = True
+                    return False
                 kwargs["markdown_text"] = delta
             await self._get_client(chat_id, team_id=team_id or None).chat_stopStream(**kwargs)
             return True
         except Exception as e:  # pragma: no cover - defensive
+            if delta and _slack_error_is(e, "msg_too_long"):
+                stream["full"] = True
             logger.debug(
                 "[Slack] chat.stopStream failed for %s/%s: %s", chat_id, stream.get("ts"), e)
             return False
 
     async def _try_finalize_stream(
         self, chat_id: str, content: str, metadata: Optional[dict[str, Any]] = None
-    ) -> Optional[SendResult]:
-        """Seal the active native stream if ``content`` is its final text: SendResult when the
-        stream IS the final message; None when unrelated (interim commentary), leaving it open.
+    ) -> SendResult | str | None:
+        """Return a SendResult for a committed final, the unsent suffix for a full stream,
+        or None to post normally (including unrelated commentary, which leaves it open).
 
         Invariant (duplicate-final class): a successfully streamed answer is NEVER posted a
         second time. A fresh post happens only when the streamed message is demonstrably
@@ -2672,19 +2698,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     and self._mrkdwn_insensitive(text) == self._mrkdwn_insensitive(sent)):
                 return None
             return await self._commit_stream(key, stream, text, metadata, replace=True)
-        if kind == "extends" and len(delta) > self.MAX_MESSAGE_LENGTH:
-            # Tail too large for one append: close the stream on what is visible and let the
-            # normal split path deliver the full final.
-            self._active_streams.pop(key, None)
-            await self._seal_stream(key, stream)
-            return None
         return await self._commit_stream(key, stream, text, metadata, delta=delta)
 
     async def _commit_stream(
         self, key: tuple[str, str, str], stream: dict[str, Any], text: str,
         metadata: Optional[dict[str, Any]], delta: str = "", replace: bool = False,
-    ) -> Optional[SendResult]:
-        """Close ``stream`` as the turn's final message holding ``text``: SendResult on success,
+    ) -> SendResult | str | None:
+        """Close ``stream``: SendResult on success, the remaining text on overflow,
         None when send() must post the final fresh (a duplicate beats a lost answer).
 
         Bounded: stopStream (appending ``delta``), one retry ONLY when nothing is appended
@@ -2695,6 +2715,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         chat_id, ts = key[1], stream["ts"]
         self._active_streams.pop(key, None)
         sealed = await self._seal_stream(key, stream, delta=delta)
+        # Only a skipped or explicitly rejected append is safe to post separately.
+        # On timeout the tail may already be visible: keep the idempotent update path.
+        if not sealed and delta.strip() and stream.get("full"):
+            await self._seal_stream(key, stream)
+            return delta
         if not sealed and not (delta and delta.strip()):
             sealed = await self._seal_stream(key, stream)
         if sealed and not replace and not self._maybe_blocks(text):

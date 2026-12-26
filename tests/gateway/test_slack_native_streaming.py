@@ -221,6 +221,126 @@ class TestFeatureGateFallback:
         assert adapter.supports_draft_streaming() is False
 
 
+class TestStreamContinuation:
+    @pytest.mark.asyncio
+    async def test_tail_larger_than_one_post_does_not_repeat_stream(self):
+        adapter, client = _make_adapter()
+        await adapter.send_draft("D1", 7, "Intro", metadata=META)
+        result = await adapter.send("D1", "Intro" + "z" * 40000, metadata=META)
+        assert result.success
+        posts = [call.kwargs for call in client.chat_postMessage.await_args_list]
+        assert len(posts) == 2
+        assert all(post["thread_ts"] == META["thread_id"] for post in posts)
+        body = "".join(post["text"] for post in posts)
+        assert "Intro" not in body and body.count("z") == 40000
+
+    @pytest.mark.asyncio
+    async def test_consumer_finishes_overflow_in_same_thread(self):
+        adapter, client = _make_adapter()
+        config = StreamConsumerConfig(transport="draft", edit_interval=0, buffer_threshold=1)
+        consumer = GatewayStreamConsumer(adapter, "D1", config, metadata=META)
+        prefix = "First sentence."
+        tail = " Next sentence." * 900
+
+        async def start(**kwargs):
+            consumer.on_delta(tail)
+            consumer.finish(prefix + tail)
+            return {"ok": True, "ts": "123.456"}
+
+        client.chat_startStream.side_effect = start
+        consumer.on_delta(prefix)
+        await asyncio.wait_for(consumer.run(), timeout=5)
+        assert client.chat_startStream.await_args.kwargs["markdown_text"] == prefix
+        client.chat_stopStream.assert_awaited_once_with(channel="D1", ts="123.456")
+        client.chat_postMessage.assert_awaited_once()
+        post = client.chat_postMessage.await_args.kwargs
+        assert post["thread_ts"] == META["thread_id"]
+        assert post["text"].strip() == tail.strip()
+        assert consumer.delivered_final_matches(prefix + tail)
+
+    @pytest.mark.asyncio
+    async def test_oversized_first_frame_waits_for_normal_send(self):
+        adapter, client = _make_adapter()
+        text = "z" * 12001
+        frame = await adapter.send_draft("D1", 7, text, metadata=META)
+        assert frame.success and frame.raw_response["skipped"]
+        client.chat_startStream.assert_not_awaited()
+        assert (await adapter.send("D1", text, metadata=META)).success
+        assert client.chat_postMessage.await_args.kwargs["text"] == text
+
+    @pytest.mark.asyncio
+    async def test_reopened_stream_has_its_own_budget(self):
+        adapter, client = _make_adapter()
+        first = "a" * 11998
+        await adapter.send_draft("D1", 7, first, metadata=META)
+        client.chat_appendStream.side_effect = _StreamExpiredError(
+            "expired", {"error": "message_not_in_streaming_state"})
+        await adapter.send_draft("D1", 7, first + "b", metadata=META)
+        result = await adapter.send("D1", first + "bcd", metadata=META)
+        assert result.success
+        assert client.chat_stopStream.await_args.kwargs["markdown_text"] == "cd"
+        client.chat_postMessage.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cumulative_limit_keeps_accepted_prefix(self):
+        adapter, client = _make_adapter()
+        prefix = "a" * 11999
+        await adapter.send_draft("D1", 7, prefix, metadata=META)
+        await adapter.send_draft("D1", 7, prefix + "b", metadata=META)
+        frame = await adapter.send_draft("D1", 7, prefix + "bc", metadata=META)
+        result = await adapter.send("D1", prefix + "bcd", metadata=META)
+
+        assert frame.success and frame.raw_response["skipped"]
+        client.chat_appendStream.assert_awaited_once_with(channel="D1", ts="123.456", markdown_text="b")
+        client.chat_stopStream.assert_awaited_once_with(channel="D1", ts="123.456")
+        client.chat_postMessage.assert_awaited_once()
+        assert client.chat_postMessage.await_args.kwargs["text"] == "cd"
+        assert client.chat_postMessage.await_args.kwargs["thread_ts"] == META["thread_id"]
+        assert result.success and result.message_id == "999.111"
+        assert not _open_streams(adapter)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("phase", ["append", "stop"])
+    async def test_rejected_delta_posts_only_the_unseen_tail(self, phase):
+        adapter, client = _make_adapter()
+        await adapter.send_draft("D1", 7, "First.", metadata=META)
+        rejected = _StreamExpiredError("too long", {"error": "msg_too_long"})
+        if phase == "append":
+            client.chat_appendStream.side_effect = rejected
+            for frame in ("First.Sec", "First.Second"):
+                assert (await adapter.send_draft("D1", 7, frame, metadata=META)).success
+            client.chat_appendStream.assert_awaited_once()
+        else:
+            client.chat_stopStream.side_effect = [rejected, {"ok": True}]
+        result = await adapter.send("D1", "First.Second.", metadata=META)
+        assert result.success
+        client.chat_stopStream.assert_awaited_with(channel="D1", ts="123.456")
+        client.chat_update.assert_not_awaited()
+        client.chat_postMessage.assert_awaited_once()
+        assert client.chat_postMessage.await_args.kwargs["text"] == "Second."
+
+    @pytest.mark.asyncio
+    async def test_final_alone_crosses_limit(self):
+        adapter, client = _make_adapter()
+        await adapter.send_draft("D1", 7, "Intro", metadata=META)
+        tail = "b" * 12000
+        result = await adapter.send("D1", "Intro" + tail, metadata=META)
+        assert result.success
+        client.chat_stopStream.assert_awaited_once_with(channel="D1", ts="123.456")
+        assert client.chat_postMessage.await_args.kwargs["text"] == tail
+
+    @pytest.mark.asyncio
+    async def test_timeout_does_not_replay_possibly_accepted_tail(self):
+        adapter, client = _make_adapter()
+        await adapter.send_draft("D1", 7, "First.", metadata=META)
+        client.chat_stopStream.side_effect = TimeoutError("msg_too_long")
+        result = await adapter.send("D1", "First.Second.", metadata=META)
+        assert result.success
+        client.chat_stopStream.assert_awaited_once()
+        client.chat_update.assert_awaited_once()
+        client.chat_postMessage.assert_not_awaited()
+
+
 class TestSendFinalization:
     @pytest.mark.asyncio
     async def test_final_send_seals_stream_no_duplicate_post(self):

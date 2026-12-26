@@ -3,7 +3,8 @@
 from typing import Callable, Optional
 
 from gateway.platforms.helpers import (
-    fence_state_after, is_table_row, table_header_to_repeat, table_rollback_point, table_row_start)
+    after_carried_fence_close, before_trailing_fence_open, fence_state_after, is_table_row,
+    table_header_to_repeat, table_rollback_point, table_row_start)
 
 
 def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure):
@@ -14,6 +15,20 @@ def _next_table_header(body, chunk, mid_line, carried, remaining, limit, measure
                 and all(is_table_row(line) for line in chunk.splitlines())):
             return carried
     return table_header_to_repeat(chunk, remaining, limit, measure)
+
+
+def _before_trailing_opener(text: str, split_at: int, carry_lang: Optional[str]) -> int:
+    """*split_at*, moved before a fence that opens on the chunk's last line: it goes to the next chunk whole."""
+    head = text[:split_at]
+    in_code = fence_state_after(head, carry_lang is not None, carry_lang or "")[0]
+    return len(before_trailing_fence_open(head) or head) if in_code else split_at
+
+
+def _skip_carried_closer(carry_lang: Optional[str], rest: str, mid_line: bool) -> tuple[Optional[str], str]:
+    """Drop the closer of a carried fence when *rest* starts with it: the chunk just emitted already closed
+    the block. Backticks after a *mid_line* cut are code, not a closer."""
+    after = after_carried_fence_close(rest) if carry_lang is not None and not mid_line else None
+    return (carry_lang, rest) if after is None else (None, after)
 
 
 def _open_link_bracket(text: str) -> int:
@@ -134,6 +149,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
                 split_at = table_row_start(remaining, split_at)
             split_at = table_rollback_point(
                 remaining, split_at, lambda t: _len(t) <= max_length - INDICATOR_RESERVE)
+        split_at = _before_trailing_opener(remaining, split_at, carry_lang)
         chunk_body = remaining[:split_at]
         rest = remaining[split_at:]
         remaining = rest.lstrip()
@@ -149,6 +165,7 @@ def chunk_markdown_message(content: str, max_length: int = 4096,
         mid_line = not breaks
         # Close the orphaned fence so the chunk stands alone.
         chunks.append(full_chunk + FENCE_CLOSE if in_code else full_chunk)
+        carry_lang, remaining = _skip_carried_closer(carry_lang, remaining, mid_line)
     if len(chunks) > 1:
         chunks = [f"{chunk} ({i + 1}/{len(chunks)})" for i, chunk in enumerate(chunks)]
     return chunks

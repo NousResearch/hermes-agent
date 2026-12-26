@@ -9,6 +9,7 @@ import { tryFormatJson } from '@/lib/json-format'
 import { cn } from '@/lib/utils'
 import { useTheme } from '@/themes/context'
 
+import { keepLineEndings } from './code-editor-line-endings'
 import { githubEditorTheme } from './code-editor-theme'
 
 type FormatOutcome = { ok: true } | { ok: false; error: string }
@@ -236,12 +237,15 @@ export function CodeEditor({
       return true
     }
 
+    const lineEndings = keepLineEndings(initialValue)
+
     const state = EditorState.create({
       doc: initialValue,
       extensions: [
         // Gutter only outside framed mode — framed prose reads better flush.
         ...(framed ? [] : [lineNumbers()]),
         history(),
+        lineEndings.extension,
         drawSelection(),
         indentOnInput(),
         bracketMatching(),
@@ -271,7 +275,7 @@ export function CodeEditor({
         editableConf.current.of(EditorState.readOnly.of(disabled)),
         EditorView.updateListener.of(update => {
           if (update.docChanged) {
-            onChangeRef.current(update.state.doc.toString())
+            onChangeRef.current(lineEndings.read(update.state))
           }
 
           if (update.selectionSet || update.docChanged) {

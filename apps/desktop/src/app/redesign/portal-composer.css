@@ -1539,6 +1539,38 @@
   width: auto;
   gap: 4px;
   padding-inline: 10px 6px;
+  /* The group paints the pill (below); a second 10% fill here would show the mic's own edge. */
+  background-color: transparent !important;
+}
+
+/* The mic, its waveform and the `▾` are one lit pill, in the fills of ACTIVE_ICON_BTN. */
+:root[data-shell='portal'] [data-portal-composer] .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']) {
+  background-color: color-mix(in oklab, var(--dt-primary) 10%, transparent);
+}
+
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']):has(
+    .portal-composer-voice-toggle:is([aria-expanded='true'], [data-state='open'])
+  ) {
+  background-color: color-mix(in oklab, var(--dt-primary) 15%, transparent);
+}
+
+/* `:has()` on the toggle ties the resting hover rule's specificity, so the lit fill wins by order. */
+@media (hover: hover) {
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-voice:has(.portal-composer-mic[data-dictation='on']):has(.portal-composer-voice-toggle):hover {
+    background-color: color-mix(in oklab, var(--dt-primary) 15%, transparent);
+  }
+}
+
+/* The resting tuck assumes a square mic with a centred glyph; the wide mic ends in its own padding. */
+:root[data-shell='portal']
+  [data-portal-composer]
+  .portal-composer-mic[data-dictation='on']
+  ~ .portal-composer-voice-toggle {
+  margin-inline-start: 0;
 }
 
 /* ── Call mic waveform: 2px bars on a 4px pitch, 16px tall, a 2px dot at rest ─ */

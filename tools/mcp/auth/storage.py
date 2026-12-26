@@ -10,6 +10,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import stat
 import sys
 import threading
@@ -623,17 +624,31 @@ class HermesTokenStorage:
         so a refresh of the old grant cannot land on top. The token file goes last: its change is what
         makes a running process reload, and by then the client it belongs to is in place."""
         binding = _read_json(staged._client_binding_path())
-        with self._binding_lock():
-            if isinstance(binding, dict) and binding.get("issuer"):
-                self.bind_configured_client(binding["client_id"], binding["issuer"])
-            for source, target in ((staged._client_info_path(), self._client_info_path()),
-                                   (staged._meta_path(), self._meta_path()),
-                                   (staged._cimd_rejected_path(), self._cimd_rejected_path()),
-                                   (staged._tokens_path(), self._tokens_path())):
+        moves = [(staged._client_info_path(), self._client_info_path()), (staged._meta_path(), self._meta_path()),
+                 (staged._cimd_rejected_path(), self._cimd_rejected_path()),
+                 (staged._tokens_path(), self._tokens_path())]
+
+        def move(pairs: list[tuple[Path, Path]]) -> None:
+            for source, target in pairs:
                 if source.exists():
                     atomic_replace(source, target)
                 else:
                     target.unlink(missing_ok=True)
+
+        with self._binding_lock():
+            # A step that fails (a file held open, a full disk) puts back what the earlier ones replaced.
+            previous = [(staged._tokens_path().with_name(f"{path.name}.previous"), path)
+                        for path in (self._client_binding_path(), *(target for _, target in moves))]
+            for copy, path in previous:
+                if path.exists():
+                    shutil.copy2(path, copy)
+            try:
+                if isinstance(binding, dict) and binding.get("issuer"):
+                    self.bind_configured_client(binding["client_id"], binding["issuer"])
+                move(moves)
+            except OSError:
+                move(previous)
+                raise
 
     def remove(self) -> None:
         """Delete all stored OAuth state for this server."""

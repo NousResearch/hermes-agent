@@ -51,6 +51,7 @@ hermes skills uninstall <skill-name>
 
 | Skill | Description |
 |-------|-------------|
+| [**gramcrew-telegram**](../user-guide/skills/optional/communication/communication-gramcrew-telegram.md) | Briefs, search, and reply drafts for connected chats. |
 | [**one-three-one-rule**](../user-guide/skills/optional/communication/communication-one-three-one-rule.md) | 1-3-1 decision briefs: problem, three options, one pick. |
 
 ## creative

@@ -80,6 +80,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(int(reply), b"refused", "text/plain")
         if reply == "server error":
             return rpc(error={"code": -32000, "message": "no such recipient"})
+        if reply == "server names a broken pipe":
+            return rpc(error={"code": -32603, "message": "upload failed: remote storage reported broken pipe"})
         if reply == "server -32001":
             return rpc(error={"code": -32001, "message": "quota exceeded"})
         self.server.ran += 1
@@ -121,6 +123,7 @@ def serve():
 @pytest.mark.parametrize(("tool", "reply", "ran", "uncertain"), [
     ("send", "stream ends", 1, True), ("send", "hang", 1, True), ("send", "502", 1, True),
     ("send", "ok", 1, False), ("send", "server error", 0, False),
+    ("send", "server names a broken pipe", 0, False),
     ("send", "server -32001", 0, False), ("send", "403", 0, False), ("send", "429", 0, False),
     ("look", "stream ends", 1, False), ("look", "hang", 1, False), ("look", "502", 1, False)])
 def test_only_a_write_whose_reply_was_lost_may_have_run(serve, tool, reply, ran, uncertain) -> None:

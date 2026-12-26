@@ -340,3 +340,14 @@ def test_ts_session_gate_400_reconnects_http_only_on_its_exact_error() -> None:
         raw = _handle_session_expired_and_retry("gate", gate, lambda: _replay("gate"), "tools/call read_item")
         assert raw is not None and json.loads(raw)["result"] == "gate"
         assert replayed == ["gate"] and task_obj.session is not sessions[0]
+
+
+@pytest.mark.parametrize(("code", "message", "expired"), [
+    (-32603, "upload failed: remote storage reported broken pipe", False),  # the tool's own failure text
+    (-32602, "Invalid params: Invalid or expired session", True),  # #13383: the server dropped our session
+    (-32600, "Session terminated", True),  # the SDK's spelling of a 404 on a known session id
+    (-32000, "Connection closed", True)])  # the SDK's own closure
+def test_answered_http_error_counts_only_when_it_names_the_session(code, message, expired) -> None:
+    from mcp.shared.exceptions import MCPError
+
+    assert _is_session_expired_error(MCPError(code, message)) is expired

@@ -1,8 +1,8 @@
 name: holographic
 title: Holographic
 repo: https://github.com/itpartypattaya/hermes-plugin-holographic
-sha: a796ab30491a3ac597bf28b211156c5f5ced0c2e
-version: "0.60.1"
+sha: 7dc0f0f18b8548eb876017e0b7e3a1dbe4692f45
+version: "0.61.0"
 description: "Local fact-store memory provider: one SQLite file with FTS5 keyword search in many languages (word
   forms, compounds, Chinese, Japanese, Korean and Thai without spaces; the list and the bundled dictionaries with
   their licences are in the README), trust scores, entities with aliases and HRR (holographic reduced representation)
@@ -47,20 +47,21 @@ description: "Local fact-store memory provider: one SQLite file with FTS5 keywor
   store; a short task and correction text if the agent gives one); a one-hop memory graph; compact_tools (short tool
   descriptions); a fact bridge with holographic-memory on the owner's PC: the PC starts python -m bridge_endpoint over
   a pipe or ssh and gets only facts the owner approved in a private chat, and facts from the PC go to a separate store
-  only the owner sees. memory_map.py is a command-line exporter nothing in the provider calls; its output holds the
-  facts' texts. What changed in each version: CHANGELOG.md and the releases of the repository."
+  only the owner sees. The memory map (`hermes holographic map`, or memory_map.py for any one store) is a read-only
+  export that runs only when someone calls it; its output holds the facts' texts. What changed in each version:
+  CHANGELOG.md and the releases of the repository."
 maintainer: itpartypattaya
 tier: community
 category: memory
 requires_hermes: ">=0.21.5"
-docs_url: https://github.com/itpartypattaya/hermes-plugin-holographic/blob/a796ab30491a3ac597bf28b211156c5f5ced0c2e/README.md
+docs_url: https://github.com/itpartypattaya/hermes-plugin-holographic/blob/7dc0f0f18b8548eb876017e0b7e3a1dbe4692f45/README.md
 known_issues:
 - "Word forms are matched by stems, not a dictionary: an irregular form can miss (ponies / pony). A synonym is found only if the fact's keywords name it, unless the optional online search by meaning is on; facts stored without keywords (older ones, auto_extract) need `enrich`."
 - "Arabic, Indic and Ethiopic scripts, Indonesian, German, Turkish, Polish, Dutch and Hausa are matched by scanning the facts' text, and so is a store that holds a Hausa hooked letter: the first such search after start analyses every fact (about 1-1.5 s at 5,000 facts, 4-6 s at 20,000); stores without such facts never scan. The bundled dictionaries load on the first word of their language (Chinese about 0.2 s and 30 MB)."
 - "forget cleans the database file only: Hermes session history, `hermes backup` archives and copies other tools made are not rewritten (tools can read the `forgotten` table and clean their own copies by fact id)."
 - "rerank: on is experimental and does not raise hits. On the maintainer's held-out set it lost one target in 126 questions with embeddings off and two with them on, on questions where several facts of one kind compete, against about 40 % fewer non-target facts. Each turn waits for one rerank call: on 4 CPU threads about 120 ms median with jina-reranker-v2-base-multilingual and 340 ms with bge-reranker-v2-m3, capped by rerank_timeout (3 s, lower with embeddings on so that both fit the core's 8 s prefetch budget). The suggested CPU model, jina-reranker-v2-base-multilingual, is CC-BY-NC-4.0 (non-commercial use only); bge-reranker-v2-m3 is Apache-2.0. The plugin ships no model. It sends no key, so a cloud rerank API that requires one (Cohere, Jina) refuses every call; it is tested with llama-server."
 - "After the first merge the file uses history schema 2. Downgrading to a writer below 0.19.0 disables memory for that file until 0.19.0+ is restored or a pre-merge backup is used; manually lowering the schema mark is unsafe. There is no automatic unmerge. In this first release merged copies keep separate historical ids and confirmations are not pooled into the retained fact's origin counts."
-- "memory_map.py (experimental, off unless run) writes the stored facts' texts to its output: a page or file made from it must stay behind a password and is not reached by a later forget. Its JSON format may change without a deprecation period. prefetch_clause_coverage (experimental, off) rescued no facts on one live install's history (5,081 messages) and is kept off there."
+- "The memory map (`hermes holographic map`, memory_map.py; experimental, off unless run) writes the stored facts' texts to its output: a page or file made from it must stay behind a password and is not reached by a later forget. Its JSON format may change without a deprecation period. prefetch_clause_coverage (experimental, off) rescued no facts on one live install's history (5,081 messages) and is kept off there."
 - "Fact bridge (0.49.0, opt-in): an approved fact's text is copied into the paired holographic-memory store; a later forget reaches that copy only at the next successful exchange, and a batch shown in the DM stays in that chat's history."
 capabilities:
   provides_tools: []

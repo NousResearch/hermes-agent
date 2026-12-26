@@ -31,6 +31,9 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
     'speed-gated-quality':
       'より高品質なモデルもこのマシンに載りますが、メモリ帯域の制約で応答が遅くなります — これは速度を保てる最良のモデルです。'
   } as Record<string, string>,
+  missingDefaultTitle: 'デフォルトのモデルが見つかりません',
+  missingDefaultDetail: model =>
+    `新しいチャットは ${model} を使う設定ですが、ファイルがディスク上にありません。別のモデルを選ぶか、もう一度ダウンロードしてください。`,
   noRecommendationTitle: 'このマシン向けの自動推奨モデルはありません',
   noRecommendationDetail:
     '自動セットアップには、GPU メモリまたはユニファイドメモリに完全に載り、フルスピードで動く厳選モデルが必要です。下の一覧から選ぶか、ほかのモデルを探すこともできます。',

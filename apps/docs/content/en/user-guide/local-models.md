@@ -233,4 +233,5 @@ Selecting a local model as your main model uses the standard
   size estimates. Interrupted transfers retain partials for resume; incomplete
   files are not published. Engine archives are SHA-256 verified before use.
 - Deleting a model removes every file it staged, including vision
-  adapters and speculative-decoding companions.
+  adapters and speculative-decoding companions. If it was your default,
+  Hermes keeps the setting and Local Models tells you the model is missing.

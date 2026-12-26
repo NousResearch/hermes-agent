@@ -132,6 +132,8 @@ def _model_flow_local(config, current_model=""):
               + ("  (update available)" if status.get("update_available") else ""))
     else:
         print(f"  Engine:   not installed; select a model to install llama.cpp {status['configured_tag']}")
+    if status.get("active_model_missing"):
+        print(f"  Default:  {status['active_model_id']} (its file is no longer on disk; pick another model)")
     print()
 
     rows = lm.local_models_catalog()["models"]

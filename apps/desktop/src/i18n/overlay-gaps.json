@@ -1593,6 +1593,8 @@
   "settings.localModels.installing": ["ar","ru"],
   "settings.localModels.loadedPill": ["ar","ru"],
   "settings.localModels.loadingPill": ["ar","ru"],
+  "settings.localModels.missingDefaultDetail": ["ar","ru"],
+  "settings.localModels.missingDefaultTitle": ["ar","ru"],
   "settings.localModels.modelsTitle": ["ar","ru"],
   "settings.localModels.noRecommendationAction": ["ar","ru"],
   "settings.localModels.noRecommendationDetail": ["ar","ru"],

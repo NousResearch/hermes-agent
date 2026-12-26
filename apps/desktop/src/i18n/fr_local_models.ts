@@ -31,6 +31,9 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
     'speed-gated-quality':
       'Un modèle de meilleure qualité tient sur cette machine, mais sa bande passante mémoire le rendrait trop lent. Celui-ci est le meilleur modèle qui reste rapide.'
   },
+  missingDefaultTitle: 'Votre modèle par défaut est introuvable',
+  missingDefaultDetail: model =>
+    `Les nouvelles conversations doivent utiliser ${model}, mais son fichier n’est plus sur le disque. Choisissez un autre modèle ou téléchargez-le à nouveau.`,
   noRecommendationTitle: 'Aucune recommandation automatique pour cette machine',
   noRecommendationDetail:
     "La configuration automatique nécessite un modèle présélectionné qui tient entièrement dans la mémoire GPU ou unifiée et s'exécute à pleine vitesse. Vous pouvez toujours choisir un modèle ci-dessous ou parcourir d'autres modèles.",

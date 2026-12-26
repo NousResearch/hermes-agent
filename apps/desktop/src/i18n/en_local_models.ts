@@ -32,6 +32,9 @@ export const enLocalModels: Translations['settings']['localModels'] = {
     'speed-gated-quality':
       'A higher-quality model fits this machine but would respond too slowly on its memory bandwidth — this is the best model that stays fast.'
   } as Record<string, string>,
+  missingDefaultTitle: 'Your default model is missing',
+  missingDefaultDetail: model =>
+    `New chats are set to use ${model}, but its file is no longer on disk. Choose another model, or download this one again.`,
   noRecommendationTitle: 'No automatic recommendation for this machine',
   noRecommendationDetail:
     'Automatic setup requires a curated model that runs entirely in GPU or unified memory at full speed. You can still choose a model below or browse more models.',

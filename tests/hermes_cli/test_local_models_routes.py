@@ -766,6 +766,76 @@ def test_delete_model(client):
     assert client.delete("/api/local-models/models/Doomed").status_code == 404
 
 
+@pytest.fixture
+def local_default(client, monkeypatch):
+    """``status`` for a profile whose main model is ``Mine`` on the managed runtime, with no real
+    server or port probe behind it."""
+    from hermes_cli.local_runtime import bootstrap, detect
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.setattr(lm, "_refresh_runtime", lambda *a, **kw: None)
+    monkeypatch.setattr(detect, "detect_server", lambda extra_ports=(): None)
+    config_path = lm.config_mod.get_config_path()
+
+    def status(*, on_disk: str | None = None, extra: str = "", enabled: bool = True, provider: str = "llamacpp"):
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            f"model:\n  default: Mine\n  provider: {provider}\n"
+            f"local_runtime:\n  enabled: {str(enabled).lower()}\n{extra}", encoding="utf-8")
+        if on_disk:
+            _write_fake_gguf(bootstrap.models_dir() / f"{on_disk}.gguf")
+        return client.get("/api/local-models/status").json()
+
+    return status
+
+
+@pytest.mark.parametrize("through_hermes", [True, False], ids=["deleted-in-hermes", "deleted-outside"])
+def test_status_reports_a_default_whose_file_is_gone_and_leaves_the_config_alone(
+    client, local_default, through_hermes,
+):
+    """#176658: the default stays the user's to change. Clearing it could move chats that were
+    meant to stay on this machine to another provider."""
+    from hermes_cli.local_runtime.bootstrap import models_dir
+    from hermes_cli.web_routers import local_models as lm
+
+    assert local_default(on_disk="Mine")["active_model_missing"] is False
+    before = lm.config_mod.get_config_path().read_bytes()
+
+    if through_hermes:
+        assert client.delete("/api/local-models/models/Mine").status_code == 200
+    else:
+        (models_dir() / "Mine.gguf").unlink()
+
+    status = client.get("/api/local-models/status").json()
+    assert (status["active_model_id"], status["active_model_missing"]) == ("Mine", True)
+    assert lm.config_mod.get_config_path().read_bytes() == before
+
+
+def test_status_reports_a_missing_default_while_another_profile_keeps_the_server_up(local_default, monkeypatch):
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.setattr(lm, "_state_endpoint", lambda: {"base_url": "http://127.0.0.1:1/v1"})
+    assert local_default(on_disk="Other", enabled=False)["active_model_missing"] is True
+
+
+@pytest.mark.parametrize("case", [
+    pytest.param({"on_disk": "mine"}, id="same-file-other-case"),
+    pytest.param({"provider": "openrouter"}, id="cloud-default"),
+    pytest.param({"enabled": False}, id="managed-runtime-off"),
+    pytest.param({"extra": "providers:\n  llamacpp:\n    base_url: http://10.0.0.5:8080/v1\n"}, id="own-endpoint"),
+])
+def test_status_never_calls_a_default_missing_that_hermes_does_not_store(local_default, case):
+    assert local_default(**case)["active_model_missing"] is False
+
+
+def test_a_default_served_by_the_users_own_llama_server_is_not_missing(local_default, monkeypatch):
+    from hermes_cli.local_runtime import detect
+
+    own = detect.DetectedServer("http://127.0.0.1:8080/v1", "b1", "", None, router_mode=False, auth_required=False)
+    monkeypatch.setattr(detect, "detect_server", lambda extra_ports=(): own)
+    assert local_default()["active_model_missing"] is False
+
+
 def test_delete_model_still_stops_server_when_engine_is_missing(client, monkeypatch):
     from threading import Event
 

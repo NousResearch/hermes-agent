@@ -31,6 +31,9 @@ export const deLocalModels: TranslationOverride<Translations['settings']['localM
     'speed-gated-quality':
       'Ein besseres Modell würde auf diesen Rechner passen, aber bei seiner Speicherbandbreite zu langsam reagieren — das ist das beste Modell, das schnell bleibt.'
   },
+  missingDefaultTitle: 'Ihr Standardmodell fehlt',
+  missingDefaultDetail: model =>
+    `Neue Chats sollen ${model} verwenden, aber die Datei ist nicht mehr auf der Festplatte. Wählen Sie ein anderes Modell oder laden Sie dieses erneut herunter.`,
   noRecommendationTitle: 'Keine automatische Empfehlung für diesen Rechner',
   noRecommendationDetail:
     'Die automatische Einrichtung braucht ein kuratiertes Modell, das vollständig im Grafikspeicher oder im gemeinsamen Speicher mit voller Geschwindigkeit läuft. Sie können unten trotzdem ein Modell wählen oder weitere Modelle durchsuchen.',

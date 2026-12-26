@@ -38,6 +38,9 @@ export const zhLocalModels: TranslationOverride<Translations['settings']['localM
     'best-quality-resident': '在完全驻留 GPU 且保持全速的模型中质量最高。推荐会在质量与该硬件的预计速度之间权衡。',
     'speed-gated-quality': '有更高质量的模型可以装入这台机器，但受内存带宽限制响应会太慢——这是保持流畅的最佳模型。'
   } as Record<string, string>,
+  missingDefaultTitle: '默认模型缺失',
+  missingDefaultDetail: model =>
+    `新对话设置为使用 ${model}，但它的文件已不在磁盘上。请选择其他模型，或重新下载该模型。`,
   noRecommendationTitle: '此设备暂无自动推荐模型',
   noRecommendationDetail:
     '自动设置需要一个可完全驻留显存或统一内存并保持全速的精选模型。你仍可在下方自行选择，或浏览更多模型。',

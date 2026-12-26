@@ -18,6 +18,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 import { isActiveStatus } from './local-models-actions'
 import { LocalModelsBrowseSection } from './local-models-browse'
 import { LocalModelsHardwareSection } from './local-models-hardware-section'
+import { LocalModelsMissingDefault } from './local-models-missing-default'
 import { LocalModelsModelsSection } from './local-models-models-section'
 import { LocalModelsOwnerProvider, useScopedLocalModelsOwner } from './local-models-owner'
 import { LocalModelsQuickstart } from './local-models-quickstart'
@@ -93,6 +94,15 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   const lastError = jobs.find(j => j.status === 'error')
 
+  const top = (
+    <>
+      {header}
+      {status.active_model_missing && status.active_model_id && (
+        <LocalModelsMissingDefault model={status.active_model_id} />
+      )}
+    </>
+  )
+
   // Keep an active Quickstart visible across remounts. After a bundle upgrade
   // a staged model may need only Install runtime, never a new recommendation.
   const qJob = runningQuickstart ?? null
@@ -116,7 +126,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
   if ((qJob || (needsSetup && !configure && heroModel)) && !otherActiveJob && !installStarting && !failedInstall) {
     return (
       <LocalModelsQuickstart
-        header={header}
+        header={top}
         heroModel={heroModel}
         job={qJob}
         lastError={lastError}
@@ -136,7 +146,7 @@ function ScopedLocalModelsSettings({ header }: LocalModelsSettingsProps): ReactE
 
   return (
     <SettingsContent>
-      {header}
+      {top}
       <ActiveProfileNote className={redesign ? undefined : 'mb-5'} />
       {redesign ? <SettingsOverview>{sections}</SettingsOverview> : sections}
     </SettingsContent>

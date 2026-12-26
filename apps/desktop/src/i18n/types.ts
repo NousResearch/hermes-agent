@@ -1483,6 +1483,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Recommended-badge tooltip by resolver branch; unknown keys (newer
        *  backend) simply show no tooltip. */
       recommendedReason: Record<string, string>
+      missingDefaultTitle: string
+      missingDefaultDetail: (model: string) => string
       noRecommendationTitle: string
       noRecommendationDetail: string
       noRecommendationAction: string

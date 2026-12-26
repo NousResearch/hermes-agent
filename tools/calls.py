@@ -142,6 +142,21 @@ def _emit_post_tool_call_hook(
         logger.debug("post_tool_call hook error: %s", _hook_err)
 
 
+def notify_refused_call(function_name: str, function_args: Any, result: str, ids: CallIds) -> None:
+    """Tell ``pre_tool_call`` and ``post_tool_call`` observers of a call its caller refused before
+    dispatch. Notification only: what a hook answers (block, approve, modify) is not acted on, and
+    each hook gets its own copy of the arguments."""
+    args = function_args if isinstance(function_args, dict) else {}
+    try:
+        from hermes_cli.lifecycle import invoke_hook  # health: allow PLC0415 -- keep hermes_cli.lifecycle lazy, matching _emit_post_tool_call_hook
+        invoke_hook("pre_tool_call", tool_name=function_name, args=copy.deepcopy(args), **ids.hook_kwargs(),
+                    middleware_trace=[])
+    except Exception as _hook_err:  # health: allow BLE001 -- fail-open observer must never replace the refusal
+        logger.debug("pre_tool_call hook error: %s", _hook_err)
+    _emit_post_tool_call_hook(function_name=function_name, function_args=copy.deepcopy(args), result=result,
+                              **asdict(ids))
+
+
 def _execute_code_tool_names(enabled_tools: list[str], enabled_toolsets: Optional[list[str]],
                              disabled_toolsets: Optional[list[str]]) -> list[str]:
     """Tools an execute_code script may import: the session's direct tools plus, when its

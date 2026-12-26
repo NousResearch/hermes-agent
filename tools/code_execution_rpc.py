@@ -18,7 +18,9 @@ import time
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools.builtin.files.tracking import programmatic_file_read
+from tools.context import CallIds
 from tools.registry import tool_error
+from tools.user_device.dispatch import routes_device
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -37,6 +39,21 @@ def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **ident
     # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
     from tools import calls as tool_calls
 
+    # ``device`` sends a call to another machine (the user's computer, a saved SSH machine). The
+    # model picks that in a tool call of its own; a script's calls stay on the agent's own backend,
+    # where the script runs next to whatever else can read its RPC token, and the stubs never send
+    # it. Refused, not dropped: dropping would run the call on a machine its sender did not name.
+    # A plugin tool's own ``device`` parameter is not a routing target and passes, as in dispatch.
+    # Decided here, not in the RPC loop: the session kernel's serving thread carries no context,
+    # and which tool a name resolves to depends on the cell's profile.
+    if (isinstance(tool_args, dict) and tool_args.get("device") not in (None, "", "agent")
+            and routes_device(tool_name)):
+        result = tool_error("'device' is not available to tool calls made from execute_code: terminal and file "
+                            "calls there always use the agent's own terminal backend. Call the tool directly to "
+                            "use another device.")
+        # Plugins that watch tool calls saw this attempt while it was still dispatched; they still do.
+        tool_calls.notify_refused_call(tool_name, tool_args, result, CallIds(task_id=task_id, **identity))
+        return result
     with programmatic_file_read():
         result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
     note_nested_tool_call(tool_name, tool_args, task_id, result)
@@ -119,7 +136,8 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
                         where: str) -> str:
     """Enforce allow-list + budget, then dispatch one authenticated request. Only a dispatched
-    call consumes budget and is logged; refusals are free."""
+    call consumes budget and is logged; refusals made here are free, one made by the dispatch
+    counts as a failed call."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
     if tool_name not in allowed_tools:

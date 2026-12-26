@@ -16,6 +16,7 @@ from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
 from persistence.conversation.search import SenderScope
+from persistence.conversation.sessions import path_text, repo_root_text
 from persistence.sqlite.conversation._store.sql_common import (
     sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
@@ -81,7 +82,7 @@ def _parse_model_config(raw: Any) -> dict[str, Any]:
 
 
 def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
-    prefix = cwd_prefix.rstrip("/\\") or cwd_prefix
+    prefix = path_text(cwd_prefix.rstrip("/\\") or cwd_prefix)
     # ``_``/``%`` are LIKE wildcards but ordinary path characters: unescaped, a
     # prefix also matches sibling directories. The ``=`` arm keeps the raw prefix.
     esc = _escape_like(prefix)
@@ -94,7 +95,7 @@ def _cwd_prefix_clause(cwd_prefix: str) -> tuple[str, list[str]]:
 def _workspace_key_clause(key: str) -> tuple[str, list[str]]:
     """WHERE for ``workspace_key(row) == key``: git_repo_root equals ``key``, or (rows predating
     per-session git metadata) cwd is at/under ``key``."""
-    prefix = key.rstrip("/\\") or key
+    prefix = path_text(key.rstrip("/\\") or key)
     cwd_clause, cwd_params = _cwd_prefix_clause(prefix)
     return (
         f"(s.git_repo_root = ? OR (COALESCE(s.git_repo_root, '') = '' AND {cwd_clause}))",
@@ -576,7 +577,8 @@ def update_session_cwd(
     if not session_id or not cwd:
         return None
     branch = (git_branch or "").strip()
-    repo_root = (git_repo_root or "").strip()
+    repo_root = repo_root_text(cwd, git_repo_root)
+    cwd = path_text(cwd)
     def _do(conn):
         current = conn.execute("SELECT cwd FROM sessions WHERE id = ?", (session_id,)).fetchone()
         if current is None:
@@ -609,7 +611,8 @@ def publish_session_git_metadata(
         return False
     fields = [
         (col, val) for col, val in (
-            ("git_branch", (git_branch or "").strip()), ("git_repo_root", (git_repo_root or "").strip()),
+            ("git_branch", (git_branch or "").strip()),
+            ("git_repo_root", repo_root_text(cwd, git_repo_root)),
         ) if val
     ]
     if not fields:
@@ -617,7 +620,7 @@ def publish_session_git_metadata(
     return holder._write_rowcount(
         f"UPDATE sessions SET {', '.join(f'{col} = ?' for col, _ in fields)} "
         "WHERE id = ? AND cwd = ? AND git_metadata_generation = ?",
-        [val for _, val in fields] + [session_id, cwd, generation],
+        [val for _, val in fields] + [session_id, path_text(cwd), generation],
     ) == 1
 
 

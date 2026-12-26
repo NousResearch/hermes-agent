@@ -637,7 +637,7 @@ def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=fro
     frame = _event_frame(event, "", payload)
     for transport in targets:
         try:
-            transport.write(frame)
+            getattr(transport, "global_events", transport).write(frame)
         except Exception:  # one wedged peer must not stall the rest; disconnect teardown unregisters it
             logger.debug("global-event broadcast write failed type=%s", event, exc_info=True)
 

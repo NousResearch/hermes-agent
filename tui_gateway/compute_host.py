@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Collection
 
 from agent.deadline import poll_until
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 
@@ -64,7 +65,7 @@ class ComputeHost:
     _FRAME_HANDLERS: dict[str, str] = {
         "turn.start": "_handle_turn_start", "interrupt": "_handle_interrupt",
         "respond": "_handle_respond", "reload_mcp": "_handle_reload_mcp",
-        "control": "_handle_control", "shutdown": "_handle_shutdown"}
+        "control": "_handle_control", "session.close": "_handle_session_close", "shutdown": "_handle_shutdown"}
 
     def __init__(
         self, *, stdout: Any = None, max_workers: int | None = None,
@@ -174,6 +175,20 @@ class ComputeHost:
         future = self._executor.submit(self._run_real_turn, dict(frame))
         self._track_turn_future(future, str(frame.get("sid") or ""))
 
+    def _handle_session_close(self, frame: dict[str, Any]) -> None:
+        # A turn may still be building its session. Waiting must occupy neither the reader
+        # nor a second turn worker, even when the turn outlasts the parent's close grace.
+        with self._turn_futures_lock:
+            turns = [f for f, owner in self._turn_futures.items() if owner == frame.get("sid")]
+
+        def close(server: Any, sid: str, request_id: Any) -> None:
+            concurrent.futures.wait(turns)
+            closed = server._close_session_by_id(sid, end_reason="compute_host_release")
+            self._reply("control.ack", sid, request_id, closed=closed)
+
+        spawn_context_thread(self._guarded, name="compute-host-close",
+                             args=(frame, "control.error", close)).start()
+
     def _guarded(
         self, frame: dict[str, Any], error_kind: str, body: Callable, *,
         on_error: Callable[[str], None] | None = None, **error_extra: Any) -> None:
@@ -244,9 +259,12 @@ class ComputeHost:
             inflight = frame["text"] if "text" in frame else frame.get("prompt")
             with session["history_lock"]:
                 queued_gen = frame.get("queued_prompt_generation")
-                current_gen = int(session.get("_queued_prompt_generation", 0))
+                # A replacement host starts at the parent's generation. Never undo a local Stop or rotation.
+                current_gen = max(int(session.get("_queued_prompt_generation", 0)), int(frame.get("queue_generation", 0)))
+                session["_queued_prompt_generation"] = current_gen
                 if queued_gen is not None and current_gen != int(queued_gen):
-                    self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns())
+                    self._reply("turn.end", sid, request_id, interrupted=True, ended_ns=now_ns(),
+                                queue_rejected=True, **_history_meta(session))
                     return
                 if session.get("running"):
                     self._reply("turn.error", sid, request_id, message="session busy")
@@ -538,6 +556,7 @@ def _history_meta(session: dict) -> dict[str, Any]:
     return {
         "session_key": str(session.get("session_key") or ""),
         "history_version": int(session.get("history_version", 0)),
+        "queue_generation": int(session.get("_queued_prompt_generation", 0)),
         "message_count": len(session.get("history") or [])}
 
 

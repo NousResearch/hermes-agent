@@ -705,15 +705,18 @@ def _persist_session_row_for_submit(rid, session, text=None, display_kind=None, 
 
 def _run_after_agent_ready(
     rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author=None,
-    hosted_images=None,
+    hosted_images=None, turn_token=None,
 ):
     """Turn thread body: patient wait for a deferred build (a slow build must not eat the
     accepted in-flight message), then run."""
     # The wait delivers the prompt when the still-running build completes, honors a cancel promptly, notices
     # the user once past the slow threshold, and only errors when the build itself fails or the bounded cap
     # expires. See #63078.
-    err = _wait_agent_for_prompt(session, rid, sid)
+    err = _wait_agent_for_prompt(session, rid, sid, turn_token=turn_token)  # ty: ignore[unresolved-reference]  # server globals
     if err:
+        with session["history_lock"]:
+            if turn_token is not None and session.get("_turn_token") is not turn_token:
+                return  # a successor owns the session now: never write this turn's error into its state
         # Terminal frame + retained snapshot (not a bare "error" event): the snapshot is
         # the only way resume shows this to a disconnected client.
         _emit_terminal_turn_error(
@@ -725,6 +728,8 @@ def _run_after_agent_ready(
         _emit("session.info", sid, _session_info(session.get("agent"), session))
         return
     with session["history_lock"]:
+        if turn_token is not None and session.get("_turn_token") is not turn_token:
+            return  # superseded: a later submit owns `running`/the in-flight turn (and its state)
         if session.get("_turn_cancel_requested") or not session.get("running"):
             session["running"] = False
             _clear_inflight_turn(session)
@@ -814,63 +819,171 @@ def _unstage_refused_images(session) -> int:
     return dropped
 
 
+_SUBMIT_RACED = object()
+
+
 def _lock_in_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind):
     """Under ``history_lock``: refuse watch-child races / malformed truncation / lost ownership, apply
-    the cut, mark the turn running + in flight.  Returns ``(err, survivor_fields)``; ``err`` is the
-    ownership refusal itself (a str) when an idle-released lease cannot be re-claimed."""
+    the cut, mark the turn running + in flight.  Returns ``(err, survivor_fields, turn_token)``;
+    ``err`` is the ownership refusal itself (a str) when an idle-released lease cannot be re-claimed,
+    and ``turn_token`` is the exact ownership token created here (None unless admitted), so the caller
+    never re-reads ``session["_turn_token"]`` after the lock — a Stop + successor claim in that window
+    would otherwise hand this submit the successor's token."""
     fields = {}
     with _session_turn_admission(session) as admitted:
+        if session.get("_closing") or session.get("_finalized"):
+            return _err(rid, 4001, "session closed"), fields, None  # ty: ignore[unresolved-reference]  # server globals
+        if session.get("_rollback_active"):
+            return _err(rid, 4009, "rollback restore in progress"), fields, None  # ty: ignore[unresolved-reference]  # server globals
         if not admitted:
-            return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields
+            return _err(rid, 5035, "backend is retiring; reconnect to continue"), fields, None
+        if session.get("running"):
+            return _SUBMIT_RACED, fields, None
         # The ownership check above ran before this lock: the idle reaper (which releases under it) may have
         # freed the lease since, and another surface claimed and extended the transcript. Re-claim here,
         # before the cut and the turn's writes; a refusal (an ActiveSessionRefusal str) writes nothing.
         try:
             _require_transcript_owner(session)
         except SessionNotOwned as exc:
-            return exc.refusal, fields
+            return exc.refusal, fields, None
         # A watch session's run lives in the PARENT turn (own running flag False); typing
         # mid-run would build a second agent racing the child on the same stored session.
         if session.get("lazy") and _child_run_active(
             str(session.get("session_key") or ""), session.get("profile_home") or None):
-            return _err(rid, 4009, "subagent still running — wait for it to finish"), fields
+            return _err(rid, 4009, "subagent still running — wait for it to finish"), fields, None
         if is_truthy_value(params.get("confirm_truncate")) and not has_truncation:
             return _err(
                 rid, 4004,
                 "confirm_truncate requires truncate_before_user_ordinal, truncate_before_message_id, or truncate_before_row_id",
-            ), fields
+            ), fields, None
         if has_truncation:
             err, fields = _truncate_history_for_submit(
                 rid, sid, session, params, requested_rebind_ids)
             if err is not None:
-                return err, {}
+                return err, {}, None
         session["running"] = True
         session.pop("_notif_turn_claim", None)  # a stale dispatcher claim never releases this turn
         session["_turn_cancel_requested"] = False
+        # This admission's ownership token: a successor claim replaces it, so a turn that lost the
+        # session (Stop before the worker was published) can tell it is no longer the owner.
+        turn_token = object()
+        session["_turn_token"] = turn_token
         session["last_active"] = time.time()
         if hosted_task is not None:
             session["_hosted_room_task"] = dict(hosted_task)
         _start_inflight_turn(session, text, display_kind=display_kind)
-    return None, fields
+    return None, fields, turn_token
 
 
 def _claim_submit_turn(
     rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
     internal_hosted_submit):
     """``_lock_in_submit_turn``, with an ownership refusal answered like the precheck's (outside history_lock:
-    the ledger-owner forward and image unstaging take it)."""
+    the ledger-owner forward and image unstaging take it).  Returns ``(err, fields, text, turn_token)``."""
     original = text
     if token := params.get("goal_resume"):
         media = bool(session.get("attached_images") or session.get("attached_media"))
         text = _resolved_resume_text(session, text, token, media=media)  # ty: ignore[unresolved-reference]  # server globals
         if text is None:
-            return _ok(rid, {"status": "cancelled"}), {}, None  # ty: ignore[unresolved-reference]  # server globals
-    err, fields = _lock_in_submit_turn(
+            return _ok(rid, {"status": "cancelled"}), {}, None, None  # ty: ignore[unresolved-reference]  # server globals
+    err, fields, turn_token = _lock_in_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind)
     if isinstance(err, str):  # the idle reaper released the lease after the precheck; nothing was written
-        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None
-    return err, fields, text
+        return _slot_refusal(rid, sid, session, original, params, err, internal_hosted_submit), {}, None, None
+    return err, fields, text, turn_token
+
+
+def _dispatch_isolated_submit(rid, sid, session, text, display_kind, display_metadata, turn_author):
+    """Return the host response, or None for inline fallback on a transport failure."""
+    if turn_author:
+        logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",  # ty: ignore[unresolved-reference]  # server globals
+                     turn_author.get("id"))
+    # Isolated turns bypass _persist_session_row_for_submit. Reopen before the child's first write.
+    try:
+        with _session_db(session) as db:  # ty: ignore[unresolved-reference]  # server globals
+            if db is not None:
+                _reopen_if_finalized(db, str(session.get("session_key") or ""))
+    except Exception:  # health: allow BLE001 -- a failed best-effort reopen must not block dispatch
+        logger.debug("finalized-session reopen before isolated dispatch failed for %s", sid, exc_info=True)  # ty: ignore[unresolved-reference]  # server globals
+    response = _submit_prompt_to_compute_host(  # ty: ignore[unresolved-reference]  # server globals
+        rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
+        **({"goal_reply": ""} if turn_author else {}))
+    if (error := response.get("error")) and error.get("code") == 5019:
+        logger.warning("compute-host dispatch failed for session %s; falling back inline: %s",  # ty: ignore[unresolved-reference]  # server globals
+                       sid, error.get("message", "unknown error"))
+        return None
+    return response
+
+
+def _admit_submit_turn(
+    rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
+    internal_hosted_submit, t, turn_author, display_metadata,
+):
+    """Claim the session for this submit, or answer like a busy queue.
+
+    Returns ``(reply, survivor_fields, text, turn_token)``. A non-None ``reply`` is the RPC answer
+    (refusal, rewind-busy 4009, or the busy/queued reply). Otherwise the turn is admitted, and
+    ``turn_token`` is its ownership token (``session["_turn_token"]``, replaced by a successor claim).
+    The claim loop retries when ``running`` cleared between the precheck and the lock (the old turn's
+    drain already ran, so queueing would strand this prompt) and refuses rewind truncations instead of
+    queueing them — the caller's own interrupt-then-retry loop waits for ``running`` to clear.
+    """
+    while True:
+        with session["history_lock"]:
+            if session.get("_closing") or session.get("_finalized"):
+                return _err(rid, 4001, "session closed"), None, None, None  # ty: ignore[unresolved-reference]  # server globals
+            busy = session.get("running")
+            busy_transport = t or session.get("transport")
+        if not busy:
+            err, survivor_fields, resolved, turn_token = _claim_submit_turn(
+                rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
+                internal_hosted_submit)
+            if err is not _SUBMIT_RACED:
+                if err is not None:
+                    return err, None, None, None
+                # The token returned by the claim itself: re-reading session["_turn_token"] here
+                # would adopt a successor's token if a Stop + new submit landed in between.
+                return None, survivor_fields, resolved, turn_token
+        if internal_hosted_submit:
+            return _err(rid, 4091, "hosted room member session is busy"), None, None, None
+        if has_truncation:
+            # A rewind/edit/restore/regenerate must land as a truncation, never as a
+            # steered correction or a plain follow-up queued to run after the live
+            # turn — either would silently drop the history cut the user asked for.
+            # Signal busy so the caller's own interrupt-then-retry loop (already
+            # built for exactly this race — see desktop's `runRewindSubmit`) waits
+            # for `running` to clear and resubmits with the truncation intact.
+            return _err(rid, 4009, "session busy"), None, None, None
+        busy_response = _handle_busy_submit(  # ty: ignore[unresolved-reference]  # server globals
+            rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
+            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
+        if busy_response is not None:
+            return busy_response, None, None, None
+
+
+def _publish_submit_worker(session, run_thread, turn_token) -> bool:
+    """Publish ``run_thread`` as the session's worker iff this submit still owns its admitted turn.
+
+    A Stop between admission and here sees no live ``_run_thread`` and clears ``running``/the
+    in-flight turn — it must win. Publishing anyway would start a worker the Stop never observed,
+    answer ``streaming``, and let a second submit be admitted while that worker waits for the agent
+    build; its late cleanup would then write over the successor's state. If the admission is still
+    ours but cancelled, release it so the next submit starts cleanly; a successor's state is left
+    untouched.
+    """
+    with session["history_lock"]:
+        owns_turn = (turn_token is not None and session.get("_turn_token") is turn_token
+                     and bool(session.get("running")) and not session.get("_turn_cancel_requested"))
+        if owns_turn:
+            # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
+            session["_run_thread"] = run_thread
+        elif session.get("_turn_token") is turn_token and session.get("running"):
+            session["running"] = False
+            session["last_active"] = time.time()  # ty: ignore[unresolved-reference]  # server globals
+            session.pop("_turn_token", None)
+            _clear_inflight_turn(session)  # ty: ignore[unresolved-reference]  # server globals
+    return owns_turn
 
 
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
@@ -956,70 +1069,23 @@ def _(rid, params: dict) -> dict:
     # history_lock is released (a non-interruptible tool may hold it); if the old turn
     # finished between the two acquisitions, retry the claim rather than strand this
     # prompt in a queue whose drain already ran.
-    while True:
-        with session["history_lock"]:
-            if not session.get("running"):
-                break
-            if internal_hosted_submit:
-                return _err(rid, 4091, "hosted room member session is busy")
-            busy_transport = t or session.get("transport")
-        if has_truncation:
-            # A rewind/edit/restore/regenerate must land as a truncation, never as a
-            # steered correction or a plain follow-up queued to run after the live
-            # turn — either would silently drop the history cut the user asked for.
-            # Signal busy so the caller's own interrupt-then-retry loop (already
-            # built for exactly this race — see desktop's `runRewindSubmit`) waits
-            # for `running` to clear and resubmits with the truncation intact.
-            return _err(rid, 4009, "session busy")
-        busy_response = _handle_busy_submit(
-            rid, sid, session, text, busy_transport, queued=bool(params.get("queued")), turn_author=turn_author,
-            display_kind=display_kind, display_metadata=display_metadata, goal_resume=params.get("goal_resume"))
-        if busy_response is not None:
-            return busy_response
     raw_rebind_ids = params.get("rebind_survivor_row_ids")
     requested_rebind_ids = (
         {r for r in raw_rebind_ids if isinstance(r, int) and not isinstance(r, bool)}
         if isinstance(raw_rebind_ids, list) else None)
-    err, survivor_fields, text = _claim_submit_turn(
+    admission, survivor_fields, resolved_text, turn_token = _admit_submit_turn(
         rid, sid, session, text, params, has_truncation, requested_rebind_ids, hosted_task, display_kind,
-        internal_hosted_submit)
-    if err is not None:
-        return err
+        internal_hosted_submit, t, turn_author, display_metadata)
+    if admission is not None:
+        return admission
+    text = resolved_text
     if turn_isolation:
-        if turn_author:
-            logger.debug("isolated compute turns carry no author yet; the turn from %s runs unattributed",
-                         turn_author.get("id"))
-        # The isolated dispatch returns BELOW before the inline persist, so the reopen
-        # cannot live only in _persist_session_row_for_submit: the turn is already
-        # admitted here (running, in flight, active-slot lease claimed, truncation
-        # applied inline), and the child's transcript writes must land in a live row
-        # (#85303 review: the early return made _reopen_if_finalized unreachable on
-        # this path). Best-effort like the helper: a failed read never blocks the send.
-        try:
-            with _session_db(session) as db:
-                if db is not None:
-                    _reopen_if_finalized(db, str(session.get("session_key") or ""))
-        except Exception:
-            logger.debug("finalized-session reopen before isolated dispatch failed for %s",
-                         sid, exc_info=True)
-        isolated_response = _submit_prompt_to_compute_host(
-            rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
-            **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
-        if not isolated_response.get("error"):
-            # The truncation already happened inline above (memory + DB).
-            isolated_response["result"].update(survivor_fields)
+        isolated_response = _dispatch_isolated_submit(
+            rid, sid, session, text, display_kind, display_metadata, turn_author)
+        if isolated_response is not None:
+            if "result" in isolated_response:
+                isolated_response["result"].update(survivor_fields)
             return isolated_response
-        # An ordinal/id alone is not consent. A client that carries a leftover ordinal into an ORDINARY
-        # submit sends a request that is indistinguishable, field by field, from a real rewind — same
-        # method, same shape, an in-range target — and the cut it asks for is a destructive
-        # replace_messages() the user never requested (#80763: 296 -> 52 messages, 244 durable rows gone).
-        # Only the client knows whether this submit is a rewind/edit/regenerate, so it has to say so; refuse
-        # the cut when it doesn't. Consent is checked BEFORE target resolution: an unconfirmed
-        # (leaked-state) request must refuse with 4029 without paying the durable transcript read or
-        # heal-stamping live history dicts that row-id resolution performs.
-        logger.warning(
-            "compute-host dispatch failed for session %s; falling back inline: %s", sid,
-            isolated_response["error"].get("message", "unknown error"))
     if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
@@ -1032,10 +1098,12 @@ def _(rid, params: dict) -> dict:
     run_thread = threading.Thread(
         target=lambda: _run_after_agent_ready(
             rid, sid, session, text, display_kind, display_metadata, hosted_terminal_callback, turn_author,
-            hosted_images),
+            hosted_images, turn_token=turn_token),
         daemon=True, name=f"prompt-submit-{sid}")
-    # Handle lets session.interrupt tell a live turn from a stuck `running` flag.
-    session["_run_thread"] = run_thread
+    # The worker is published only while this submit still owns the admitted turn; a Stop that landed
+    # between admission and here wins and answers `cancelled` without starting a worker.
+    if not _publish_submit_worker(session, run_thread, turn_token):
+        return _ok(rid, {"status": "cancelled", **survivor_fields})
     run_thread.start()
     return _ok(rid, {"status": "streaming", **survivor_fields})
 

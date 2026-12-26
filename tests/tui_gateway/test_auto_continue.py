@@ -126,6 +126,29 @@ def test_marker_roundtrip(tmp_path):
     assert read_turn_marker(tmp_path, "abc") is None
 
 
+@pytest.mark.parametrize("failures, recovered", [(1, True), (100, False)])
+def test_marker_sharing_failure_preserves_other_sessions(tmp_path, monkeypatch, failures, recovered):
+    from tui_gateway import turn_marker
+
+    record_turn_start(tmp_path, "first", "original")
+
+    def sharing_error(*args, **kwargs):
+        nonlocal failures
+        failures -= 1
+        if failures >= 0:
+            raise PermissionError("file in use")
+        return open(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(turn_marker, "open", sharing_error, raising=False)
+        record_turn_start(tmp_path, "second", "next")
+    assert read_turn_marker(tmp_path, "first")["prompt"] == "original"
+    if recovered:
+        assert read_turn_marker(tmp_path, "second")["prompt"] == "next"
+    else:
+        assert read_turn_marker(tmp_path, "second") is None
+
+
 def test_marker_survives_corrupt_sidecar(tmp_path):
     path = tmp_path / "desktop" / "interrupted_turns.json"
     path.parent.mkdir(parents=True)

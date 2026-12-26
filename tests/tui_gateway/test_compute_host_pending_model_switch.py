@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import threading
 import time
+import types
 
 from tui_gateway import server
 
@@ -52,6 +53,18 @@ def test_config_set_model_defers_on_compute_host_session(monkeypatch):
         server._sessions.pop("sid-cfgset", None)
 
 
+def test_turn_completion_preserves_model_selected_after_dispatch(monkeypatch):
+    session = _session(running=True, pending_model_switch={"raw": "a"})
+    callbacks = []
+    host = types.SimpleNamespace(submit_turn=lambda frame, on_complete: callbacks.append(on_complete))
+    monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda cfg: host)
+    monkeypatch.setattr(server, "_compute_host_session_info", lambda session: {})
+    server._submit_prompt_to_compute_host("r", "sid", session, "hello")
+    newer = session["pending_model_switch"] = {"raw": "a"}
+    callbacks[0]({"type": "turn.end", "session_info_emitted": True})
+    assert session["pending_model_switch"] is newer
+
+
 def test_compute_host_turn_frame_carries_pending_switch():
     session = _session(pending_model_switch={"raw": "anthropic/claude-sonnet-4.6",
                                              "display_model": "anthropic/claude-sonnet-4.6"})
@@ -67,14 +80,16 @@ def test_compute_host_turn_done_clears_pending_switch_on_success(monkeypatch):
     server._sessions["sid-done"] = session
     try:
         server._on_compute_host_turn_done(
-            "r1", "sid-done", session, {"type": "turn.end", "session_info_emitted": True})
+            "r1", "sid-done", session, {"type": "turn.end", "session_info_emitted": True},
+            sent_switch=session["pending_model_switch"])
         assert "pending_model_switch" not in session
         # An errored turn must KEEP the stash for the fail-open path.
         session["pending_model_switch"] = {"raw": "anthropic/claude-sonnet-4.6"}
         session["running"] = True
         server._on_compute_host_turn_done(
             "r1", "sid-done", session,
-            {"type": "turn.error", "message": "boom", "session_info_emitted": True})
+            {"type": "turn.error", "message": "boom", "session_info_emitted": True},
+            sent_switch=session["pending_model_switch"])
         assert session["pending_model_switch"]["raw"] == "anthropic/claude-sonnet-4.6"
     finally:
         server._sessions.pop("sid-done", None)

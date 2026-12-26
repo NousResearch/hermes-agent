@@ -67,7 +67,7 @@ def test_submit_ack_binds_the_written_row_even_if_worker_consumes_staging(monkey
     monkeypatch.setattr(server.threading, "Thread", InlineThread)
     monkeypatch.setattr(server, "_start_agent_build", lambda *args: None)
     monkeypatch.setattr(server, "_restart_completed_failed_agent_build", lambda *args: False)
-    monkeypatch.setattr(server, "_run_after_agent_ready", lambda *args: session.pop("_submit_user_row", None))
+    monkeypatch.setattr(server, "_run_after_agent_ready", lambda *args, **_k: session.pop("_submit_user_row", None))
     try:
         replies = []
         for _ in range(2):
@@ -171,7 +171,7 @@ def test_failed_build_drops_the_staged_row_and_a_later_turn_never_adopts_it(monk
     session = server._sessions[sid]
     monkeypatch.setattr(server, "_emit", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_wait_agent_for_prompt",
-                        lambda _session, _rid, _sid: {"error": {"message": "agent initialization failed"}})
+                        lambda _session, _rid, _sid, **_kw: {"error": {"message": "agent initialization failed"}})
     try:
         with session["history_lock"]:
             session["running"] = True

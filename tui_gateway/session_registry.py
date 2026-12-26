@@ -31,7 +31,7 @@ def _agent_build_wait_cap() -> float:
     return 600.0
 
 
-def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
+def _wait_agent_for_prompt(session: dict, rid: str, sid: str, *, turn_token=None) -> dict | None:
     """Patient ``_wait_agent`` for deferred prompt.submit: the client already got ``streaming`` and the
     first message IS the turn, while a cold build routinely outlives the flat 30s ceiling (timing out
     silently discarded it). Waits in short slices (cancel honored promptly), notifies once (keyed) past
@@ -51,7 +51,8 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
     start, cap, notified_slow = time.monotonic(), _agent_build_wait_cap(), False
     while not ready.wait(timeout=_AGENT_BUILD_WAIT_SLICE):
         with session["history_lock"]:
-            cancelled = session.get("_turn_cancel_requested") or not session.get("running")
+            cancelled = (session.get("_turn_cancel_requested") or not session.get("running")
+                         or (turn_token is not None and session.get("_turn_token") is not turn_token))
         if cancelled:
             return None
         waited = time.monotonic() - start
@@ -68,7 +69,8 @@ def _wait_agent_for_prompt(session: dict, rid: str, sid: str) -> dict | None:
                 "text": "Still starting the agent (tool discovery / model setup) — your message will be sent as soon as it's ready.",
                 "level": "info", "kind": "agent", "ttl_ms": None,
                 "key": _AGENT_BUILD_SLOW_NOTICE_KEY, "id": _AGENT_BUILD_SLOW_NOTICE_KEY})
-    if notified_slow:
+    if notified_slow and (turn_token is None or session.get("_turn_token") is turn_token):
+        # A superseded waiter must not clear the notice a successor's own wait is showing.
         _emit("notification.clear", sid, {"key": _AGENT_BUILD_SLOW_NOTICE_KEY})
     return _err(rid, 5032, err) if (err := session.get("agent_error")) else None
 

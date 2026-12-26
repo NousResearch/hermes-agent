@@ -117,6 +117,14 @@ def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dic
             _apply_schedule_update(merged, updates, str(merged.get("id") or "imported job"))
         else:
             merged["next_run_at"] = None
+    # Imported definitions execute like created jobs: the same lifecycle guard applies.
+    from cron.lifecycle_guard import check_gateway_lifecycle
+    check_gateway_lifecycle(
+        merged.get("prompt"),
+        merged.get("script"),
+        merged.get("monitor_script"),
+        interpreter=merged.get("interpreter"),
+    )
     return merged
 
 

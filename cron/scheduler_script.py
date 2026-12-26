@@ -386,6 +386,34 @@ def _resolve_script_path(script_path: str) -> tuple[Optional[Path], Optional[str
     return path, None
 
 
+def _interpreter_rejects_foreign_shebang(path: Path) -> bool:
+    """True when *path* is a text script whose ``#!`` names a non-Python interpreter, or that has
+    no ``#!`` at all: execvp falls back to /bin/sh for a shebang-less text file, so a text file
+    merely named ``python3`` would run the job as shell. Binary executables (NUL bytes) are not
+    judged here (the lifecycle guard also disables the ``.py`` fast path whenever a caller-chosen
+    interpreter is set)."""
+    from cron.lifecycle_guard import _INTERPRETER_IMAGE_RE
+
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return True
+    if not head.startswith(b"#!"):
+        return b"\x00" not in head
+    line = head.split(b"\n", 1)[0].decode("utf-8", "replace")[2:].strip()
+    parts = line.split()
+    if not parts:
+        return True
+    exe = Path(parts[0]).name.lower()
+    if exe == "env":
+        args = [p for p in parts[1:] if not p.startswith("-") and "=" not in p]
+        if not args:
+            return True
+        exe = Path(args[0]).name.lower()
+    return not (_INTERPRETER_IMAGE_RE.match(exe) and not exe.startswith("pythonw"))
+
+
 def _resolve_cron_interpreter(interpreter: str) -> tuple[Optional[str], Optional[str]]:
     """``(python_exe, error)`` for a job's ``interpreter`` field. Checked at run time, not create
     time: a user venv can be rebuilt or moved while the job lives. Bare names are refused — they
@@ -414,6 +442,8 @@ def _resolve_cron_interpreter(interpreter: str) -> tuple[Optional[str], Optional
     if not all(_INTERPRETER_IMAGE_RE.match(name) and not name.startswith("pythonw")
                for name in names):
         return None, f"Interpreter must be a Python executable (python, python3, python3.12, ...): {resolved}"
+    if _interpreter_rejects_foreign_shebang(resolved):
+        return None, f"Interpreter must be a Python executable (a text file needs a Python shebang): {resolved}"
     return str(resolved), None
 
 
@@ -470,6 +500,16 @@ def _run_job_script(
     path, err = _resolve_script_path(script_path)
     if path is None:
         return False, err or "invalid script path"
+    # Re-scan at execution time: a script can be created or replaced after the job was validated,
+    # so the create/update-time guard is not enough (TOCTOU). Fail closed on any guard refusal.
+    from cron.lifecycle_guard import GatewayLifecycleBlocked, check_gateway_lifecycle
+    try:
+        check_gateway_lifecycle(None, str(path), interpreter=interpreter)
+    except GatewayLifecycleBlocked as exc:
+        return False, str(exc) or type(exc).__name__
+    except Exception:
+        logger.exception("gateway lifecycle re-scan failed for %s", path)
+        return False, "script blocked: gateway lifecycle guard failed"
     script_timeout = _get_script_timeout()
     try:
         argv, env_overlay, err = _script_argv(path, interpreter)

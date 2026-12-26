@@ -775,3 +775,28 @@ class TestScriptTimeoutTreeKill:
                     psutil.Process(gpid).kill()
                 except psutil.NoSuchProcess:
                     pass
+
+
+@pytest.mark.platforms("posix")
+def test_run_job_script_rescans_and_blocks_lifecycle_command(cron_env):
+    from cron.scheduler_script import _run_job_script
+
+    script = cron_env / "scripts" / "bounce.sh"
+    script.write_text("hermes gateway restart\n", encoding="utf-8")
+    success, output = _run_job_script(str(script))
+    assert success is False
+    assert "gateway lifecycle" in output
+
+
+@pytest.mark.platforms("posix")
+def test_run_job_script_blocks_shebangless_text_interpreter(cron_env, tmp_path):
+    from cron.scheduler_script import _run_job_script
+
+    interp = tmp_path / "python3"
+    interp.write_text("print(1)\n", encoding="utf-8")
+    interp.chmod(0o755)
+    script = cron_env / "scripts" / "job.py"
+    script.write_text("print('x')\n", encoding="utf-8")
+    success, output = _run_job_script(str(script), interpreter=str(interp))
+    assert success is False
+    assert "must be a Python executable" in output

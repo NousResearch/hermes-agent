@@ -117,14 +117,12 @@ def _normalize_error(error: str) -> str:
 
 
 def _redact_error(error: str) -> str:
-    """Redact secrets (best-effort; the scheduler path never fails on it) then bound the length."""
-    text = str(error or "")
-    try:
-        from agent.redact import redact_sensitive_text
+    """Scrub secrets (URL credentials included) then bound the length. Uses the shared persistence
+    sanitizer so a redactor failure stores a placeholder instead of the unscanned text and
+    never raises out of incident recording."""
+    from cron.jobs_error_text import sanitize_persisted_error
 
-        text = redact_sensitive_text(text, force=True)  # persisted to disk: always scrub
-    except Exception:
-        pass
+    text = sanitize_persisted_error(str(error or "")) or ""
     return text[:MAX_ERROR_CHARS]
 
 

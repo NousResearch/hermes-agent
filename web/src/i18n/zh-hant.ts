@@ -797,6 +797,8 @@ export const zhHant: Translations = {
       "工作區路徑（選填，留空則依負責人推導）",
     logTruncated: "（顯示最後 100 KB — 完整日誌位於 ",
     logAt: "）",
+    lineageGroupTitle: "衍生組：{root}（根任務 {id}）· 本欄 {inColumn} 張 / 全組 {total} 張",
+    lineageChipTitle: "衍生組：{root}（根任務 {id}，共 {total} 張）",
   },
   channelsCatalog: {
     title: "可安裝",

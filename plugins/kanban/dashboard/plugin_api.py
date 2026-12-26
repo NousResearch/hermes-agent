@@ -346,9 +346,15 @@ def get_board(
             workflow_template_id=workflow_template_id, current_step_key=current_step_key)
         # Link / comment / progress rollups are each one aggregate query rather than N per-task lookups.
         link_counts: dict[str, dict[str, int]] = {}
+        # Direct parent/child ids per task: the board UI groups a task and every
+        # task derived from it (one colour band per lineage) from these edges.
+        links_by_task: dict[str, dict[str, list[str]]] = {}
         for row in conn.execute("SELECT parent_id, child_id FROM task_links").fetchall():
-            link_counts.setdefault(row["parent_id"], {"parents": 0, "children": 0})["children"] += 1
-            link_counts.setdefault(row["child_id"], {"parents": 0, "children": 0})["parents"] += 1
+            pid, cid = row["parent_id"], row["child_id"]
+            link_counts.setdefault(pid, {"parents": 0, "children": 0})["children"] += 1
+            link_counts.setdefault(cid, {"parents": 0, "children": 0})["parents"] += 1
+            links_by_task.setdefault(pid, {"parents": [], "children": []})["children"].append(cid)
+            links_by_task.setdefault(cid, {"parents": [], "children": []})["parents"].append(pid)
         comment_counts: dict[str, int] = {
             r["task_id"]: r["n"] for r in conn.execute("SELECT task_id, COUNT(*) AS n FROM task_comments GROUP BY task_id")}
         progress: dict[str, dict[str, int]] = {}  # per parent: children done / total, rendered as "N/M"
@@ -373,6 +379,8 @@ def get_board(
             d = _task_dict(t, latest_summary=(full[:_CARD_SUMMARY_PREVIEW_CHARS] if full else None),
                            current_run_started_at=run_start_map.get(t.id))
             d["link_counts"] = link_counts.get(t.id, {"parents": 0, "children": 0})
+            if t.id in links_by_task:
+                d["links"] = links_by_task[t.id]
             d["comment_count"] = comment_counts.get(t.id, 0)
             d["progress"] = progress.get(t.id)  # None when the task has no children
             _attach_diagnostics(d, diagnostics_per_task.get(t.id))

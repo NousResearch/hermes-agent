@@ -15,6 +15,8 @@ type KanbanMessages = {
    *  so it carries the "Kanban: " prefix the palette convention wants. */
   newTaskCommand: string
   countTip: (running: number, ready: number) => string
+  lineageGroupTitle: (rootTitle: string, rootId: string, inColumn: number, total: number) => string
+  lineageChipTitle: (rootTitle: string, rootId: string, total: number) => string
   col: Record<
     'archived' | 'blocked' | 'done' | 'ready' | 'review' | 'running' | 'scheduled' | 'todo' | 'triage',
     { label: string; help: string }
@@ -235,6 +237,9 @@ export const en: KanbanMessages = {
   openBoard: 'Kanban: Open board',
   newTaskCommand: 'Kanban: New task',
   countTip: (running, ready) => `Kanban — ${running} running, ${ready} ready`,
+  lineageGroupTitle: (rootTitle, rootId, inColumn, total) =>
+    `Derived group: ${rootTitle} (root task ${rootId}) · ${inColumn} in this column / ${total} in group`,
+  lineageChipTitle: (rootTitle, rootId, total) => `Derived group: ${rootTitle} (root task ${rootId}, ${total} cards)`,
   col: {
     triage: { label: 'Triage', help: 'Raw ideas — a specifier fleshes out the spec.' },
     todo: { label: 'Todo', help: 'Waiting on dependencies, or unassigned.' },
@@ -468,6 +473,9 @@ const ja: KanbanMessages = {
   openBoard: 'カンバン: ボードを開く',
   newTaskCommand: 'カンバン: 新しいタスク',
   countTip: (running, ready) => `カンバン — 実行中 ${running}、待機 ${ready}`,
+  lineageGroupTitle: (rootTitle, rootId, inColumn, total) =>
+    `派生グループ：${rootTitle}（ルートタスク ${rootId}）· この列 ${inColumn} 件 / グループ全体 ${total} 件`,
+  lineageChipTitle: (rootTitle, rootId, total) => `派生グループ：${rootTitle}（ルートタスク ${rootId}、計 ${total} 件）`,
   col: {
     triage: { label: 'トリアージ', help: '生のアイデア — スペシファイアが仕様に整えます。' },
     todo: { label: 'Todo', help: '依存関係の待ち、または未割り当て。' },
@@ -700,6 +708,9 @@ const zh: KanbanMessages = {
   openBoard: '看板：打开面板',
   newTaskCommand: '看板：新建任务',
   countTip: (running, ready) => `看板 — 运行中 ${running}、就绪 ${ready}`,
+  lineageGroupTitle: (rootTitle, rootId, inColumn, total) =>
+    `派生组：${rootTitle}（根任务 ${rootId}）· 本列 ${inColumn} 张 / 全组 ${total} 张`,
+  lineageChipTitle: (rootTitle, rootId, total) => `派生组：${rootTitle}（根任务 ${rootId}，共 ${total} 张）`,
   col: {
     triage: { label: '分诊', help: '原始想法 — 由细化代理整理出规格。' },
     todo: { label: '待办', help: '等待依赖，或未分配。' },
@@ -929,6 +940,9 @@ const zhHant: KanbanMessages = {
   openBoard: '看板：開啟面板',
   newTaskCommand: '看板：新增任務',
   countTip: (running, ready) => `看板 — 執行中 ${running}、就緒 ${ready}`,
+  lineageGroupTitle: (rootTitle, rootId, inColumn, total) =>
+    `衍生組：${rootTitle}（根任務 ${rootId}）· 本欄 ${inColumn} 張 / 全組 ${total} 張`,
+  lineageChipTitle: (rootTitle, rootId, total) => `衍生組：${rootTitle}（根任務 ${rootId}，共 ${total} 張）`,
   col: {
     triage: { label: '分類', help: '原始想法 — 由細化代理整理出規格。' },
     todo: { label: '待辦', help: '等待相依項目，或未指派。' },

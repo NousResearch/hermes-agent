@@ -793,6 +793,8 @@ export const zh: Translations = {
       "工作区路径（可选，留空则根据负责人推导）",
     logTruncated: "（显示最后 100 KB — 完整日志位于 ",
     logAt: "）",
+    lineageGroupTitle: "派生组：{root}（根任务 {id}）· 本列 {inColumn} 张 / 全组 {total} 张",
+    lineageChipTitle: "派生组：{root}（根任务 {id}，共 {total} 张）",
   },
   channelsCatalog: {
     title: "可安装",

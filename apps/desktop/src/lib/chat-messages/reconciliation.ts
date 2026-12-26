@@ -1,5 +1,6 @@
 import { attachmentTolerantUserText, sameAttachmentTurn } from './attachment-turn'
 import { chatMessageText } from './parts'
+import { heldSubmissionIds } from './submission-ids'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 const validTimelineBoundary = (value: unknown): value is number =>
@@ -766,10 +767,14 @@ export function isLocalSystemNotice(message: ChatMessage): boolean {
   return message.role === 'system' && message.rowId === undefined && !message.asyncResultKind
 }
 
-/** Index in `messages` of the row `held` is, by id or stored row. */
+/** Index in `messages` of the row `held` is, by id or stored row, or by submission id
+ *  for a prompt drawn at send time (`user-<submissionId>`) whose stored row has arrived. */
 function heldRowIndex(messages: ChatMessage[], held: ChatMessage): number {
   return messages.findIndex(
-    message => message.id === held.id || (held.rowId !== undefined && message.rowId === held.rowId)
+    message =>
+      message.id === held.id ||
+      (held.rowId !== undefined && message.rowId === held.rowId) ||
+      heldSubmissionIds(message).some(id => held.id === `user-${id}`)
   )
 }
 

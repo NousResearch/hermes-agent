@@ -1817,6 +1817,12 @@ class SessionAuthority:
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
+                # A schedule that landed while this drain was reading the FIFO is re-read here: its
+                # snapshot can name a head a Stop held and a cancel has since withdrawn, and exiting
+                # on that stale head would leave the rows behind it queued with no drain to run them.
+                if live.rescan:
+                    live.rescan = False
+                    continue
                 if session_queue_hold.holds_head(live, first):
                     return None
                 continue

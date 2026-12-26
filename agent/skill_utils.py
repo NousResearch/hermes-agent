@@ -38,6 +38,11 @@ EXCLUDED_SKILL_DIRS = frozenset((
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 ))
 
+# ``hermes skills repair-official --restore`` archives the directories it replaces here and lists each one
+# (relative POSIX path per line) in the record file.
+RESTORE_BACKUPS_DIR = ".restore-backups"
+RESTORE_BACKUPS_RECORD = "replaced.txt"
+
 # Progressive-disclosure support dirs inside a skill package: loaded explicitly
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
@@ -63,6 +68,48 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
     )
 
 
+def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[str]:
+    """*paths* without the SKILL.md files in ``.restore-backups/`` that a repair replaced.
+
+    The recorded copies stay hidden, also after the restored skill is uninstalled. An archived directory can
+    hold the only copy of a skill the user nested inside it, so any other backup is hidden only while an
+    active skill has its name (this also covers replaced copies archived before the record existed)."""
+    backups_dir = os.path.join(str(skills_dir), RESTORE_BACKUPS_DIR)
+    skill_mds = [p for p in paths if os.path.basename(p) == "SKILL.md"]
+    backups = {p for p in skill_mds if p.startswith(os.path.join(backups_dir, ""))}
+    if not backups:
+        return paths
+    try:
+        record = Path(backups_dir, RESTORE_BACKUPS_RECORD).read_text(encoding="utf-8-sig").splitlines()
+    except (OSError, UnicodeDecodeError):
+        record = []
+    hidden = backups & {os.path.join(backups_dir, *line.split("/"), "SKILL.md") for line in record if line}
+
+    def declared(path: str) -> str:
+        fallback = os.path.basename(os.path.dirname(path))
+        header: list[str] = []
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as stream:
+                for line in stream:  # every active skill is read here: stop at the end of the header
+                    header.append(line)
+                    if not header[0].startswith("---") or (len(header) > 1 and line.rstrip() == "---"):
+                        break
+        except OSError:
+            return fallback
+        return str(parse_frontmatter("".join(header))[0].get("name") or fallback)
+
+    if nested := backups - hidden:
+        active = {declared(p) for p in skill_mds if p not in backups}
+        hidden |= {p for p in nested if declared(p) in active}
+    return [p for p in paths if p not in hidden]
+
+
+def iter_installed_skill_mds(root: Path) -> list[Path]:
+    """Every SKILL.md of a direct ``rglob`` under *root*, minus excluded paths and replaced backups."""
+    found = [str(md) for md in root.rglob("SKILL.md") if not is_excluded_skill_path(md)] if root.exists() else []
+    return [Path(p) for p in drop_replaced_restore_backups(root, found)]
+
+
 def can_read_skills() -> bool:
     """Only read local profile skills outside safe workers and host-restricted scopes."""
     from agent.safe_worker_policy import safe_worker_enabled
@@ -86,6 +133,15 @@ def yaml_load(content: str):
 def _frontmatter_end(content: str) -> Optional[re.Match]:
     """Closing fence of BOM-free *content* (offsets relative to ``content[3:]``), or None."""
     return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+
+
+def frontmatter_block(content: str) -> str:
+    """*content* up to and including its closing frontmatter fence, ``""`` without frontmatter.
+    ``parse_frontmatter`` and ``may_declare_name`` answer the same frontmatter and verdict for the
+    block as for the whole text, so a cache can keep the block instead of the skill body."""
+    content = content.removeprefix("\ufeff")
+    end_match = _frontmatter_end(content)
+    return content[: end_match.end() + 3] if end_match else ""
 
 
 def may_declare_name(content: str, name: str) -> bool:
@@ -457,9 +513,11 @@ def skill_candidate_rank(skill_md, root) -> tuple[bool, int]:
 def pick_skill_candidate(candidates) -> tuple[Optional[int], list[int]]:
     """Winner index among one identifier's ``(tier, root, rank, skill_md)`` candidates, plus the
     winning tier's contender indexes. The lowest tier wins; inside it a lone candidate wins, identical
-    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None)."""
+    copies under one root resolve to the strictly best ``rank``, anything else is ambiguous (None).
+    A skill kept inside a repair backup competes only when no active skill has the name."""
     top = min(c[0] for c in candidates)
     contenders = [i for i, c in enumerate(candidates) if c[0] == top]
+    contenders = [i for i in contenders if RESTORE_BACKUPS_DIR not in Path(candidates[i][3]).parts] or contenders
     if len(contenders) > 1 and len({candidates[i][1] for i in contenders}) == 1 and provably_same_skill(
             [candidates[i][3] for i in contenders]):
         ranked = sorted(contenders, key=lambda i: candidates[i][2])
@@ -490,6 +548,9 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
             owners.setdefault(alias, []).append(i)
     winner: dict[str, Optional[int]] = {}
     for alias, idxs in owners.items():
+        if len(idxs) == 1:  # nearly every alias: nothing to rank, so skip its path arithmetic
+            winner[alias] = idxs[0]
+            continue
         won, _ = pick_skill_candidate([
             (out[j]["tier"], str(out[j]["root"]), skill_candidate_rank(out[j]["path"], out[j]["root"]), out[j]["path"])
             for j in idxs])
@@ -1023,7 +1084,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
         matches += [os.path.join(root, name) for name in filenames if name in files]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
-    yield from map(Path, sorted(matches))
+    yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))
 
 
 # Namespace helpers for plugin-provided skills.

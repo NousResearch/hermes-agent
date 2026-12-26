@@ -41,9 +41,15 @@ admission write. A refused replacement was never held: its id stays out of the v
 New input is reserved there too, from its arrival (``in_flight``): a Stop outranks every message sent
 before it, also one still waiting for the session's lock or copying its attachments, with no row yet.
 """
+import logging
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from functools import partial
+
+from gateway.session_persistence import authority_persistence
+from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(eq=False)
@@ -103,7 +109,6 @@ def hold(authority, ref, generation):
     # ticket, settlement restores the original request at the front of this FIFO.
     transfers = authority.steer_transfers.get(ref.session_id)
     if transfers and transfers[0] == generation:
-        from gateway.session_persistence import authority_persistence
         admissions = authority_persistence(authority).admissions
         for admission_id in transfers[1]:
             row = admissions.get(admission_id=admission_id)
@@ -127,9 +132,7 @@ async def store_hold(authority, ref, queued=None):
     an earlier write in that order moved to another session (a reset's ``rehome_queued``) keeps its
     admission id: its hold is stored where it is now, or a restart there claims it. False when a write failed: the view still holds the queue for this owner's life, but a
     restart releases it."""
-    from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
-    from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
     live = authority.sessions.get(ref.session_id)
     if live is None:
         return True
@@ -157,9 +160,8 @@ async def store_hold(authority, ref, queued=None):
     try:
         await tracked_write(authority, write, ordered=True)
     except (AuthorityRefusal, *STORE_FAILURES):
-        import logging
-        logging.getLogger(__name__).warning('Session %s: the Stop\'s queue hold was not stored; a restart releases it',
-                                            ref.session_id, exc_info=True)
+        logger.warning('Session %s: the Stop\'s queue hold was not stored; a restart releases it',
+                       ref.session_id, exc_info=True)
         return False
     return True
 
@@ -171,21 +173,17 @@ def store_overtaken(authority, live, ref, request_id):
     still holds the row, as when a Stop's own store fails."""
     if not is_held(live, request_id):
         return
-    from gateway.session_persistence import authority_persistence
-    from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
     try:
         authority_persistence(authority).admissions.hold_queue(
             epoch=authority.epoch, session_id=ref.session_id, request_ids={request_id})
     except (AuthorityRefusal, *STORE_FAILURES):
-        import logging
-        logging.getLogger(__name__).warning('Session %s: the Stop\'s hold of new input was not stored; '
-                                            'a restart releases it', ref.session_id, exc_info=True)
+        logger.warning('Session %s: the Stop\'s hold of new input was not stored; '
+                       'a restart releases it', ref.session_id, exc_info=True)
 
 
 async def restore(authority, ref, live):
     """Read the stored hold (one an earlier owner stored) into the view, unless a lift landed while it
     was read. From then on the view counts as read (``hold_version``)."""
-    from gateway.session_persistence import authority_persistence
     version = live.hold_version
     held = await authority_persistence(authority).aio.admissions.queue_hold(session_id=ref.session_id)
     if live.hold_version != version:
@@ -296,7 +294,6 @@ async def resume_queue(connection, ref, params):
     first, then this owner's view, so no claim in between meets a hold the view no longer names. The
     view's release is the write's own follow-up: a caller cancelled mid-write (a closing socket) must not
     leave a cleared store behind a view that still holds, or an empty view that schedules nothing."""
-    from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
     authority = connection.authority
     authority.authorize(connection.actor, ref, 'session:control')

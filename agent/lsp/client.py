@@ -3,9 +3,9 @@
 Freshness is tracked with **document versions**, not timestamps: every didChange
 bumps ``version`` and each stored push/pull result is tagged with the version it
 describes, so a slow server's leftovers never masquerade as a verdict on the
-current content ("ghost diagnostics").  Whole-document sync is always sent, every
-``open_file`` also fires ``didChangeWatchedFiles`` (clangd/eslint only re-scan on
-it), and ``ContentModified`` (-32801) errors are retried with exponential backoff.
+current content ("ghost diagnostics"). File-watch notifications are retained for
+newly opened files and full-sync servers (some servers re-scan on them), and
+``ContentModified`` (-32801) errors are retried with exponential backoff.
 """
 from __future__ import annotations
 
@@ -644,10 +644,13 @@ class LSPClient:
         doc = self._docs.get(abs_path)
         if doc is not None and doc.version < 0:
             doc = None  # never opened (relatedDocuments spillover): treat as new
-        # FileChangeType: 1 = CREATED, 2 = CHANGED.
-        await self._send_notification(
-            "workspace/didChangeWatchedFiles", {"changes": [{"uri": uri, "type": 1 if doc is None else 2}]}
-        )
+        # A watched-file reload before a ranged change can replace the server's open
+        # buffer with newer disk content. The range below describes our last version,
+        # which may be an edit check's pre-edit snapshot, not what is on disk now.
+        if doc is None or self._sync_kind != 2:
+            await self._send_notification(
+                "workspace/didChangeWatchedFiles", {"changes": [{"uri": uri, "type": 1 if doc is None else 2}]}
+            )
         if doc is None:
             # Fresh state: anything a pre-open push stashed under this path (relatedDocuments spillover) is discarded.
             self._docs.pop(abs_path, None)

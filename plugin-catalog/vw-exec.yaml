@@ -1,0 +1,21 @@
+name: vw-exec
+title: vw-exec
+repo: https://github.com/pjrobot/vw-exec
+sha: 986f23cabfb30c0a34f6a26b881db0ee17cdf1d8
+subdir: plugin
+version: "0.2.2"
+description: "Let the agent use passwords from a self-hosted Vaultwarden (or Bitwarden) vault without seeing them. vw-exec, a POSIX shell script in the terminal sandbox, runs a command with a vault item's password in that command's environment and nothing on its own output, so the value never enters the session, its transcript or any memory built from it. This plugin adds an always-on system prompt section (about 700 characters) telling the agent to reach vault passwords only through vw-exec, never to run bw get, bw list or bw export directly or through a wrapper, and never to print the sandbox's environment, even while debugging something unrelated; and the vw-exec:vw-exec skill on passing a secret to a command safely. Unlike the vaultwarden and vaultwarden-secret-source entries, it loads nothing into Hermes' own environment: it is for the credential one command needs. Registers no tools, hooks or middleware. Disclosure — the plugin's code makes no network calls, runs no commands, starts no processes and reads no credentials or environment variables; it reads only its own prompt.md, skills/ and plugin.yaml. The agent it instructs runs vw-exec through Hermes' terminal tool and its approvals; vw-exec calls bw, which talks to the user's Vaultwarden server and caches an unlocked session key in the sandbox. That sandbox's environment holds the vault account's master password and API key, forwarded by the user's own docker_forward_env: the prompt section forbids printing them, but an instruction is not a control, and the README says to give the agent its own Vaultwarden account sharing only a small read-only collection. A command run under vw-exec can read the password it is given, and its output is not filtered. The repo's vw-exec script, tests and setup example sit outside subdir and are not installed."
+maintainer: pjrobot
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/pjrobot/vw-exec/blob/986f23cabfb30c0a34f6a26b881db0ee17cdf1d8/README.md
+readme: true
+platforms: []
+known_issues:
+  - "Needs vw-exec and the Bitwarden CLI (bw) in the terminal sandbox image, and a Vaultwarden account's API key and master password forwarded into it; the plugin installs neither. The repo's examples/hermes covers the setup."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -154,7 +154,7 @@ function needsQuoting(value: string): boolean {
 export function formatRefValue(value: string, kind?: string): string {
   // Bare references lose sentence punctuation during chip parsing. Only a
   // generated file/folder knows those characters belong to the literal path.
-  const literalEnding = (kind === 'file' || kind === 'folder') && /[,.;!?]$/.test(value)
+  const literalEnding = (kind === 'file' || kind === 'folder') && /[,.;!?，。；：！？、）]$/.test(value)
 
   if (!needsQuoting(value) && !literalEnding) {
     return value

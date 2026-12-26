@@ -4,8 +4,11 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import { $activeTerminal, $terminals, createTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { activateTreeTabSlot, cycleTreeTabInFocusedZone } from '@/components/pane-shell/tree/tab-zone-target'
+import { registry } from '@/contrib/registry'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $activeSessionId, $currentCwd, $selectedStoredSessionId, setWorkspaceCwdOwner } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles, publishSessionState } from '@/store/session-states'
 
 import { archiveSessionActions } from './archive-session-actions'
@@ -63,4 +66,24 @@ it('a new terminal, the terminal tab shown and the archive shortcut follow the t
 
   front(TILE)
   expect($activeTerminal.get()?.cwd).toBe('/second')
+})
+
+it('the chat in front is the tab on screen after a keyboard tab switch or a reload, with nothing clicked', () => {
+  for (const id of ['workspace', TILE]) {
+    registry.register({ area: 'panes', data: { placement: 'main' }, id, render: () => null, title: id })
+  }
+
+  for (const toSecond of [
+    () => cycleTreeTabInFocusedZone(1),
+    () => cycleTreeTabInFocusedZone(-1),
+    () => activateTreeTabSlot(2),
+    () => $layoutTree.set(group(['workspace', TILE], { active: TILE, id: 'main' })) // the layout a reload restores
+  ]) {
+    front('workspace')
+    noteActiveTreeGroup(null) // what a chat-list click, and a fresh window, leave behind
+    expect($focusedStoredSessionId.get()).toBe('first')
+
+    toSecond()
+    expect($focusedStoredSessionId.get()).toBe('second')
+  }
 })

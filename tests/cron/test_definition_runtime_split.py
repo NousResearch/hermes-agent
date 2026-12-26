@@ -206,6 +206,30 @@ def test_split_keeps_the_definition_schema_in_jobs_json_and_round_trips(hermes_e
     assert _merge_job(*_split_job(job)) == job
 
 
+def test_unlocked_load_never_pairs_old_definitions_with_newer_rows(hermes_env, monkeypatch):
+    """A removal landing between the reads of jobs.json and runtime.db must not surface the removed
+    job stripped of its run history."""
+    from cron import runtime_state
+    from cron.jobs import create_job, load_jobs, mark_job_run, remove_job
+
+    gone = create_job(prompt="gone", schedule="every 2h", repeat=5)
+    kept = create_job(prompt="kept", schedule="every 2h", repeat=5)
+    for job in (gone, kept):
+        assert mark_job_run(job["id"], True)
+    real_read, pending = runtime_state.read_store, [gone["id"]]
+
+    def read_after_removal(cron_dir):
+        if pending:
+            assert remove_job(pending.pop())
+        return real_read(cron_dir)
+
+    monkeypatch.setattr(runtime_state, "read_store", read_after_removal)
+
+    jobs = load_jobs()
+    assert not pending
+    assert [(j["id"], j["repeat"]["completed"]) for j in jobs] == [(kept["id"], 1)]
+
+
 def test_ownership_and_tool_default_mark_survive_losing_runtime_db(hermes_env):
     """Neither is scheduler state: a lost runtime.db must not orphan a plugin's job or turn a
     suggested tool list into one the operator pinned."""

@@ -237,6 +237,11 @@ def _load_jobs(*, recover: bool) -> list[dict[str, Any]]:
     from cron.runtime_state import read_store
 
     runtime_rows, stored_rows, journal_pending = read_store(store.cron_dir)
+    if not getattr(owner._jobs_lock_state, "depth", 0) and _jobs_file_stamp(jobs_file) != pre_read_stamp:
+        # A writer replaced jobs.json between the two reads, so these definitions and rows may be a
+        # pair that never existed (a removed job without its row). Read both again under the lock.
+        with owner._jobs_lock():
+            return _load_jobs(recover=recover)
     if journal_pending and recover:
         _recover_pending_definitions()
         return _load_jobs(recover=False)

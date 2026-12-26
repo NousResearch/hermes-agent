@@ -178,6 +178,11 @@ function createErrorText(err: unknown): string {
   return sdk.errorPageText(err) ?? (err instanceof Error ? err.message : String(err))
 }
 
+/** The profile whose model list the dialog shows, on the create target's own machine. */
+function modelSourceOn(target: string, name: string) {
+  return target ? { connectionId: target, name, remoteSource: true } : { name }
+}
+
 /** Gateway RPC on a create target: `target` is a registry connection id (its
  *  default backend, no gateway switch) or '' for the active gateway. */
 function requestOnTarget<T>(
@@ -789,6 +794,9 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
   // switched must not key the preview (or the describe call) either.
   const capSource = cloneFrom === '__none__' || remoteTarget ? 'default' : cloneFrom
 
+  // Same source for the model list, read from the machine the bot is created on.
+  const modelSource = modelSourceOn(createTarget, capSource)
+
   // One catalog load per machine + clone source: a second door (Advanced,
   // then a tab) shares the pending one, and a reply for a key the dialog has
   // left (machine or clone change, reset) never replaces newer picks.
@@ -1266,16 +1274,11 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
                     </Select>
                   )}
                   <ModelPicker
-                    onChange={patch => {
-                      if ('provider' in patch) {
-                        setProvider(patch.provider)
-                      }
-
-                      if ('model' in patch) {
-                        setModel(patch.model)
-                      }
+                    bot={modelSource}
+                    onChange={next => {
+                      setProvider(next.provider)
+                      setModel(next.model)
                     }}
-                    placeholderModel={b.editor.inheritedModel}
                     value={{
                       provider,
                       model

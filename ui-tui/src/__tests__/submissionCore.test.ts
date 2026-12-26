@@ -399,23 +399,60 @@ describe('submissionCore.submitPrompt — OSC 7577 saved-session signal', () => 
     await vi.waitFor(() => expect($persistedSessions.get().has('stored-1')).toBe(true))
   })
 
-  it('an isolated compute-host turn or a shared gateway receipt marks nothing (no row yet / no attestation)', async () => {
-    const request = vi
-      .fn()
-      .mockResolvedValueOnce({ status: 'streaming', turn_isolation: true })
-      .mockResolvedValueOnce({
+  it('an isolated compute-host turn marks nothing (its child writes the row later)', async () => {
+    const request = vi.fn().mockResolvedValueOnce({ status: 'streaming', turn_isolation: true })
+    const item = { display: 'hello', settle: vi.fn(), submissionId: 'r0', text: 'hello' }
+
+    submitPrompt(item.text, makeDeps({ request } as unknown as GatewayClient), true, undefined, {
+      queueItem: item,
+      skipDetectDrop: true
+    })
+    await vi.waitFor(() => expect(item.settle).toHaveBeenCalled())
+    expect($persistedSessions.get().size).toBe(0)
+  })
+
+  it.each(['queued', 'started'])(
+    "a shared gateway's accepted `%s` receipt marks the stored session saved (admission reads its row)",
+    async status => {
+      const request = vi.fn().mockResolvedValueOnce({
         admission_id: 'r1',
-        status: 'started',
+        status,
         target_profile_home: captureDestination().profileHome,
         target_session_id: 'stored-1'
       })
 
+      const item = { display: 'hello', settle: vi.fn(), submissionId: 'r1', text: 'hello' }
+
+      submitPrompt(item.text, makeDeps({ request } as unknown as GatewayClient), true, undefined, {
+        queueItem: item,
+        skipDetectDrop: true
+      })
+      await vi.waitFor(() => expect(item.settle).toHaveBeenCalledWith(true))
+      expect([...$persistedSessions.get()]).toEqual(['stored-1'])
+    }
+  )
+
+  it('a receipt for another session, home, submission or status marks nothing', async () => {
+    const accepted = {
+      admission_id: 'r1',
+      status: 'started',
+      target_profile_home: captureDestination().profileHome,
+      target_session_id: 'stored-1'
+    }
+
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ...accepted, target_session_id: 'stored-2' })
+      .mockResolvedValueOnce({ ...accepted, target_profile_home: '/another/home' })
+      .mockResolvedValueOnce({ ...accepted, admission_id: 'r9' })
+      .mockResolvedValueOnce({ ...accepted, status: 'refused' })
+
     const deps = makeDeps({ request } as unknown as GatewayClient)
 
-    for (const submissionId of ['r0', 'r1']) {
-      const item = { display: 'hello', settle: vi.fn(), submissionId, text: 'hello' }
+    for (let i = 0; i < 4; i++) {
+      const item = { display: 'hello', settle: vi.fn(), submissionId: 'r1', text: 'hello' }
       submitPrompt(item.text, deps, true, undefined, { queueItem: item, skipDetectDrop: true })
-      await vi.waitFor(() => expect(item.settle).toHaveBeenCalled())
+      await vi.waitFor(() => expect(item.settle).toHaveBeenCalledWith(false))
     }
 
     expect($persistedSessions.get().size).toBe(0)

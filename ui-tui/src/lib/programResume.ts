@@ -13,9 +13,9 @@ const MAX_ARGV = 64
 // null until the first config read, so an opted-out user never sees a startup report.
 export const $programResumeEnabled = atom<boolean | null>(null)
 
-// Stored session ids the gateway confirmed saved (an inline turn's prompt.submit, a resume with stored
-// history): `--resume` finds only those after a restart. A set: a late reply for another session must
-// not drop this one's proof.
+// Stored session ids the gateway confirmed saved (an inline turn's prompt.submit, a shared gateway's
+// accepted admission receipt, a resume with stored history): `--resume` finds only those after a restart.
+// A set: a late reply for another session must not drop this one's proof.
 export const $persistedSessions = atom<ReadonlySet<string>>(new Set())
 
 export const markSessionPersisted = (sid: null | string | undefined): void => {

@@ -232,6 +232,13 @@ function settleAdmissionReply(item: QueueItem, r: PromptSubmitResponse, ctx: Adm
 
   item.settle?.(accepted)
 
+  // The shared gateway admits an input inside the write that reads this session's state.db row
+  // (admit_session_input -> _session: no row, no receipt), and `accepted` binds the receipt to this
+  // stored session in this profile home: the TUI's proof that `--resume` finds it.
+  if (accepted) {
+    markSessionPersisted(destination.storedSid)
+  }
+
   // A replay receipt ends this admission, not necessarily the current
   // execution. Refresh the same live attachment without its transcript.
   if (accepted && focused() && ['terminal', 'unknown'].includes(r.status ?? '')) {
@@ -289,8 +296,8 @@ function refreshExecutionStatus({ deps, focused, owner, sid }: AdmissionContext)
 
 // tui_gateway answers an inline turn's prompt.submit `streaming` only after it saved the session row
 // (methods_prompt.py _persist_session_row_for_submit): the TUI's proof that `--resume` finds it. Not proof:
-// an isolated compute-host turn (its child writes the row later), a queued prompt, a shared gateway's
-// admission receipt (no row attestation); those sessions report the bare launch until a resume shows history.
+// an isolated compute-host turn (its child writes the row later) or a queued prompt; those sessions report
+// the bare launch until a resume shows history. A shared gateway's receipt is judged in settleAdmissionReply.
 function markSubmitPersisted(storedSid: null | string | undefined, r: null | PromptSubmitResponse | undefined): void {
   if (r?.status === 'streaming' && !r.turn_isolation) {
     markSessionPersisted(storedSid)

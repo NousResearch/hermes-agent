@@ -57,6 +57,9 @@ overrides:
   nanoid@^3: 3.3.20
   nanoid@^6: 6.0.2
   js-yaml@^4: 4.3.2
+  # GHSA-wp8c-jm64-5g84: parse5 < 8.1.1 (low-surrogate DoS) via jsdom and hast-util-from-html.
+  jsdom>parse5: 8.1.1
+  hast-util-from-html>parse5: 8.1.1
   undici@^6: 6.29.1
   undici@^7: 7.30.3
   postcss: 8.5.34

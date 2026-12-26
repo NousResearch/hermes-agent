@@ -20,8 +20,9 @@ class _Receiver:
     _supports_active_turn_redirect = True
     payload = None
 
-    def steer(self, text):
+    def steer(self, text, *, platform_message_id=None):
         self.payload = text
+        self.platform_message_id = platform_message_id
         return True
 
     redirect = steer

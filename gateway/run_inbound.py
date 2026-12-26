@@ -25,7 +25,7 @@ from gateway.run_compression_hold import compression_active_for_decision
 from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
-from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
+from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename, inbound_platform_message_id
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -775,7 +775,9 @@ class GatewayInboundMixin(
         steered = False
         if self._hm_text_only(event) and steer_text and hasattr(running_agent, "steer"):
             try:
-                steered = self._steer_running_agent(running_agent, self._steer_text_with_origin(steer_text, event))
+                steered = self._steer_running_agent(
+                    running_agent, self._steer_text_with_origin(steer_text, event),
+                    platform_message_id=inbound_platform_message_id(event))
             except Exception as exc:
                 logger.warning("PRIORITY steer failed for session %s: %s", _quick_key, exc)
         if steered:

@@ -35,9 +35,11 @@ async def test_busy_injection_preserves_original_routing_fields(route, platform,
     class Receiver:
         _supports_active_turn_redirect = True
         payload = None
+        platform_message_id = None
 
-        def steer(self, text):
+        def steer(self, text, *, platform_message_id=None):
             self.payload = text
+            self.platform_message_id = platform_message_id
             return True
 
         redirect = steer
@@ -70,6 +72,9 @@ async def test_busy_injection_preserves_original_routing_fields(route, platform,
     assert origin == expected
     assert asdict(source) == original_source
     assert event.text == ("/steer request" if route == "explicit" else "request")
+    # The id the row will be keyed on rides the same call (#176284): every busy entry point passes
+    # the inbound event's platform message id through to the running agent.
+    assert receiver.platform_message_id == event.message_id
 
 
 def test_origin_is_lossless_data_not_new_prompt_lines_or_a_guessed_target():
@@ -87,3 +92,49 @@ def test_origin_is_lossless_data_not_new_prompt_lines_or_a_guessed_target():
     assert rendered.endswith("\n\nrequest")
     assert runner._steer_text_with_origin("", event) == ""
     assert runner._steer_text_with_origin("  ", event) == "  "
+
+
+class _LegacyReceiver:
+    """An agent that predates #176284: ``steer``/``redirect`` take text and nothing else."""
+
+    _supports_active_turn_redirect = True
+
+    def __init__(self):
+        self.payloads = []
+
+    def steer(self, text):
+        self.payloads.append(text)
+        return True
+
+    def redirect(self, text):
+        self.payloads.append(text)
+        return True
+
+    def interrupt(self, *args):
+        self.payloads.append(("interrupt",) + args)
+
+
+@pytest.mark.parametrize("route", ["explicit", "priority", "normal", "redirect", "priority_redirect"])
+@pytest.mark.asyncio
+async def test_a_receiver_without_the_keyword_is_still_steered_not_queued(route, tmp_path, monkeypatch):
+    """Passing ``platform_message_id`` to a bare ``steer(text)`` raises TypeError, which the caller
+    catches and silently demotes the busy steer to a queued turn (#176284). The id is withheld from a
+    receiver whose signature cannot take it, so the injection still lands mid-run."""
+    monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+    runner = GatewayRunner(config=GatewayConfig())
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="+155****0001", user_id="+155****0002",
+                           chat_type="group", message_id="source-message")
+    event = MessageEvent(text="/steer request" if route == "explicit" else "request",
+                         source=source, message_id="message")
+    receiver = _LegacyReceiver()
+    runner._session_state("key").turn.agent = receiver
+    if route == "explicit":
+        await runner._busy_steer_command(event, "key", source)
+    elif route == "priority":
+        runner._hm_busy_steer(event, receiver, "key")
+    elif route == "priority_redirect":
+        await runner._hm_busy_interrupt(event, source, receiver, "key")
+    else:
+        await runner._resolve_busy_steer_or_redirect(event, "key", "interrupt" if route == "redirect" else "steer", receiver)
+    assert receiver.payloads, f"{route}: the steer never reached the running agent"
+    assert receiver.payloads[0].endswith("\n\nrequest")

@@ -1,0 +1,18 @@
+name: stencilsheet
+title: StencilSheet
+repo: https://github.com/stencilsheet/stencilsheet-mcp
+sha: "e314ba97b7544bfae9e1ddc185e8884b93bcc74d"
+version: "1.1.0"
+description: "Plan large tattoo stencils at true size through StencilSheet's hosted MCP server (Streamable HTTP at https://stencilsheet.com/mcp, no account or key): sheet counts and overlap for Letter, 8.5 x 14 in and A4 paper, starting settings for common stencil printers, and a link that opens the StencilSheet converter with the size, paper and printer already set. Bundles the tattoo-stencil-prep skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to stencilsheet.com and carries only sizes, paper, printer and style, never photos. All three tools are read-only and free; the website they link to has paid plans. The tool set is served by that server at runtime and is not covered by the pinned sha."
+maintainer: stencilsheet
+tier: community
+category: tools
+docs_url: https://github.com/stencilsheet/stencilsheet-mcp/blob/e314ba97b7544bfae9e1ddc185e8884b93bcc74d/README.md
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

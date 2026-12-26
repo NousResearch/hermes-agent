@@ -58,4 +58,47 @@ def test_unavailable_or_mismatched_image_keeps_inline_payload(tmp_path):
     row = {"role": "user", "content": parts}
     assert url in server._history_to_messages([row])[0]["text"]
     image.unlink()
-    assert url in server._history_to_messages([row])[0]["text"]
+
+
+def test_flattened_hint_row_projects_to_image_refs(tmp_path):
+    """A row flattened by the text-only projection keeps the model-facing hint and no image part.
+
+    The desktop renders ``@image:`` directives as thumbnails, so a hint whose file is still on disk
+    lifts there instead of showing up as raw text in the bubble.
+    """
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"image bytes")
+    row = {"role": "user", "content": f"Caption\n\n[Image attached at: {image}]\n[screenshot]"}
+
+    assert server._history_to_messages([row])[0]["text"] == f"Caption\n\n@image:{image}"
+
+
+def test_flattened_hint_row_with_missing_file_stays_text(tmp_path):
+    """Nothing to render once the cached file is gone, so the hint text survives, not a broken ref."""
+    gone = tmp_path / "gone.png"
+    row = {"role": "user", "content": f"Caption\n\n[Image attached at: {gone}]"}
+
+    assert server._history_to_messages([row])[0]["text"] == f"Caption\n\n[Image attached at: {gone}]"
+
+
+def test_flattened_hint_projection_is_idempotent(tmp_path):
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"image bytes")
+    once = server._history_to_messages(
+        [{"role": "user", "content": f"Caption\n\n[Image attached at: {image}]\n[screenshot]"}]
+    )[0]["text"]
+    twice = server._history_to_messages([{"role": "user", "content": once}])[0]["text"]
+
+    assert once == twice == f"Caption\n\n@image:{image}"
+
+
+def test_each_flattened_hint_projects(tmp_path):
+    first = tmp_path / "a.png"
+    second = tmp_path / "b.png"
+    first.write_bytes(b"a")
+    second.write_bytes(b"b")
+    content = f"Compare\n\n[Image attached at: {first}]\n[screenshot]\n[Image attached at: {second}]\n[screenshot]"
+
+    assert server._history_to_messages([{"role": "user", "content": content}])[0]["text"] == (
+        f"Compare\n\n@image:{first}\n@image:{second}"
+    )

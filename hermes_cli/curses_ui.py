@@ -216,17 +216,10 @@ def _is_boundary(target: str, index: int) -> bool:
         prev == prev.lower() and cur != cur.lower() and cur == cur.upper())
 
 
-def _token_score(orig: str, lower: str, token: str) -> float | None:
-    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
-    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
-    boundary detection uses ``orig`` for camelCase."""
+def _score_positions(orig: str, lower: str, token: str, positions: list[int]) -> float:
+    """Score one alignment of ``token`` in ``lower`` (mirrors ``scorePositions`` in ``fuzzy.ts``)."""
     score, prev = 0.0, -1
-    positions: list[int] = []
-    for ch in token:
-        idx = lower.find(ch, prev + 1)
-        if idx < 0:
-            return None
-        positions.append(idx)
+    for idx in positions:
         score += 1
         if prev >= 0 and idx == prev + 1:
             score += 5
@@ -242,6 +235,37 @@ def _token_score(orig: str, lower: str, token: str) -> float | None:
     if lower == token:
         score += 20  # exact match dominates
     return score - len(lower) * 0.01  # slightly prefer shorter targets
+
+
+def _align_from(lower: str, token: str, start: int) -> list[int] | None:
+    """Each token character at its first occurrence from ``start`` on; None when one is missing."""
+    positions: list[int] = []
+    for ch in token:
+        start = lower.find(ch, start) + 1
+        if not start:
+            return None
+        positions.append(start - 1)
+    return positions
+
+
+def _token_score(orig: str, lower: str, token: str) -> float | None:
+    """Score one token against a target; None if not a subsequence. Faithful port of ``fuzzyScore``
+    in ui-tui / web ``fuzzy.ts`` so all surfaces rank identically; matches run against ``lower``,
+    boundary detection uses ``orig`` for camelCase."""
+    positions = _align_from(lower, token, 0)
+    if positions is None:
+        return None
+    best = _score_positions(orig, lower, token, positions)
+    # The greedy alignment can scatter the token over an earlier, unrelated part of the label (``opus55``
+    # via ``anthropic``/``claude`` in ``anthropic/claude-opus-5.5``). Also align from every occurrence of
+    # its leading run of letters or digits (``opus``), else of the whole token, and keep the best.
+    lead = re.match(r"[a-z]{2,}|[0-9]{2,}", token)
+    anchor = lead.group() if lead else token
+    start = lower.find(anchor)
+    while start >= 0 and (positions := _align_from(lower, token, start)):
+        best = max(best, _score_positions(orig, lower, token, positions))
+        start = lower.find(anchor, start + 1)
+    return best
 
 
 def _fuzzy_score(label: str, query: str) -> float | None:

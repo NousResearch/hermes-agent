@@ -811,8 +811,8 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
-    background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
+    background-review fork staged keeps its mandatory scan and create provenance; only those, not
+    the fork's other guards, follow it, since the approving user has not skill_view'd the target."""
     from tools.skill_provenance import BACKGROUND_REVIEW
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
@@ -880,7 +880,7 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
         except Exception:
             logger.warning("Could not forward cron references for approved skill %s", name, exc_info=True)
             result["cron_warning"] = f"Check scheduled jobs: could not update skill references from '{name}' to '{destination}'."
-    # Curator telemetry: only the background review fork marks a skill agent-created
+    # Curator telemetry: background-origin creates stay agent-created after approval
     # (foreground creates belong to the user). A recoverable curator archive keeps its
     # record as STATE_ARCHIVED (`hermes curator status`/`restore`); only a hard delete forgets.
     with suppress(Exception):
@@ -890,8 +890,12 @@ def _publish_success(action, name, result, *, file_path, absorbed_into, task_id,
         # archive primitive instead of permanent rmtree so a misjudged consolidation can be undone (#29912).
         # Foreground, user-directed deletes keep their existing hard-delete semantics.
         if action == "create":
-            skill_usage.record_created(name, agent_created=skill_provenance.is_background_review(),
-                                       task_id=task_id, session_id=session_id)
+            skill_usage.record_created(
+                name,
+                agent_created=skill_provenance.is_background_review() or _replaying_background_write.get(),
+                task_id=task_id,
+                session_id=session_id,
+            )
         elif action in {"patch", "edit", "write_file", "remove_file"}:
             skill_usage.bump_patch(name, action=action, task_id=task_id, session_id=session_id)
         elif action == "delete" and not result.get("_archived"):

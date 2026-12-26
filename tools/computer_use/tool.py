@@ -20,16 +20,20 @@ import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from tools.computer_use import observation, program
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
 from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
+
+if TYPE_CHECKING:
+    from tools.computer_use.backend import InputTarget
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +178,16 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
         merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
     return merged
 
+def _input_target(backend: ComputerUseBackend) -> InputTarget:
+    if isinstance(backend, ComputerUseBackend):
+        return backend.input_target()
+    return ComputerUseBackend.input_target(backend)
+
+
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     """Current sticky-target app when it provably differs from *requested_app*: both known and neither a substring
     of the other ('Google-chrome' vs 'chrome'). Unknown target -> None (fail open; the verify ladder catches it)."""
-    last_app = getattr(backend, "_last_app", None)
+    last_app = _input_target(backend).get("app")
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
 
@@ -188,7 +198,7 @@ def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Opti
     decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
     placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
     with no target refuses the input itself)."""
-    current = getattr(backend, "_last_target", None) or {}
+    current = _input_target(backend)
     wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
     known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
     decider = "window_id" if "window_id" in known else "pid"
@@ -229,24 +239,33 @@ _escalation_warned: set = set()               # sids already warned that a bypas
 # (app, window) in the SAME session is byte-identical, the tool returns the normal text metadata (element index
 # included) plus an explicit "screen unchanged" note and omits the image block. Append-only — no prior transcript
 # message is rewritten, so prompt-cache prefixes stay intact. Staleness is bounded by a consecutive-omission streak
-# cap: full pixels are re-delivered before compaction (which keeps only the newest image-bearing tool results)
-# could evict the image the note refers to. State is per session; sessionless calls never dedup.
+# cap, but compaction can still evict the previous image. State is per session; sessionless calls never dedup.
+# A frame counts as seen only after its image or analysis is delivered: a call the runner abandoned (Stop, timeout)
+# may still finish and record its frame, so each record carries that call's abandoned event and is void once it is set.
 _screenshot_dedup_lock = threading.Lock()
-_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak"}
+_last_screenshot_state: dict[str, dict[str, Any]] = {}  # session_id -> {"digest", "target": (app, window), "streak", "abandoned"}
 _SCREENSHOT_DEDUP_MAX_STREAK = 2
 
 def _screenshot_dedup_check(session_id: str, digest: str, target: tuple[str, str]) -> bool:
     """True when this capture should be delivered WITHOUT its image: the previous frame for this session had identical
     bytes for the same target and the omission streak is below _SCREENSHOT_DEDUP_MAX_STREAK. Any miss (new pixels,
-    new target, streak exhausted, first capture) resets the stored state to this digest so the image goes out."""
+    new target, streak exhausted, first capture) drops the stored state until delivery is confirmed."""
     with _screenshot_dedup_lock:
         state = _last_screenshot_state.get(session_id)
-        if (state is not None and state.get("digest") == digest and state.get("target") == target
+        if (state is not None and not ((gone := state.get("abandoned")) and gone.is_set())
+                and state.get("digest") == digest and state.get("target") == target
                 and int(state.get("streak", 0)) < _SCREENSHOT_DEDUP_MAX_STREAK):
             state["streak"] = int(state.get("streak", 0)) + 1
             return True
-        _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0}
+        _last_screenshot_state.pop(session_id, None)
         return False
+
+def _screenshot_dedup_record(session_id: str, digest: str, target: tuple[str, str]) -> None:
+    from tools.context import call_abandoned  # health: allow PLC0415 -- as in _route_capture_through_aux_vision
+    gone = call_abandoned.get()
+    with _screenshot_dedup_lock:
+        if gone is None or not gone.is_set():  # a late worker must not replace the record of a newer, delivered capture
+            _last_screenshot_state[session_id] = {"digest": digest, "target": target, "streak": 0, "abandoned": gone}
 
 def _reset_screenshot_dedup(session_id: Optional[str] = None) -> None:
     """Forget dedup state (all sessions, or one scoped key)."""
@@ -587,6 +606,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             _fence()
             return result
     except _bd_lease.HumanHasControl as e:
+        if session_id:
+            _reset_screenshot_dedup(_scoped_sid(session_id))
         return _refused(e)
     except Exception as e:
         logger.exception("computer_use %s failed", action)
@@ -705,17 +726,22 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
     _remember_capture(backend, cap)
     return _capture_response(cap, session_id=session_id)
 
-def _program_element(e: UIElement) -> dict[str, Any]:
+def _program_element(e: UIElement, width: int = 0, height: int = 0) -> dict[str, Any]:
     row = _element_to_dict(e)
     for key in ("parent_index", "depth"):
         if type(e.attributes.get(key)) is int:
             row[key] = e.attributes[key]
+    if e.attributes.get("enabled") is False:
+        row["enabled"] = False
     frame = e.attributes.get("screenshot_frame")
     if not isinstance(frame, dict):
         return row
     with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
         # click(x,y) uses screenshot coordinates, unlike native bounds on HiDPI or absolute X11 frames.
-        row["center"] = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        center = [round(frame["x"] + frame["w"] / 2), round(frame["y"] + frame["h"] / 2)]
+        # Never move a clipped control's midpoint onto a different control (e.g. a sticky footer).
+        if (width <= 0 or 0 <= center[0] < width) and (height <= 0 or 0 <= center[1] < height):
+            row["center"] = center
     return row
 
 
@@ -728,7 +754,7 @@ def _remember_capture(backend, cap: CaptureResult) -> None:
     target = getattr(backend, "_last_target", None)
     if not isinstance(book, Notebook) or not target or not (cap.elements or cap.png_b64):
         return
-    book.elements = [_program_element(e) for e in cap.elements[:_NOTEBOOK_ROWS]]
+    book.elements = [_program_element(e, cap.width, cap.height) for e in cap.elements[:_NOTEBOOK_ROWS]]
     book.target = dict(target)
 
 
@@ -972,6 +998,21 @@ def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
     return matches == [label]
 
 
+class _TitleChanged(ValueError):
+    """The bound window kept its identity and input target; only its title differs."""
+
+
+def _title_only_change(anchor, current) -> bool:
+    # The public inventory clips app names at 80 characters; equality at that limit is ambiguous.
+    return bool(anchor and current and 0 < len(anchor.get("app", "")) < 80 and current != anchor
+                and {**current, "title": anchor["title"]} == anchor)
+
+
+def _window_changed(backend, target, anchor, current, message) -> ValueError:
+    same_target = backend._last_target == target
+    return (_TitleChanged if same_target and _title_only_change(anchor, current) else ValueError)(message)
+
+
 def _wait_projection(backend, target, anchor, label, fence):
     # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
     deadline = time.monotonic() + 1.5
@@ -980,9 +1021,11 @@ def _wait_projection(backend, target, anchor, label, fence):
         fence()
         windows = observation.inventory(backend)
         fence()
-        if backend._last_target != target or lookup(windows, target) != anchor:
+        current = lookup(windows, target)
+        if backend._last_target != target or current != anchor:
+            error = _window_changed(backend, target, anchor, current, "Window changed during control wait")
             backend._clear_active_target()
-            raise ValueError("Window changed during control wait")
+            raise error
         # Require a complete, token-validated walk and keep pixel grounding for the next input.
         cap = backend.read_ax(**target, include_screenshot=True).capture
         fence()
@@ -1004,8 +1047,9 @@ def _live_ax(backend, target, anchor, fence):
     fence()
     windows = observation.inventory(backend)
     fence()
-    if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
-        raise ValueError("Window changed before live refresh")
+    current = lookup(windows, target)
+    if not anchor or current != anchor or backend._last_target != target:
+        raise _window_changed(backend, target, anchor, current, "Window changed before live refresh")
     label = book.runtime.wait_label
     if label is not None:
         windows, cap = _wait_projection(backend, target, anchor, label, fence)
@@ -1029,6 +1073,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
+    landed_output = []
+    confirmed_prefix = True
     report = {"action": "program", "ok": False, "completed": 0, "live_ax_reads": 0, "segments": receipts}
     try:
         while True:
@@ -1056,10 +1102,15 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 receipts.append({key: value for key, value in receipt.items() if key != "meta"})
                 report["completed"] += receipt.get("completed", 0)
                 if not receipt.get("ok", True) or receipt.get("completed") != len(steps):
-                    raise ValueError(receipt.get("error", "Segment stopped; inspect the receipt"))
+                    stop = _TitleChanged if receipt.get("title_changed") else ValueError
+                    raise stop(receipt.get("error", "Segment stopped; inspect the receipt"))
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
+            # Output is cumulative. A wait-only or empty segment did not check the window.
+            confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
+            if confirmed_prefix:
+                landed_output = output
             if not runtime.pending:
                 book.state = state
                 report.update(ok=True, output=output)
@@ -1070,6 +1121,9 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
         fence()
         report.update(error=str(exc), runtime_reset=True, hint="Inspect the result; do not replay input.")
+        # Same window, no refusal or takeover: these reads were already allowed and may be gone from the screen.
+        if isinstance(exc, _TitleChanged) and landed_output:
+            report["partial_output"] = landed_output
     finally:
         if not report["ok"]:
             book.reset_worker()
@@ -1116,11 +1170,14 @@ def _step_stops(payload: dict[str, Any]) -> bool:
     verdict = payload.get("verdict")
     verdict = verdict if isinstance(verdict, dict) else {}
     return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
-            or verdict.get("decision") == "escalate")
+            or verdict.get("decision") == "escalate"
+            or (verdict.get("decision") == "verify_fresh_state"
+                and payload.get("code") in ("timeout_outcome_unknown", "transport_outcome_unknown")))
 
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
         target = backend._last_target
+        bound = _input_target(backend) if capture_after else None
 
         def gesture_fence():
             fence()
@@ -1131,7 +1188,7 @@ def _send_step(backend, step, fence, session_id, capture_after):
         backend.notebook.invalidate()
         res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
                else backend.drag_path(step["path"], gesture_fence))
-        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id)
+        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
     return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
                      fence=fence, session_id=session_id)
 
@@ -1165,8 +1222,11 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             if anchor and step["action"] != "wait":
                 current = lookup(observation.inventory(backend), expected_target)
                 fence()
+                if expected_target != backend._last_target:
+                    return stopped_at(i, error="Target changed. Capture again before continuing.")
                 if current != anchor:
-                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.",
+                                      **({"title_changed": True} if _title_only_change(anchor, current) else {}))
             blocked = getattr(backend, "sequence_blocked", None)
             if expected_target and step["action"] != "wait" and callable(blocked):
                 stop = blocked(expected_target, foreground=step.get("delivery_mode") == "foreground")
@@ -1183,7 +1243,8 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
         if _step_stops(payload):
             done.append(_step_receipt(payload))
-            return stopped_at(i, verdict=payload.get("verdict"))
+            observation_fields = {k: payload[k] for k in ("observation_error", "hint") if k in payload}
+            return stopped_at(i, verdict=payload.get("verdict"), **observation_fields)
         if last:
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
@@ -1212,8 +1273,11 @@ _ACTIONS: dict[str, _ActionSpec] = {
     "double_click": _input(partial(_do_click, count=2), summarize=_summarize_click),
     "right_click": _input(partial(_do_click, button="right"), summarize=_summarize_click),
     "middle_click": _input(partial(_do_click, button="middle"), summarize=_summarize_click),
-    "drag": _input(_do_drag, summarize=lambda a, args, fg: (f"drag {args.get('from_element') or args.get('from_coordinate')} → "
-                                                             f"{args.get('to_element') or args.get('to_coordinate')}{fg}")),
+    "drag": _input(_do_drag, summarize=lambda a, args, fg: "drag {} → {}{}".format(*(
+        # CuaDriverBackend.drag's precedence: both elements (index 0 included), else the coordinate pair.
+        (args["from_element"], args["to_element"])
+        if args.get("from_element") is not None and args.get("to_element") is not None
+        else (args.get("from_coordinate"), args.get("to_coordinate"))), fg)),
     "scroll": _input(_do_scroll, summarize=lambda a, args, fg: f"scroll {args.get('direction', '?')} x{args.get('amount', 3)}{fg}"),
     "type": _input(lambda backend, action, args, **delivery: backend.type_text(args.get("text", ""), **delivery),
                    summarize=lambda a, args, fg: f"type {args.get('text', '')[:60]!r}" + ("..." if len(args.get("text", "")) > 60 else "") + fg),
@@ -1230,7 +1294,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
     "program": _ActionSpec(_do_program),
     "capture": _ActionSpec(_do_capture),
-    "wait": _ActionSpec(lambda backend, action, args, **_: _text_response(backend.wait(float(args.get("seconds", 1.0))))),
+    "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }
@@ -1270,6 +1334,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa). Input reaches
     # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
+    bound = _input_target(backend) if spec.input and args.get("capture_after") else None
     if spec.input:
         backend.input_fence = fence
     try:
@@ -1279,7 +1344,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         if spec.input:
             backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id)
+                                                                         session_id=session_id, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -1287,6 +1352,9 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
     a confirmed effect nor licenses repeating input."""
     if res.effect == "confirmed" or res.verified is True:
         return {"decision": "done"}
+    if res.code in ("timeout_outcome_unknown", "transport_outcome_unknown"):
+        return {"decision": "verify_fresh_state", "hint": ("The reply was lost. The input may have taken effect. "
+                "Check fresh state before retrying. If the outcome is still unclear, do not repeat the input.")}
     if res.effect == "unverifiable":
         return {"decision": "verify_fresh_state", "hint": ("Input was delivered but not confirmed. Re-capture and check the "
                 "result BEFORE any retry — do not repeat the input on an escalation recommendation alone.")}
@@ -1294,8 +1362,15 @@ def _classify_action_result(res: ActionResult) -> dict[str, Any]:
         return {"decision": "verify_fresh_state", "hint": (
             "No input was sent: the element changed since the capture. Capture again and act on the new index; "
             "do not retry at the old coordinates or with another delivery mode.")}
+    meta = res.meta if isinstance(res.meta, dict) else {}
+    # Refused before input because of what is at the target point, so the ladder's coordinate retry would click
+    # whatever is there. Linux shares its code with "no bounds, click by pixel", so only this reason counts.
+    if not res.ok and (res.code == "element_not_visible" or (
+            res.code == "element_bounds_unavailable" and meta.get("reason") == "point_owned_by_another_element")):
+        return {"decision": "verify_fresh_state", "hint": (
+            "No input was sent: the target is covered, moved or out of view. Capture again and clear what the message "
+            "describes first; do not click the old coordinates or only switch delivery mode.")}
     if res.effect == "suspected_noop" or not res.ok or res.code is not None:
-        meta = res.meta if isinstance(res.meta, dict) else {}
         delivered, requested = meta.get("delivered_chars"), meta.get("requested_chars")
         if (
             res.action in ("type", "type_text")
@@ -1367,14 +1442,21 @@ def _bounds_unknown(bounds) -> bool:
         return all(int(v) == 0 for v in bounds)
     return False
 
+def _disabled_field(e: UIElement) -> dict[str, bool]:
+    return {"enabled": False} if e.attributes.get("enabled") is False else {}
+
 def _element_to_dict(e: UIElement) -> dict[str, Any]:
     # A zero rect is "geometry unknown", not a position — null it so no coordinate= is ever derived from it (the index still works).
-    return {"index": e.index, "role": e.role, "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
+    return {"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
-def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
-    out = [f"  #{e.index} {e.role} {e.label.replace(chr(10), ' ')[:60]!r} "
+# The screenshot route lists controls as text only, with tighter limits than the `elements` array.
+_PREVIEW_LABEL_CHARS, _PREVIEW_MAX_ROWS = 60, 40
+
+def _format_elements(elements: list[UIElement], max_lines: int = _PREVIEW_MAX_ROWS) -> list[str]:
+    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:_PREVIEW_LABEL_CHARS]!r} "
+           + ("[label cut] " if len(e.label) > _PREVIEW_LABEL_CHARS else "")
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
@@ -1423,7 +1505,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
                            screenshot_path=_persist_capture_image(cap) if has_image else None,
                            dims_omitted=dims if too_small else None, has_image=has_image)
 
-def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
+def _capture_summary_lines(v: SimpleNamespace, *, has_elements_field: bool = False) -> list[str]:
     """Human-readable capture summary; line ORDER is contract. Lists only what `elements` surfaces, otherwise the
     summary names indices the model can't find."""
     notes = (
@@ -1436,12 +1518,18 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
                              "text or elements beyond the cap"),
         v.ax_capped and (f"accessibility walk capped at {v.ax_capped} elements; pass app= to narrow"),
     )
+    # A single control doubles as a useful inline preview for summary-only clients.
+    if has_elements_field and len(v.visible) > 1:
+        unknown = any(_bounds_unknown(e.bounds) for e in v.visible)
+        controls = ["  (listed in `elements`" + ("; null bounds = unknown, click by element index)" if unknown else ")")]
+    else:
+        controls = _format_elements(v.visible)
     return [
         f"capture mode={v.cap.mode} {v.width}x{v.height}"
         + (f" app={v.cap.app}" if v.cap.app else "") + (f" window={v.cap.window_title!r}" if v.cap.window_title else ""),
         f"{v.total} interactable element(s):",
         *(f"  ({note})" for note in notes if note),
-        *_format_elements(v.visible),
+        *controls,
         *([f"  (screenshot omitted: {v.dims_omitted[0]}x{v.dims_omitted[1]} is below the "
            f"{_MIN_PROVIDER_IMAGE_DIMENSION}x{_MIN_PROVIDER_IMAGE_DIMENSION} provider minimum)"] if v.dims_omitted else []),
     ]
@@ -1464,20 +1552,31 @@ def _capture_digest(cap: CaptureResult) -> str:
 def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEMENTS,
                       session_id: Optional[str] = None) -> Any:
     v = _capture_view(cap, max_elements)
-    lines = _capture_summary_lines(v)
-    summary, extra = "\n".join(lines), None  # multimodal/aux paths use this; text paths append notes and rebuild
-    if v.has_image and session_id and _screenshot_dedup_check(
-            _scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))):
-        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call);
-        # the text metadata is fresh and the note says which earlier result still applies.
-        lines.append("  (screen unchanged since the previous capture — image omitted to save context; the previous "
-                     "capture's screenshot/analysis still shows the current state. Element indices below are fresh "
-                     "and remain the preferred way to act.)")
+    lines = _capture_summary_lines(v, has_elements_field=True)
+    extra = None
+    dedup = (_scoped_sid(session_id), _capture_digest(cap), (str(cap.app or ""), str(cap.window_title or ""))) \
+        if v.has_image and session_id else None
+    if dedup and _screenshot_dedup_check(*dedup):
+        # Unchanged frame: same pixels for the same target in this session — no image (and no aux-vision call).
+        # The earlier frame can leave the request after this is written (compaction, resume, a text-only model),
+        # so the note never promises it is visible; it points at what this result carries.
+        lines.append("  (screen unchanged since the previous capture — image omitted to save context. That earlier "
+                     "screenshot/analysis may no longer be in context"
+                     + ("; the file saved above has the same pixels" if v.screenshot_path else "")
+                     + ". The element indices in this result are fresh and remain the preferred way to act.)")
         extra = {"screen_unchanged": True}
     elif v.has_image:
+        native = not _should_route_through_aux_vision()
+        # Only the native result lists controls without the `elements` array, so only there does the preview lose any.
+        if native and not v.elements_file and (len(v.visible) > _PREVIEW_MAX_ROWS or any(
+                len(e.label) > _PREVIEW_LABEL_CHARS for e in v.visible)):
+            v.elements_file = _spill_elements_to_file(cap)
+        summary = "\n".join(_capture_summary_lines(v))
         # Hand the screenshot to auxiliary.vision (text-only result) when the main model may not consume images
         # natively; returning the multimodal envelope unconditionally tripped HTTP 404/400 at the provider.
-        if not _should_route_through_aux_vision():  # envelope carrying the screenshot (not the elements array, so no truncation note)
+        if native:  # envelope carrying the screenshot (not the elements array, so no truncation note)
+            if dedup:
+                _screenshot_dedup_record(*dedup)
             return {
                 "_multimodal": True,
                 "content": [{"type": "text", "text": summary},
@@ -1491,14 +1590,17 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         # multimodal envelope was returned unconditionally, so non-vision main models tripped HTTP 404 / 400
         # at the provider boundary even when auxiliary.vision was explicitly configured to handle this.
         routed = _route_capture_through_aux_vision(
-            cap, summary, visible_elements=v.visible, truncated_elements=v.truncated,
+            cap, summary, text_summary="\n".join(lines), visible_elements=v.visible, truncated_elements=v.truncated,
             elements_file=v.elements_file, screenshot_path=v.screenshot_path)
         if routed is not None:
+            if dedup:
+                _screenshot_dedup_record(*dedup)
             return routed
         # Aux routing requested but failed (vision node down, empty analysis...): the multimodal envelope could
         # now break with a provider error, so degrade to text.
+        advice = " Element-index actions still work — drive via the element list above." if v.visible else ""
         lines.append("  (vision unavailable: the auxiliary vision model could not be reached; screenshot "
-                     "omitted. Element-index actions still work — drive via the element list above.)")
+                     f"omitted.{advice})")
         extra = {"vision_unavailable": True}
     if v.truncated:  # text paths carry the `elements` array, so the truncation note applies
         hint = ("the full tree is in elements_file — read_file/search_files it, or " if v.elements_file
@@ -1506,20 +1608,40 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
         lines.append(f"  (response truncated to {len(v.visible)} of {v.total} elements; {hint}pass app= to narrow scope)")
     return _text_capture_payload(v, "\n".join(lines), extra)
 
+def _missing_observation(payload: dict[str, Any], reason: str, *, ax: bool = False) -> str:
+    """Preserve delivery facts, but do not advise reissuing input on a missing observation."""
+    mode = " in som or vision mode" if ax else ""
+    if payload["verdict"].get("recommended") == "set_value":  # no typed character landed: that advice repeats nothing
+        hint = f"Capture the intended window again{mode} for a fresh element index, then use set_value; do not type again."
+    else:
+        hint = (f"Capture the intended window again{mode} and check the effect before any retry; "
+                "do not repeat delivered input.")
+        if payload["verdict"]["decision"] == "escalate":
+            payload["verdict"]["hint"] = hint
+    return json.dumps({**payload, "observation_error": reason, "hint": hint})
+
+
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
-                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None) -> Any:
+                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
+                          bound: Optional[InputTarget] = None) -> Any:
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
+        # ``bound`` is that window as it was BEFORE the input: a driver reconnect clears the live target, and
+        # falling back to the frontmost window would show, and arm, one that never received the input.
+        current = _input_target(backend)
+        target = bound if bound and current["pid"] is None else current
+        if target["pid"] is not None and target["window_id"] is not None:
+            lost = {"app": target["app"]} if current["pid"] is None else {}
+            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
+        else:
+            cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
-        return _text_response(res)
+        return _missing_observation(_action_payload(res), f"Follow-up capture failed ({type(e).__name__})")
     fence()  # a frame taken after a takeover never reaches the dedup cache nor the model
     _remember_capture(backend, cap)
     resp, payload = _capture_response(cap, session_id=session_id), _action_payload(res)
@@ -1528,7 +1650,13 @@ def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_cap
         resp["content"][0]["text"] = resp["text_summary"] = json.dumps(payload) + "\n\n" + resp["text_summary"]
         resp["action_result"] = payload
         return resp
-    return json.dumps({**json.loads(resp), **payload})  # text capture: merge the action payload in
+    # Judge the visible result: AX can hide pixels; dedup and auxiliary analysis still convey the frame.
+    result = {**json.loads(resp), **payload}
+    if result.get("elements") or result.get("screen_unchanged") or result.get("vision_analysis"):
+        return json.dumps(result)
+    if cap.mode == "ax":
+        return _missing_observation(result, "Follow-up AX capture exposed no controls", ax=True)
+    return _missing_observation(result, "Follow-up capture showed no image or controls")
 
 # ── Cache files (screenshots, element spills, vision temps) ─────────────────
 def _secure_dir_policy(cache_dir) -> None:
@@ -1627,7 +1755,8 @@ def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
     payload = {"app": cap.app, "window_title": cap.window_title, "total_elements": len(cap.elements),
-               "elements": [{"index": e.index, "role": e.role, "label": e.label, "bounds": list(e.bounds), "app": e.app}
+               "elements": [{"index": e.index, "role": e.role, **_disabled_field(e), "label": e.label,
+                             "bounds": list(e.bounds), "app": e.app}
                             for e in cap.elements]}
     path = _write_cache_file("element spill", "cache/computer_use", "computer_use_cache", f"elements_{uuid.uuid4().hex}.json",
                              "elements_*.json", _MAX_SPILL_FILES,
@@ -1695,7 +1824,7 @@ _VISION_PROMPT = ("Describe what is visible in this desktop application screensh
 
 def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visible_elements: Optional[list[UIElement]] = None,
                                       truncated_elements: int = 0, elements_file: Optional[str] = None,
-                                      screenshot_path: Optional[str] = None) -> Optional[str]:
+                                      screenshot_path: Optional[str] = None, text_summary: Optional[str] = None) -> Optional[str]:
     """Pre-analyse the capture via ``vision_analyze_tool`` (temp file under ``$HERMES_HOME/cache/vision/``) and merge
     the description with the AX/SOM summary into one text payload. JSON, or None on any failure."""
     if not cap.png_b64:
@@ -1725,10 +1854,12 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
             with contextlib.suppress(Exception):
                 os.unlink(str(temp_image_path))
     # The ``analysis`` field of vision_analyze_tool's JSON result; raw text when it isn't JSON; empty -> no merge.
+    # On ``success: false`` that field explains the error, not the screen, so it is not merged either.
     analysis_text = result_json.strip() if isinstance(result_json, str) else ""
     with contextlib.suppress(TypeError, json.JSONDecodeError):
         parsed = json.loads(analysis_text)
-        analysis_text = str(parsed.get("analysis") or "").strip() if isinstance(parsed, dict) else ""
+        described = isinstance(parsed, dict) and parsed.get("success") is not False
+        analysis_text = str(parsed.get("analysis") or "").strip() if described else ""
     if not analysis_text:
         return None
     # Same element cap as every other capture branch; dumping cap.elements in full would bypass max_elements
@@ -1736,7 +1867,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
     view = SimpleNamespace(cap=cap, visible=cap.elements if visible_elements is None else visible_elements,
                            total=len(cap.elements), width=cap.width, height=cap.height, truncated=truncated_elements,
                            elements_file=elements_file, screenshot_path=screenshot_path, bounds_scale=None)
-    return _text_capture_payload(view, summary, {"vision_analysis": analysis_text,
+    return _text_capture_payload(view, text_summary or summary, {"vision_analysis": analysis_text,
                                                  "vision_analysis_routed_via": "auxiliary.vision"})
 
 # ── Availability check (used by the tool registry check_fn) ─────────────────

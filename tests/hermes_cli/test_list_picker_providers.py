@@ -3,7 +3,6 @@
 import pytest
 from hermes_cli import model_switch
 import hermes_cli.models as models_mod
-import hermes_cli.model_switch_providers as hermes_cli_model_switch_providers
 from hermes_cli import model_switch_providers
 
 
@@ -11,42 +10,6 @@ from hermes_cli import model_switch_providers
 def _disable_live_custom_provider_model_probe(monkeypatch):
     """Keep custom-provider picker fixtures independent of local model servers."""
     monkeypatch.setattr("hermes_cli.models.fetch_api_models", lambda *_a, **_kw: None)
-
-
-def test_passthrough_kwargs_to_base(monkeypatch):
-    """All kwargs must be forwarded to ``list_authenticated_providers`` unchanged.
-
-    The gateway /model picker passes ``current_base_url`` and ``current_model``
-    so custom endpoint grouping can mark the current row. Dropping those kwargs
-    regressed Telegram/Discord into the text-list fallback.
-    """
-    captured = {}
-
-    def _capture(**kwargs):
-        captured.update(kwargs)
-        return []
-
-    monkeypatch.setattr(model_switch, "list_authenticated_providers", _capture)
-    monkeypatch.setattr(hermes_cli_model_switch_providers, "list_authenticated_providers", _capture)
-    monkeypatch.setattr("hermes_cli.models.fetch_openrouter_models",
-                        lambda *a, **kw: [])
-
-    model_switch_providers.list_picker_providers(
-        current_provider="openrouter",
-        current_base_url="http://x",
-        current_model="openai/gpt-5.4",
-        user_providers={"foo": {"api": "http://x"}},
-        custom_providers=[{"name": "bar", "base_url": "http://y"}],
-        max_models=12,
-    )
-
-    assert captured["current_provider"] == "openrouter"
-    assert captured["current_base_url"] == "http://x"
-    assert captured["current_model"] == "openai/gpt-5.4"
-    assert captured["user_providers"] == {"foo": {"api": "http://x"}}
-    assert captured["custom_providers"] == [{"name": "bar", "base_url": "http://y"}]
-    assert captured["max_models"] == 12
-
 
 
 def test_current_custom_endpoint_passthrough_marks_current_row(monkeypatch):

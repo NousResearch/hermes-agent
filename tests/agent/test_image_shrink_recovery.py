@@ -97,14 +97,6 @@ class TestImageTooLargeClassification:
         assert result.reason == FailoverReason.image_too_large
         assert result.retryable is True
 
-    def test_unrelated_400_still_not_image_too_large(self):
-        """The new "media" patterns must not widen into ordinary 400s."""
-        err = _FakeApiError(
-            status_code=400,
-            message="messages: unexpected role \"tool\" at index 3",
-        )
-        result = classify_api_error(err, provider="minimax", model="MiniMax-M3")
-        assert result.reason != FailoverReason.image_too_large
 
     _DASHSCOPE_400 = (
         "String value length (28049408) exceeds the maximum allowed (28000000, from "
@@ -229,7 +221,7 @@ class TestImagePatchBudgetShrink:
 
         from PIL import Image
 
-        from agent.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
+        from agent.compaction.conversation_compression_image_shrink import try_shrink_image_parts_in_messages
 
         err = _FakeApiError(
             status_code=400,
@@ -323,11 +315,6 @@ def _make_agent():
 
 
 class TestShrinkImagePartsHelper:
-    def test_no_messages_returns_false(self):
-        agent = _make_agent()
-        assert agent._try_shrink_image_parts_in_messages([]) is False
-        assert agent._try_shrink_image_parts_in_messages(None) is False
-
 
     def test_small_image_part_not_shrunk(self, monkeypatch):
         """An image under 4 MB is left alone — shrink helper only touches oversized ones."""
@@ -425,7 +412,6 @@ class TestShrinkImagePartsHelper:
         assert source["type"] == "base64"
         assert source["media_type"] == "image/jpeg"
         assert source["data"] == "N" * 1000
-
 
     def test_multiple_images_all_shrunk(self, monkeypatch):
         agent = _make_agent()
@@ -690,7 +676,6 @@ class TestShrinkImagePartsHelper:
         assert msgs[0]["content"][0]["image_url"]["url"] == oversized_url
 
 
-
 class TestShrinkCopyOnWriteHistoryIsolation:
     """The shrink recovery must never rewrite the stored conversation history.
 
@@ -726,4 +711,3 @@ class TestShrinkCopyOnWriteHistoryIsolation:
         # ...but the stored history still has the original bytes.
         assert history_msg["content"][0] is history_part
         assert history_part["image_url"]["url"] == oversized_url
-

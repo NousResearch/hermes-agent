@@ -1266,13 +1266,13 @@ def _resolve_chat_session_args(args, use_tui: bool) -> None:
 
     _resolve_continue_arg(args, use_tui=use_tui)
 
-    from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree
+    from hermes_cli.main_resume_args import import_foreign_resume, recreate_resumed_tui_worktree, resolve_pull_request_arg
     import_foreign_resume(args)
 
     resume_val = getattr(args, "resume", None)
     if resume_val:
-        # On miss keep the original so _init_agent reports "Session not found" with it.
-        args.resume = _resolve_session_by_name_or_id(resume_val) or resume_val
+        # Id or title, then a pull request; on miss keep the original for _init_agent's "Session not found".
+        args.resume = _resolve_session_by_name_or_id(resume_val) or resolve_pull_request_arg(resume_val) or resume_val
 
     recreate_resumed_tui_worktree(args)
 

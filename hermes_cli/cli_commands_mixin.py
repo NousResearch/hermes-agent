@@ -729,7 +729,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             target_id = sessions[index - 1]["id"]
         else:
             from hermes_cli.main import _resolve_session_by_name_or_id
-            target_id = _resolve_session_by_name_or_id(target) or target
+            from hermes_cli.main_resume_args import pull_request_resume
+            target_id = _resolve_session_by_name_or_id(target)
+            # A pull request URL or owner/repo#N names the chat that worked on it; an ambiguous one
+            # lists the full URLs to pick from (no curses picker under the running prompt).
+            found = None if target_id else pull_request_resume(target)
+            if found is not None and not found.session_id:
+                return _cp(*(f"  {line}" for line in found.lines))
+            target_id = target_id or (found and found.session_id) or target
         session_meta = self._session_db.get_session(target_id)
         if not session_meta:
             return _cp(f"  {_t('resume.not_found', target=target)}", f"  {_t('resume.not_found_hint')}")

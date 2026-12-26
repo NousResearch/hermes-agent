@@ -120,6 +120,41 @@ def test_control_stream_with_done_still_authoritative():
     assert final.status == "completed"
 
 
+@pytest.mark.parametrize('done_fields', [
+    pytest.param({}, id='missing'),
+    pytest.param({'arguments': None}, id='null'),
+    pytest.param({'arguments': ''}, id='empty'),
+])
+def test_done_omitting_arguments_keeps_streamed_deltas(done_fields):
+    """Regression for #165807: closing frames that omit ``arguments``
+    (function_call_arguments.done and output_item.done) must not discard
+    the delta-accumulated value."""
+    events = _stream_completed_without_done()
+    events[-1:-1] = [
+        SimpleNamespace(
+            type="response.function_call_arguments.done",
+            item_id="fc_1",
+            output_index=0,
+        ),
+        SimpleNamespace(
+            type="response.output_item.done",
+            output_index=0,
+            item=SimpleNamespace(
+                type="function_call",
+                id="fc_1",
+                call_id="call_1",
+                name="get_weather",
+                **done_fields,
+            ),
+        ),
+    ]
+    final = _consume_codex_event_stream(events, model="gpt-test")
+
+    calls = [item for item in final.output if getattr(item, "type", "") == "function_call"]
+    assert calls and calls[0].arguments == '{"city": "SF"}'
+    assert final.status == "completed"
+
+
 @pytest.mark.parametrize('done_id', ['fc_a_done', 'fc_a_alias_2'])
 def test_done_call_coalesces_all_pending_aliases_in_announced_order(done_id):
     """PR #94708: done aliases inherit the earliest call_id announcement."""

@@ -11,8 +11,11 @@ The desktop entry point, hermes_cli/web_server.py::_start_desktop_cron_ticker, i
 `cron.scheduler.tick` patched (it is imported locally as `cron_tick`, so the module-attribute
 patch is observed): the loop must drive it and stop promptly.
 """
+import json
+import os
 import threading
 import time
+from datetime import timedelta
 from unittest.mock import patch
 
 
@@ -386,6 +389,69 @@ def test_heartbeat_roundtrip_and_age(tmp_path, monkeypatch):
     jobs.record_ticker_heartbeat(success=True)
     ok = jobs.get_ticker_success_age()
     assert ok is not None and 0.0 <= ok < 5.0
+
+
+def _run_one_multiplex_cycle(homes):
+    """One real cycle (real ticks, real stores) over *homes*; returns once every home's success stamp is written."""
+    from cron.scheduler_provider import InProcessCronScheduler
+
+    stamps = [home / "cron" / "ticker_last_success" for home in homes]
+    for stamp in stamps:
+        stamp.unlink(missing_ok=True)
+    stop = threading.Event()
+    ticker = threading.Thread(target=InProcessCronScheduler().start, args=(stop,), daemon=True, kwargs={
+        "interval": 3600, "profile_homes": [(home.name, home) for home in homes]})
+    ticker.start()
+    try:
+        assert _wait_until(lambda: all(stamp.exists() for stamp in stamps), timeout=30), "no complete cycle"
+    finally:
+        stop.set()
+        ticker.join(timeout=10)
+    assert not ticker.is_alive()
+
+
+def test_an_idle_multiplex_cycle_stamps_every_profile_without_a_disk_sync(tmp_path, monkeypatch):
+    """Every served profile's ticker stamps are rewritten each minute, jobs or not, so they must not force the
+    disk each time; a profile whose job runs still syncs its job store."""
+    from cron import jobs
+    from cron.scheduler_provider import _profile_cron_scope
+
+    homes = [tmp_path / "root", *(tmp_path / "root" / "profiles" / name for name in ("a", "b"))]
+    for home in homes:
+        (home / "cron").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(homes[0]))
+    _run_one_multiplex_cycle(homes)  # first contact creates each cron workspace
+
+    syncs, real_fsync = [], os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: syncs.append(fd) or real_fsync(fd))
+    _run_one_multiplex_cycle(homes)
+    assert syncs == []
+    for home in homes:
+        with _profile_cron_scope(home):
+            assert jobs.get_ticker_heartbeat_age() < 60 and jobs.get_ticker_success_age() < 60
+            assert jobs.ticker_heartbeat_writer_alive()
+        assert not list((home / "cron").glob(".hb_*"))  # no temp file left beside the stamps
+    with _profile_cron_scope(homes[1]):
+        jobs.record_ticker_error("tick failed")
+    assert len(syncs) == 1  # what went wrong is written once, not every minute: it keeps its sync
+
+    busy = homes[2]
+    (busy / "scripts").mkdir()
+    (busy / "scripts" / "note.py").write_text("print('ran')\n", encoding="utf-8")
+    with _profile_cron_scope(busy):
+        job = jobs.create_job(None, "every 1h", name="note", script="note.py", no_agent=True, deliver="local")
+        due = jobs.load_jobs()
+        due[0]["next_run_at"] = (jobs._hermes_now() - timedelta(seconds=30)).isoformat()
+        jobs.save_jobs(due)
+    syncs.clear()
+    _run_one_multiplex_cycle(homes)
+
+    def stored():
+        return next(j for j in json.loads((busy / "cron" / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+                    if j["id"] == job["id"])
+
+    assert _wait_until(lambda: stored().get("last_run_at"), timeout=30), stored()
+    assert stored()["last_status"] == "ok" and syncs
 
 
 # ── F8: runtime backstop — never resolve a stored pair that exfiltrates a key ──

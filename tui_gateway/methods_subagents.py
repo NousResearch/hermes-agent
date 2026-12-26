@@ -4,6 +4,7 @@ Async projection adapted from JoaoMarcos44's PR #70899; controls reuse the
 existing subagent.steer RPC rather than introducing a second steering runtime.
 """
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -14,6 +15,7 @@ if TYPE_CHECKING:
 
     # Installed by bind_module against the owning server namespace.
     _session_home_scope: Callable[..., AbstractContextManager]
+    _profile_home: Callable[[str | None], Path | None]
     _ok: Callable[..., dict]
     _err: Callable[..., dict]
     _current_session_steer_authority: Callable[[str], tuple[object | None, dict | None]]
@@ -173,7 +175,7 @@ def _(rid, params):
 
 
 def _roster(rid, params):
-    from persistence_assembly import store_home_key
+    from persistence_assembly import profile_scope, store_home_key
 
     children, processes = _live_work_snapshot()
     if not children and not processes:
@@ -185,7 +187,14 @@ def _roster(rid, params):
         if home := connection_profile_home():
             scope = {"profile": Path(home).name}
     counts = {}
-    namespaces = _route_namespaces(_profile_home(scope.get("profile")))
+    profile_home = _profile_home(scope.get("profile"))
+    if profile_home is not None and not processes:
+        # Desktop asks once per profile. A child names its owner's home, so a profile that owns none is answered
+        # without opening its store; a background process names no home, so only the store can place it.
+        home_key = profile_scope(home=profile_home).hermes_home_key  # ``store_home_key`` of the store opened below
+        if not any(owner_home == home_key for _sid, owner_home, *_rest in children):
+            return _ok(rid, {"sessions": []})
+    namespaces = _route_namespaces(profile_home)
     with _profile_db(scope) as db:
         if db is None:
             return _ok(rid, {"sessions": []})

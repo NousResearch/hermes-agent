@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from contextlib import suppress
 from functools import lru_cache
+import ipaddress
 import json
 import logging
 import os
@@ -41,6 +42,53 @@ _RESIDENT = ("loaded", "ready")
 # recoverable, but a stable one keeps external tooling pointed at the right place). Deliberately NOT
 # 8080 so we never collide with a user's own llama-server/Ollama-adjacent stack.
 _DEFAULT_PORT = 18434
+_DEFAULT_HOST = "127.0.0.1"
+_FORBIDDEN_HOST_CHARS = frozenset("/\\@?#")
+
+
+def normalize_bind_host(host: str | None) -> str:
+    """Validate and normalize a bind address for llama-server ``--host``.
+
+    Defaults to loopback (``127.0.0.1``) when unset or blank. Strips optional RFC 3986
+    brackets around IPv6 literals (``[::]`` -> ``::``) and rejects whitespace, control
+    characters, or URL components so malformed config cannot corrupt argv or URLs.
+    """
+    if host is None:
+        return _DEFAULT_HOST
+    value = str(host).strip()
+    if not value:
+        return _DEFAULT_HOST
+    if value.startswith("[") and value.endswith("]"):
+        value = value[1:-1]
+    if (
+        not value
+        or any(ch.isspace() or ord(ch) < 0x20 or ch in _FORBIDDEN_HOST_CHARS for ch in value)
+    ):
+        raise ValueError(f"invalid local_runtime.host bind address: {host!r}")
+    return value
+
+
+def _dial_host(bind_host: str) -> str:
+    """Host address this process should dial to reach a server bound to ``bind_host``."""
+    if bind_host == "0.0.0.0":
+        return "127.0.0.1"
+    if bind_host in ("::", "0:0:0:0:0:0:0:0"):
+        return "::1"
+    return bind_host
+
+
+def _format_url_host(host: str) -> str:
+    """Bracket bare IPv6 literals for HTTP URLs."""
+    if ":" in host and not host.startswith("["):
+        return f"[{host}]"
+    return host
+
+
+def _socket_family(host: str) -> int:
+    try:
+        return socket.AF_INET6 if ipaddress.ip_address(host).version == 6 else socket.AF_INET
+    except ValueError:
+        return socket.AF_INET
 
 
 def state_path() -> Path:
@@ -55,24 +103,24 @@ def _quiet(fn) -> None:
         fn()
 
 
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
+def _free_port(host: str = _DEFAULT_HOST) -> int:
+    with socket.socket(_socket_family(host), socket.SOCK_STREAM) as s:
+        s.bind((host, 0))
         return s.getsockname()[1]
 
 
-def _stable_port() -> int:
+def _stable_port(host: str = _DEFAULT_HOST) -> int:
     """The stable default port, or an ephemeral one only when something else already listens
     there (a leftover managed server would have been cleaned up by stop())."""
     try:
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", _DEFAULT_PORT))
+        with socket.socket(_socket_family(host), socket.SOCK_STREAM) as s:
+            s.bind((host, _DEFAULT_PORT))
             return _DEFAULT_PORT
     except OSError:
         logger.warning(
             "port %d busy; managed llama-server falling back to an ephemeral "
             "port — resumed sessions follow the live endpoint", _DEFAULT_PORT)
-        return _free_port()
+        return _free_port(host)
 
 
 def api_key_path() -> Path:
@@ -156,7 +204,8 @@ class LlamaServerSupervisor:
     IDLE_UNLOAD_S = 15 * 60
 
     def __init__(self, binary: Path, models_dir: Path, *,
-                 models_max: int = 4, port: int | None = None,
+                 models_max: int = 4, host: str | None = None,
+                 port: int | None = None,
                  extra_args: list[str] | None = None,
                  log_path: Path | None = None,
                  preset_path: Path | None = None):
@@ -166,7 +215,8 @@ class LlamaServerSupervisor:
         self.binary = Path(binary)
         self.models_dir = Path(models_dir)
         self.models_max = models_max
-        self.port = port or _stable_port()
+        self.bind_host = normalize_bind_host(host)
+        self.port = port or _stable_port(self.bind_host)
         self.api_key = _stable_api_key()
         self.extra_args = list(extra_args or [])
         self.log_path = log_path or (self.models_dir.parent / "logs" / "llama-server.log")
@@ -190,10 +240,10 @@ class LlamaServerSupervisor:
 
     @property
     def base_url(self) -> str:
-        return f"http://127.0.0.1:{self.port}/v1"
+        return f"http://{_format_url_host(_dial_host(self.bind_host))}:{self.port}/v1"
 
     def _url(self, route: str) -> str:
-        return f"http://127.0.0.1:{self.port}{route}"
+        return f"http://{_format_url_host(_dial_host(self.bind_host))}:{self.port}{route}"
 
     def _open(self, route: str, body: dict | None = None, timeout_s: int = 30,
               *, json_type: bool = True):
@@ -228,7 +278,7 @@ class LlamaServerSupervisor:
             key_args = ("--api-key", self.api_key)
         cmd = [
             str(exe),
-            "--host", "127.0.0.1",
+            "--host", self.bind_host,
             "--port", str(self.port),
             *key_args,
             "--models-max", str(self.models_max),
@@ -259,7 +309,8 @@ class LlamaServerSupervisor:
         # tree dies with this process on every OS, however this process dies (#126631).
         self.proc, self._job = spawn_server(cmd, owned=True, stdout=self._log_handle, stderr=subprocess.STDOUT,
                                              cwd=str(exe.parent), env=server_child_env(os.environ))
-        logger.info("llama-server router spawned pid=%s port=%s", self.proc.pid, self.port)
+        logger.info("llama-server router spawned pid=%s host=%s port=%s",
+                    self.proc.pid, self.bind_host, self.port)
         # State goes down at SPAWN, not after health: endpoint resolution treats a
         # live-pid-but-not-yet-healthy server as "starting" rather than "unconfigured", so a
         # readiness probe racing the boot doesn't throw the app back to onboarding.
@@ -282,7 +333,8 @@ class LlamaServerSupervisor:
 
         proc = psutil.Process(self.proc.pid)
         # create_time stays for runtimes that predate start_time.
-        self._state = {"base_url": self.base_url, "api_key": self.api_key,
+        self._state = {"base_url": self.base_url, "bind_host": self.bind_host,
+                       "api_key": self.api_key,
                        "pid": proc.pid, "create_time": proc.create_time(),
                        "start_time": get_process_start_time(proc.pid),
                        "executable": proc.exe(), "owner_pid": os.getpid(),

@@ -82,9 +82,14 @@ class Leg:
         return self.eval(f"""(() => {{ const e = [...document.querySelectorAll({json.dumps(selector)})]
             .find(e => e.getBoundingClientRect().width > 0); return e ? e.innerText.trim() : null }})()""")
 
-    def _center(self, finder: str) -> list[float] | None:
-        return self.eval(f"""(() => {{ const e = {finder}; if (!e) return null; e.scrollIntoView({{block: 'center'}});
-            const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] }})()""")
+    def _center(self, candidates: str) -> list[float] | None:
+        """Centre of the first candidate a press there would reach. A parked tab or a covered
+        copy keeps a non-zero rect, so ``width > 0`` alone can aim the press at whatever is on
+        top of it; each candidate is hit-tested at its own centre instead."""
+        return self.eval(f"""(() => {{ for (const e of {candidates}) {{ e.scrollIntoView({{block: 'center'}});
+            const r = e.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2;
+            const hit = document.elementFromPoint(x, y); if (hit && e.contains(hit)) return [x, y] }}
+            return null }})()""")
 
     def _press(self, point: list[float]) -> None:
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
@@ -92,17 +97,20 @@ class Leg:
 
     def click(self, text: str | None = None, *, selector: str | None = None, timeout: float = 20) -> None:
         """Trusted mouse click on the last visible clickable whose text/aria-label equals *text*
-        (case-insensitive, trimmed), or the first visible match of *selector*."""
+        (case-insensitive, trimmed), or the first visible match of *selector*; "visible" means a
+        press at its centre reaches it (not a parked or covered copy)."""
         if selector:
-            finder = f"[...document.querySelectorAll({json.dumps(selector)})].find(e => e.getBoundingClientRect().width > 0)"
+            candidates = f"[...document.querySelectorAll({json.dumps(selector)})].filter(e => e.getBoundingClientRect().width > 0)"
         else:
-            finder = (f"[...document.querySelectorAll({json.dumps(CLICKABLE)})].filter(e => e.getBoundingClientRect().width > 0 "
-                      f"&& (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === "
-                      f"{json.dumps((text or '').lower())}).pop()")
-        self.wait_for(f"(() => {{ const e = {finder}; return !!e }})()", timeout, f"clickable {text or selector!r}")
-        point = self._center(finder)
+            candidates = (f"[...document.querySelectorAll({json.dumps(CLICKABLE)})].filter(e => e.getBoundingClientRect().width > 0 "
+                          f"&& (e.innerText || e.getAttribute('aria-label') || '').trim().toLowerCase() === "
+                          f"{json.dumps((text or '').lower())}).reverse()")
+        self.wait_for(f"{candidates}.length > 0", timeout, f"clickable {text or selector!r}")
+        deadline = time.monotonic() + timeout
+        while (point := self._center(candidates)) is None and time.monotonic() < deadline:
+            time.sleep(0.25)
         if point is None:
-            raise RuntimeError(f"[{self.name}] {text or selector!r} left the DOM before the click")
+            raise RuntimeError(f"[{self.name}] no {text or selector!r} a press can reach (left the DOM or covered)")
         self._press(point)
         time.sleep(0.4)
 

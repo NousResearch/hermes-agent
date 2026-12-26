@@ -254,13 +254,17 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
   // Keep the complete log for attribution, handoffs and tool associations above.
   const { t } = sdk.useI18n()
-  const [limit, setLimit] = useState(60)
+  // Follow the tail until the reader expands it. Appends preserve the log prefix;
+  // a replacement log must not inherit the previous log's expanded window.
+  const pageSize = 60
+  const [expanded, setExpanded] = useState<{ first: CanonicalGroupEvent; start: number } | null>(null)
+  const start = expanded && expanded.first === events[0] ? expanded.start : Math.max(0, events.length - pageSize)
 
   return <>
-    {events.length > limit && <button className="py-2 text-sm underline" onClick={() => setLimit(count => count + 60)} type="button">
+    {start > 0 && <button className="py-2 text-sm underline" onClick={() => setExpanded({ first: events[0]!, start: Math.max(0, start - pageSize) })} type="button">
       {t.assistant.thread.showEarlier}
     </button>}
-    {events.slice(-limit).map(event => <Fragment key={event.seq}>
+    {events.slice(start).map(event => <Fragment key={event.seq}>
     {event.kind === ASSIGNMENT_EVENT_KIND ? <CanonicalGroupAssignmentRow event={event} members={attributedMembers} />
       : event.kind === ROUTED_EVENT_KIND ? <CanonicalGroupRoutedRow event={event} members={attributedMembers} />
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />

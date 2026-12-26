@@ -112,6 +112,23 @@ it('bounds mounted history and lets the reader reveal older messages', async () 
   expect(screen.getByText('m101')).toBeTruthy()
 })
 
+it('keeps revealed history mounted as new events arrive', async () => {
+  const room = { log: Array.from({ length: 121 }, (_, i) => message(i + 1)), changeEvents: true }
+  serveRoom(room)
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('m121')
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.queryByText('m1')).toBeNull()
+  expect(screen.getByText('m2')).toBeTruthy()
+
+  room.log.push(message(122), message(123))
+  emit('groups.changed')
+  await screen.findByText('m123')
+  expect(screen.getByText('m2')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+  expect(screen.getByText('m1')).toBeTruthy()
+})
+
 it('keeps history out of draft edits but renders incoming events with the draft intact', async () => {
   const room = { log: [message(1)], changeEvents: true }
   const readText = vi.fn(() => 'm1')

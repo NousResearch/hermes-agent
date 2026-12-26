@@ -317,15 +317,20 @@ def _replayed_builtin_prompt(head: str, arg: str, session_key: str) -> str | Non
 def _expand_skill_invocation_for_replay(text: str, task_id: str) -> str:
     """Inverse of :func:`_skill_scaffold_projection`: rewind/regenerate hands back the projected invocation,
     and re-running it verbatim would drop the skill. Unchanged when not resolvable."""
-    head, _, arg = (text or "").strip().partition(" ")
+    from session_rules.prompt_commands import split_leading_refs
+
+    refs, command = split_leading_refs((text or "").strip())
+    head, _, arg = command.partition(" ")
     if not head.startswith("/"):
         return text
     try:
         from agent.skill_commands import build_skill_invocation_message, resolve_skill_command_key
         if (prompt := _replayed_builtin_prompt(head, arg.strip(), task_id)) is not None:
-            return prompt
+            return refs + prompt
         cmd_key = resolve_skill_command_key(head.lstrip("/"), interactive=True)
-        return text if cmd_key is None else (build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text)
+        if refs or cmd_key is None:
+            return text
+        return build_skill_invocation_message(cmd_key, arg.strip(), task_id=task_id) or text
     except Exception:  # a skill that no longer resolves must not break the rewind
         logger.debug("skill re-expansion failed for replay", exc_info=True)
         return text

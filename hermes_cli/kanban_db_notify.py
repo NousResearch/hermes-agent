@@ -8,14 +8,20 @@ late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 from typing import Iterable
 from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
+
+from hermes_cli.sqlite_safe_read import connect_tracked
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
@@ -201,6 +207,60 @@ def list_notify_subs(
     return out
 
 
+class NotifySubscriptionReaders:
+    """Keep the WAL index open across a gateway watcher's five-second scans.
+
+    Reopening the last SQLite connection rebuilds the -shm file even in
+    mode=ro. Keep one reader per resolved board, never a count or snapshot.
+    Boards beyond the descriptor budget still get a fresh probe each tick.
+    """
+
+    _LIMIT = 32
+
+    def __init__(self) -> None:
+        self._idle: dict[Path, tuple[os.stat_result, sqlite3.Connection]] = {}
+        self._seen: set[Path] = set()
+        self._lock = threading.Lock()
+        self._closed = False
+
+    @contextmanager
+    def open(self, path: Path) -> Iterator[sqlite3.Connection]:
+        # Consecutive to_thread calls can run on different workers. Serialize
+        # the query and close, including cancellation during an in-flight poll.
+        with self._lock:
+            info = path.stat()
+            cached = self._idle.pop(path, None)
+            if cached and not os.path.samestat(info, cached[0]):
+                cached[1].close()  # restored or recreated under the same name
+                cached = None
+            conn = cached[1] if cached else connect_tracked(
+                path.as_uri() + "?mode=ro", uri=True, tracking_path=path,
+                check_same_thread=False, isolation_level=None,
+            )
+            try:
+                yield conn
+                if not self._closed and len(self._idle) < self._LIMIT:
+                    self._idle[path] = info, conn
+                    self._seen.add(path)
+            finally:
+                if path not in self._idle:
+                    conn.close()
+
+    def finish_tick(self) -> None:
+        """Release boards that disappeared, were archived or are no longer polled."""
+        with self._lock:
+            for path in self._idle.keys() - self._seen:
+                self._idle.pop(path)[1].close()
+            self._seen.clear()
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            for _, conn in self._idle.values():
+                conn.close()
+            self._idle.clear()
+
+
 def count_notify_subs(
     db_path: Optional[Path] = None,
     *,
@@ -210,6 +270,7 @@ def count_notify_subs(
     platform: Optional[str] = None,
     chat_id: Optional[str] = None,
     thread_id: Optional[str] = None,
+    readers: NotifySubscriptionReaders | None = None,
 ) -> int:
     """Count ``kanban_notify_subs`` rows via a read-only connection — the
     notifier's cheap zero-subscription early exit. Unlike :func:`connect` it
@@ -241,17 +302,21 @@ def count_notify_subs(
     query = "SELECT COUNT(*) FROM kanban_notify_subs"
     if clauses:
         query += " WHERE " + " AND ".join(clauses)
-    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
-    try:
+    path = path.resolve()
+    # Long-lived handles can prevent Windows from renaming archived boards.
+    reader = (
+        readers.open(path) if readers is not None and not _kb._IS_WINDOWS
+        else closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True))
+    )
+    with reader as conn:
         try:
-            row = conn.execute(query, params).fetchone()
+            with closing(conn.execute(query, params)) as cursor:
+                row = cursor.fetchone()
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc).lower():
                 return 0
             raise
         return int(row[0]) if row else 0
-    finally:
-        conn.close()
 
 
 def remove_notify_sub(

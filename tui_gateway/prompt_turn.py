@@ -13,6 +13,7 @@ import dataclasses
 from typing import Any
 
 from tui_gateway import user_device_sidecar
+from tui_gateway.transport import write_stderr
 from session_rules.automation import DEFAULT_MAX_TURNS
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 
@@ -76,7 +77,7 @@ def _is_bot_mode_session(session: dict) -> bool:
 
 
 def _hook_failure(what: str, exc: BaseException) -> None:
-    print(f"[tui_gateway] {what} failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+    write_stderr(f"[tui_gateway] {what} failed: {type(exc).__name__}: {exc}")
 
 
 def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
@@ -270,7 +271,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
         if api_mode == "codex_app_server":
             modes = dict.fromkeys(modes, "text")
     except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
-        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}", file=sys.stderr)
+        write_stderr(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}")
     native_images = images if modes["image"] == "native" else []
     native_audio = audio if modes["audio"] == "native" else []
     native_video = video if modes["video"] == "native" else []
@@ -285,7 +286,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
                 native_images, audio_paths=native_audio, video_paths=native_video,
                 video_audio=modes["audio"] == "native")
             for path, reason in skipped:
-                print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
+                write_stderr(f"[tui_gateway] native attachment skipped ({reason}): {path}")
             if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],
                                           [p for p, _ in skipped if p in native_video])) and parts:
                 parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
@@ -294,7 +295,7 @@ def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
                     parts[0] = {"type": "text", "text": _build_image_ref_message(parts[0]["text"], text_images)}
                 return parts
         except Exception as _img_exc:  # health: allow BLE001 -- a failed native attach falls back to path notes
-            print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}", file=sys.stderr)
+            write_stderr(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}")
     text = _media_ref_text(prompt, audio, video) if (audio or video) else prompt
     return _build_image_ref_message(text, images) if images else text
 
@@ -366,11 +367,10 @@ def _commit_turn_history(
             session["history"] = current_history + new_messages
             session["history_version"] = current_version + 1
             return None
-        print(
+        write_stderr(
             f"[tui_gateway] prompt.submit: history_version mismatch "
             f"(expected={history_version} current={current_version}) — "
-            f"agent output NOT written to session history",
-            file=sys.stderr)
+            f"agent output NOT written to session history")
         return (
             "History changed during this turn — the response above is visible "
             "but was not saved to session history.")
@@ -1219,7 +1219,7 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
                 f"\n=== turn-dispatcher exception · "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')} · sid={sid} ===\n")
             f.write(traceback.format_exc())
-    print(f"[gateway-turn] {error_type_name(e)}: {e}", file=sys.stderr, flush=True)
+    write_stderr(f"[gateway-turn] {error_type_name(e)}: {e}")
     # A finalizer exception can leave in-memory history at the turn-start snapshot.
     _restore_agent_history_after_turn_error(session, st.agent)
     if st.terminal_callback is not None and not st.receipt_attempted:
@@ -1235,9 +1235,8 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
         st.error_retained = True
         st.error_detail = _turn_failure_detail(e, error_type_name(e), st.prompt_text)
     except Exception as emit_exc:
-        print(
-            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {emit_exc}",
-            file=sys.stderr, flush=True)
+        write_stderr(
+            f"[gateway-turn] terminal error emit failed: {type(emit_exc).__name__}: {emit_exc}")
         _emit("error", sid, {"message": str(e)})
 
 

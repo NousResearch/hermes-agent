@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from tui_gateway import user_device_sidecar
-from tui_gateway.transport import current_transport
+from tui_gateway.transport import current_transport, write_stderr
 
 from .method_ctx import bind_module
 
@@ -353,7 +353,7 @@ def _with_session_toolsets(selection, platform: str) -> list[str]:
 
 
 def _tui_notice(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+    write_stderr(text)
 
 
 def _resolve_explicit_toolsets(explicit: list[str], validate_toolset) -> list[str] | None | bool:

@@ -7,6 +7,8 @@ from __future__ import annotations
 import contextlib
 from typing import Any
 
+from tui_gateway.transport import write_stderr
+
 from .method_ctx import bind_module
 
 # Supplied by server.py when bind_module installs these functions.
@@ -353,7 +355,7 @@ def _notif_claim_turn(session: dict) -> bool:
 
 
 def _notif_log_failure(what: str, exc: BaseException) -> None:
-    print(f"[tui_gateway] {what}: {type(exc).__name__}: {exc}", file=sys.stderr)
+    write_stderr(f"[tui_gateway] {what}: {type(exc).__name__}: {exc}")
 
 
 def _notif_unowned_event(sid: str, evt: dict, deferred) -> None:

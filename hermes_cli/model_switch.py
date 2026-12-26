@@ -1081,7 +1081,7 @@ def _unknown_provider_message(explicit_provider: str) -> str:
         f"providers, or define it in config.yaml under 'providers:'.")
     try:  # Surface common config issues that cause provider resolution failures
         from hermes_cli.config import validate_config_structure
-        issues = validate_config_structure()
+        issues = validate_config_structure(hooks=False)
         if issues:
             msg += "\n\nRun 'hermes doctor' — config issues detected:" + "".join(f"\n  • {ci.message}" for ci in issues[:3])
     except Exception:

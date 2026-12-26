@@ -856,23 +856,46 @@ _SENSITIVE_COOKIE_DOMAINS: tuple[str, ...] = (
     "pingidentity.com", "jumpcloud.com", "id.me", "login.gov",
 )
 
-# DBs in the copy's Default/ with domain-scoped rows ("Web Data" autofill is not keyed by domain).
+# DBs in the copy's Default/ that hold logins. "Web Data" is autofill, not keyed by domain, plus the OAuth tokens
+# of the browser's signed-in Google accounts, which can recreate deleted Google cookies.
 _SCRUB_TARGETS = (("Cookies", "cookies"), (os.path.join("Network", "Cookies"), "cookies"),
-                  ("Login Data", "logins"), ("Login Data For Account", "logins"))
+                  ("Login Data", "logins"), ("Login Data For Account", "logins"), ("Web Data", "token_service"))
+
+
+def _exclusion_host(entry: object) -> str:
+    """The bare ASCII host an exclusion names, however it was written: a domain, ``*.domain``, ``host:port`` or a URL.
+    Raises ``RealProfileSettingsUnreadable`` for one that names none, as it would silently exclude nothing."""
+    text = entry.strip() if isinstance(entry, str) else ""
+    host = ""
+    with contextlib.suppress(ValueError):  # UnicodeError included
+        parts = urllib.parse.urlsplit(text if "://" in text else "//" + text)
+        host = (parts.hostname or "").removeprefix("*").strip(".") if parts.port != 0 else ""
+        # The codec rewrites these two letters to other ones, where browsers keep them: that is another domain.
+        host = "" if set(host) & set("\u00df\u03c2") else host.encode("idna").decode("ascii").lower()
+    if not re.fullmatch(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*", host):
+        raise RealProfileSettingsUnreadable(
+            f"browser.real_profile_cookie_excludes has an entry that is not a domain: {entry!r}. "
+            "Write it like example.com.")
+    return host
 
 
 def _cookie_exclude_patterns() -> tuple[str, ...]:
-    """Active exclusion domains, normalized and deduped. Raises ``RealProfileSettingsUnreadable``."""
-    section = real_profile_settings()
+    """Active exclusion domains, normalized and deduped. Raises ``RealProfileSettingsUnreadable``, also when
+    config.yaml is broken: the older settings other reads fall back to may lack an exclusion."""
+    section = confirmed_real_profile_settings()
+    if section is None:
+        raise RealProfileSettingsUnreadable("config.yaml could not be read, so the sites to keep out of the profile "
+                                            "copy are unknown. Retry, or fix the file.")
     extra = section.get("real_profile_cookie_excludes")
+    entries = extra if isinstance(extra, (list, tuple)) else [extra]
     patterns = list(_SENSITIVE_COOKIE_DOMAINS) if section.get("real_profile_exclude_sensitive") else []
-    patterns += [str(p).strip().lower().lstrip(".") for p in extra] if isinstance(extra, (list, tuple)) else []
-    return tuple(dict.fromkeys(filter(None, patterns)))
+    patterns += [_exclusion_host(e) for e in entries if e is not None and e != "" and not str(e).isspace()]
+    return tuple(dict.fromkeys(patterns))
 
 
 def _host_matches_exclude(host: str | None, patterns: tuple[str, ...]) -> bool:
     """True when ``host`` equals a pattern or is a subdomain of one."""
-    h = (host or "").strip().lower().lstrip(".")
+    h = (host or "").strip().lower().strip(".")
     return any(h == p or h.endswith("." + p) for p in patterns)
 
 
@@ -883,19 +906,39 @@ def _url_host(url: str | None) -> str | None:
         return None
 
 
+def _delete_excluded(con: sqlite3.Connection, table: str, patterns: tuple[str, ...]) -> int:
+    has = {name for (name,) in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    if table == "token_service":
+        google = table in has and _host_matches_exclude("accounts.google.com", patterns)
+        return con.execute("DELETE FROM token_service").rowcount if google else 0
+    if table == "cookies":
+        hosts = [(h,) for (h,) in con.execute("SELECT DISTINCT host_key FROM cookies")
+                 if _host_matches_exclude(h, patterns)]
+        return con.executemany("DELETE FROM cookies WHERE host_key = ?", hosts).rowcount if hosts else 0
+    ids = [(i,) for i, *urls in con.execute("SELECT id, origin_url, signon_realm FROM logins").fetchall()
+           if any(_host_matches_exclude(_url_host(u), patterns) for u in urls)]
+    con.executemany("DELETE FROM logins WHERE id = ?", ids)
+    if "stats" not in has:
+        return len(ids)
+    sites = [(o,) for (o,) in con.execute("SELECT DISTINCT origin_domain FROM stats")  # usernames per site
+             if _host_matches_exclude(_url_host(o), patterns)]
+    con.executemany("DELETE FROM stats WHERE origin_domain = ?", sites)
+    return len(ids) + len(sites)
+
+
 def _scrub_auth_db(db_path: str, table: str, patterns: tuple[str, ...]) -> int:
     """Delete excluded-domain rows from one copied auth DB; returns rows removed. Raises on any failure."""
     if not os.path.isfile(db_path):
         return 0
-    with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as con, con:
-        if table == "cookies":
-            hosts = [h for (h,) in con.execute("SELECT DISTINCT host_key FROM cookies")
-                     if _host_matches_exclude(h, patterns)]
-            return sum(con.execute("DELETE FROM cookies WHERE host_key = ?", (h,)).rowcount for h in hosts)
-        ids = [(i,) for i, *urls in con.execute("SELECT id, origin_url, signon_realm FROM logins").fetchall()
-               if any(_host_matches_exclude(_url_host(u), patterns) for u in urls)]
-        con.executemany("DELETE FROM logins WHERE id = ?", ids)
-        return len(ids)
+    with contextlib.closing(sqlite3.connect(db_path, timeout=5)) as con:
+        # By default SQLite leaves deleted values readable in the file, and notes linked to a deleted login in place.
+        con.execute("PRAGMA secure_delete = ON")
+        con.execute("PRAGMA foreign_keys = ON")
+        with con:
+            removed = _delete_excluded(con, table, patterns)
+        if removed:
+            con.execute("VACUUM")
+        return removed
 
 
 def scrub_snapshot_auth(dst: str, patterns: tuple[str, ...]) -> tuple[int, str | None]:

@@ -28,6 +28,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.context import propagate_context_to_thread
 from tools.registry import registry, tool_error
+from tools.results import POLICY_STOP_KEY
 
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
@@ -542,10 +543,12 @@ def _with_timeout_notice(stdout_text: str, timeout_msg: str) -> str:
 
 
 def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
-                  user_summary: Optional[str] = None) -> str:
+                  user_summary: Optional[str] = None, policy_stop: bool = False) -> str:
     body = {"status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration}
     if user_summary:
         body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
+    if policy_stop:
+        body[POLICY_STOP_KEY] = True
     return json.dumps(body, ensure_ascii=False)
 
 
@@ -792,7 +795,7 @@ def execute_code(
     _guard = check_execute_code_guard(code, env_type, has_host_access=_docker_has_host_access(_env_config))
     if not _guard.get("approved", False):
         return _error_result(_guard.get("message") or "execute_code blocked by approval guard.",
-                             user_summary=_guard.get("user_summary"))
+                             user_summary=_guard.get("user_summary"), policy_stop=_guard.get(POLICY_STOP_KEY) is True)
     # Clear a stale interrupt bit that landed during the blocking approval-wait so it can't
     # kill the just-approved run on the first poll. A genuine post-clear interrupt re-sets it.
     if _guard.get("user_approved"):

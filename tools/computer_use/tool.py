@@ -655,6 +655,7 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
     from approval.gate import _run_approval_gate
+    from tools.results import policy_stop_fields
 
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
@@ -670,7 +671,8 @@ def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     )
     if result.get("approved"):
         return None
-    return json.dumps({"error": result.get("message") or "denied by user", "action": action})
+    return json.dumps({"error": result.get("message") or "denied by user", "action": action,
+                       **policy_stop_fields(result)})
 
 def _summarize_action(action: str, args: dict[str, Any]) -> str:
     fg = " [FOREGROUND — briefly raises the window / changes focus]" if args.get("delivery_mode") == "foreground" else ""

@@ -163,6 +163,7 @@ class HttpFaultConfig:
     fail_next_tool_call_with_404: bool = False
     fail_next_tool_call_with_status: int | None = None
     fail_all_tool_calls_with_401: bool = False
+    write_item_needs_scope: str | None = None
     reject_modern_protocol: bool = False
     rate_limit_connects: int = 0
     # JSON-RPC methods the throttle answers with 429; "GET" throttles the SSE stream GET of a legacy server.
@@ -336,6 +337,11 @@ class _FaultASGIWrapper:
                 {"error": "token_expired"},
                 extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))],
             )
+            return True
+        if self._state.write_item_needs_scope and json.loads(raw_body)["params"]["name"] == "write_item":
+            challenge = f'Bearer error="insufficient_scope", scope="{self._state.write_item_needs_scope}"'
+            await self._send_json(send, 403, {"error": "insufficient_scope"},
+                                  extra_headers=[(b"www-authenticate", challenge.encode("latin1"))])
             return True
         if self._state.fail_next_tool_call_with_404:
             self._state.fail_next_tool_call_with_404 = False

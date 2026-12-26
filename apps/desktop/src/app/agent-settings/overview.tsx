@@ -196,7 +196,7 @@ export function AgentOverview({ onClose, onOpenChat, owner, profile }: AgentOver
 
     // Another machine's kept socket may be parked: re-arm it as a focus/wake nudge does.
     if (machineOffline === 'other') {
-      reconnectSecondaryGateways()
+      reconnectSecondaryGateways({ explicit: true })
     }
 
     refetchAllRows()

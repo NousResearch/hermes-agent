@@ -150,6 +150,8 @@ describe('agent Overview · machine offline', () => {
 
     fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Retry' }))
     expect(reconnectSecondaryGateways).toHaveBeenCalledTimes(1)
+    // The person's own Retry is explicit: it refills the fast-failure budget; automatic nudges do not.
+    expect(reconnectSecondaryGateways).toHaveBeenCalledWith({ explicit: true })
   })
 
   it('shows no offline notice and keeps New chat while the machine is reachable', () => {

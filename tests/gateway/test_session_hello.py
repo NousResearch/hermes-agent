@@ -367,6 +367,7 @@ def _ready_payload(monkeypatch, scope):
 
     monkeypatch.setattr(session_controls, "AuthorityConnection", FakeConnection)
     monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)  # its thread outlives the test
     monkeypatch.setattr(server, "resolve_skin", lambda: {"name": "slate", "colors": {"a": "#fff"}})
     transports = []
     real = ws_mod.WSTransport
@@ -463,6 +464,7 @@ def test_malformed_display_or_skin_config_falls_back_to_default_skin_for_ready_a
     monkeypatch.setattr(server, "_cfg_cache", None)
     monkeypatch.setattr(server, "_skin_resolution", {})
     monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0)
+    monkeypatch.setattr(server, "_ensure_skin_watcher", lambda: None)  # its thread outlives the test
 
     assert server._skin_sig()[0] == "default"
     skin, etag = server.resolve_skin_with_etag()

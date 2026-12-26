@@ -41,27 +41,22 @@ SAVE = {"type": "object", "properties": {"folder": {"type": "string"}, "mode": {
 
 
 def _target(mode: str, file: dict) -> dict:
-    storage = os.environ["FILES_STORAGE"]
-    target = {"fileId": file["id"], "url": f"{storage}/put/{file['id']}?sig=SECRET-SIG", "credentials": "omit",
-              "headers": {"Content-Type": file["mimeType"], "X-Signed": "SECRET-HEADER"}, "expiresAt": None}
-    if mode == "form":
-        target.update(method="POST", url=f"{storage}/form?sig=SECRET-SIG", headers=None, form={
-            "fields": [{"name": "key", "value": file["id"]}, {"name": "policy", "value": "SECRET-FIELD"}],
-            "fileField": "file"})
-    elif mode in ("path", "include"):
-        del target["url"]
-        target.update(path=f"/uploads/{file['id']}", credentials="include" if mode == "include" else "omit")
-    elif mode == "http":
-        target["url"] = target["url"].replace("https://", "http://")
-    elif mode == "private":
-        target["url"] = re.sub(r"//[^:/]+", "//127.0.0.1", target["url"])
-    elif mode == "elsewhere":
-        target["credentials"] = "include"
-    elif mode in ("redirect", "refuse", "stall"):
-        target["url"] = f"{storage}/{mode}/{file['id']}?sig=SECRET-SIG"
-    elif mode == "cookie":
-        target["headers"] = {"Cookie": "a=b"}
-    return target
+    """The upload target for *file*: the default ``PUT`` one, changed as *mode* asks (None = member left out)."""
+    storage, name, signature = os.environ["FILES_STORAGE"], file["id"], "?sig=SECRET-SIG"
+    put = f"{storage}/put/{name}{signature}"
+    form = {"fields": [{"name": "key", "value": name}, {"name": "policy", "value": "SECRET-FIELD"}], "fileField": "file"}
+    changes = {
+        "form": {"method": "POST", "url": f"{storage}/form{signature}", "headers": None, "form": form},
+        "path": {"url": None, "path": f"/uploads/{name}"},
+        "include": {"url": None, "path": f"/uploads/{name}", "credentials": "include"},
+        "http": {"url": put.replace("https://", "http://")},
+        "private": {"url": re.sub(r"//[^:/]+", "//127.0.0.1", put)},
+        "elsewhere": {"credentials": "include"},
+        "cookie": {"headers": {"Cookie": "a=b"}},
+        **{kind: {"url": f"{storage}/{kind}/{name}{signature}"} for kind in ("redirect", "refuse", "stall")},
+    }
+    return {"fileId": name, "url": put, "credentials": "omit", "expiresAt": None,
+            "headers": {"Content-Type": file["mimeType"], "X-Signed": "SECRET-HEADER"}, **changes.get(mode, {})}
 
 
 def _save_file(args: dict, state: str | None):
@@ -160,7 +155,7 @@ class Storage:
     """The object store behind the targets: TLS on loopback, certified for *host* by its own throwaway CA."""
 
     def __init__(self, folder: Path, host: str = "upload.test") -> None:
-        self.folder, self.requests = folder, []
+        self.folder, self.requests, self.closing = folder, [], threading.Event()
         (folder / "stored").mkdir(parents=True, exist_ok=True)
         self.ca = folder / "storage.pem"
         self.ca.write_bytes(_self_signed(host))
@@ -199,7 +194,7 @@ class Storage:
         if path.startswith("/redirect/"):
             return 302, b""
         if path.startswith("/stall/"):
-            time.sleep(8)
+            self.closing.wait(30)
         if path.startswith("/refuse/"):
             return 403, b"<Error>SECRET-SIG expired</Error>"
         if path == "/form":
@@ -214,6 +209,7 @@ class Storage:
         return 200, b""
 
     def close(self) -> None:
+        self.closing.set()
         self._server.shutdown()
         self._server.server_close()
 

@@ -1007,7 +1007,8 @@ Hermes may need to change together. There is nothing to turn on.
   shows you the file, its size and the server, and sends it once you approve. Small files go inside the tool call;
   larger ones go straight to the upload address the server gives. The contents never enter the conversation.
 - **Approval.** *Session* and *Always* cover every later file sent to that server. `/yolo` and `approvals.mode: off`
-  skip the question. Where nobody can answer (cron jobs, `hermes chat -q`) the file is not sent. Credential files,
+  skip the question. Where nobody can answer (cron jobs, `hermes chat -q`) the file is not sent unless you
+  answered *Always* for that server before. Credential files,
   executables and small text files that contain a secret are always refused.
 - **Receiving.** Files a tool returns are saved in the document cache (up to 20 files and 200 MB per result) and the
   agent gets their paths.

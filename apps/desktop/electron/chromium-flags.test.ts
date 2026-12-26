@@ -6,6 +6,8 @@ import path from 'node:path'
 import { test } from 'vitest'
 
 import {
+  applyChromiumFlags,
+  crashPageRecovery,
   hasSoftwareRenderingFlag,
   readChromiumFlags,
   sanitizeChromiumFlags,
@@ -63,6 +65,47 @@ test('read/write round-trip through chromium-flags.json; missing or malformed fi
   assert.equal(hasSoftwareRenderingFlag(['--disable-gpu-compositing']), false)
   assert.deepEqual(splitChromiumFlag('--ozone-platform=wayland'), { name: 'ozone-platform', value: 'wayland' })
   assert.deepEqual(splitChromiumFlag('--disable-gpu'), { name: 'disable-gpu' })
+
+  fs.rmSync(userData, { recursive: true, force: true })
+})
+
+test('the software-rendering restart turns the GPU off for that relaunch and for every later launch', () => {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-chromium-flags-'))
+  const relaunches: string[][] = []
+
+  const options = {
+    argv: ['--profile=work'],
+    gpuAlreadyOff: false,
+    log: () => undefined,
+    relaunch: (args: string[]) => void relaunches.push(args),
+    userData
+  }
+
+  const launch = () => {
+    const applied: string[] = []
+
+    const software = applyChromiumFlags({
+      commandLine: { appendSwitch: name => void applied.push(name) },
+      disableHardwareAcceleration: () => void applied.push('hardware acceleration off'),
+      getPath: () => userData
+    })
+
+    return { applied, software }
+  }
+
+  const recovery = crashPageRecovery(options)
+
+  recovery.restart?.()
+  assert.deepEqual(relaunches.pop(), ['--profile=work'], 'a plain restart changes nothing, the sandbox included')
+  assert.deepEqual(launch(), { applied: [], software: false })
+
+  recovery.softwareRendering?.()
+  assert.deepEqual(relaunches.pop(), ['--profile=work', '--disable-gpu', '--disable-gpu-compositing'])
+  assert.deepEqual(launch(), {
+    applied: ['disable-gpu', 'disable-gpu-compositing', 'hardware acceleration off'],
+    software: true
+  })
+  assert.equal(crashPageRecovery({ ...options, gpuAlreadyOff: true }).softwareRendering, undefined)
 
   fs.rmSync(userData, { recursive: true, force: true })
 })

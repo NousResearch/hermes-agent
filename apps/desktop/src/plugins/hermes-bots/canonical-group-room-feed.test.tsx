@@ -424,6 +424,8 @@ it('stops a running room on Escape from its composer, as a normal chat stops its
   // An IME composition owns Escape (it cancels the candidate), by either browser signal.
   fireEvent.keyDown(composer, { key: 'Escape', isComposing: true })
   fireEvent.keyDown(composer, { key: 'Escape', keyCode: 229 })
+  // A held key: its first press already closed something else.
+  fireEvent.keyDown(composer, { key: 'Escape', repeat: true })
   // Another text field in the room (an inline rename box) keeps it too.
   const field = window.document.createElement('input')
   window.document.querySelector('[data-room-surface]')!.append(field)

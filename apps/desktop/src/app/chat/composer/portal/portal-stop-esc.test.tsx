@@ -65,6 +65,16 @@ describe('Escape and the running turn', () => {
     expect(announcement()).toBe('Stopped')
   })
 
+  it('a held Escape that closed a side pane does not stop the turn, in the editor or outside it', () => {
+    const onCancel = vi.fn()
+
+    render(<Harness busy onCancel={onCancel} />)
+    fireEvent.keyDown(editor(), { key: 'Escape', repeat: true })
+    fireEvent.keyDown(window.document.body, { key: 'Escape', repeat: true })
+
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
   it('cancels a pending quote in the editor without halting the turn', () => {
     const onCancel = vi.fn()
     setReplyTarget('chat-1', { author: 'assistant', excerpt: 'earlier', messageId: 'assistant-1' })

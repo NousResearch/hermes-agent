@@ -23,7 +23,7 @@ from hermes_cli.web_models import (
     SkillContentUpdate, SkillCreate, SkillInstallRequest, SkillLock, SkillToggle,
     SkillUninstallRequest, SkillsUpdateRequest)
 from hermes_cli.web_routers._common import (
-    _profile_scope, config_write_scope, http_failure, log as _log,
+    _profile_scope, config_scoped_to_thread, config_write_scope, http_failure, log as _log,
     require, scoped_to_thread, spawn_profile_action)
 
 from hermes_cli.skill_catalog.http import CatalogRoute, missing_extension
@@ -204,7 +204,9 @@ async def list_skills_hub_sources(profile: Optional[str] = None):
             "installed": _installed_hub_identifiers(profile)}
 
     with http_failure("skills hub sources listing failed", 502, "Hub sources failed"):
-        return await asyncio.to_thread(_run)
+        # The index reads are lazy (``is_available`` / ``search``) so the profile scope must
+        # still be bound in the worker: the router alone is built under it (#170319).
+        return await config_scoped_to_thread(profile, _run)
 
 
 @hub_router.get("/api/skills/hub/search")
@@ -242,7 +244,9 @@ async def search_skills_hub(
             "timed_out": timed_out, "installed": _installed_hub_identifiers(profile)}
 
     with http_failure("skills hub search failed", 502, "Hub search failed"):
-        return await asyncio.to_thread(_run)
+        # Same lazy-read reason as the sources endpoint: ``parallel_search_sources`` fans out
+        # to a pool that copies this thread's context, so the scope must be bound here (#170319).
+        return await config_scoped_to_thread(profile, _run)
 
 
 def _resolve_unrevoked_skill(ident: str, profile: Optional[str]):

@@ -748,6 +748,38 @@ export function useMessageStream({
     [queueDelta]
   )
 
+  const discardAssistantDraft = useCallback(
+    (sessionId: string, stamp: SegmentStamp) => {
+      const state = sessionStateByRuntimeIdRef.current.get(sessionId)
+      const cursor = segmentCursorsRef.current.get(sessionId)
+      if (
+        !state?.turnLive ||
+        state.interrupted ||
+        (state.streamTurnId && state.streamTurnId !== stamp.turnId) ||
+        (cursor?.turnId === stamp.turnId && cursor.segment >= stamp.segment)
+      ) {
+        return
+      }
+      segmentCursorsRef.current.set(sessionId, { turnId: stamp.turnId, segment: stamp.segment, end: 0 })
+      dropQueuedDeltas(sessionId)
+
+      updateSessionState(sessionId, current => {
+        const index = current.streamId ? streamMessageIndex(current.messages, current.streamId) : -1
+        if (index < 0) {
+          return current
+        }
+        const messages = current.messages.slice()
+        const message = messages[index]
+        // Earlier sealed bubbles and completed tool rounds in this bubble still belong to the turn.
+        const boundary = message.parts.findLastIndex(part => part.type === 'tool-call') + 1
+        const parts = message.parts.filter((part, at) => at < boundary || (part.type !== 'text' && part.type !== 'reasoning'))
+        messages[index] = { ...message, parts }
+        return { ...current, messages }
+      })
+    },
+    [dropQueuedDeltas, sessionStateByRuntimeIdRef, updateSessionState]
+  )
+
   const appendReasoningDelta = useCallback(
     (sessionId: string, delta: string, replace = false, occurredAt = Date.now() / 1000) => {
       if (!delta) {
@@ -1452,6 +1484,7 @@ export function useMessageStream({
   const handleGatewayEvent = useGatewayEventHandler({
     activeGatewayProfile,
     appendAssistantDelta,
+    discardAssistantDraft,
     appendReasoningDelta,
     activeSessionIdRef,
     compactedTurnRef,

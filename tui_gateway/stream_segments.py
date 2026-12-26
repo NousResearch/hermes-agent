@@ -3,10 +3,10 @@
 A turn's frames reach a client more than once on some roads: a reconnect replay that re-stamps
 seqs, a superseded attempt that re-streams the segment it already sent, a second socket. Without an
 identity the client can only append, so the copy paints beside the original (#144609, #128158).
-Every ``message.start`` / ``message.delta`` / ``message.interim`` of a turn therefore carries the
-turn's ``turn_id``; a delta adds its ``segment`` (how many interim seals came before it) and its
-``offset`` inside that segment, an interim the ``segment`` it seals. A client upserts by that
-identity and drops what it has already applied.
+A reply's start, deltas, interims and draft resets carry the turn's ``turn_id``. A delta also
+carries its ``segment`` and ``offset`` inside that segment. An interim identifies the segment it
+seals, and a draft reset identifies the new segment that replaces the abandoned draft. A client
+upserts by that identity and drops what it has already applied.
 
 ``offset`` counts UTF-16 code units, the unit a JavaScript string indexes in, so an emoji or other
 astral character advances it by the same amount on both sides.
@@ -65,6 +65,10 @@ def stamp_reply_frame(segments: TurnSegments | None, event: str, payload: dict |
         return {**(payload or {}), **segments.start()}
     if event == "message.interim" and payload is not None:
         return {**payload, **segments.seal()}
+    if event == "message.draft_reset":
+        # A retry starts at offset zero in a new segment. A replay of the reset cannot erase it twice.
+        segments.seal()
+        return {**(payload or {}), "turn_id": segments.turn_id, "segment": segments.segment}
     if event == "message.delta" and payload is not None and isinstance(payload.get("text"), str):
         return {**payload, **segments.delta(payload["text"])}
     return payload

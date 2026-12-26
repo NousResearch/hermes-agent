@@ -128,6 +128,25 @@ def test_record_peer_replaces_identity_columns_and_keeps_facets_when_not_given(b
     assert (found.session.display_name, found.session.origin) == ("Otto", {"a": 1})
 
 
+def test_record_peer_keeps_the_owner_stamp_when_no_user_id_is_given(backend, scope_a):
+    store_a = backend.open(scope_a)
+    store_a.sessions.create(_new("gr-own", source="cli", user_id="owner"))
+    # ``user_id`` is the ownership stamp the /resume guard reads: a peer write that carries none (the API-server's
+    # declared-conversation bind, an internal wake) keeps it, where the other routing columns store null.
+    _peer(store_a, "gr-own", "telegram:own", chat_id="1", chat_type="dm")
+    row = store_a.sessions.get(SessionId("gr-own"))
+    assert (row.session_key, row.chat_id, row.user_id) == ("telegram:own", "1", "owner")
+    # The compression-ancestor form keeps the stamp on the whole chain (the child inherits it on create).
+    store_a.sessions.end(SessionId("gr-own"), "compression")
+    store_a.sessions.create(_new("gr-own-tip", parent_session_id=SessionId("gr-own")))
+    _peer(store_a, "gr-own-tip", "telegram:own", include_compression_ancestors=True)
+    for sid in ("gr-own", "gr-own-tip"):
+        assert store_a.sessions.get(SessionId(sid)).user_id == "owner", sid
+    # A given user id replaces the stamp.
+    _peer(store_a, "gr-own-tip", "telegram:own", user_id="other")
+    assert store_a.sessions.get(SessionId("gr-own-tip")).user_id == "other"
+
+
 def test_record_peer_with_ancestors_stamps_the_compression_chain_only(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("gr-a0"))

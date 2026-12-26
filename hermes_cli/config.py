@@ -3050,7 +3050,6 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     from tools.mcp.models import drop_legacy_disabled_for_key
     for _note in _dropped_shadow_notes(user_config, key, legacy_key, drop_legacy_disabled_for_key):
         print(_note)
-    # api_base -> base_url alias at set-time too (mirrors _normalize_root_model_keys).
     if key.strip().lower() in ("model.api_base", "api_base"):
         # Normalize the api_base → base_url alias at set-time too (issue #8919), so a fresh `hermes config
         # set model.api_base ...` lands on the canonical key the runtime resolver actually reads, instead of
@@ -3061,7 +3060,8 @@ def _set_user_key(config_path: Path, user_config: dict, key: str, value: str,
     from hermes_cli.config_backend import pinning_keys
     with pinning_keys(key):  # an explicit set is stored even when it equals the inherited value
         _write_user_config(config_path, user_config)
-    return key, value, _route_notice
+    from hermes_cli.moa_config import config_set_slot_notice
+    return key, value, _route_notice or config_set_slot_notice(user_config, _split_key_path(key))
 
 
 def get_config_value(key: str, *, as_json: bool = False, raw: bool = False):

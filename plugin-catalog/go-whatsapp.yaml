@@ -1,11 +1,11 @@
 name: go-whatsapp
 repo: https://github.com/anpicasso/hermes-go-whatsapp
-sha: 31376c80c17cc8e4d95714a556cd920b87b59fef
-version: "0.6.1"
+sha: 37c50cb00a31932b730c15437423f028f910ad0e
+version: "0.7.0"
 requires_hermes: ">=0.23.1"
 title: Go WhatsApp
 description: >-
-  Outbound WhatsApp tools through GOWA: registers GOWA's native MCP server and
+  Outbound WhatsApp tools for GOWA v10 only: registers its native MCP server and
   adds device listing, pairing, and removal. Setup can connect an existing
   server or explicitly install pinned GOWA v10.9.0 as a loopback-only
   authenticated native user service on Linux x86_64, macOS x86_64/arm64, or
@@ -19,8 +19,8 @@ description: >-
 maintainer: anpicasso
 tier: community
 category: tools
-docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/31376c80c17cc8e4d95714a556cd920b87b59fef/README.md
-image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/31376c80c17cc8e4d95714a556cd920b87b59fef/docs/banner.png
+docs_url: https://github.com/anpicasso/hermes-go-whatsapp/blob/37c50cb00a31932b730c15437423f028f910ad0e/README.md
+image: https://raw.githubusercontent.com/anpicasso/hermes-go-whatsapp/37c50cb00a31932b730c15437423f028f910ad0e/docs/banner.png
 platforms:
   - linux
   - macos

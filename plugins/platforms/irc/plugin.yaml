@@ -40,6 +40,14 @@ optional_env:
     description: "NickServ password for automatic IDENTIFY on connect (optional)"
     prompt: "NickServ password (optional)"
     password: true
+  - name: IRC_SASL_USERNAME
+    description: "Account name for SASL PLAIN login (default: the nickname)"
+    prompt: "SASL account (optional)"
+    password: false
+  - name: IRC_SASL_PASSWORD
+    description: "Account password for SASL PLAIN login on connect (optional)"
+    prompt: "SASL password (optional)"
+    password: true
   - name: IRC_ALLOWED_USERS
     description: "Comma-separated IRC nicks allowed to talk to the bot"
     prompt: "Allowed nicks (comma-separated)"

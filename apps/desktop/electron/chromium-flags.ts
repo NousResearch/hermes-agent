@@ -177,14 +177,16 @@ export function crashPageRecovery(options: {
     restart: () => relaunch([...argv]),
     ...(!gpuAlreadyOff && {
       softwareRendering: () => {
+        let saved: string[] = []
+
         try {
-          writeChromiumFlags(userData, withSoftwareRenderingFlags(readChromiumFlags(userData)))
+          saved = writeChromiumFlags(userData, withSoftwareRenderingFlags(readChromiumFlags(userData)))
         } catch (error) {
           log(`[renderer:main] could not save ${CHROMIUM_FLAGS_FILENAME}: ${String(error)}`)
         }
 
-        // These switches carry this one relaunch even if the save failed.
-        relaunch(buildDisableGpuRelaunchArgs(argv))
+        // The saved file applies them. On argv they would outlive it, so only when the save failed.
+        relaunch(hasSoftwareRenderingFlag(saved) ? [...argv] : buildDisableGpuRelaunchArgs(argv))
       }
     })
   }

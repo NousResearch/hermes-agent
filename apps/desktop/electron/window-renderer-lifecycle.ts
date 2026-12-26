@@ -305,6 +305,9 @@ export function installWindowRendererLifecycle(
   const now = options.now
   const budgetRef = options.recentReloadTimesRef ?? { current: [] }
   const contents = win.webContents
+  // The budget is shared by every window; how long to wait is this window's own history.
+  let ownReloadTimes: number[] = []
+  let navigations = 0
 
   // Spend one reload from the budget. Never reloads from inside the event
   // handler (Electron warns about re-entrant webContents calls).
@@ -313,10 +316,14 @@ export function installWindowRendererLifecycle(
       return
     }
 
-    const spent = budgetRef.current.length
+    ownReloadTimes = pruneReloadTimes(ownReloadTimes, nowMs, reloadWindowMs)
+
+    const spent = ownReloadTimes.length
+    const navigation = navigations
     const delayMs = RENDERER_RELOAD_BACKOFF_MS[Math.min(spent, RENDERER_RELOAD_BACKOFF_MS.length - 1)]
 
     pushReloadTime(budgetRef.current, nowMs)
+    pushReloadTime(ownReloadTimes, nowMs)
 
     if (delayMs > 0) {
       log(`[renderer:${kind}] reload ${spent + 1}/${reloadMax} in ${delayMs}ms (progressive back-off)`)
@@ -324,6 +331,11 @@ export function installWindowRendererLifecycle(
 
     schedule(() => {
       if (win.isDestroyed() || options.isIntentionalTeardown?.() === true) {
+        return
+      }
+
+      // The user (or another load) got there first; reloading again would interrupt it.
+      if (navigation !== navigations) {
         return
       }
 
@@ -457,6 +469,13 @@ export function installWindowRendererLifecycle(
     scheduleReload(nowMs, 'failed load')
   }
 
+  const onStartNavigation = (details?: { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+    if (details?.isMainFrame && !details.isSameDocument) {
+      navigations += 1
+    }
+  }
+
+  contents.on('did-start-navigation', onStartNavigation)
   contents.on('render-process-gone', onRendererGone)
   contents.on('unresponsive', onUnresponsive)
   contents.on('did-fail-load', onDidFailLoad)
@@ -471,6 +490,7 @@ export function installWindowRendererLifecycle(
     disposed = true
 
     if (typeof contents.removeListener === 'function') {
+      contents.removeListener('did-start-navigation', onStartNavigation)
       contents.removeListener('render-process-gone', onRendererGone)
       contents.removeListener('unresponsive', onUnresponsive)
       contents.removeListener('did-fail-load', onDidFailLoad)

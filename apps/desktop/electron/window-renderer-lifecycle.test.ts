@@ -647,3 +647,44 @@ test('reloads inside one window wait progressively longer instead of retrying at
   assert.deepEqual(scheduled, [0, 2_000, 6_000, 6_000])
   assert.equal(win.reloadCalls.length, 4)
 })
+
+test('the wait counts only this window, and a reload that is no longer needed is dropped', () => {
+  const shared = { current: [] as number[] }
+  const crash = { reason: 'crashed', exitCode: 3 }
+
+  const open = () => {
+    const win = makeFakeWindow()
+    const pending: { delayMs: number; run: () => void }[] = []
+
+    const { options } = makeOptions(win, 'main', {
+      reloadWindowMs: 60_000,
+      reloadMax: 4,
+      now: () => 1000,
+      recentReloadTimesRef: shared,
+      schedule: (run: () => void, delayMs: number) => void pending.push({ delayMs, run })
+    })
+
+    installWindowRendererLifecycle(win, options)
+
+    return { pending, win }
+  }
+
+  const first = open()
+  const second = open()
+
+  first.win.webContents.emit('render-process-gone', {}, crash)
+  second.win.webContents.emit('render-process-gone', {}, crash)
+  assert.deepEqual([first.pending[0].delayMs, second.pending[0].delayMs], [0, 0], 'each window crashed once')
+
+  first.win.webContents.emit('render-process-gone', {}, crash)
+  assert.equal(first.pending[1].delayMs, 2_000)
+
+  // A frame inside the page or a #route change is not a recovery; a new page is.
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+  first.pending[0].run()
+  assert.equal(first.win.reloadCalls.length, 1)
+  first.win.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+  first.pending[1].run()
+  assert.equal(first.win.reloadCalls.length, 1, 'the user reloaded during the wait')
+})

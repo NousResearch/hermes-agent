@@ -90,6 +90,7 @@ import {
 import { $cronSessions, $gatewayState, $messagingSessions, $sessions } from '@/store/session'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
+import { lastVisitedSessionId } from '@/store/session-switcher'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -501,6 +502,30 @@ const sessionKeywords = (session: SessionEntry, ...tags: string[]): string[] =>
 /** The redesign's rail name for the destination classic calls "Capabilities". */
 const REDESIGN_CAPABILITIES_LABEL = 'Hermes Market'
 
+// "Go to last session" (the chat this window showed before this one): a row
+// only while there is one, naming it so the jump is never blind.
+const lastSessionItems = (
+  label: string,
+  goSession: (sessionId: string) => PaletteItem['runWithEvent']
+): PaletteItem[] => {
+  const sessionId = lastVisitedSessionId()
+  const session = sessionId ? $sessions.get().find(row => row.id === sessionId) : undefined
+
+  return sessionId
+    ? [
+        {
+          action: 'session.last',
+          detail: session ? sessionTitle(session) : undefined,
+          icon: codiconIcon('arrow-swap'),
+          id: 'nav-last-session',
+          keywords: ['previous', 'back', 'recent', 'toggle', 'switch', 'chat'],
+          label,
+          runWithEvent: goSession(sessionId)
+        }
+      ]
+    : []
+}
+
 interface ConnectionsSearchTermsOptions {
   /** The Capabilities heading the row sits under. */
   capLabel: string
@@ -708,6 +733,14 @@ function usePaletteInputs() {
   }
 }
 
+const useGoSession = (navigate: ReturnType<typeof useNavigate>) =>
+  useCallback(
+    (sessionId: string) => (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => {
+      openSessionFromPicker(sessionId, navigate, openSessionIntentFromModifiers(event, 'stack'))
+    },
+    [navigate]
+  )
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
@@ -869,12 +902,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // tile/main, else a new tab — main only when it's a blank draft);
   // ⌘/⌃-select / ⌘-Enter = force a new tab; ⇧⌘ = own window. Same door as the
   // sidebar, minus the sidebar's licence to spend main.
-  const goSession = useCallback(
-    (sessionId: string) => (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => {
-      openSessionFromPicker(sessionId, navigate, openSessionIntentFromModifiers(event, 'stack'))
-    },
-    [navigate]
-  )
+  const goSession = useGoSession(navigate)
 
   // Step up one nested page (or back to the root list), clearing the filter so
   // the parent page doesn't reopen mid-search.
@@ -981,6 +1009,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
                 }
               ]
             : []),
+          ...lastSessionItems(t.keybinds.actions['session.last'], goSession),
           {
             action: 'nav.settings',
             icon: Settings,
@@ -1197,6 +1226,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     contributedItems,
     dismissedAutoProjects,
     go,
+    goSession,
     interfaceMode,
     locale,
     portal,

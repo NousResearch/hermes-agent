@@ -191,6 +191,7 @@ export const enRedesign: RedesignOverlay = {
       'session.new': 'New chat',
       'session.newTab': 'New chat tab',
       'session.next': 'Next chat',
+      'session.last': 'Go to last chat',
       'session.prev': 'Previous chat',
       'session.slot.1': 'Switch to recent chat 1',
       'session.slot.2': 'Switch to recent chat 2',

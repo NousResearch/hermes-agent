@@ -105,25 +105,74 @@ function ownName(node) {
 
 // The file's code tokens in order (comments, whitespace and JSDoc excluded), collected once:
 // a function's hash input is its slice of them, so a comment edit is not a code edit.
+// Uses forEachChild + one reused scanner for punctuation/keyword gaps instead of getChildren(),
+// avoiding SyntaxList and token-node allocation across the whole file.
+const gapScanner = ts.createScanner(ts.ScriptTarget.Latest, true)
 function fileTokens(sf) {
   const starts = []
   const texts = []
-  const visit = n => {
-    if (n.kind >= K.FirstJSDocNode && n.kind <= K.LastJSDocNode) return
-    const children = n.getChildren(sf)
-    if (children.length === 0) {
-      const text = ts.isJsxText(n) ? n.getText(sf).replace(/\s+/g, ' ').trim() : n.getText(sf)
-      if (text) {
-        starts.push(n.getStart(sf))
-        texts.push(text)
+  const src = sf.text
+  gapScanner.setText(src)
+  const scanGap = (pos, end) => {
+    if (pos >= end) return
+    gapScanner.resetTokenState(pos)
+    while (pos < end) {
+      const token = gapScanner.scan()
+      const tokenEnd = gapScanner.getTokenEnd()
+      if (tokenEnd <= end) {
+        const start = gapScanner.getTokenStart()
+        const raw = src.slice(start, tokenEnd)
+        if (raw) {
+          starts.push(start)
+          texts.push(raw)
+        }
       }
-      return
+      pos = tokenEnd
+      if (token === K.EndOfFileToken) break
     }
-    for (const child of children) visit(child)
+  }
+  const visit = n => {
+    let pos = n.pos
+    let any = false
+    if (n.kind >= K.FirstNode) {
+      ts.forEachChild(
+        n,
+        c => {
+          any = true
+          scanGap(pos, c.pos)
+          visit(c)
+          pos = c.end
+        },
+        list => {
+          any = true
+          scanGap(pos, list.pos)
+          pos = list.pos
+          for (const c of list) {
+            scanGap(pos, c.pos)
+            visit(c)
+            pos = c.end
+          }
+          scanGap(pos, list.end)
+          pos = list.end
+        }
+      )
+      const before = starts.length
+      scanGap(pos, n.end)
+      if (any || starts.length > before) return
+    }
+    const start = n.getStart(sf)
+    const raw = src.slice(start, n.end)
+    const text = ts.isJsxText(n) ? raw.replace(/\s+/g, ' ').trim() : raw
+    if (text) {
+      starts.push(start)
+      texts.push(text)
+    }
   }
   visit(sf)
   return { starts, texts }
 }
+
+const EMPTY_CUTS = new Set()
 
 function lowerBound(sorted, value) {
   let lo = 0
@@ -217,6 +266,7 @@ function parseError(sf) {
 
 // Comment trivia (not string or template text) that carries a `health: allow` directive.
 function allowComments(sf, text) {
+  if (!text.includes('health:')) return []
   const found = new Map()
   const collect = ranges => {
     for (const range of ranges ?? []) {
@@ -244,7 +294,9 @@ function measureFile(path) {
   // closed (MEASURE), not read as whatever functions survived recovery.
   const error = parseError(sf)
   if (error) return { error }
-  const tokens = fileTokens(sf)
+  // Files with no functions (locale tables, type-only files) never need the full token stream.
+  let tokens = null
+  const getTokens = () => (tokens ??= fileTokens(sf))
   const units = []
   const seen = new Map()
   const unique = q => {
@@ -269,9 +321,10 @@ function measureFile(path) {
       const start = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1
       const end = sf.getLineAndCharacterOfPosition(node.getEnd()).line + 1
       // Name-independent: parameters + body only, so a rename (or a move) keeps the cap.
-      const params = node.parameters.map(p => tokenText(tokens, p, sf, new Set())).join(' , ')
+      const fileToks = getTokens()
+      const params = node.parameters.map(p => tokenText(fileToks, p, sf, EMPTY_CUTS)).join(' , ')
       const selfName = propertyName(node.name) ?? bindingName(node)
-      const body = params + ' => ' + bodyWithoutSelf(tokens, node, sf, selfName)
+      const body = params + ' => ' + bodyWithoutSelf(fileToks, node, sf, selfName)
       const unit = {
         q: qual, line: start, end, cc: complexity(node), nesting: nesting(node),
         hash: createHash('sha1').update(body).digest('hex').slice(0, 16)

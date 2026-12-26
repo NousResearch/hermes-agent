@@ -22,7 +22,7 @@ from __future__ import annotations
 import ast
 from collections.abc import Iterable, Iterator
 
-from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name
+from scripts.code_health.py_ast import _FUNCS, Ctx, _call_name, _push_children, tree_index
 
 _CONNECT = "sqlite3.connect"
 _STATE_FILE = "state.db"
@@ -33,12 +33,13 @@ _SCOPES = (*_FUNCS, ast.Lambda, ast.ClassDef)
 
 def _own(scope: ast.AST) -> Iterator[ast.AST]:
     """Nodes of ``scope`` outside any nested def/lambda/class (those are scopes of their own)."""
-    stack = list(ast.iter_child_nodes(scope))
+    stack: list[ast.AST] = []
+    _push_children(scope, stack)
     while stack:
         node = stack.pop()
         yield node
         if not isinstance(node, _SCOPES):
-            stack.extend(ast.iter_child_nodes(node))
+            _push_children(node, stack)
 
 
 def _names_state(expr: ast.AST, tainted: set[str]) -> bool:
@@ -87,4 +88,6 @@ def _visit(scope: ast.AST, inherited: set[str]) -> Iterator[int]:
 
 
 def untracked_state_connect(tree: ast.Module, ctx: Ctx) -> Iterable[int]:
+    if _CONNECT not in tree_index(tree).calls_by_name:
+        return ()
     return _visit(tree, set())

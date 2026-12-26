@@ -36,8 +36,9 @@ move: the origin line survives, so nothing departed.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from difflib import SequenceMatcher
 
@@ -287,7 +288,36 @@ _FROM_IMPORT = re.compile(r"^from\s+[\w.]+\s+import\b\s*")
 def _import_without_source(code: str) -> str:
     """A ``from`` import with its module left out: the same names imported from the module that now
     defines them are the same import, so a line that only follows a name to its new module is unchanged."""
+    if not code.startswith("from"):
+        return code
     return _FROM_IMPORT.sub("from * import ", code)
+
+
+def _trie_regex(keys: Iterable[str]) -> str:
+    """Factor shared prefixes of ``keys`` into a nested non-capturing alternation so ``re``
+    does not backtrack through every key at every position."""
+    tree: dict[str, dict] = {}
+    for key in keys:
+        node = tree
+        for part in re.split(r"([./])", key):
+            if part:
+                node = node.setdefault(part, {})
+        node[""] = {}
+
+    def emit(node: dict[str, dict]) -> str:
+        end = "" in node
+        branches = []
+        for token, child in sorted(node.items(), key=lambda kv: (-len(kv[0]), kv[0])):
+            if not token:
+                continue
+            sub = emit(child)
+            branches.append(re.escape(token) + sub)
+        if not branches:
+            return ""
+        body = branches[0] if len(branches) == 1 else "(?:" + "|".join(branches) + ")"
+        return f"(?:{body})?" if end else body
+
+    return emit(tree)
 
 
 def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
@@ -300,8 +330,7 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     # Modules folded into one file read as its first old name, on both sides: the other old names too.
     dotted = first | {old: first[new] for old, new in moves.items() if first[new] != old}
     old_of = dotted | {name.replace(".", "/"): spelled.replace(".", "/") for name, spelled in dotted.items()}
-    names = re.compile(r"(?<![\w./])(" + "|".join(map(re.escape, sorted(old_of, key=len, reverse=True)))
-                       + r")(?!\w)")
+    names = re.compile(r"(?<![\w./])(" + _trie_regex(old_of) + r")(?!\w)")
     # ``from pkg import module`` names a moved module in two pieces, which the pattern above cannot see.
     # The local name is dropped on both sides: a move may add ``as`` to keep it, and it is the same import.
     split_of = {tuple(name.rpartition(".")[::2]): spelled.rpartition(".")[::2]
@@ -310,11 +339,16 @@ def module_renames(moves: dict[str, str]) -> Callable[[str], str]:
     split = re.compile(r"\bfrom\s+([\w.]+)\s+import\s+(\(?\s*)(\w+)(?:\s+as\s+\w+)?(?!\w)")
 
     def as_base(code: str) -> str:
-        def whole(m: re.Match[str]) -> str:
-            pair = (m.group(1), m.group(3))
-            old = split_of.get(pair, pair if pair in moved else None)
-            return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
-        return _import_without_source(names.sub(lambda m: old_of[m.group(1)], split.sub(whole, code)))
+        if not code:
+            return ""
+        if "from" in code:
+            def whole(m: re.Match[str]) -> str:
+                pair = (m.group(1), m.group(3))
+                old = split_of.get(pair, pair if pair in moved else None)
+                return m.group(0) if old is None else f"from {old[0]} import {m.group(2)}{old[1]}"
+            code = split.sub(whole, code)
+        code = names.sub(lambda m: old_of[m.group(1)], code)
+        return _import_without_source(code)
     return as_base
 
 
@@ -329,6 +363,61 @@ def _spelled_as_base(fm: FileMeasure, renamed: Callable[[str], str]) -> FileMeas
     return replace(fm, hits=hits, hit_lines=hit_lines)
 
 
+_KGRAM = 6
+
+
+def _kgram_ids(lines: list[str], ids: dict[tuple[str, ...], int]) -> list[int]:
+    if len(lines) < _KGRAM:
+        return []
+    return [ids.setdefault(gram, len(ids)) for gram in zip(*(lines[i:] for i in range(_KGRAM)))]
+
+
+def _matching_blocks_for_hits(
+    old: list[str],
+    new: list[str],
+    old_hits: list[int] | None = None,
+    new_hits: list[int] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Exact ``SequenceMatcher(None, old, new, autojunk=False)`` matching blocks (unmerged) for
+    all sub-ranges containing a hit line, accelerated with 6-line k-grams.
+
+    A match of length L >= K on lines is 1-to-1 with a match of length L - K + 1 on K-grams with
+    identical earliest-(i, j) tie-breaking; ranges with no K-gram match fall back to single lines.
+    """
+    ids: dict[tuple[str, ...], int] = {}
+    g_old = _kgram_ids(old, ids)
+    g_new = _kgram_ids(new, ids)
+    g_matcher = SequenceMatcher(None, g_old, g_new, autojunk=False) if g_old and g_new else None
+    line_matcher: SequenceMatcher[str] | None = None
+    stack = [(0, len(old), 0, len(new))]
+    blocks: list[tuple[int, int, int]] = []
+    while stack:
+        al, ah, bl, bh = stack.pop()
+        if al >= ah or bl >= bh:
+            continue
+        if (
+            old_hits is not None
+            and new_hits is not None
+            and bisect_left(old_hits, al) == bisect_left(old_hits, ah)
+            and bisect_left(new_hits, bl) == bisect_left(new_hits, bh)
+        ):
+            continue
+        size = 0
+        if g_matcher is not None and ah - al >= _KGRAM and bh - bl >= _KGRAM:
+            i, j, size = g_matcher.find_longest_match(al, ah - _KGRAM + 1, bl, bh - _KGRAM + 1)
+            if size:
+                size += _KGRAM - 1
+        if not size:
+            if line_matcher is None:
+                line_matcher = SequenceMatcher(None, old, new, autojunk=False)
+            i, j, size = line_matcher.find_longest_match(al, ah, bl, bh)
+        if size:
+            blocks.append((i, j, size))
+            stack.append((al, i, bl, j))
+            stack.append((i + size, ah, j + size, bh))
+    return blocks
+
+
 def _line_survival(hf: FileMeasure | None, bf: FileMeasure | None,
                    renamed: Callable[[str], str]) -> tuple[set[int], set[int]]:
     """(head lines, base lines) that are the same unchanged lines (code only: comments and
@@ -336,12 +425,23 @@ def _line_survival(hf: FileMeasure | None, bf: FileMeasure | None,
     # Line matching only places hits; without any on either side it is pure cost.
     if hf is None or bf is None or not (hf.hit_lines or bf.hit_lines):
         return set(), set()
-    old = [renamed(bf.code_line(n)) for n in range(1, len(bf.lines) + 1)]
-    new = [renamed(hf.code_line(n)) for n in range(1, len(hf.lines) + 1)]
+    memo: dict[str, str] = {}
+
+    def norm(code: str) -> str:
+        res = memo.get(code)
+        if res is None:
+            res = renamed(code)
+            memo[code] = res
+        return res
+
+    old = [norm(bf.code_line(n)) for n in range(1, len(bf.lines) + 1)]
+    new = [norm(hf.code_line(n)) for n in range(1, len(hf.lines) + 1)]
+    old_hits = sorted({ln - 1 for lines in bf.hit_lines.values() for ln in lines})
+    new_hits = sorted({ln - 1 for lines in hf.hit_lines.values() for ln in lines})
     # autojunk off: `except Exception:` and `pass` are frequent lines, never noise here.
-    blocks = SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks()
-    kept = {b.b + i + 1 for b in blocks for i in range(b.size)}
-    survived = {b.a + i + 1 for b in blocks for i in range(b.size)}
+    blocks = _matching_blocks_for_hits(old, new, old_hits, new_hits)
+    kept = {j + k + 1 for _, j, size in blocks for k in range(size)}
+    survived = {i + k + 1 for i, _, size in blocks for k in range(size)}
     return kept, survived
 
 
@@ -477,14 +577,35 @@ def compare(base: dict[str, FileMeasure], head: dict[str, FileMeasure],
     moved_kept = _moved_unit_lines(base, head, base_of, match, matcher.same_body, renamed)
     splits: dict[str, Split] = {}
     survived: dict[str, set[int]] = {}
+    head_for_base: dict[str, FileMeasure] = {}
+    same_body_by_path: dict[str, set[str]] = defaultdict(set)
+    for hpath, qual in matcher.same_body:
+        same_body_by_path[hpath].add(qual)
     for path, hf in head.items():
         bpath = base_of.get(path, path)
-        kept, survived_lines = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
         if bpath:
-            survived[bpath] = survived_lines
-        unchanged = {qual for hpath, qual in matcher.same_body if hpath == path}
+            head_for_base[bpath] = hf
+        unchanged = same_body_by_path.get(path, set())
+        if any(hit.scope not in unchanged for hit in hf.hit_lines):
+            kept, survived_lines = _line_survival(hf, base.get(bpath) if bpath else None, renamed)
+            if bpath:
+                survived[bpath] = survived_lines
+        else:
+            kept = set()
         splits[path] = _split_hits(hf, kept | moved_kept.get(path, set()), unchanged)
-    _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
+    fresh_module_keys = {
+        (hit.rule, hit.text)
+        for split in splits.values()
+        for hit, (_, fresh) in split.items()
+        if hit.scope == MODULE_SCOPE and fresh
+    }
+    if fresh_module_keys:
+        for bpath, bf in base.items():
+            if bpath in survived:
+                continue
+            if any(h.scope == MODULE_SCOPE and (h.rule, h.text) in fresh_module_keys for h in bf.hit_lines):
+                _, survived[bpath] = _line_survival(head_for_base.get(bpath), bf, renamed)
+        _spend_departures(head, splits, base_of, _Departures(base, survived), owner_of, owned)
     findings: list[Finding] = []
     for path in sorted(head):
         hf = head[path]

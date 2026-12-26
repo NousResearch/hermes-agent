@@ -4079,8 +4079,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if text_content:
             # --- pre_gateway_text_send hook (outbound interception) ---
             try:
-                from hermes_cli.plugins import apply_text_send_hooks as _apply_hooks
-                text_content, _hook_blocked = _apply_hooks(
+                from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
+                text_content, _hook_blocked = await _apply_hooks(
                     text_content,
                     platform=self.name,
                     session_id=getattr(event, "session_id", "") or "",
@@ -4088,6 +4088,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     mode="non_streaming",
                     is_edit=False,
                     finalize=True,
+                    runner=self.gateway_runner,
+                    source=event.source,
                 )
                 if _hook_blocked:
                     logger.info(
@@ -4096,8 +4098,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     )
                     if not text_content:
                         return
-            except Exception as _hook_err:
-                logger.debug(
+            except asyncio.CancelledError:
+                raise
+            except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
+                logger.warning(
                     "[%s] pre_gateway_text_send hook error (fail-open): %s",
                     self.name, _hook_err,
                 )

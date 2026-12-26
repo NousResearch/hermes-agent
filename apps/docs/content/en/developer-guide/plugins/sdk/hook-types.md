@@ -436,6 +436,16 @@ BackgroundReview(
 
 See [`SessionId`](./hook-types.md#session-id).
 
+## BlockText [#block-text]
+
+Suppress the outbound message; deliver `text` instead when non-empty.
+
+`from hermes_sdk.hooks import BlockText`
+
+```python
+BlockText(text: str | None = None)
+```
+
 ## BlockTurn [#block-turn]
 
 End the turn before any model request and show `message` as the reply.
@@ -1011,6 +1021,39 @@ Show `text` to the user when the session closes. It never becomes a model turn.
 ```python
 Notice(text: str)
 ```
+
+## OutboundText [#outbound-text]
+
+Final outbound text about to be delivered by a messaging adapter.
+
+`from hermes_sdk.hooks import OutboundText`
+
+```python
+OutboundText(
+    *,
+    platform: str,
+    session_id: SessionId | None = None,
+    chat_id: str,
+    text: str,
+    mode: Literal['non_streaming', 'streaming'],
+    is_edit: bool,
+    finalize: bool,
+)
+```
+
+See [`SessionId`](./hook-types.md#session-id).
+
+## OutboundTextAction [#outbound-text-action]
+
+Answers accepted by `gateway.before_text_send`.
+
+`from hermes_sdk.hooks import OutboundTextAction`
+
+```python
+OutboundTextAction: TypeAlias = BlockText | RewriteText | Allow
+```
+
+See [`BlockText`](./hook-types.md#block-text), [`RewriteText`](./hook-types.md#rewrite-text), [`Allow`](./hook-types.md#allow).
 
 ## OutputHook [#output-hook]
 

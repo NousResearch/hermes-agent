@@ -126,11 +126,13 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         on_new_message: Optional[callable] = None,
         on_before_finalize: Optional[Callable[[], Any]] = None,
         initial_reply_to_id: Optional[str] = None,
-        run_still_current: Optional[Callable[[], bool]] = None):
+        run_still_current: Optional[Callable[[], bool]] = None,
+        session_id: Optional[str] = None):
         self.adapter = adapter
         self.chat_id = chat_id
         self.cfg = config or StreamConsumerConfig()
         self.metadata = metadata
+        self.session_id = session_id
         # Hooks (exceptions swallowed): on_new_message per fresh content bubble (next
         # tool-progress bubble goes BELOW it); on_before_finalize once (pause typing).
         self._on_new_message = on_new_message
@@ -647,24 +649,32 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # overhead and partial-text mutations.
                     if self._accumulated:
                         try:
-                            from hermes_cli.plugins import apply_text_send_hooks as _apply_hooks
-                            _hook_text, _hook_blocked = _apply_hooks(
+                            from gateway.run_outbound_hooks import apply_text_send_hooks as _apply_hooks
+                            _hook_text, _hook_blocked = await _apply_hooks(
                                 self._accumulated,
                                 platform=getattr(self.adapter, "name", ""),
+                                session_id=self.session_id or "",
                                 chat_id=self.chat_id,
                                 mode="streaming",
                                 is_edit=bool(self._message_id),
                                 finalize=True,
                             )
-                        except Exception:
-                            _hook_text, _hook_blocked = self._accumulated, False  # fail-open
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as _hook_err:  # health: allow BLE001 -- fail-open so a hook failure never stops outbound delivery
+                            logger.warning(
+                                "pre_gateway_text_send hook error (fail-open, chat=%s): %s",
+                                self.chat_id, _hook_err,
+                            )
+                            _hook_text, _hook_blocked = self._accumulated, False
                         if _hook_blocked:
                             await self._suppress_blocked_text()
                             if not _hook_text:
                                 return
                             self._accumulated = self._stream_ledger = _hook_text
-                        else:
-                            self._accumulated = _hook_text
+                        elif _hook_text != self._accumulated:
+                            self._accumulated = self._stream_ledger = _hook_text
+                            self._redacted_prefix = self._settled_for = ""
 
                 if self._should_edit(tick) and (
                     self._accumulated or (self._use_native_streaming and self._tool_progress_active)

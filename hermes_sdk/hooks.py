@@ -82,6 +82,7 @@ from .messaging import (
     HumanWaitStarted,
     Inbound,
     LoopStopped,
+    OutboundText,
     PlatformEvent,
     Prompt,
     PromptOpened,
@@ -104,6 +105,7 @@ from .jobs import (
 from .actions import (
     AddContext,
     Allow,
+    BlockText,
     BlockTurn,
     Classification,
     ContinueTurn,
@@ -112,6 +114,7 @@ from .actions import (
     Handled,
     ModifyArgs,
     Notice,
+    OutboundTextAction,
     ReplaceOutput,
     ReplaceResult,
     RequestApproval,
@@ -141,6 +144,7 @@ __all__ = [
     "AuxFinished",
     "AuxSending",
     "BackgroundReview",
+    "BlockText",
     "BlockTurn",
     "Call",
     "Child",
@@ -175,6 +179,8 @@ __all__ = [
     "ModelOutput",
     "ModifyArgs",
     "Notice",
+    "OutboundText",
+    "OutboundTextAction",
     "OutputHook",
     "PlatformEvent",
     "PluginId",
@@ -352,6 +358,10 @@ class gateway:
         "pre_gateway_dispatch", Inbound, (Skip, RewriteText, Allow)
     )
     """Fires once per incoming message before it is admitted. Return `Skip`, `RewriteText` or `Allow`."""
+    before_text_send: Hook[OutboundText, OutboundTextAction | None] = Hook(
+        "pre_gateway_text_send", OutboundText, (BlockText, RewriteText, Allow)
+    )
+    """Fires immediately before final outbound text delivery. Return `BlockText`, `RewriteText` or `Allow`."""
     platform_event: Hook[PlatformEvent, None] = Hook(
         "gateway_platform_event", PlatformEvent
     )
@@ -582,6 +592,7 @@ _BY_PHASE: Mapping[tuple[str, str], Hook[object, object]] = MappingProxyType({
         curator.finished,
         gateway.admitted,
         gateway.before_dispatch,
+        gateway.before_text_send,
         gateway.platform_event,
         gateway.room.member_activity,
         input.requested,
@@ -690,6 +701,8 @@ def lower(token: Hook[object, object], result: object) -> str | dict[str, object
         case RequestApproval():
             return {"action": "approve", **args}
         case BlockTurn():
+            return {"action": "block", **args}
+        case BlockText():
             return {"action": "block", **args}
         case AddContext(text):
             return {"context": text}

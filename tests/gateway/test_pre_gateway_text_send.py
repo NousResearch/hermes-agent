@@ -2,16 +2,17 @@
 
 Covers:
   - Hook registration in VALID_HOOKS
-  - The apply_text_send_hooks() helper: allow / rewrite / block / error
+  - The async gateway.run_outbound_hooks.apply_text_send_hooks() helper:
+    has_hook short-circuit / allow / rewrite / block / error / cancellation
   - Non-streaming path integration (BasePlatformAdapter._send_final_text)
-  - Streaming path integration (stream_consumer.py got_done block & preview retraction)
+  - Streaming path integration (GatewayStreamConsumer got_done block,
+    rewrite, session_id forwarding, preview retraction, native close, logging)
 """
 
 from __future__ import annotations
 
 import asyncio
-import queue
-import types
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -28,122 +29,245 @@ def test_hook_registered_in_valid_hooks():
 
 
 # ---------------------------------------------------------------------------
-# 2. apply_text_send_hooks() helper
+# 2. apply_text_send_hooks() async helper
 # ---------------------------------------------------------------------------
 
 class TestApplyTextSendHooks:
-    """Unit tests for the shared helper function."""
+    """Unit tests for gateway.run_outbound_hooks.apply_text_send_hooks."""
 
-    @patch("hermes_cli.plugins.invoke_hook", return_value=[])
-    def test_no_plugins_returns_original(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Hello world")
+    @pytest.mark.asyncio
+    async def test_no_subscribers_skips_ainvoke_hook(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=False),
+            patch("hermes_cli.lifecycle.ainvoke_hook", new_callable=AsyncMock) as mock_hook,
+        ):
+            text, blocked = await apply_text_send_hooks("Hello world")
+
+        assert text == "Hello world"
+        assert blocked is False
+        mock_hook.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_no_plugins_returns_original(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.ainvoke_hook", new_callable=AsyncMock, return_value=[]),
+        ):
+            text, blocked = await apply_text_send_hooks("Hello world")
+
         assert text == "Hello world"
         assert blocked is False
 
-    @patch("hermes_cli.plugins.invoke_hook", return_value=[None])
-    def test_none_return_allows(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Hello world")
+    @pytest.mark.asyncio
+    async def test_none_return_allows(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.ainvoke_hook", new_callable=AsyncMock, return_value=[None]),
+        ):
+            text, blocked = await apply_text_send_hooks("Hello world")
+
         assert text == "Hello world"
         assert blocked is False
 
-    @patch("hermes_cli.plugins.invoke_hook", return_value=[{"action": "allow"}])
-    def test_allow_action_passes_through(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Hello world")
+    @pytest.mark.asyncio
+    async def test_allow_action_passes_through(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "allow"}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Hello world")
+
         assert text == "Hello world"
         assert blocked is False
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[{"action": "rewrite", "text": "Rewritten response"}],
-    )
-    def test_rewrite_replaces_text(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original text")
+    @pytest.mark.asyncio
+    async def test_rewrite_replaces_text(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "rewrite", "text": "Rewritten response"}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
         assert text == "Rewritten response"
         assert blocked is False
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[{"action": "block", "text": "Blocked by policy"}],
-    )
-    def test_block_returns_fallback_and_blocked(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original text")
+    @pytest.mark.asyncio
+    async def test_block_returns_fallback_and_blocked(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "block", "text": "Blocked by policy"}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
         assert text == "Blocked by policy"
         assert blocked is True
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[{"action": "block"}],
-    )
-    def test_block_without_text_returns_empty(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original text")
+    @pytest.mark.asyncio
+    async def test_block_without_text_returns_empty(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "block"}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
         assert text == ""
         assert blocked is True
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[
-            {"action": "rewrite", "text": "First wins"},
-            {"action": "rewrite", "text": "Second loses"},
-        ],
-    )
-    def test_first_rewrite_wins(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original text")
+    @pytest.mark.asyncio
+    async def test_block_with_non_string_text_returns_empty(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "block", "text": None}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
+        assert text == ""
+        assert blocked is True
+
+    @pytest.mark.asyncio
+    async def test_first_rewrite_wins(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[
+                    {"action": "rewrite", "text": "First wins"},
+                    {"action": "rewrite", "text": "Second loses"},
+                ],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
         assert text == "First wins"
         assert blocked is False
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[
-            {"action": "rewrite", "text": "Rewrite wins"},
-            {"action": "block", "text": "Block loses"},
-        ],
-    )
-    def test_first_rewrite_beats_later_block(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original text")
+    @pytest.mark.asyncio
+    async def test_first_rewrite_beats_later_block(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[
+                    {"action": "rewrite", "text": "Rewrite wins"},
+                    {"action": "block", "text": "Block loses"},
+                ],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original text")
+
         assert text == "Rewrite wins"
         assert blocked is False
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=["not a dict", 42, {"action": "allow"}],
-    )
-    def test_non_dict_results_ignored(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Hello")
+    @pytest.mark.asyncio
+    async def test_non_dict_results_ignored(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=["not a dict", 42, {"action": "allow"}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Hello")
+
         assert text == "Hello"
         assert blocked is False
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        side_effect=RuntimeError("plugin crashed"),
-    )
-    def test_error_failopen_returns_original(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Hello")
+    @pytest.mark.asyncio
+    async def test_error_failopen_returns_original(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                side_effect=RuntimeError("plugin crashed"),
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Hello")
+
         assert text == "Hello"
         assert blocked is False
 
-    @patch("hermes_cli.plugins.invoke_hook", return_value=[])
-    def test_kwargs_forwarded_correctly(self, mock_hook):
-        from hermes_cli.plugins import apply_text_send_hooks
-        apply_text_send_hooks(
-            "test",
-            platform="telegram",
-            session_id="sess-1",
-            chat_id="123",
-            mode="streaming",
-            is_edit=True,
-            finalize=False,
-        )
-        mock_hook.assert_called_once_with(
+    @pytest.mark.asyncio
+    async def test_cancelled_error_propagates(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                side_effect=asyncio.CancelledError(),
+            ),
+        ):
+            with pytest.raises(asyncio.CancelledError):
+                await apply_text_send_hooks("Hello")
+
+    @pytest.mark.asyncio
+    async def test_kwargs_forwarded_correctly(self):
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch("hermes_cli.lifecycle.ainvoke_hook", new_callable=AsyncMock, return_value=[]) as mock_hook,
+        ):
+            await apply_text_send_hooks(
+                "test",
+                platform="telegram",
+                session_id="sess-1",
+                chat_id="123",
+                mode="streaming",
+                is_edit=True,
+                finalize=False,
+            )
+
+        mock_hook.assert_awaited_once_with(
             "pre_gateway_text_send",
             platform="telegram",
             session_id="sess-1",
@@ -154,14 +278,21 @@ class TestApplyTextSendHooks:
             finalize=False,
         )
 
-    @patch(
-        "hermes_cli.plugins.invoke_hook",
-        return_value=[{"action": "rewrite", "text": None}],
-    )
-    def test_rewrite_with_non_string_text_ignored(self, mock_hook):
+    @pytest.mark.asyncio
+    async def test_rewrite_with_non_string_text_ignored(self):
         """A rewrite with text=None should not replace the original."""
-        from hermes_cli.plugins import apply_text_send_hooks
-        text, blocked = apply_text_send_hooks("Original")
+        from gateway.run_outbound_hooks import apply_text_send_hooks
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=True),
+            patch(
+                "hermes_cli.lifecycle.ainvoke_hook",
+                new_callable=AsyncMock,
+                return_value=[{"action": "rewrite", "text": None}],
+            ),
+        ):
+            text, blocked = await apply_text_send_hooks("Original")
+
         assert text == "Original"
         assert blocked is False
 
@@ -223,12 +354,12 @@ class TestNonStreamingHookIntegration:
         adapter, event, SendResult = self._make_adapter_and_event(capture_send)
         recorded = []
 
-        def fake_apply_hooks(text, **kwargs):
+        async def fake_apply_hooks(text, **kwargs):
             call_order.append(("hook", text, kwargs.get("mode"), kwargs.get("finalize")))
             return text, False
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
             side_effect=fake_apply_hooks,
         ):
             await adapter._send_final_text(
@@ -254,7 +385,8 @@ class TestNonStreamingHookIntegration:
         recorded = []
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             return_value=("REDACTED", False),
         ):
             await adapter._send_final_text(
@@ -277,7 +409,8 @@ class TestNonStreamingHookIntegration:
         recorded = []
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             return_value=("", True),
         ):
             await adapter._send_final_text(
@@ -300,7 +433,8 @@ class TestNonStreamingHookIntegration:
         recorded = []
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             return_value=("Blocked by policy", True),
         ):
             await adapter._send_final_text(
@@ -323,7 +457,8 @@ class TestNonStreamingHookIntegration:
         recorded = []
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             side_effect=RuntimeError("plugin boom"),
         ):
             await adapter._send_final_text(
@@ -342,8 +477,8 @@ class TestStreamingHookIntegration:
     """Verify the hook fires in GatewayStreamConsumer.run() got_done block."""
 
     @pytest.mark.asyncio
-    async def test_hook_fires_on_done(self):
-        """The hook fires when the stream finishes, on the full assembled text."""
+    async def test_hook_fires_on_done_with_session_id(self):
+        """The hook fires when the stream finishes, carrying session_id."""
         from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 
         adapter = MagicMock()
@@ -359,16 +494,21 @@ class TestStreamingHookIntegration:
             adapter=adapter,
             chat_id="chat-1",
             config=StreamConsumerConfig(buffer_only=True),
+            session_id="sess-42",
         )
 
         hook_calls = []
 
-        def capture_hook(text, **kwargs):
-            hook_calls.append({"text": text, "mode": kwargs.get("mode")})
+        async def capture_hook(text, **kwargs):
+            hook_calls.append({
+                "text": text,
+                "mode": kwargs.get("mode"),
+                "session_id": kwargs.get("session_id"),
+            })
             return text, False
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
             side_effect=capture_hook,
         ):
             consumer.on_delta("Hello ")
@@ -376,13 +516,13 @@ class TestStreamingHookIntegration:
             consumer.finish()
             await consumer.run()
 
-        assert len(hook_calls) == 1
-        assert hook_calls[0]["text"] == "Hello world!"
-        assert hook_calls[0]["mode"] == "streaming"
+        assert hook_calls == [
+            {"text": "Hello world!", "mode": "streaming", "session_id": "sess-42"}
+        ]
 
     @pytest.mark.asyncio
-    async def test_hook_rewrite_in_streaming(self):
-        """A rewrite in the streaming path replaces the accumulated text."""
+    async def test_hook_rewrite_in_streaming_resets_stale_ledger_and_redaction(self):
+        """A rewrite in the streaming path replaces accumulated text and clears stale state."""
         from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 
         adapter = MagicMock()
@@ -391,6 +531,7 @@ class TestStreamingHookIntegration:
         adapter.REQUIRES_EDIT_FINALIZE = False
 
         sent_texts = []
+
         async def mock_send(chat_id, content, reply_to=None, metadata=None):
             sent_texts.append(content)
             return MagicMock(success=True, message_id="msg1")
@@ -401,20 +542,24 @@ class TestStreamingHookIntegration:
             chat_id="chat-1",
             config=StreamConsumerConfig(buffer_only=True),
         )
+        consumer._redacted_prefix = "sensitive "
+        consumer._settled_for = "sensitive "
 
-        def rewrite_hook(text, **kwargs):
+        async def rewrite_hook(text, **kwargs):
             return "[FILTERED]", False
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
             side_effect=rewrite_hook,
         ):
             consumer.on_delta("sensitive data")
             consumer.finish()
             await consumer.run()
 
-        # The consumer should have sent the rewritten text
-        assert consumer._accumulated == "[FILTERED]" or "[FILTERED]" in sent_texts
+        assert sent_texts == ["[FILTERED]"]
+        assert consumer._accumulated == "[FILTERED]"
+        assert consumer._stream_ledger == "[FILTERED]"
+        assert consumer._delivered_final_text == "[FILTERED]"
 
     @pytest.mark.asyncio
     async def test_hook_block_in_streaming_clears_accumulated(self):
@@ -432,18 +577,15 @@ class TestStreamingHookIntegration:
             config=StreamConsumerConfig(buffer_only=True),
         )
 
-        def block_hook(text, **kwargs):
-            return "", True
-
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
-            side_effect=block_hook,
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
+            return_value=("", True),
         ):
             consumer.on_delta("should be blocked")
             consumer.finish()
             await consumer.run()
 
-        # After blocking, _accumulated should be empty
         assert consumer._accumulated == ""
 
     @pytest.mark.asyncio
@@ -503,7 +645,8 @@ class TestStreamingHookIntegration:
         consumer._preview_uncertain = True
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             return_value=("", True),
         ):
             consumer.on_delta("secret full text")
@@ -570,7 +713,8 @@ class TestStreamingHookIntegration:
         with (
             patch.object(consumer, "_start_transports", AsyncMock()),
             patch(
-                "hermes_cli.plugins.apply_text_send_hooks",
+                "gateway.run_outbound_hooks.apply_text_send_hooks",
+                new_callable=AsyncMock,
                 return_value=("", True),
             ),
         ):
@@ -628,7 +772,8 @@ class TestStreamingHookIntegration:
         consumer._already_sent = True
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
             return_value=("Blocked by policy", True),
         ):
             consumer.on_delta("secret full text")
@@ -643,6 +788,41 @@ class TestStreamingHookIntegration:
         assert consumer._delivered_final_text == "Blocked by policy"
         assert consumer._final_response_sent is True
         assert consumer._final_content_delivered is True
+
+    @pytest.mark.asyncio
+    async def test_hook_error_in_streaming_logs_warning_and_fails_open(self, caplog):
+        """A hook error in streaming logs a warning and delivers the original text."""
+        from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+
+        sent_texts = []
+        adapter = MagicMock()
+        adapter.name = "test_adapter"
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        adapter.REQUIRES_EDIT_FINALIZE = False
+
+        async def mock_send(chat_id, content, reply_to=None, metadata=None):
+            sent_texts.append(content)
+            return MagicMock(success=True, message_id="msg1")
+        adapter.send = mock_send
+
+        consumer = GatewayStreamConsumer(
+            adapter=adapter,
+            chat_id="chat-1",
+            config=StreamConsumerConfig(buffer_only=True),
+        )
+
+        caplog.set_level(logging.WARNING, logger="gateway.stream_consumer")
+        with patch(
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("boom"),
+        ):
+            consumer.on_delta("safe text")
+            consumer.finish()
+            await consumer.run()
+
+        assert sent_texts == ["safe text"]
+        assert any("pre_gateway_text_send" in r.getMessage() for r in caplog.records)
 
     @pytest.mark.asyncio
     async def test_hook_not_called_on_deltas(self):
@@ -670,21 +850,19 @@ class TestStreamingHookIntegration:
 
         hook_call_count = 0
 
-        def counting_hook(text, **kwargs):
+        async def counting_hook(text, **kwargs):
             nonlocal hook_call_count
             hook_call_count += 1
             return text, False
 
         with patch(
-            "hermes_cli.plugins.apply_text_send_hooks",
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
             side_effect=counting_hook,
         ):
-            # Send multiple deltas
             consumer.on_delta("chunk1 ")
             consumer.on_delta("chunk2 ")
             consumer.on_delta("chunk3")
             consumer.finish()
             await consumer.run()
 
-        # Hook fires exactly once (on got_done), not per delta
         assert hook_call_count == 1

@@ -1233,62 +1233,6 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     return await manager.ainvoke_hook(hook_name, **kwargs)
 
 
-def apply_text_send_hooks(
-    text: str,
-    *,
-    platform: str = "",
-    session_id: str = "",
-    chat_id: str = "",
-    mode: str = "non_streaming",
-    is_edit: bool = False,
-    finalize: bool = True,
-) -> tuple:
-    """Apply ``pre_gateway_text_send`` hooks and return ``(text, blocked)``.
-
-    This is the shared helper that both the non-streaming delivery path
-    (``gateway/platforms/base.py``) and the streaming path
-    (``gateway/stream_consumer.py``) call to give plugins a last chance
-    to inspect, rewrite, or suppress outbound text.
-
-    Returns:
-        A ``(text, blocked)`` tuple.  When *blocked* is ``True`` the
-        caller should suppress the normal send and optionally deliver
-        the returned *text* as a fallback notice.
-
-    Fail-open:  If ``invoke_hook()`` raises, the original *text* is
-    returned unchanged so a misbehaving plugin can never prevent all
-    message delivery.
-    """
-    try:
-        results = invoke_hook(
-            "pre_gateway_text_send",
-            platform=platform,
-            session_id=session_id,
-            chat_id=chat_id,
-            text=text,
-            mode=mode,
-            is_edit=is_edit,
-            finalize=finalize,
-        )
-    except Exception as exc:
-        logger.warning("pre_gateway_text_send invocation failed: %s", exc)
-        return text, False  # fail-open: deliver unmodified
-
-    for result in results:
-        if not isinstance(result, dict):
-            continue
-        action = result.get("action")
-        if action == "rewrite":
-            new_text = result.get("text")
-            if isinstance(new_text, str):
-                return new_text, False
-        if action == "block":
-            return result.get("text", ""), True
-        if action == "allow":
-            break
-    return text, False
-
-
 def render_system_prompt_sections(
     session_info: Mapping[str, Any], context_length: Optional[int] = None,
 ) -> list[RenderedPluginSystemPromptSection]:

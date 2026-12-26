@@ -37,6 +37,10 @@ _PROBE_SCRIPT = (
     "command -v hermes 2>/dev/null || true"
 )
 
+# Windows OpenSSH hands the command to cmd.exe or PowerShell, neither of which has ``uname`` or ``true``.
+# ``cmd /c`` makes the second probe behave the same under either default shell.
+_WINDOWS_PROBE_SCRIPT = 'cmd /c "echo %OS%& echo %PROCESSOR_ARCHITECTURE%& hostname& where hermes 2>nul"'
+
 
 def _validate_port(port: object) -> int:
     if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
@@ -135,9 +139,19 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         ssh_binary = resolve_ssh_binary(require_mux=False)
     except SshReachError as exc:
         return {**base, "ok": False, "error_kind": exc.kind, "error": str(exc)}
-    args = build_exec_args(endpoint, _PROBE_SCRIPT, connect_timeout_s=timeout_s)
+    def _run(script: str):
+        return run_ssh(ssh_binary, build_exec_args(endpoint, script, connect_timeout_s=timeout_s),
+                       timeout_s=timeout_s + 5.0)
+
     try:
-        result = run_ssh(ssh_binary, args, timeout_s=timeout_s + 5.0)
+        result = _run(_PROBE_SCRIPT)
+        # A failure ssh itself can't explain came from the remote shell. cmd.exe and PowerShell word it
+        # differently (and in the host's language), so try the Windows probe without reading the text.
+        if not result.ok and classify_ssh_error(result.stderr) == "unknown":
+            result = _run(_WINDOWS_PROBE_SCRIPT)
+            windows = result.ok
+        else:
+            windows = False
     except _SshTimeout as exc:
         kind = exc.stderr_kind if exc.stderr_kind != "unknown" else "timeout"
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint)}
@@ -146,6 +160,8 @@ def probe_ssh_machine(entry: dict[str, Any], *, timeout_s: float = 15.0) -> dict
         return {**base, "ok": False, "error_kind": kind, "error": ssh_error_message(kind, endpoint, result.stderr)}
     lines = [line.strip() for line in result.stdout.splitlines()]
     remote_os = lines[0] if len(lines) > 0 else ""
+    if windows and remote_os.lower() == "windows_nt":
+        remote_os = "Windows"
     arch = lines[1] if len(lines) > 1 else ""
     hostname = lines[2] if len(lines) > 2 else ""
     hermes_path = lines[3] if len(lines) > 3 and lines[3] else None

@@ -452,7 +452,11 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     files.sort((a, b) => a.path.localeCompare(b.path))
     await fillUntrackedCounts(cwd, files)
 
-    return { files, base: null }
+    // The pane's bulk actions reach the changes past the cap too, so it says how many there are, and
+    // how many are whole new folders (one row each, with a trailing slash).
+    const newFolders = status.files.filter(file => file.path.endsWith('/')).length
+
+    return { files, base: null, total: status.files.length, newFolders }
   } catch {
     return { files: [], base: null }
   }

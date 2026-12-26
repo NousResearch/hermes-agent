@@ -164,13 +164,14 @@ describe('refreshReview', () => {
     expect($reviewLoading.get()).toBe(false)
   })
 
-  it('filters excluded paths (node_modules et al.) out of the list', async () => {
-    stubReview({ list: vi.fn(async () => ({ files: [file('src/a.ts'), file('node_modules/x/index.js')] })) })
+  it('lists changes in folders the file tree hides, because Revert all and Commit act on them too', async () => {
+    const changed = ['node_modules/', 'scripts/build/desktop.mjs', 'src/a.ts', 'vendor/parser/lexer.c']
+    stubReview({ list: vi.fn(async () => ({ files: changed.map(path => file(path)) })) })
     $reviewOpen.set(true)
 
     await refreshReview()
 
-    expect($reviewFiles.get().map(f => f.path)).toEqual(['src/a.ts'])
+    expect($reviewFiles.get().map(f => f.path)).toEqual(changed)
   })
 
   it('drops a selection whose file vanished from the new list', async () => {

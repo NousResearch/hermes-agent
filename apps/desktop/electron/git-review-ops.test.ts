@@ -1110,9 +1110,15 @@ test('reviewList caps the file payload returned to the renderer', async () => {
     fs.writeFileSync(path.join(dir, `untracked-${String(i).padStart(4, '0')}.txt`), 'generated\n')
   }
 
+  // Sorts after every file above, so its row is past the cap.
+  fs.mkdirSync(path.join(dir, 'zz-new'))
+  fs.writeFileSync(path.join(dir, 'zz-new', 'notes.txt'), 'work\n')
+
   const result = await reviewList(dir, 'uncommitted', null, 'git')
 
   assert.equal(result.files.length, REVIEW_FILE_CAP)
+  assert.equal(result.total, REVIEW_FILE_CAP + 11)
+  assert.equal(result.newFolders, 1)
 })
 
 const mockExecFile = vi.mocked(await import('node:child_process')).execFile

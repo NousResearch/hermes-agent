@@ -4581,8 +4581,14 @@ export const frOverrides = {
       revertAll: 'Tout rétablir',
       revertConfirm:
         "Abandonner les modifications de ce fichier et le rétablir à l'état validé ? Cela ne peut pas être annulé.",
+      revertFolderConfirm:
+        'Tout ce dossier est nouveau. Le supprimer avec tout son contenu ? Cela ne peut pas être annulé.',
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
+      revertAllCount: (count: number, newFolders: number) =>
+        `Modifications abandonnées : ${count}${newFolders > 0 ? `, dont nouveaux dossiers avec tout leur contenu : ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `${shown} modifications affichées sur ${total}. « Tout mettre en zone de préparation », « Tout rétablir » et « Valider » concernent aussi les autres.`,
       staged: 'En zone de préparation',
       noChanges: 'Aucune modification',
       notRepo: 'Pas un dépôt git',

@@ -1021,8 +1021,8 @@ def transcribe_recording(wav_path: str, model: Optional[str] = None) -> dict[str
     if result is None:
         # transcribe_audio fits oversized recordings under the provider's upload cap itself.
         result = transcribe_audio(wav_path, model=model, source="voice_mode")
-    # A configured stop phrase always survives: "bye"/"okay" overlap the
-    # hallucination blocklist, and swallowing them would make "bye" fail to end the chat.
+    # A configured stop phrase such as "bye" must survive the hallucination
+    # filter so it can still end the chat.
     if result.get("success"):
         raw_transcript = result.get("transcript", "")
         if is_whisper_hallucination(raw_transcript) and not is_voice_stop_phrase(raw_transcript):

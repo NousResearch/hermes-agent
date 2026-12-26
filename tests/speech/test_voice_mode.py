@@ -472,6 +472,21 @@ class TestAudioRecorderCancel:
 # ============================================================================
 
 class TestTranscribeRecording:
+    @pytest.mark.parametrize(
+        ("heard", "expected"),
+        [("Okay.", "Okay."), ("Okay", "Okay"), ("OK!", "OK!"), ("OK. Okay.", "")],
+    )
+    def test_single_acknowledgment_is_not_repeated_filler(self, heard, expected):
+        from speech.voice.mode import transcribe_recording
+
+        with patch(
+            "speech.transcription.transcriber.transcribe_audio",
+            return_value={"success": True, "transcript": heard},
+        ):
+            result = transcribe_recording("/tmp/test.wav")
+
+        assert result["transcript"] == expected
+
     def test_filters_whisper_hallucination(self):
         mock_transcribe = MagicMock(return_value={
             "success": True,

@@ -6,6 +6,7 @@ gateway's own relay endpoints would resolve for the same profile.
 """
 
 import importlib
+import re
 import sys
 
 import pytest
@@ -67,6 +68,19 @@ def test_language_pin_propagates(voice_home, monkeypatch):
     stt = _resolve()["stt"]
     assert stt["mode"] == "direct"
     assert stt["language"] == "de"
+
+
+def test_direct_stt_filter_preserves_one_acknowledgment(voice_home, monkeypatch):
+    voice_home({"stt": {"provider": "groq"}})
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+
+    filter_config = stt["hallucination_filter"]
+    for text in ("Okay.", "OK!"):
+        assert text.lower().rstrip(".!") not in filter_config["phrases"]
+        assert not re.match(filter_config["repeat_regex"], text, re.IGNORECASE)
+    assert re.match(filter_config["repeat_regex"], "OK. Okay.", re.IGNORECASE)
 
 
 def test_local_whisper_relays(voice_home):

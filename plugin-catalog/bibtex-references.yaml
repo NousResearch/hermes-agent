@@ -1,0 +1,22 @@
+name: bibtex-references
+title: BibTeX References
+repo: https://github.com/nftpoetrist/hermes-bibtex-references
+sha: 86e0f1dc294b570548a81bb305221685ef0cdd57
+description: "Lets the agent read the user's BibTeX bibliographies (.bib files, as LaTeX papers, theses and reference managers like Zotero with Better BibTeX and JabRef use), offline and read-only. bib_search finds references and their citation keys by words, author or editor, title, keywords, key, entry type and years, with LaTeX shown as plain text and accents ignored in matching (godel finds Gödel); bib_check reports, each with its file and line, syntax errors, undefined @string macros, citation keys used twice, crossrefs to missing entries, fields the standard BibTeX styles require but an entry lacks, fields given twice, and entries that look like the same work (same DOI, or same title, year and authors). Reads as BibTeX does: @string macros and # concatenation, crossref inheritance, BibTeX's name rules; agrees with the bibtexparser package on 7,531 real entries. Standard library only. Not affiliated with the BibTeX, biber or biblatex developers or any reference manager. Disclosure — references are returned to the model, on request with every field, which can include notes or abstracts the user wrote; reads only the .bib files in plugins.entries.bibtex-references.settings.paths (folders are listed to find them; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-bibtex-references#readme
+readme: true
+known_issues:
+  - "Required fields are checked for the standard BibTeX entry types; biblatex-only types such as @online are listed but not checked."
+  - "Reads .bib files, not a reference manager's own database, so answers are as fresh as the last export."
+capabilities:
+  provides_tools:
+    - bib_search
+    - bib_check
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -28,9 +28,12 @@ from tests.waiting import wait_until
 # ── Config helpers ───────────────────────────────────────────────────────
 
 
-def _fake_tflite_lib(handle=1):
-    """The two TFLite calls that decide whether a model file loads (``None`` = it does not)."""
-    return types.SimpleNamespace(TfLiteModelCreateFromFile=lambda path: handle, TfLiteModelDelete=lambda model: None)
+def _fake_tflite_lib(handle=1, allocate_status=0):
+    """The TFLite calls that decide whether a model file is usable (``handle=None`` = it does not open)."""
+    return types.SimpleNamespace(
+        TfLiteModelCreateFromFile=lambda path: handle, TfLiteModelDelete=lambda model: None,
+        TfLiteInterpreterCreate=lambda model, options: 1, TfLiteInterpreterDelete=lambda interpreter: None,
+        TfLiteInterpreterAllocateTensors=lambda interpreter: allocate_status)
 
 
 def test_config_defaults_and_clamping():
@@ -457,10 +460,15 @@ def test_openwakeword_custom_model_path_used(monkeypatch):
     assert eng._labels == ["hey_hermes"]
 
 
-@pytest.mark.parametrize("model, loaded", [("Hey_Jarvis", "builtin:hey_jarvis"), ("/gone/hey.tflite", None)])
-def test_openwakeword_loads_builtin_names_and_refuses_an_unloadable_file(monkeypatch, model, loaded):
-    # TFLite answers NULL for a missing or damaged file and pyopen-wakeword segfaults on it, taking
-    # the gateway down, so such a file must be refused before from_model() sees it.
+@pytest.mark.parametrize("model, lib, loaded", [
+    ("Hey_Jarvis", _fake_tflite_lib(handle=None), "builtin:hey_jarvis"),
+    ("/gone/hey.tflite", _fake_tflite_lib(handle=None), None),
+    ("/gone/hey.tflite", _fake_tflite_lib(allocate_status=1), None),
+])
+def test_openwakeword_loads_builtin_names_and_refuses_an_unusable_file(monkeypatch, model, lib, loaded):
+    # TFLite reports a missing or damaged file when it opens it or when it allocates tensors;
+    # pyopen-wakeword ignores both and segfaults, taking the gateway down, so such a file must be
+    # refused before from_model() sees it.
     loads = []
 
     def _load(source):
@@ -471,7 +479,7 @@ def test_openwakeword_loads_builtin_names_and_refuses_an_unloadable_file(monkeyp
     mod.Model = (types.SimpleNamespace(value="hey_jarvis"),)
     mod.OpenWakeWord = types.SimpleNamespace(
         from_model=lambda path: _load(str(path)), from_builtin=lambda m: _load(f"builtin:{m.value}"))
-    features = types.SimpleNamespace(lib=_fake_tflite_lib(handle=None), close=lambda: None)
+    features = types.SimpleNamespace(lib=lib, close=lambda: None)
     mod.OpenWakeWordFeatures = types.SimpleNamespace(from_builtin=lambda: features)
     monkeypatch.setitem(sys.modules, "pyopen_wakeword", mod)
     monkeypatch.setattr(pm, "ensure_import", lambda *a, **k: None)

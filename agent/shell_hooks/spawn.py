@@ -30,6 +30,9 @@ _WINDOWS_SCRIPT_INTERPRETERS = {".sh": "bash", ".bash": "bash", ".py": "python"}
 # WinError 193 raised for a suffix we deliberately do not map.
 _NOT_DIRECTLY_EXECUTABLE = "cannot be run directly on Windows (there is no shebang support): start it with its interpreter, e.g. 'bash <path>'"
 
+# How long to keep reading after the hook itself exited; later output of a helper is not its answer.
+_PIPE_DRAIN_GRACE_SECONDS = 0.5
+
 
 def _windows_script_argv(argv: list[str]) -> list[str]:
     """``argv`` with the interpreter prepended when element 0 is an existing script we can name an
@@ -94,18 +97,12 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     if on_spawn is not None:
         on_spawn(proc)
     try:
-        if output_limit is None:
-            stdout, stderr = proc.communicate(input=stdin_json, timeout=spec.timeout)
-        else:
-            stdout, stderr = _communicate_tail(proc, stdin_json, spec.timeout, output_limit)
+        stdout, stderr = _communicate_until_exit(proc, stdin_json, spec.timeout, output_limit)
     except BaseException as exc:
         # BaseException: the hook leads its own process group, so Ctrl+C's SIGINT never reaches it — only we can.
         kill_process_tree(proc)  # the whole tree — forked helpers holding the pipes would stall the drain
-        with suppress(Exception):  # the tail readers drain on their own: only wait for the exit
-            if output_limit is None:
-                proc.communicate(timeout=1)
-            else:
-                proc.wait(timeout=1)
+        with suppress(Exception):  # the readers drain on their own: only wait for the exit
+            proc.wait(timeout=1)
         if not isinstance(exc, Exception):
             raise
         if not isinstance(exc, subprocess.TimeoutExpired):  # pragma: no cover — defensive
@@ -116,13 +113,15 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     return result
 
 
-def _communicate_tail(proc: subprocess.Popen, stdin_json: str, timeout: float, limit: int) -> tuple[str, str]:
-    """``communicate()`` that keeps only the newest ``limit`` characters of stdout and stderr. Raises
-    ``TimeoutExpired`` like ``communicate``; the caller kills the tree, which ends the readers. Reads
-    raw bytes as they arrive (a text ``read(n)`` waits for n characters, so a short last message
-    would still sit in it when a helper the hook started keeps the pipe open)."""
-    tails = {"stdout": b"", "stderr": b""}
-    keep = limit * 4  # bytes: enough for ``limit`` characters of UTF-8
+def _communicate_until_exit(proc: subprocess.Popen, stdin_json: str, timeout: float,
+                            limit: Optional[int]) -> tuple[str, str]:
+    """``communicate()`` that returns once the hook's OWN process has exited, not at pipe EOF: a helper
+    the hook left running (``some-daemon &``) inherits the pipes and may hold them for hours. ``limit``
+    keeps only the newest characters of stdout and stderr. Raises ``TimeoutExpired`` like
+    ``communicate``; the caller kills the tree, which ends the readers. Reads raw bytes as they arrive
+    (a text ``read(n)`` waits for n characters, so a short last message would still sit in it when a
+    helper keeps the pipe open)."""
+    output = {"stdout": bytearray(), "stderr": bytearray()}
 
     def feed() -> None:
         with suppress(OSError):  # a hook that never reads its payload closes the pipe on exit
@@ -133,14 +132,17 @@ def _communicate_tail(proc: subprocess.Popen, stdin_json: str, timeout: float, l
     def drain(name: str) -> None:
         fd = getattr(proc, name).fileno()
         for chunk in iter(lambda: os.read(fd, 65536), b""):
-            tails[name] = (tails[name] + chunk)[-keep:]
+            output[name] += chunk
+            if limit is not None:
+                del output[name][:-limit * 4]  # bytes: enough for ``limit`` characters of UTF-8
 
     threads = [spawn_context_thread(feed, name="shell-hook-stdin"),
                *(spawn_context_thread(drain, name=f"shell-hook-{n}", args=(n,)) for n in ("stdout", "stderr"))]
     for thread in threads:
         thread.start()
     proc.wait(timeout=timeout)
+    grace_ends = time.monotonic() + _PIPE_DRAIN_GRACE_SECONDS  # one budget for all three threads
     for thread in threads:
-        thread.join(timeout=1)
-    out, err = (tails[n].decode("utf-8", errors="replace")[-limit:] for n in ("stdout", "stderr"))
-    return out, err
+        thread.join(timeout=max(0.0, grace_ends - time.monotonic()))
+    out, err = (bytes(output[n]).decode("utf-8", errors="replace") for n in ("stdout", "stderr"))
+    return (out, err) if limit is None else (out[-limit:], err[-limit:])

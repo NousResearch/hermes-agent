@@ -3587,6 +3587,7 @@ export const zhOverrides = {
   },
 
   composer: {
+    imageAttachmentLimit: limit => `一条消息最多可包含 ${limit} 张图片。请移除多余的图片后重新发送。`,
     ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,

@@ -185,6 +185,7 @@ export const arOverrides = {
   artifactPreview: arArtifacts.artifactPreview,
   sidebar: arChrome.sidebar,
   composer: {
+    imageAttachmentLimit: limit => `يمكن أن تتضمن الرسالة ما يصل إلى ${limit} صور. أزِل الصور الزائدة وأرسل مرة أخرى.`,
     ...portalComposerCopy.ar,
     ...arChat.composer,
     redirect: 'إعادة توجيه التشغيل الحالي',

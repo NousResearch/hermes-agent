@@ -377,6 +377,12 @@
       "entries": [
         "agent.estop:check_paused"
       ]
+    },
+    {
+      "source": "model-provider-plugin.md § Public helpers for native Gemini audio",
+      "entries": [
+        "agent.native_audio"
+      ]
     }
   ]
 }

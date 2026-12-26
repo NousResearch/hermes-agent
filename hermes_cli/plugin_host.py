@@ -38,7 +38,7 @@ import threading
 import time
 import weakref
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
+from typing import IO, TYPE_CHECKING, Any, Callable, Dict, Optional, cast
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_host_wire import (
@@ -59,6 +59,8 @@ logger = logging.getLogger("hermes_cli.plugins")
 _HOST_MODULE = "hermes_cli.plugin_host_child"
 _START_TIMEOUT_SECS = 30.0
 _SHUTDOWN_GRACE_SECS = 3.0
+# Replies carry whole HTTP bodies (base64 in one JSON line): read them a pipe-full at a time.
+_READ_BUFFER_BYTES = 1 << 20
 _ABANDON_ACK_SECS = 1.0
 # Keyword arguments that cross to the host as callables the plugin may call back only while that one
 # invocation runs: the middleware continuation, and a CLI action's terminal line and Ctrl-C wait.
@@ -87,6 +89,36 @@ def _hosted_ambient_credentials(home: Path, own: Optional[bool] = None,
                                                                                 template_env=template_env),
                     home_override=False, terminal=False):
         return {name: value for name in sorted(names) if (value := get_secret(name))}
+
+
+class _PipeLineReader:
+    """Line reader over the host's raw stdout pipe, reading it in chunks.
+
+    Not ``io.BufferedReader``: its ``close()`` waits for the lock a reader blocked in
+    ``readline()`` holds, so shutting down a stopped host would hang instead of killing it.
+    """
+
+    def __init__(self, raw: Any) -> None:
+        self._raw, self._buffer = raw, bytearray()
+
+    def readline(self) -> bytes:
+        scanned = 0
+        while True:
+            end = self._buffer.find(b"\n", scanned)
+            if end >= 0:
+                line = bytes(self._buffer[:end + 1])
+                del self._buffer[:end + 1]
+                return line
+            scanned = len(self._buffer)
+            chunk = self._raw.read(_READ_BUFFER_BYTES)
+            if not chunk:
+                line = bytes(self._buffer)
+                self._buffer.clear()
+                return line
+            self._buffer += chunk
+
+    def close(self) -> None:
+        self._raw.close()
 
 
 class PluginHost:
@@ -249,7 +281,9 @@ class PluginHost:
                              name=f"plugin-host-{proc.pid}-stderr").start()
             self._generation += 1
             assert proc.stdout is not None and proc.stdin is not None
-            channel = Channel(proc.stdout, proc.stdin, self._handle,
+            # A raw pipe's readline() costs one read(2) per byte, so large replies stalled every
+            # hosted call behind the reader (#156448).
+            channel = Channel(cast(IO[bytes], _PipeLineReader(proc.stdout)), proc.stdin, self._handle,
                               name=f"plugin-host[{proc.pid}]",
                               on_close=functools.partial(self._on_channel_close, self._generation),
                               context_for_origin=self._context_for_origin).start()

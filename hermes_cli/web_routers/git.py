@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 
 from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
@@ -54,6 +54,8 @@ async def _git_op(fn, *args):
             "message": f"{exc} Free some disk space, or create the worktree anyway.",
             **exc.shortfall.as_detail(),
         }) from None
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
 
@@ -168,13 +170,21 @@ async def git_worktrees_route(path: str):
 
 
 @router.get("/api/git/branches")
-async def git_branches_route(path: str):
-    return {"branches": await _git_op(_web_git.branch_list, _git_path(path))}
+async def git_branches_route(
+    path: str,
+    limit: Optional[int] = Query(default=None, ge=1, le=_web_git.MAX_BRANCH_LIMIT),
+    query: Optional[str] = Query(default=None, max_length=_web_git.MAX_BRANCH_QUERY_CHARS),
+):
+    return await _git_op(_web_git.branch_list_page, _git_path(path), limit, query)
 
 
 @router.get("/api/git/base-branches")
-async def git_base_branches_route(path: str):
-    return {"branches": await _git_op(_web_git.base_branch_list, _git_path(path))}
+async def git_base_branches_route(
+    path: str,
+    limit: Optional[int] = Query(default=None, ge=1, le=_web_git.MAX_BRANCH_LIMIT),
+    query: Optional[str] = Query(default=None, max_length=_web_git.MAX_BRANCH_QUERY_CHARS),
+):
+    return await _git_op(_web_git.base_branch_list_page, _git_path(path), limit, query)
 
 
 @router.get("/api/git/review/list")

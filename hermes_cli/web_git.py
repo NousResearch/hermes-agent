@@ -880,6 +880,88 @@ def branch_list(cwd: str) -> list[dict]:
     ]
 
 
+DEFAULT_BRANCH_LIMIT = 200
+MAX_BRANCH_LIMIT = 1000
+MAX_BRANCH_QUERY_CHARS = 200
+
+
+def _select_branches(
+    rows: list[dict],
+    *,
+    limit: int | None = None,
+    query: str | None = None,
+    pin_checked_out: bool = False,
+    local_names: set[str] | None = None,
+) -> dict:
+    """Filter by literal case-insensitive substring and bound rows while preserving order and key pins.
+
+    When ``limit`` is omitted on an unfiltered call, all local heads (up to ``MAX_BRANCH_LIMIT``) plus
+    up to ``DEFAULT_BRANCH_LIMIT`` remote-tracking refs are kept so local branches and worktrees are
+    not dropped while huge remote sets stay bounded. An explicit ``limit`` caps total returned rows.
+    """
+    trimmed = (query or "").strip()[:MAX_BRANCH_QUERY_CHARS]
+    needle = trimmed.lower()
+    filtered = [row for row in rows if needle in row["name"].lower()] if needle else rows
+    total = len(filtered)
+
+    if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > MAX_BRANCH_LIMIT:
+            raise ValueError(f"limit must be an integer between 1 and {MAX_BRANCH_LIMIT}")
+        cap = limit
+        keep_all_locals = False
+    else:
+        cap = DEFAULT_BRANCH_LIMIT
+        keep_all_locals = not needle
+
+    if not keep_all_locals and total <= cap:
+        return {"branches": list(filtered), "total": total, "truncated": False}
+
+    def _is_local(row: dict) -> bool:
+        if local_names is not None:
+            return row["name"] in local_names
+        return not row.get("isRemote")
+
+    picked: set[int] = set()
+
+    def _take(predicate, budget: int) -> None:
+        for idx, row in enumerate(filtered):
+            if len(picked) >= budget:
+                return
+            if idx not in picked and predicate(row):
+                picked.add(idx)
+
+    if keep_all_locals:
+        local_count = sum(1 for row in filtered if _is_local(row))
+        remote_count = total - local_count
+        if local_count <= MAX_BRANCH_LIMIT and remote_count <= DEFAULT_BRANCH_LIMIT and total <= MAX_BRANCH_LIMIT:
+            return {"branches": list(filtered), "total": total, "truncated": False}
+        _take(lambda row: bool(row.get("isDefault")), MAX_BRANCH_LIMIT)
+        if pin_checked_out:
+            _take(lambda row: bool(row.get("checkedOut")), MAX_BRANCH_LIMIT)
+        _take(_is_local, MAX_BRANCH_LIMIT)
+        remote_budget = min(MAX_BRANCH_LIMIT, len(picked) + DEFAULT_BRANCH_LIMIT)
+        _take(lambda row: not _is_local(row), remote_budget)
+    elif needle:
+        _take(lambda row: row["name"] == trimmed, cap)
+        _take(lambda row: row["name"].lower() == needle, cap)
+        _take(lambda _row: True, cap)
+    else:
+        _take(lambda row: bool(row.get("isDefault")), cap)
+        if pin_checked_out:
+            _take(lambda row: bool(row.get("checkedOut")), cap)
+        _take(lambda _row: True, cap)
+
+    selected = [row for idx, row in enumerate(filtered) if idx in picked]
+    return {"branches": selected, "total": total, "truncated": len(selected) < total}
+
+
+def branch_list_page(
+    cwd: str, limit: int | None = None, query: str | None = None
+) -> dict:
+    """Bounded, searchable page of :func:`branch_list` for ``GET /api/git/branches``."""
+    return _select_branches(branch_list(cwd), limit=limit, query=query, pin_checked_out=True)
+
+
 def branch_switch(cwd: str, branch: str) -> dict:
     target = _sanitize_branch(branch)
     if not target:
@@ -900,3 +982,12 @@ def base_branch_list(cwd: str) -> list[dict]:
         {"name": name, "isRemote": name.startswith("origin/"), "isDefault": bool(default and name == default)}
         for name in (line.split("\t")[0] for line in lines)
     ]
+
+
+def base_branch_list_page(
+    cwd: str, limit: int | None = None, query: str | None = None
+) -> dict:
+    """Bounded, searchable page of :func:`base_branch_list` for ``GET /api/git/base-branches``."""
+    rows = base_branch_list(cwd)
+    local_names = set(_ref_names(cwd, "refs/heads")) if limit is None and len(rows) > DEFAULT_BRANCH_LIMIT else None
+    return _select_branches(rows, limit=limit, query=query, pin_checked_out=False, local_names=local_names)

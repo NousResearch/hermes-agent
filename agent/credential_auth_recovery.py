@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Optional
 
-from agent.error_classifier import FailoverReason
+from agent.error_classifier import FailoverReason, claude_subscription_denied
 
 # Waits before each retry of an unexpired Nous key that keeps answering 401 (~50 s in total).
 TRANSIENT_AUTH_BACKOFF_S = (5.0, 15.0, 30.0)
@@ -241,18 +241,6 @@ def _retry_after_backoff(agent: Any, pool: Any, episode: dict[str, Any], *, fail
         if _approved_nous_route(agent, synced) and agent._swap_credential(synced) is False:
             return False, has_retried_429
     return True, has_retried_429
-
-
-def claude_subscription_denied(provider, status_code, error_context) -> bool:
-    # The broader entitlement guard also covers generic 403s and other providers.
-    if status_code != 403 or provider not in ("anthropic", "claude-subscription-directsdk-experimental"):
-        return False
-    if not isinstance(error_context, dict):
-        return False
-    text = " ".join(str(error_context.get(k) or "").lower() for k in ("message", "reason", "code", "error"))
-    return ("oauth authentication is currently not allowed for this organization" in text
-            or "your organization has disabled claude subscription access for claude code" in text
-            or "oauth_not_allowed_for_organization" in text)
 
 
 def recover_auth_failure(agent, pool, *, status_code, has_retried_429, error_context, api_key_hint,

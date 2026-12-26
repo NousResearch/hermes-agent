@@ -1358,6 +1358,25 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
     return _V_REASONING_CONFIGURATION if rejected else None
 
 
+def claude_subscription_denied(provider, status_code, error_context) -> bool:
+    if status_code != 403 or provider not in ("anthropic", "claude-subscription-directsdk-experimental"):
+        return False
+    if not isinstance(error_context, dict):
+        return False
+    text = str(error_context.get("message") or "").lower()
+    # DirectSDK wraps the upstream message and may append a separate native error.
+    code = "oauth_not_allowed_for_organization"
+    if provider != "anthropic" and re.match(
+        r"incomplete upstream response \(first upstream attempt: status 403, [^()]*?, "
+        rf"native retries denied: \d+, upstream said: {code}\)(?=$|: | \[)", text,
+    ):
+        return True
+    return (error_context.get("claude_subscription_denied") is True
+            or "oauth authentication is currently not allowed for this organization" in text
+            or "your organization has disabled claude subscription access for claude code" in text
+            or code in (text, error_context.get("reason"), error_context.get("code")))
+
+
 def _status_403(c: _Ctx) -> Verdict:
     # Billing and WAF verdicts stay decisive even when the body also carries a
     # transient-looking code: a "Budget limit exceeded" or a CDN block page
@@ -1369,6 +1388,16 @@ def _status_403(c: _Ctx) -> Verdict:
     # with the right allowance can serve it, the credential in hand never did anything wrong.
     # A permission type is generic: a region or workspace-reasoning code on the same body names the
     # specific cause, and a reasoning refusal must stop rather than fall back.
+    # Anthropic nests the login-specific refusal under a generic permission_error.
+    payload = _error_payload(c.body)
+    details = payload.get("details")
+    code = details.get("error_code") if isinstance(details, dict) else None
+    if claude_subscription_denied(c.provider_slug, 403, {
+        "message": payload.get("message") or c.msg, "code": code, "reason": c.code,
+    }):
+        # Only the main turn can reserve another subscription. A generic rotation hint
+        # would also ask auxiliary clients to refresh a token that is still valid.
+        return {**_V_AUTH_FALLBACK, "error_context": {"claude_subscription_denied": True}}
     if not xai_spend and _permission_refusal_403(c):
         return _region_403(c) or _reasoning_403(c) or _V_POLICY_BLOCKED
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)

@@ -20,6 +20,9 @@ _mock_plugin_discovery = base._mock_plugin_discovery
 _PROVIDER = "claude-subscription-directsdk-experimental"
 _MODEL = "claude-sonnet-4-6"
 _DENIAL = "OAuth authentication is currently not allowed for this organization"
+_CODE = "oauth_not_allowed_for_organization"
+_RELAY = ("Incomplete upstream response (first upstream attempt: status 403, capture incomplete, "
+          "native retries denied: 0, upstream said: {}): native error")
 
 
 class _Forbidden(RuntimeError):
@@ -34,8 +37,23 @@ def _login(provider, name, priority):
     )
 
 
+@pytest.mark.parametrize("message", ["Forbidden", _CODE + "_other", "not_" + _CODE, "see " + _CODE])
+def test_unrelated_relay_errors_keep_normal_auth_recovery(agent, fake_pool_store, message):
+    first = _login(_PROVIDER, "a", 0)
+    pool = CredentialPool(_PROVIDER, [first])
+    agent.provider, agent.model, agent.base_url = _PROVIDER, _MODEL, first.base_url
+    agent.api_key, agent._credential_pool_entry_id = first.access_token, first.id
+    agent._credential_pool = pool
+    with patch.object(pool, "try_refresh_matching", return_value=None) as refresh:
+        agent._recover_with_credential_pool(
+            status_code=403, has_retried_429=False, error_context={"message": _RELAY.format(message)},
+        )
+    refresh.assert_called_once()
+
+
+@pytest.mark.parametrize("denial", [_DENIAL, _RELAY.format(_CODE)])
 @pytest.mark.parametrize("partial", [False, True])
-def test_subscription_denial_retries_only_before_output(agent, partial, fake_pool_store):
+def test_subscription_denial_retries_only_before_output(agent, partial, fake_pool_store, denial):
     first, second = _login(_PROVIDER, "a", 0), _login(_PROVIDER, "b", 1)
     pool = CredentialPool(_PROVIDER, [first, second])
     agent.provider, agent.model, agent.base_url = _PROVIDER, _MODEL, first.base_url
@@ -51,7 +69,7 @@ def test_subscription_denial_retries_only_before_output(agent, partial, fake_poo
         if len(calls) == 1:
             if partial:
                 agent._fire_stream_delta("started")
-            raise _Forbidden(_DENIAL)
+            raise _Forbidden(denial)
         agent._fire_stream_delta("OK")
         return base._mock_response(content="OK")
 

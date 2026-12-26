@@ -61,15 +61,28 @@ function Harness({ onEdit }: { onEdit: (message: AppendMessage) => Promise<void>
 // it. Capture process-level uncaught exceptions for the duration of the gesture
 // instead — an unguarded throw registers here and fails the test.
 describe('edit send arrow — macOS click gesture (blur races cancel)', () => {
-  it('keeps touch prose outside the edit button and requires explicit Edit', async () => {
+  it('touch prose stays selectable, and a tap on it opens the editor', async () => {
     $touchPointer.set(true)
     render(<Harness onEdit={vi.fn(async () => {})} />)
     const text = await screen.findByText('edit me please')
     expect(text.closest('button, [role="button"]')).toBeNull()
+
+    // A tap: press and release in place, then the click.
+    fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
+    fireEvent.pointerUp(text, { clientX: 10, clientY: 10 })
+    fireEvent.click(text)
+    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
+  })
+
+  it('a drag-select on the touch bubble does not open the editor', async () => {
+    $touchPointer.set(true)
+    render(<Harness onEdit={vi.fn(async () => {})} />)
+    const text = await screen.findByText('edit me please')
+
+    fireEvent.pointerDown(text, { clientX: 10, clientY: 10 })
+    fireEvent.pointerUp(text, { clientX: 120, clientY: 10 })
     fireEvent.click(text)
     expect(screen.queryByRole('textbox', { name: 'Edit message' })).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }))
-    expect(await screen.findByRole('textbox', { name: 'Edit message' })).toBeTruthy()
   })
   it('takes the edit hold when the bubble is opened from the keyboard (Enter/Space, no pointerdown)', async () => {
     const opened = vi.fn()

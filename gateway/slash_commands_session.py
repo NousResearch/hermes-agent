@@ -446,18 +446,10 @@ class GatewaySessionCommandsMixin:
         return next((getattr(e, "origin", None) for e in entries.values()
                      if getattr(e, "session_id", None) == session_id), None)
 
-    @staticmethod
-    def _same_matrix_room(current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        # thread_id is part of the session key, so another thread of the SAME room is a DIFFERENT
-        # session; non-threaded rooms compare "" == "".
-        return (origin is not None and origin.platform == Platform.MATRIX
-                and current.platform == Platform.MATRIX and origin.chat_id == current.chat_id
-                and _sattr(current, "thread_id") == _sattr(origin, "thread_id"))
-
     def _same_origin_chat(self, current: SessionSource, origin: Optional[SessionSource]) -> bool:
-        """Platform-agnostic counterpart to ``_same_matrix_room``.  Per-participant sessions must be
-        participant-scoped here too, else a co-member could resume another member's live session
-        (IDOR); only an explicitly shared group/thread shares."""
+        """Whether *origin* is the caller's own lane on every adapter (Matrix rooms included).
+        Per-participant sessions must be participant-scoped here too, else a co-member could
+        resume another member's live session (IDOR); only an explicitly shared group/thread shares."""
         if origin is None or current is None:
             return False
         if origin.platform != current.platform or origin.chat_id != current.chat_id:
@@ -471,6 +463,10 @@ class GatewaySessionCommandsMixin:
             return False
         chat_type = _sattr(current, "chat_type").lower()
         if chat_type in _DM_CHAT_TYPES:
+            # A Matrix room that shrank to two members reads as a DM now: its group-era sessions keep
+            # the key they were created under.
+            if current.platform == Platform.MATRIX and _sattr(origin, "chat_type").lower() not in _DM_CHAT_TYPES:
+                return self._same_non_dm_origin(current, origin)
             return _same_dm_origin(current, origin)
         # A blank chat_type could be either scope: both readings must match.
         return self._same_non_dm_origin(current, origin) and (
@@ -595,14 +591,52 @@ class GatewaySessionCommandsMixin:
         row = record.as_session_row() if record is not None else {}
         return self._persisted_row_proves_owner(source, row)
 
+    async def _matrix_cross_room_allowed(self, source: SessionSource, target_id: str,
+                                         origin: Optional[SessionSource]) -> bool:
+        """Whether ``--cross-room`` may bring *target_id* onto the caller's Matrix lane: the flag
+        lifts the ROOM/thread boundary, not the participant one.  Allowed for a configured admin,
+        the caller's own Matrix session in any room, or a session of THIS room keyed on the room
+        rather than on a participant (a DM room, a shared room or thread): its stored user is only
+        who opened it, or ``system:*`` for a /handoff or cron thread.  A room's DM-era sessions stay
+        out of reach once it is a group: members who joined later were not part of them."""
+        if self._resume_caller_is_admin(source):
+            return True
+        caller = _sattr(source, "user_id")
+        if not caller:
+            return False
+        if not isinstance(origin, SessionSource):
+            if (store := self.persistence) is None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                return False
+            try:
+                record = await store.aio.sessions.get(target_id)
+            except Exception:
+                logger.debug("Failed to read session %s for a cross-room resume", target_id, exc_info=True)
+                return False
+            row = record.as_session_row() if record is not None else {}
+            if str(row.get("source") or "") != Platform.MATRIX.value:
+                return False
+            origin = SessionSource(
+                platform=Platform.MATRIX, chat_id=str(row.get("chat_id") or ""), user_id=row.get("user_id"),
+                chat_type=str(row.get("chat_type") or ""), thread_id=row.get("thread_id"))
+        if origin.platform != Platform.MATRIX:
+            return False
+        if _sattr(origin, "user_id") == caller:
+            return True
+        if not origin.chat_id or origin.chat_id != source.chat_id:
+            return False
+        if _sattr(origin, "chat_type").lower() in _DM_CHAT_TYPES:
+            return _sattr(source, "chat_type").lower() in _DM_CHAT_TYPES
+        return self._is_shared_session_source(origin)
+
     async def _resume_row_visible(self, source: SessionSource, row: dict, allow_all: bool) -> bool:
         """Whether a listing *row* belongs to the caller's origin (blocks cross-origin enumeration of
-        ids/previews); Matrix is room-scoped, ``--all`` needs a configured admin everywhere."""
+        ids/previews); Matrix is room-scoped (participant-scoped on a per-user room key), ``--all``
+        needs a configured admin everywhere."""
         if allow_all and self._resume_caller_is_admin(source):
             return True
         sid = str(row.get("id") or "")
         if source.platform == Platform.MATRIX:
-            return self._same_matrix_room(source, self._gateway_session_origin_for_id(sid))
+            return self._same_origin_chat(source, self._gateway_session_origin_for_id(sid))
         return await self._resume_target_allowed(source, sid, allow_override=False)
 
     # ------------------------------------------------------------------ /retry, /undo
@@ -1304,7 +1338,12 @@ class GatewaySessionCommandsMixin:
         caller's own room (Matrix) or platform/user/chat (other adapters)."""
         if source.platform == Platform.MATRIX:
             target_origin = self._gateway_session_origin_for_id(target_id)
-            if self._same_matrix_room(source, target_origin) or allow_cross_room:
+            if self._same_origin_chat(source, target_origin):
+                return None
+            # Decided before the hints below: they name the target's room and suggest the flag.
+            if not await self._matrix_cross_room_allowed(source, target_id, target_origin):
+                return t("gateway.resume.blocked_not_owner", name=name)
+            if allow_cross_room:
                 return None
             if target_origin is None:
                 return t("gateway.resume.matrix_blocked_no_origin", name=name)

@@ -285,7 +285,9 @@ async def _deliver_parts(
     ``None`` only when nothing is in the chat yet and the first part found rich unavailable."""
     for index, part in enumerate(parts):
         # Only the first part of the reply anchors it; later parts continue the same reply in order.
-        result = await adapter._try_send_rich(chat_id, part, None if sent else reply_to, metadata)
+        prior_ids = [str(r.message_id) for r in sent if r.message_id is not None]
+        result = await adapter._try_send_rich(chat_id, part, None if sent else reply_to, metadata,
+                                              prior_ids=prior_ids, total=total)
         if result is None and not sent:
             return None  # nothing delivered — the legacy path may own the whole message
         if result is None:
@@ -349,14 +351,16 @@ async def edit_rich_parts(
     if not parts or not all(adapter._rich_content_ok(part, check_size=False) for part in parts):
         return None
 
-    first = await adapter._try_edit_rich(chat_id, message_id, parts[0], metadata=metadata)
+    first = await adapter._try_edit_rich(chat_id, message_id, parts[0], metadata=metadata, total=len(parts))
     if first is None or not first.success:
         return first  # nothing new was sent: the legacy edit may still own the final
 
     sent = [SendResult(success=True, message_id=str(message_id))]
     for part in parts[1:]:
         previous_id = sent[-1].message_id
-        outcome = await adapter._try_send_rich(chat_id, part, previous_id, metadata)
+        prior_ids = [str(r.message_id) for r in sent]
+        outcome = await adapter._try_send_rich(chat_id, part, previous_id, metadata,
+                                               prior_ids=prior_ids, total=len(parts))
         if outcome is None:
             tail = await _send_legacy_tail(adapter, chat_id, parts[len(sent):], sent, metadata)
             if tail.success:
@@ -473,9 +477,10 @@ def _partial_failure(result: Optional[SendResult], sent: list[SendResult], total
     raw = dict(result.raw_response) if isinstance(result.raw_response, dict) else {}
     raw.update({
         "partial_overflow": True, "delivered_chunks": len(sent), "total_chunks": total,
-        "last_message_id": ids[-1] if ids else None, "continuation_message_ids": tuple(ids[1:])})
+        "last_message_id": ids[-1] if ids else None, "continuation_message_ids": tuple(ids[1:]),
+        "delivered_message_ids": tuple(ids)})
     if rest and result.retryable and not raw.get("delivery_uncertain"):
-        raw["undelivered_rich_parts"], raw["delivered_message_ids"] = tuple(rest), tuple(ids)
+        raw["undelivered_rich_parts"] = tuple(rest)
     result.raw_response = raw
     result.message_id = ids[-1] if ids else result.message_id
     result.continuation_message_ids = tuple(ids[1:])

@@ -15,7 +15,9 @@ from types import SimpleNamespace
 
 from agent.redact import redact_sensitive_text
 from plugins.platforms.telegram.rich_code_regions import strip_code
+from plugins.platforms.telegram.telegram_entities import expand_link_entities
 from plugins.platforms.telegram.telegram_send_errors import SAME_REQUEST_ATTEMPTS, is_entity_parse_error
+from plugins.platforms.telegram.telegram_split import quotable_text, sent_chat_id
 from pm import install_hint
 
 logger = logging.getLogger(__name__)
@@ -357,12 +359,31 @@ def _record_media_failure(error, media_path, warnings, last_msg):
 def _rich_send_result(rich, chat_id, outcome) -> dict:
     """Envelope for a finished rich send. ``retryable`` (nothing sent) only on the adapter's
     ``never_sent`` proof: a lost answer or a server error may already be in the chat."""
+    raw = rich.raw_response if isinstance(rich.raw_response, dict) else {}
     if rich.success:
-        as_file = isinstance(rich.raw_response, dict) and rich.raw_response.get("sent_as_file")
-        warnings = ["Message was longer than the Telegram split cap; sent it as a file"] if as_file else None
-        return _success(chat_id, warnings, message_id=rich.message_id)
-    never_sent = isinstance(rich.raw_response, dict) and rich.raw_response.get("never_sent") is True
-    return outcome.failure(_error(f"Telegram send failed: {rich.error}"), never_sent=never_sent)
+        warnings = ["Message was longer than the Telegram split cap; sent it as a file"] if raw.get("sent_as_file") else None
+        ids = raw.get("message_ids", [])
+        return _success(chat_id, warnings, message_id=rich.message_id,
+                        **({"delivered_message_ids": ids} if len(ids) > 1 else {}))
+    return outcome.failure({**_error(f"Telegram send failed: {rich.error}"),
+                            "delivered_message_ids": raw.get("delivered_message_ids", ())},
+                           never_sent=raw.get("never_sent") is True)
+
+
+async def _send_text_chunks(bot, chat_id, chunks, parse_mode, has_html, text_kwargs, outcome, *, token, extra):
+    from plugins.platforms.telegram.telegram_outbound import _standalone_adapter
+
+    last_msg = None
+    adapter = _standalone_adapter(bot, extra, token=token) if len(chunks) > 1 else None
+    for chunk in chunks:
+        last_msg = await _telegram_send_text_chunk(bot, chat_id, chunk, parse_mode, has_html, text_kwargs, outcome=outcome)
+        message_id = getattr(last_msg, "message_id", None)
+        if adapter is not None and message_id:
+            text = expand_link_entities(last_msg) if has_html else quotable_text(chunk, mdv2=True)
+            await adapter._record_sent_text(sent_chat_id(last_msg, chat_id), message_id, text or chunk,
+                                            prior_ids=outcome.message_ids, total=len(chunks))
+        outcome.landed(message_id)
+    return last_msg
 
 
 async def _send_telegram(token, chat_id, message, media_files=None, thread_id=None, disable_link_previews=False,
@@ -419,10 +440,8 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             # " (1/2)" markers come back MarkdownV2-escaped (#74004).
             from plugins.platforms.telegram.telegram_chunking import split_formatted_mdv2
             chunks = split_formatted_mdv2(formatted, 4096, BasePlatformAdapter.truncate_message, utf16_len)
-        for chunk in chunks:
-            last_msg = await _telegram_send_text_chunk(
-                bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
-            outcome.landed(getattr(last_msg, "message_id", None))
+        last_msg = await _send_text_chunks(bot, int_chat_id, chunks, send_parse_mode, _has_html, text_kwargs,
+                                           outcome, token=token, extra=extra)
         if album := _telegram_album_paths(media_files, force_document, _tg_caption):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
             detail = result.raw_response or {}

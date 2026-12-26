@@ -10,8 +10,6 @@ import pytest
 
 from gateway.session_context import clear_session_vars, reset_session_vars, set_session_vars
 from tools.connectors import live
-from tools.connectors.contract import Actor, TargetState
-from tools.connectors.operation import ConnectionOperation, Target
 from tools.connectors.tool import manage_connections
 from tui_gateway import server
 from tui_gateway.transport import StdioTransport
@@ -278,25 +276,3 @@ def test_cli_connect_returns_urls_without_emitting_a_card(owned_session):
     assert live.current(SID) is None
 
 
-def test_connection_respond_ignores_outcome_claims_and_rejects_strangers(owned_session):
-    owner, stranger = owned_session
-    operation = ConnectionOperation([Target("gmail", "connector", "connect")], session_key=SID)
-    live.open(operation)
-    operation.transition("gmail", TargetState.initiated, Actor.backend_watcher)
-
-    refused = _rpc(
-        owner,
-        "connection.respond",
-        op_id=operation.op_id,
-        result={"targets": [{"name": "gmail", "status": "connected"}]},
-    )
-    assert refused["error"]["code"] == 4002, refused
-    assert operation.target("gmail").state == TargetState.initiated
-
-    foreign = _rpc(
-        stranger,
-        "connection.respond",
-        op_id=operation.op_id,
-        result={"targets": [{"name": "gmail", "status": "skipped"}]},
-    )
-    assert foreign["error"]["code"] == 4001

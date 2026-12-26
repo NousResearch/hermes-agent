@@ -141,15 +141,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Responses-only `text.verbosity` (never chat_completions): "" = not sent, or low | medium | high.
         "text_verbosity": "",
         "daybreak": False,  # opt-in; only catalog-listed Codex models (agent/codex_service_tiers.py)
-        # System-prompt guidance telling the model to call tools instead of describing actions.
-        # "auto" = gpt/codex models; true/false = force for all models; or a list of model-name
-        # substrings (e.g. ["gpt", "codex", "gemini", "qwen"]).
+        # "Following through" prompt block: act on a problem instead of describing or offering the fix. "auto" = the model
+        # families in agent/model_guidance/follow_through.py; true/false = force; or a list of model-name substrings.
         "tool_use_enforcement": "auto",
-        # Execution-discipline prompt block (tool persistence, tools for arithmetic/system facts,
-        # read-back after external writes, count reconciliation, literal identifiers,
-        # verification-gated completion). Chosen once per session by model name (byte-stable).
-        # "auto" = gpt/codex/grok/deepseek/kimi/qwen/glm/minimax/mimo/mistral; true/false = force;
-        # or a list of model-name substrings.
+        # Gated a second block that the one above replaced. true or a matching list still opts a model in; auto/false add nothing.
         "execution_guidance": "auto",
         # When the model narrates an action ("I'll go check the logs...") but emits no tool call,
         # inject a "continue now, execute the tools" nudge and loop (max 2 nudges/turn). Corrective
@@ -440,14 +435,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "use_real_profile": False,
         # Windows only: a running Chrome/Edge/Brave locks its cookie DB (the last snapshot is reused;
         # with none yet, a fresh browser runs). When on, the agent ASKS first; on approval it runs
-        # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a
-        # new session can copy it; no auto-kill. No effect on macOS/Linux, where a running
-        # browser only locks the password/autofill DBs, which are skipped (cookies still copy).
+        # `hermes browser close-profile` (kills that profile's browser tree, unsaved tabs lost) so a new session
+        # can copy it. No effect on macOS/Linux: only the password/autofill DBs lock there, and are skipped.
         "real_profile_autoclose": False,
-        # Pin WHICH source profile directory is snapshotted for real-profile browsing (e.g. "Profile
-        # 2"). Empty = browser's last-used profile, which on multi-profile machines can hand the
-        # agent the wrong identity. A pin naming a missing directory never falls back to another
-        # profile: the session gets a fresh browser without the user's logins.
+        # WHOSE identity: the browser (chrome / chromium / brave / brave-origin / edge; empty = OS default)
+        # and its profile directory (e.g. "Profile 2"; empty = last used). A choice that can't be used never
+        # falls back to another identity: the session gets a fresh, signed-out browser.
+        "real_profile_browser": "",
         "real_profile_pin": "",
         # CDP supervisor: dialog + frame detection over a persistent WebSocket; active only with a
         # CDP-capable backend (Browserbase, or local Chrome via /browser connect). See
@@ -631,10 +625,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # silence before the summary request itself would time out.
         "context_timeout_seconds": 120,
         # Absolute cap on the *pre-commit* compress_context wait (summary/stream phase) even while
-        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB
-        # commit is never abandoned: past the ceiling it is logged (WARNING, then ERROR) and
-        # surfaced on the warning channel while the host keeps waiting.
-        "context_total_ceiling_seconds": 600,
+        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB commit is
+        # never abandoned: past the ceiling it is logged (WARNING, then ERROR) and surfaced while the host
+        # waits. context_hard_ceiling_seconds: opt-in limit prompt reading can't extend (0 = off).
+        "context_total_ceiling_seconds": 600, "context_hard_ceiling_seconds": 0,
         # Non-system head messages always kept verbatim, in ADDITION to the (always protected)
         # system prompt. 0 = pin nothing but system prompt + summary + tail.
         "protect_first_n": 3,
@@ -654,7 +648,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # triggers thread/compact/start; off = never auto-trigger.
         "codex_app_server_auto": "native",
         # auto: official Codex subscription only. True also opts in on other eligible
-        # Responses routes. False keeps Hermes summaries; see agent.native_compaction.
+        # Responses routes. False keeps Hermes summaries; see agent.compaction.native_compaction.
         "codex_responses_native": "auto",
         # Absolute server compaction trigger (input tokens). None follows the local trigger with a
         # safety margin; explicit values only clamp downward so the server goes first.
@@ -857,10 +851,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "persist_prompts": True,  # one-line scrollback summary of resolved approval/clarify prompts
         "inline_diffs": True,     # inline diff previews for write_file/patch/skill_manage
         "inline_images": "auto",  # CLI/TUI transcript images (attachments, tool results): auto|kitty|iterm|unicode|off
-        # Append a one-line advisory to the final response when a write_file/patch failed this turn
-        # and was never superseded by a successful write to the same path (catches "half the
-        # parallel patches failed, model claims success").
-        "file_mutation_verifier": True,
         # Nous credits status-bar notices (usage bands, grant-spent, depleted/restored). False mutes
         # them; balance data and /usage keep working.
         "credits_notices": True,
@@ -972,7 +962,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "unicode_cols": 0,  # Hard override for terminal column width; 0 = derive from scale.
         },
     },
-    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
+    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": "", "isolate_listener": False},
     "dashboard": {
         # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         "theme": "default",
@@ -1042,9 +1032,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    "privacy": {
-        "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
-    },
+    # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway
+    # /usage and /billing show account plan, spend and resets only in the owner's private chat (else a DM invite).
+    "privacy": {"redact_pii": False, "private_account_usage": False},
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,
@@ -1313,17 +1303,15 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
-        "prefix_stagger_seconds": 0,  # max s siblings wait for the 1st child's 1st chunk (not a stagger); 0 = off
-        # Background fan-outs return as ONE message when the whole call finishes. true = each task
-        # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
+        "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
+        # Return one message per call unless each task (or group) should wake the orchestrator separately.
         "independent_completions": False,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper
         "orchestrator_enabled": True,  # false = every child is a leaf, whatever max_spawn_depth says
-        # Total subagents a finite one-shot run (hermes chat -q / --oneshot) may spawn; 0 = unlimited.
-        # Each child re-pays a cold system prompt and re-explores the repo, and one-shot spawns are mostly
-        # "review my own work" rather than parallel work (agent/oneshot_footprint.py).
+        # One-shot child cap (0 = unlimited): each child pays for a cold prompt and fresh repo exploration.
+        # See agent/oneshot_footprint.py.
         "oneshot_max_children": 2,
         # Subagent threads ALWAYS resolve approvals non-interactively (the parent TUI owns stdin;
         # input() from a worker would deadlock). false = auto-deny, true = auto-approve "once"; both
@@ -1620,19 +1608,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",
-        # After this many consecutive guardian DENYs in a session, the deny message escalates to a
-        # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
+        # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
         "denial_breaker_threshold": 3,
-        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
-        # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
-        "deny": [],
+        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
+        # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
+        # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
+        "deny": [], "tools": {},
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
+        "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
-        # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
-        # approval.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
+        # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
@@ -1653,16 +1641,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
         "hook_callback_timeout": 30,
         # Deadline (seconds) for one plugin's import + register() at load. A plugin that overruns it is
-        # skipped with the reason "load timed out" and the rest keep loading; the stuck worker thread is
-        # abandoned. 0 = no deadline (load inline). Max 600.
+        # skipped ("load timed out"), its stuck thread abandoned. 0 = no deadline (load inline). Max 600.
         "load_timeout_seconds": 10,
         # Plugin update-check cadence, hours (gateway tick; 0 disables checks AND auto_apply below).
-        # Updates found are applied by auto_apply; `hermes plugins update <name>` applies one now
-        # (catalog and tracked git plugins, scan-gated by that same pipeline).
+        # auto_apply applies what it finds; `hermes plugins update <name>` applies one now (same scan gate).
         "auto_update_check_hours": 24,
         # Unattended apply, on by default (off: `hermes plugins auto-update off` / Desktop's Plugins
         # tab). Same scan/consent pipeline as the manual update; anything needing consent is skipped.
         "auto_apply": True,
+        # Characters all plugin system-prompt sections share. 0 = what a file such as AGENTS.md gets.
+        "system_prompt_sections_max_chars": 0,
         # Where third-party Python plugins run. in_process: imported into Hermes (default).
         # host: one plugin-host process per profile runs them and they reach Hermes only through
         # ctx (a crashing or hanging plugin takes down its host, which restarts; Hermes keeps
@@ -1735,11 +1723,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "cron": {
         "catch_up_missed": True,  # False skips recurring misses beyond the local grace window.
-        # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by
-        # default: policy-denied in cron context to prevent unattended scheduling loops. Jobs
-        # created this way are user-owned in the same flat jobs table. Interactive toolsets
-        # (messaging/clarify) stay denied in cron regardless.
+        # Let cron-spawned agents use the cronjob toolset (the "cron-librarian" pattern). Off by default:
+        # policy-denied in cron to prevent unattended scheduling loops (messaging/clarify stay denied).
         "allow_agent_scheduling": False,
+        # Hermes proposes jobs and adds suggestions on its own (off, or an unreadable value: only what you ask for).
+        "proactive": True,
         # Pre-dispatch validation: before building any agent machinery, verify the provider API key
         # resolves (unless a fallback chain exists), attached skills are ready, and delivery
         # platforms are configured. Failure -> last_status=blocked_config, ONE alert, no LLM call.
@@ -2321,7 +2309,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": True,  # False disables the whole subsystem: no servers, no event loop, no cost.
+        "enabled": False,  # Opt in before starting language servers, even when already installed.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",
@@ -2651,7 +2639,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 59,  # Config schema version - bump this when adding new required fields
+    "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }
 
 

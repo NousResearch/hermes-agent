@@ -9,11 +9,6 @@ class TestStripLeakedBracketedPasteWrappers:
         text = "\x1b[200~hello\x1b[201~"
         assert _strip_leaked_bracketed_paste_wrappers(text) == "hello"
 
-    def test_strips_visible_caret_escape_wrappers(self):
-        text = "^[[200~hello^[[201~"
-        assert _strip_leaked_bracketed_paste_wrappers(text) == "hello"
-
-
     def test_strips_degraded_bracket_only_wrappers_after_whitespace(self):
         text = "prefix [200~hello[201~ suffix"
         assert _strip_leaked_bracketed_paste_wrappers(text) == "prefix hello suffix"

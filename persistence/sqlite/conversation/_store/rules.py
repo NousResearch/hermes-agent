@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import (
     Any, MutableMapping, Optional,
 )
+from session_rules.timestamps import TIMESTAMP_PREFIX_RE as _TIMESTAMP_PREFIX_RE
 from session_rules.turns import (
-    MESSAGE_UID, message_uid_or_none, mint_uid,
     _AUTO_LOAD_PREFIX, _SKILL_INVOCATION_PREFIX,
 )
 import logging
@@ -38,20 +38,7 @@ def lift_data_use(message: MutableMapping[str, Any]) -> None:
         message[DATA_USE] = list(metadata[DATA_USE])
 
 
-def stamp_message_uid(msg: MutableMapping[str, Any]) -> str:
-    """The dict's ``message_uid``, minting one (``mint_uid``) when it carries none.
-
-    Minted ONCE per logical message, at its first insert, and stamped on the caller's dict so every later
-    insert of that dict (compaction generation, rotation handoff, replace) writes the same uid. Never
-    derived from content, timestamp or tool-call ids: two distinct messages may share all three.
-    """
-    uid = message_uid_or_none(msg)
-    if uid is None:
-        uid = msg[MESSAGE_UID] = mint_uid()
-    return uid
-
-
-# As agent.conversation_compression_archive defines it.
+# As agent.compaction.conversation_compression_archive defines it.
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
 
 
@@ -73,18 +60,6 @@ SKILL_SCAFFOLD_SQL_LIKE = _SKILL_INVOCATION_PREFIX + "%"
 
 
 AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
-
-
-# Leading message timestamps, as gateway.message_timestamps strips them.
-_TIMESTAMP_PREFIX_RE = re.compile(
-    r"^\[(?:"
-    r"(?P<dow>[A-Z][a-z]{2}) "
-    r"(?P<date>\d{4}-\d{2}-\d{2}) "
-    r"(?P<time>\d{2}:\d{2}:\d{2})"
-    r"(?: (?P<tz>[A-Za-z0-9_+\-/:]+))?"
-    r"|(?P<iso>\d{4}-\d{2}-\d{2}T[^\]]+)"
-    r")\]\s*"
-)
 
 
 def _localize(dt: datetime, tz) -> Optional[float]:

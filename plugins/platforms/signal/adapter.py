@@ -23,7 +23,7 @@ from urllib.parse import quote, unquote
 
 import httpx
 
-from gateway.config import Platform, PlatformConfig
+from gateway.config import Platform, PlatformConfig, parse_bool
 from agent.i18n import t
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, cache_image_from_bytes_async,
@@ -40,7 +40,7 @@ from plugins.platforms.signal.signal_rate_limit import (
     SignalRateLimitError, _extract_retry_after_seconds, _format_wait, _is_signal_rate_limit_error,
     _signal_send_timeout, get_scheduler)
 from gateway.platforms._shared import get_scoped_secret as _sig_secret
-from utils import TRUTHY_STRINGS, is_truthy_value
+from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger(__name__)
 
@@ -191,9 +191,7 @@ class SignalAdapter(BasePlatformAdapter):
         self.account = extra.get("account", "")
         self.ignore_stories = extra.get("ignore_stories", True)
         # Opt in explicitly: read receipts reveal message-consumption state.
-        self.send_read_receipts = is_truthy_value(
-            extra.get("send_read_receipts"), default=False
-        )
+        self.send_read_receipts = parse_bool(extra.get("send_read_receipts"), default=False)
         # Allowlists are per-profile (scoped reads); group policy derives from the group allowlist's
         # presence. The DM allowlist mirrors run.py's SIGNAL_ALLOWED_USERS so reaction hooks (which
         # fire before run.py's auth gate) can skip unauthorized senders; "*" = open.

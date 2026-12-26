@@ -50,5 +50,50 @@ export const deApproval: Partial<ApprovalCopy> = {
     allow: 'Erlauben',
     deny: 'Nicht erlauben',
     askFailed: 'Deine Antwort konnte nicht gespeichert werden'
+  },
+  schedule: {
+    title: 'Diesen Job planen?',
+    allowSession: 'Für diesen Chat erlauben',
+    alwaysAllowMenu: 'Neue Jobs immer erlauben…',
+    alwaysTitle: 'Neue geplante Jobs immer erlauben?',
+    alwaysDescription:
+      'Hermes erstellt geplante Jobs, ohne vorher zu fragen. Du kannst die Nachfrage wieder einschalten, indem du cron_create aus command_allowlist in config.yaml entfernst.',
+    timedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht erstellt. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    editTitle: 'Diesen Job ändern?',
+    editTimedOutSystemLine:
+      'Zeit für die Freigabe abgelaufen — der Job wurde nicht geändert. Bitte Hermes, es erneut zu versuchen, oder erhöhe das Limit unter Einstellungen → Sicherheit → Freigabe-Zeitlimit.',
+    batchTitle: 'Diese Jobs planen?',
+    batchSelected: (kept: number, total: number) => `${kept} von ${total} ausgewählt`,
+    batchNone: 'Wähle mindestens einen Job zum Erlauben',
+    savedJob: (name: string) => `„${name}“ gespeichert`,
+    undo: 'Rückgängig',
+    undone: 'Entfernt',
+    undoFailed: 'Entfernen fehlgeschlagen'
+  },
+  runsOn: {
+    device: 'Läuft auf deinem Computer',
+    deviceHint: 'Über diese App, außerhalb des Rechners oder der Sandbox des Agenten. Erlaube nur, was auf diesem Computer passieren soll.',
+    ssh: 'Läuft auf dem SSH-Host des Agenten',
+    docker: 'Läuft im Docker-Container des Agenten',
+    sandbox: 'Läuft in der Cloud-Sandbox des Agenten',
+    other: name => `Läuft in der ${name}-Umgebung des Agenten`,
+    agentHint: 'Eingebundene Dateien können betroffen sein.'
+  },
+  boundary: {
+    hostLabel: 'Wo',
+    toolHost: 'Der Tool-Host des Agenten',
+    device: 'Dein Computer',
+    availabilityLabel: 'Verfügbar',
+    availability: { verified: 'Jetzt geprüft', configured: 'Konfiguriert, noch nicht geprüft', unavailable: 'Nicht verfügbar', unknown: 'Unbekannt' },
+    unavailableNotice: 'Gerade nicht verfügbar. Dieser Befehl wird nicht ausgeführt, und Hermes führt ihn auch nicht anderswo aus.',
+    filesLabel: 'Dateien',
+    files: { host: 'Der ganze Rechner', device: 'Dein ganzer Computer', unknown: 'Nicht gemeldet' },
+    filesNone: 'Keine Ordner eingebunden',
+    filesMore: count => `+${count} weitere`,
+    hostAccess: 'Host-Zugriff aktiv',
+    networkLabel: 'Netzwerk',
+    network: { unrestricted: 'Keine Sandbox-Grenze', on: 'An', off: 'Aus', unknown: 'Nicht gemeldet' },
+    source: { verified: 'geprüft', configured: 'konfiguriert', unknown: 'unbekannt' }
   }
 }

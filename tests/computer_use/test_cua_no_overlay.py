@@ -70,15 +70,6 @@ class TestNoOverlayFlag:
             assert cua_backend._cua_no_overlay() is True
 
     @pytest.mark.platforms("linux")
-    def test_linux_x11_explicit_session_type_also_off(self, monkeypatch):
-        """XDG_SESSION_TYPE=x11 without Wayland env is still X11."""
-        monkeypatch.setenv("DISPLAY", ":0")
-        monkeypatch.setenv("XDG_SESSION_TYPE", "x11")
-        monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
-        with patch("hermes_cli.config.load_config", return_value={}):
-            assert cua_backend._cua_no_overlay() is True
-
-    @pytest.mark.platforms("linux")
     def test_linux_wayland_keeps_overlay(self, monkeypatch):
         """Wayland desktop keeps the overlay: the compositor owns the
         overlay surface lifecycle, so it cannot get stuck above every

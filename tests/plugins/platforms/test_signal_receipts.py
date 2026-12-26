@@ -162,8 +162,9 @@ class TestSignalReadReceipts:
         )
 
     @pytest.mark.asyncio
-    async def test_disabled_receipts_do_not_schedule(self, monkeypatch):
-        adapter = _make_signal_adapter(monkeypatch, send_read_receipts=False)
+    @pytest.mark.parametrize("options", [{}, {"send_read_receipts": False}, {"send_read_receipts": "false"}])
+    async def test_disabled_receipts_do_not_schedule(self, monkeypatch, options):
+        adapter = _make_signal_adapter(monkeypatch, **options)
         adapter.set_authorization_check(lambda user_id, chat_type, chat_id: True)
         adapter.send_read_receipt = AsyncMock()
 

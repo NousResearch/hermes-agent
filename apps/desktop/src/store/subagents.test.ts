@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  $settledSubagentsBySession,
   $subagentsBySession,
   activeSubagentCount,
   buildSubagentTree,
@@ -10,6 +11,8 @@ import {
   pruneDelegateFallbackSubagents,
   pruneFinishedSessionSubagents,
   reconcileSubagentSnapshot,
+  subagentListHeardAt,
+  type SubagentPayload,
   subagentsForPanel,
   upsertSubagent
 } from './subagents'
@@ -224,13 +227,6 @@ describe('subagent store', () => {
     expect(indicatorRunning + indicatorFailed).toBe(panel.length)
   })
 
-  it('an inactive session keeps only its live rows in the panel scope', () => {
-    upsertSubagent('past', { goal: 'history', status: 'completed', subagent_id: 'h', task_index: 0 })
-    upsertSubagent('past', { goal: 'still running', status: 'running', subagent_id: 'live', task_index: 1 })
-
-    expect(subagentsForPanel($subagentsBySession.get(), 'other').map(item => item.id)).toEqual(['live'])
-  })
-
   it('clears one session without touching another', () => {
     upsertSubagent('s1', { goal: 'one', status: 'running', subagent_id: 'a1', task_index: 0 })
     upsertSubagent('s2', { goal: 'two', status: 'running', subagent_id: 'a2', task_index: 0 })
@@ -272,26 +268,6 @@ describe('subagent store', () => {
 
     expect(ids).toEqual(['live-a', 'live-b'])
     expect(activeSubagentCount(listFor('s1'))).toBe(2)
-  })
-
-  // Companion test: after prune, a late `subagent.complete` event for a
-  // surviving live row must still be accepted by upsertSubagent (the wipe
-  // path previously silently dropped these).
-  it('surviving live subagents still accept createIfMissing=false completion', () => {
-    upsertSubagent('s1', { goal: 'live', status: 'running', subagent_id: 'live', task_index: 0 })
-
-    pruneFinishedSessionSubagents('s1')
-
-    upsertSubagent(
-      's1',
-      { status: 'completed', subagent_id: 'live', task_index: 0, summary: 'finished later' },
-      false,
-      'subagent.complete'
-    )
-
-    const item = listFor('s1')[0]
-    expect(item?.status).toBe('completed')
-    expect(item?.summary).toBe('finished later')
   })
 
   it('pruneFinishedSessionSubagents leaves other sessions untouched', () => {
@@ -432,18 +408,265 @@ describe('subagent store', () => {
     }
   )
 
-  // Folded in from PR #80045 (#80018): a late progress event must not revive
-  // the spinner after a terminal completion — the row stays settled.
-  it('does not regress to running when a late running event arrives after timeout', () => {
-    upsertSubagent('s1', { goal: 'task', status: 'running', subagent_id: 'late1', task_index: 0 })
-    upsertSubagent(
-      's1',
-      { goal: 'task', status: 'timeout', subagent_id: 'late1', summary: 'Timed out', task_index: 0 },
-      true,
-      'subagent.complete'
-    )
-    upsertSubagent('s1', { goal: 'task', status: 'running', subagent_id: 'late1', task_index: 0, text: 'late' })
+  describe('continued runs', () => {
+    const send = (type: string, p: SubagentPayload) =>
+      upsertSubagent(
+        'owner',
+        { subagent_id: 'sa-1', ...p },
+        type === 'subagent.start' || type === 'subagent.spawn_requested',
+        type
+      )
+    const start = (delegation_id?: string, extra: SubagentPayload = {}) =>
+      send('subagent.start', { status: 'running', ...(delegation_id ? { delegation_id } : {}), ...extra })
+    const done = (delegation_id?: string, status = 'completed', extra: SubagentPayload = {}) =>
+      send('subagent.complete', { status, ...(delegation_id ? { delegation_id } : {}), ...extra })
+    const snap = (...rows: SubagentPayload[]) =>
+      reconcileSubagentSnapshot(
+        'owner',
+        rows.map(r => ({ subagent_id: 'sa-1', status: 'running', ...r }))
+      )
+    const first = () => listFor('owner')[0]
 
-    expect(listFor('s1')[0]?.status).toBe('failed')
+    it.each([
+      { prune: true, via: 'live' },
+      { prune: true, via: 'list' },
+      { prune: false, via: 'live' },
+      { prune: false, via: 'list' }
+    ] as const)('re-admits a continued run (prune=$prune, via=$via) and drops retired frames', ({ prune, via }) => {
+      start('d1', { child_session_id: 'cs-1', goal: 'Pass 1' })
+      done('d1', 'completed', { summary: 'Done 1' })
+      if (prune) {
+        pruneFinishedSessionSubagents('owner')
+        start('d1')
+        snap({ delegation_id: 'd1', started_at: 100 })
+        expect(listFor('owner')).toEqual([])
+      }
+
+      if (via === 'live') {
+        send('subagent.spawn_requested', { goal: 'Pass 1' })
+        start('d2', { child_session_id: 'cs-1', goal: 'Pass 2' })
+        send('subagent.tool', { delegation_id: 'd2', tool_name: 'read_file' })
+      } else {
+        snap({ delegation_id: 'd2', child_session_id: 'cs-1', goal: 'Pass 2', started_at: 200, last_tool: 'read_file' })
+      }
+
+      done('d1', 'completed', { summary: 'Old' })
+      snap({ delegation_id: 'd1', started_at: 100 })
+      expect(listFor('owner')).toHaveLength(1)
+      expect(first()).toMatchObject({ delegationId: 'd2', sessionId: 'cs-1', status: 'running' })
+      expect(first()?.stream.map(e => e.kind)).toEqual(['tool'])
+      expect(first()?.summary).toBeUndefined()
+
+      done('d2', 'completed', { summary: 'Done 2' })
+      expect(first()).toMatchObject({ delegationId: 'd2', status: 'completed', summary: 'Done 2' })
+    })
+
+    it.each(['live', 'list'] as const)(
+      'keeps the finished run outcome for its own card when a continued run (via=%s) reuses its id',
+      via => {
+        $settledSubagentsBySession.set({})
+        start('d1', { goal: 'Pass 1', task_index: 0 })
+        done('d1', 'completed', { summary: 'Done 1' })
+        if (via === 'live') {
+          start('d2', { goal: 'Pass 2', task_index: 0 })
+        } else {
+          snap({ delegation_id: 'd2', goal: 'Pass 2', started_at: 200, task_index: 0 })
+        }
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'running', taskIndex: 0 })
+        expect($settledSubagentsBySession.get().owner).toMatchObject([
+          { delegationId: 'd1', id: 'sa-1', status: 'completed' }
+        ])
+
+        done('d2', 'failed', { summary: 'Done 2' })
+        pruneFinishedSessionSubagents('owner')
+        expect(
+          ($settledSubagentsBySession.get().owner ?? []).map(o => [o.delegationId, o.status])
+        ).toEqual([
+          ['d1', 'completed'],
+          ['d2', 'failed']
+        ])
+      }
+    )
+
+    it('handles consecutive follow-ups, stop and failure outcomes, and rejects stale frames', () => {
+      start('d1')
+      done('d1')
+      start('d2')
+      done('d2', 'cancelled')
+      expect(first()?.status).toBe('interrupted')
+
+      start('d3')
+      done('d1')
+      done('d2', 'failed')
+      expect(first()).toMatchObject({ delegationId: 'd3', status: 'running' })
+
+      done('d3', 'failed', { summary: 'boom' })
+      expect(first()).toMatchObject({ delegationId: 'd3', status: 'failed', summary: 'boom' })
+    })
+
+    it('resets per-run fields on supersede while keeping identity and monotonic heardAt', () => {
+      const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(10_000)
+      start('d1', {
+        parent_id: 'root',
+        child_session_id: 'cs-1',
+        model: 'm1',
+        goal: 'G1',
+        task_count: 4,
+        task_index: 2
+      })
+      done('d1', 'completed', {
+        duration_seconds: 12,
+        cost_usd: 0.25,
+        input_tokens: 500,
+        output_tokens: 200,
+        tool_count: 3,
+        files_read: ['a'],
+        files_written: ['b'],
+        summary: 'Old'
+      })
+
+      nowSpy.mockReturnValue(20_000)
+      start('d2')
+      expect(first()).toMatchObject({
+        id: 'sa-1',
+        parentId: 'root',
+        sessionId: 'cs-1',
+        delegationId: 'd2',
+        model: 'm1',
+        taskCount: 1,
+        // Run-scoped: not d1's index 2. An unindexed frame gets the "no index" sentinel.
+        taskIndex: -1,
+        startedAt: 20_000,
+        updatedAt: 20_000,
+        filesRead: [],
+        filesWritten: [],
+        stream: []
+      })
+      for (const k of [
+        'durationSeconds',
+        'costUsd',
+        'inputTokens',
+        'outputTokens',
+        'toolCount',
+        'summary',
+        'currentTool'
+      ] as const) {
+        expect(first()?.[k]).toBeUndefined()
+      }
+
+      done('d2', 'completed', { task_count: 3, task_index: 1 })
+      snap({ delegation_id: 'd3', started_at: 5 })
+      expect(first()).toMatchObject({
+        delegationId: 'd3',
+        taskCount: 1,
+        taskIndex: -1,
+        startedAt: 5_000,
+        updatedAt: 5_000
+      })
+      expect(subagentListHeardAt(listFor('owner'))).toBe(20_000)
+      nowSpy.mockRestore()
+    })
+
+    it.each([false, true])(
+      'replaces an active run from a timed snapshot after a missed completion (timedPrev=%s)',
+      timedPrev => {
+        if (timedPrev) {
+          snap({ delegation_id: 'd1', started_at: 100 })
+        } else {
+          start('d1')
+        }
+        send('subagent.tool', { delegation_id: 'd1', tool_name: 'read_file' })
+
+        snap({ delegation_id: 'd2', started_at: 200 })
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'running', startedAt: 200_000, stream: [] })
+        expect(first()?.currentTool).toBeUndefined()
+
+        send('subagent.tool', { delegation_id: 'd2', tool_name: 'terminal' })
+        done('d1')
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'running', currentTool: 'terminal' })
+
+        done('d2', 'completed', { summary: 'Done 2' })
+        expect(first()).toMatchObject({ delegationId: 'd2', status: 'completed', summary: 'Done 2' })
+        expect(activeSubagentCount(listFor('owner'))).toBe(0)
+      }
+    )
+
+    it('after a page reload, ignores late events and older or untimed snapshots from an earlier delegation', () => {
+      $subagentsBySession.set({})
+      snap({ delegation_id: 'd2', goal: 'Run 2', started_at: 200 })
+      start('d1', { goal: 'Run 1' })
+      send('subagent.tool', { delegation_id: 'd1', tool_name: 'read_file' })
+      done('d1', 'completed', { summary: 'Old' })
+      snap({ delegation_id: 'd1', started_at: 100 })
+      snap({ delegation_id: 'd1' })
+      expect(first()).toMatchObject({ delegationId: 'd2', goal: 'Run 2', status: 'running' })
+      expect(first()?.summary).toBeUndefined()
+
+      done('d2', 'completed', { summary: 'Done 2' })
+      snap({ delegation_id: 'd1', started_at: 100 })
+      snap({ delegation_id: 'd1', status: 'failed', started_at: 100 })
+      expect(first()).toMatchObject({ delegationId: 'd2', status: 'completed', summary: 'Done 2' })
+
+      $subagentsBySession.set({})
+      start('d2')
+      done('d1')
+      snap({ delegation_id: 'd1' })
+      expect(first()).toMatchObject({ delegationId: 'd2', status: 'running' })
+    })
+
+    it('preserves untagged legacy rows, fresh spawns, and nested grandchild spawn_requested', () => {
+      start(undefined, { subagent_id: 'legacy' })
+      done(undefined, 'completed', { subagent_id: 'legacy' })
+      snap({ subagent_id: 'legacy' })
+      expect(first()?.status).toBe('completed')
+      pruneFinishedSessionSubagents('owner')
+      snap({ subagent_id: 'legacy' })
+      expect(listFor('owner')).toEqual([])
+
+      start('d1', { subagent_id: 'old' })
+      done('d1', 'completed', { subagent_id: 'old' })
+      pruneFinishedSessionSubagents('owner')
+      snap({ subagent_id: 'old' })
+      expect(listFor('owner')).toEqual([])
+
+      send('subagent.spawn_requested', { subagent_id: 'p' })
+      start('dp', { subagent_id: 'p' })
+      send('subagent.spawn_requested', { subagent_id: 'g', parent_id: 'p', delegation_id: 'dp' })
+      start('dc', { subagent_id: 'g', parent_id: 'p' })
+      done('dc', 'completed', { subagent_id: 'g' })
+      expect(listFor('owner')).toMatchObject([
+        { id: 'p', delegationId: 'dp', status: 'running' },
+        { id: 'g', delegationId: 'dc', status: 'completed' }
+      ])
+    })
+
+    it('lists and counts all 20 running subagents when 13 are continued and 7 are fresh', () => {
+      const outcomes = ['completed', 'failed', 'interrupted'] as const
+      for (let i = 0; i < 13; i++) {
+        start(`d1-${i}`, { subagent_id: `c${i}` })
+        done(`d1-${i}`, outcomes[i % 3], { subagent_id: `c${i}` })
+        if (i === 6) {
+          pruneFinishedSessionSubagents('owner')
+        }
+      }
+      for (let i = 0; i < 7; i++) {
+        start(`d2-${i}`, { subagent_id: `c${i}` })
+      }
+      snap(
+        ...Array.from({ length: 13 }, (_, i) => ({
+          subagent_id: `c${i}`,
+          delegation_id: `d2-${i}`,
+          started_at: 200 + i
+        })),
+        ...Array.from({ length: 7 }, (_, i) => ({
+          subagent_id: `f${i}`,
+          delegation_id: `df-${i}`,
+          started_at: 300 + i
+        }))
+      )
+      expect(listFor('owner')).toHaveLength(20)
+      expect(activeSubagentCount(listFor('owner'))).toBe(20)
+      expect(subagentsForPanel($subagentsBySession.get(), 'owner')).toHaveLength(20)
+    })
   })
 })

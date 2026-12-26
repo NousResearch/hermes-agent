@@ -8,6 +8,8 @@ inside each method (``from cli import ...``) — never at module load time (impo
 from __future__ import annotations
 
 import contextlib
+import errno
+import functools
 import os
 import shutil
 import sys
@@ -29,6 +31,30 @@ def _user_turn_indices(history: list) -> list[int]:
     return [
         i for i, m in enumerate(history)
         if not _is_ephemeral_scaffolding(m) and user_originated_turn_view(m) is not None]
+
+
+def _tolerate_lost_stdout(print_summary):
+    """Exit summaries print last, and a closed terminal (EIO after SIGHUP) or a reader that left
+    (EPIPE, ``hermes chat -q … | head``) means nobody can read them: drop the summary and point
+    stdout at /dev/null so the shutdown flush cannot fail too. Raising made the exit a crash
+    (``crash_class=os_error``) with exit code 120. Any other OSError still raises."""
+
+    @functools.wraps(print_summary)
+    def wrapper(*args, **kwargs):
+        try:
+            print_summary(*args, **kwargs)
+            sys.stdout.flush()  # a pipe buffers the summary: its loss must surface here, not at shutdown
+        except OSError as exc:
+            if exc.errno not in (errno.EIO, errno.EPIPE):
+                raise
+            try:
+                devnull = os.open(os.devnull, os.O_WRONLY)
+                os.dup2(devnull, sys.stdout.fileno())
+                os.close(devnull)
+            except (OSError, ValueError, AttributeError):  # no real fd: drop the stream instead
+                sys.stdout = open(os.devnull, "w", encoding="utf-8")
+
+    return wrapper
 
 
 def _timestamp_or(value, default):
@@ -292,7 +318,9 @@ class CLISessionMixin:
                                          disabled_toolsets=self.disabled_toolsets, quiet_mode=True)
             tool_status = t("cli.session.status_tools_count", count=len(tools) if tools else 0)
 
-        model_short = self.model.split("/")[-1] if "/" in self.model else self.model
+        from hermes_cli.cli_info_mixin import startup_info
+        info = startup_info(self)
+        model_short = (info.get("model") or self.model).split("/")[-1]
         if len(model_short) > 30:
             model_short = model_short[:27] + "..."
         api_indicator = "[green bold]●[/]" if self.api_key else "[red bold]●[/]"
@@ -310,8 +338,10 @@ class CLISessionMixin:
         toolsets_info = ""
         if self.enabled_toolsets and "all" not in self.enabled_toolsets:
             toolsets_info = f"{sep}[{label_color}]{_escape(t('cli.session.status_toolsets', toolsets=', '.join(self.enabled_toolsets)))}[/]"
-        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=self.provider))}[/]"
-        if self._provider_source:
+        local_provider = getattr(self, "provider", None)
+        provider = info.get("provider") or local_provider
+        provider_info = f"{sep}[dim]{_escape(t('cli.session.status_provider', provider=provider))}[/]"
+        if self._provider_source and provider == local_provider:
             provider_info += f"{sep}[dim]{_escape(t('cli.session.status_auth', source=self._provider_source))}[/]"
         self._console_print(
             f"  {api_indicator} [{accent_color}]{model_short}[/]{sep}"
@@ -770,9 +800,15 @@ class CLISessionMixin:
         """Install a rewound history and mirror it onto the agent (flush index reset so the
         next turn re-flushes from the truncated head)."""
         self.conversation_history = truncated
+        if self.session_id:  # the removed turn may hold the result an "unchanged" stub points at
+            from agent.tool_guardrails import _reset_read_dedup_caches
+            _reset_read_dedup_caches(self.session_id, session_id=self.session_id)
         agent = self.agent
         if agent is None:
             return
+        # The agent keeps the session: a prepared summary of cut messages must not block a fresh one.
+        from agent.prepared_compaction import revalidate_for_agent
+        revalidate_for_agent(agent)
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
                 agent._invalidate_system_prompt()
@@ -994,7 +1030,7 @@ class CLISessionMixin:
         the context-overflow error path directs users here when it is off.
         """
         from agent.conversation_compression import finalize_context_engine_compression_notification
-        from agent.conversation_compression_manual import (
+        from agent.compaction.conversation_compression_manual import (
             AGGRESSIVE_UNSUPPORTED, MIN_MESSAGES, compress_now, parse_compress_args, render_compress_result)
 
         if len(self.conversation_history or ()) < MIN_MESSAGES:
@@ -1182,6 +1218,7 @@ class CLISessionMixin:
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Could not persist active CLI session before close: %s", e)
 
+    @_tolerate_lost_stdout
     def _print_exit_summary(self, clear_screen: bool = True):
         """Print session resume info on exit. ``clear_screen`` (interactive TUI teardown)
         wipes screen + scrollback first; single-query mode passes False to keep the answer.

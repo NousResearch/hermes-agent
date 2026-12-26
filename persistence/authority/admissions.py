@@ -42,6 +42,8 @@ __all__ = [
     "QueuedFold",
     "QueuedReplacement",
     "RetryRewriteRefused",
+    "SteerEvidence",
+    "SteerTransfers",
     "TranscriptRewrite",
     "TurnBoundary",
     "UnheldMedia",
@@ -54,6 +56,11 @@ __all__ = [
 
 #: Opaque identity of one admission row (the SQLite backend mints ``uuid4().hex``).
 AdmissionId = NewType("AdmissionId", str)
+
+
+# False returns an unread correction to the queue. True is a legacy delivery without finer evidence.
+SteerEvidence = Literal["consumed", "needs_confirmation", "unknown"]
+SteerTransfers = Mapping[str, bool | SteerEvidence]
 
 
 class AdmissionIntent(StrEnum):
@@ -294,7 +301,7 @@ class CarrierRewind:
 
 @dataclass(frozen=True, slots=True)
 class ActiveReplace:
-    """The ``/retry`` replacement of the active transcript: the active rows become ``messages``, when the active ids are still ``expected_active_ids``."""
+    """The ``/retry`` replacement of the active transcript: the active rows become ``messages`` and the rows it drops are marked removed, when the active ids are still ``expected_active_ids``."""
 
     session_id: str
     messages: tuple[Mapping[str, Any], ...]
@@ -363,7 +370,7 @@ class AdmissionRepository(Protocol):
         """
         ...
 
-    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: Mapping[str, bool] | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
+    def settle(self, *, epoch: int, admission_id: str, generation: int, outcome: Literal['completed', 'interrupted', 'rejected', 'failed'], result: Mapping[str, Any] | None = None, transfers: SteerTransfers | None = None, boundary: TurnBoundary | None = None) -> AdmissionRecord:
         """Settle a started admission.
 
         Order: outcome (``invalid_params``); epoch; the row (``not_found``); its session (``not_found``); the composite fence (started, owned by ``epoch``, at ``generation``, the session at ``generation``; else ``stale_generation``); then: its workers retire, ``boundary`` closes the turn on the current physical transcript, ``result`` is stored compacted and encoded, the row goes terminal, the steering ``transfers`` settle (delivered ones ``steered`` on ``completed`` else ``interrupted``, undelivered ones queued again), the session revision bumps. Every member of the row's execution settles identically in the same write: ``boundary`` closes the turn once, ``result`` is stored for each member (compacted against that member's own text), every member goes terminal with ``outcome``.
@@ -390,7 +397,7 @@ class AdmissionRepository(Protocol):
         """Queue a transfer whose text never reached the claim's agent again at its original ``seq``; False when the claim's settlement already decided it."""
         ...
 
-    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: Mapping[str, bool] | None = None) -> Literal['unknown', 'terminal']:
+    def mark_unknown(self, *, epoch: int, admission_id: str, generation: int, transfers: SteerTransfers | None = None) -> Literal['unknown', 'terminal']:
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row and every other started member of its execution go ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
@@ -406,10 +413,12 @@ class AdmissionRepository(Protocol):
         """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown`` (a grouped execution's members all share its epoch, so they go together); returns how many admissions it marked."""
         ...
 
-    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None) -> AdmissionRecord:
+    def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
         """The operator's resolution of an ``unknown`` admission.
 
         A row already terminal at ``generation`` (``interrupted``, or with a stored result) replays; a row not ``unknown`` at ``generation`` refuses ``stale_generation``. ``captured`` commits (outcome and stored result) when the row's ``owner_epoch`` is ``epoch``; then the discarded-turn closer runs, with ``notice`` unless ``captured`` committed; the workers retire, the row goes terminal and the revision bumps. Every ``unknown`` member of the row's execution resolves identically in the same write (one closer, ``captured`` stored for each member, each terminal with the same outcome).
+
+        ``owner_settle`` (the owner settling a lost chat turn itself, never an operator's Discard): an already-terminal row refuses ``stale_generation`` instead of replaying, so exactly one caller wins the transition and may announce it.
         """
         ...
 
@@ -460,6 +469,10 @@ class AdmissionRepository(Protocol):
 
     def queue_hold(self, *, session_id: str) -> frozenset[str]:
         """The request ids of the session's queue hold (:meth:`hold_queue`); empty when nothing is held."""
+        ...
+
+    def steer_evidence(self, *, admission_id: str) -> SteerEvidence | None:
+        """The delivery evidence a transfer that reached the claim's agent and then ended ``interrupted`` settled with (``settle``/``mark_unknown`` take it as the truthy ``transfers`` value; a bare ``True`` is ``unknown``): ``consumed`` when a model response came back from a request carrying it, ``needs_confirmation`` when it was sent and none came back. ``None`` for any other admission. It never changes the outcome."""
         ...
 
     def latest_admission(self, *, session_id: str, payload_marker: str) -> AdmissionRecord | None:

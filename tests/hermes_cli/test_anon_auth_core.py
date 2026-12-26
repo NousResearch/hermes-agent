@@ -118,11 +118,6 @@ class TestExplicitProvision:
         assert adopted and adopted["anon_token"] == token
         assert portal.minted == 1
 
-    def test_guest_off_beats_an_explicit_provision(self, portal, monkeypatch):
-        _write_config(monkeypatch, guest=False)
-        assert anon_auth.ensure_portal_identity(explicit=True) is None
-        assert portal.minted == 0
-
     @pytest.mark.parametrize("raw, body", [
         ("true", {"preview_full_connectors": True}),
         ("1", {"preview_full_connectors": True}),

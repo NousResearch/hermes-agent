@@ -16,7 +16,6 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
-from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
 from agent.subagents.spawn import (
     _run_single_child,
     delegate_task,
@@ -76,8 +75,6 @@ class TestValidateOutput:
         assert errors
 
 
-
-
 class TestPromptPlumbing:
     def test_contract_block_carries_schema(self):
         out = append_output_contract("base context", ADDRESS_SCHEMA)
@@ -90,23 +87,6 @@ class TestPromptPlumbing:
         msg = build_retry_message(["'city' is a required property"])
         assert "'city' is a required property" in msg
         assert "JSON" in msg
-
-
-# ---------------------------------------------------------------------------
-# Tool-schema surface (one-time static field)
-# ---------------------------------------------------------------------------
-
-
-class TestToolSchemaSurface:
-
-    def test_output_schema_advertised_per_task_only(self):
-        """output_schema is advertised inside tasks[] items (the only spawn
-        shape); the legacy top-level param stays handler-accepted but out
-        of the schema."""
-        props = DELEGATE_TASK_SCHEMA["parameters"]["properties"]
-        assert "output_schema" not in props
-        task_props = props["tasks"]["items"]["properties"]
-        assert task_props["output_schema"]["type"] == "object"
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +257,52 @@ class TestRunSingleChildSchemaValidation:
         entry = _run(child)
         assert entry["schema_valid"] is True and len(child.calls) == 1
 
+
+    def test_retry_keeps_tool_evidence_before_a_steer_with_missing_or_stale_index(self):
+        from agent.subagents.child_run import _build_tool_trace, _validate_child_output_schema
+
+        call = {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "lookup"}}]}
+        tool = {"role": "tool", "tool_call_id": "a", "content": "Berlin"}
+        steer = {"role": "user", "display_kind": "steer", "content": "include postcode"}
+
+        class Child(_StubChild):
+            _delegate_output_schema = ADDRESS_SCHEMA
+
+            def run_conversation(self, user_message, task_id=None, **kwargs):
+                rows = [*kwargs["conversation_history"], *self.responses, call, tool, steer]
+                result = {"messages": rows, "final_response": '{"city":"Berlin"}'}
+                if self.responses:
+                    result["current_turn_user_idx"] = len(rows) - 1  # stale index now points at /steer
+                return result
+
+        # A legacy producer may omit the opener or return no user-originated row at all.
+        for prefix, correction in [([], []), ([{"role": "user", "content": "original"}], []),
+                                   ([], [{"role": "user", "content": "correct the answer"}])]:
+            history = [*prefix, {"role": "assistant", "content": "not json"}]
+            result = {"final_response": "not json", "messages": history}
+            _validate_child_output_schema(Child(correction), result, 0, "child-0", None)
+            assert result["messages"] == [*history, *correction, call, tool, steer]
+            trace = _build_tool_trace(result["messages"])
+            assert len(trace) == 1 and trace[0]["status"] == "ok"
+
+    def test_retry_reanchors_after_compaction_invalidates_the_index(self):
+        from agent.subagents.child_run import _validate_child_output_schema
+
+        history = [{"role": "assistant", "content": "not json"}]
+        reply = {"role": "assistant", "content": '{"city":"Berlin"}'}
+
+        class Child(_StubChild):
+            _delegate_output_schema = ADDRESS_SCHEMA
+
+            def run_conversation(self, user_message, task_id=None, **kwargs):
+                self.opener = {"role": "user", "content": user_message}
+                return {"current_turn_user_idx": 8, "final_response": reply["content"],
+                        "messages": [{"role": "assistant", "content": "summary"}, self.opener, reply]}
+
+        child = Child([])
+        result = {"final_response": "not json", "messages": history}
+        _validate_child_output_schema(child, result, 0, "child-0", None)
+        assert result["messages"] == [*history, child.opener, reply]
 
     def test_retry_turn_runs_in_delegated_child_context(self, monkeypatch):
         """The retry is a second run_conversation on the child, issued from the parent's

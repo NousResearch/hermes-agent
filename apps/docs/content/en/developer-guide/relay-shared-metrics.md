@@ -24,13 +24,13 @@ as a no-op compatibility alias for existing installation commands.
 > `HERMES_NEMO_RELAY_ATIF_*` settings. Those legacy variables no longer
 > configure Relay exporters themselves.
 
-On supported platforms, Hermes requires NeMo Relay 0.11 for managed provider
+On supported platforms, Hermes requires NeMo Relay 1.0 for managed provider
 and tool calls.
 
 ## Runtime Dependency and Data Boundary
 
 Hermes installs the platform-specific `nemo-relay` native wheel from the
-bounded `>=0.11,<0.12` dependency range. The published package is built from
+bounded `>=1.0,<2` dependency range. The published package is built from
 the [NVIDIA NeMo Relay repository](https://github.com/NVIDIA/NeMo-Relay).
 Unsupported platforms use the explicit no-op runtime described above rather
 than downloading a different implementation.
@@ -38,11 +38,12 @@ than downloading a different implementation.
 Relay 0.10 introduced observability configuration `version = 4`. Custom Python
 LLM execution intercepts receive `(name, request, context, next_call)`; the
 context exposes the selected request codec and, for non-streaming execution,
-the response codec. Native plugins must be rebuilt for Relay 0.10's ABI v7 and
-set their `compat.relay` lower bound to `0.10.0`. Workers that register LLM
-execution intercepts must update their callbacks and regenerate their protocol
-bindings. See Relay's [0.10 migration guide](https://github.com/NVIDIA/NeMo-Relay/blob/0.10.0/docs/reference/migration-guides.mdx)
-for the complete upgrade checklist.
+the response codec. Native plugins must be rebuilt for Relay 1.0's `v1.0`
+native contract. Workers must use the `nvidia.nemo.relay.worker.v1` protocol
+and a compatible SDK.
+See the [Relay 1.0 upgrade checklist](../integrations/nemo-relay.md#upgrade-from-relay-011)
+for plugin, cache, and pricing changes, and Relay's [migration guide](https://docs.nvidia.com/nemo/relay/v1.0.0/about-nemo-relay/migration-guides)
+for the complete requirements.
 
 Relay 0.10 also starts OpenTelemetry export on its own when an active Relay
 configuration meets a nonblank `OTEL_EXPORTER_OTLP_ENDPOINT` (or a per-signal
@@ -52,9 +53,7 @@ configuration meets a nonblank `OTEL_EXPORTER_OTLP_ENDPOINT` (or a per-signal
 to keep the 0.9 behavior; add the same section to a hand-written file, or set
 `OTEL_SDK_DISABLED=true`, unless you want that export.
 
-Relay 0.11 keeps the configuration version and Python intercept callback shape.
-If you configure Relay plugins or exporters, review the [0.11 migration guide](https://github.com/NVIDIA/NeMo-Relay/blob/0.11.0/docs/reference/migration-guides.mdx)
-before upgrading. Automatic OTLP trace, log, and metric exporters require HTTPS
+Automatic OTLP trace, log, and metric exporters require HTTPS
 for remote destinations unless their host is explicitly allowlisted.
 
 When Relay managed execution is active, the provider request and response pass
@@ -519,6 +518,27 @@ offline (no network call, no subprocess):
   the agents it runs); anything else, or nothing, reads `self_hosted`, and the variable's raw value is never
   recorded.
   It carries no account, agent or machine identifier.
+- `experiment_routine_offer` (`on`, `off`, `none`): which half of a feature test this install is in, see
+  [Feature tests](#feature-tests). Snapshots counted before this field existed carry no value for it.
+
+### Feature tests [#feature-tests]
+
+Some new features are first given to a random half of new installs, so the two halves can be compared. The
+only test so far is `routine_offer`: offering to repeat a finished task on a schedule.
+
+- **Who is in a test:** machines that share metrics and whose first session, in any profile, was less than a day
+  before. Everyone else, including anyone who answered "No thanks", is outside the test. For `routine_offer`
+  they do not get the offer until the result is known.
+- **Before you answer the metrics question**, nothing is drawn or written, and a machine in its first day does
+  not get the feature.
+- **The draw** is a random 50/50 choice made on your machine with no network request. It is not derived from
+  `install_id` or anything else. The word `on` or `off` is kept in `experiments.json` in the root Hermes home,
+  shared by every agent on the machine, and stays the same across restarts and updates. Turning sharing off later
+  does not change it. It ends when the test is removed from Hermes. An unreadable file means "not in the test".
+- **What is sent:** `on`, `off` or `none` on the daily snapshot. No new identifier, and no time of the draw.
+  Like any row of a package, it can be read together with that package's `install_id` (Appendix A.2).
+- `hermes.routine_offer.count` (event `shown`/`accepted`/`declined`, surface) counts the offers themselves.
+  The task, the job and its schedule are never included.
 
 ### Decision-data metrics
 
@@ -576,9 +596,9 @@ switch has been read, and the switch is re-read whenever a window regains focus
 (so an opt-out from the CLI or another window takes effect there). After turning
 **Redesigned interface** off in Settings, users can optionally choose a fixed
 reason; there is no required rating or free-text feedback.
-Every value is a closed id defined in the app's code (area, action, notice, flow,
-toggle, step), a published config key, or a bucket. Message text, toast text,
-session/agent names, paths and setting values never leave.
+Every value is a closed id defined in the app's code (including the appearance
+and layout choices below), a published config key, or a bucket. Message text,
+toast text, session/agent names, paths and other setting values never leave.
 
 | Metric | Dimensions | Question it answers |
 |---|---|---|
@@ -588,6 +608,7 @@ session/agent names, paths and setting values never leave.
 | `hermes.desktop.friction` | kind (`notice_dismissed`, `error_toast`, `renderer_crash`, `backend_disconnect`, `slow_frame`), detail (notice id, error category, crash reason, drop reason, frame-duration bucket) | What gets in the way. Error toasts carry only their code-defined category; renderer crashes are recorded by the app shell only when the crashed window's own agent collects, and reported by a window of that agent after it comes back; slow frames are long frames while the window is visible, capped per day. |
 | `hermes.desktop.long_frames.sum` | frame bucket (`50ms_to_100ms`, `100ms_to_250ms`, `250ms_to_1s`, `1s_to_5s`, `gte_5s`, or `none`), visible-minutes bucket, desktop OS (`windows`, `macos`, `linux`; left off when the app cannot tell) | How often the Desktop window stutters. Every long animation frame (50 ms or more, as the browser reports them) while the window is visible is counted in the app per agent and reported once per finished day on its own call, so a backend that predates it still takes the day's other reports (same once-per-agent-per-day latch as `action_use`, kept separately). The value is the day's frame count in that bucket, never capped; each row carries the day's visible time so a rate is computable, and a visible day with no long frames reports one `none` row. The desktop OS is the one the window ran on, read in the app: the package's OS family is the backend's, which differs when the app drives a remote, SSH or cloud backend. It is the same three values the OS family already takes, so it adds no new kind of data. |
 | `hermes.desktop.connections` | saved-connection count buckets (total including the local one, SSH, remote URL, Hermes Cloud), distinct-backends bucket (saved connections that report the same backend install count once), connections-used bucket, used yes/no per type (`local`, `ssh`, `remote`, `cloud`), primary connection type, launch mode (`primary`/`last_used`), remote sign-in (`token`/`oauth`/`mixed`/`none`), Cloud source (`synced`/`manual`/`mixed`/`none`), access headers yes/no | How many machines a Desktop connects to and of which type, and which types it actually used that day (a connection counts as used when the user interacted with the app while bound to it with collection on; a window left open but untouched does not). Kept in the app as ONE record per Desktop (not per agent), so a Desktop on three machines is counted once. Each finished day is pinned to the first opted-in agent it is sent through and retried only there (a pin outlives that agent turning off; the day then expires), so a lost reply never reaches a second backend (that agent's per-day latch, kept separately from `action_use`, absorbs the retry). The saved counts describe the whole Desktop's saved connections and are read when the day is reported. A day keeps only the use and outcomes agents contributed while their collection was on; an agent reading or turning collection off, being renamed then turned off, or being deleted removes its part, and outcomes noted while the bound agent is off, undecided or unreadable are dropped. Never a connection label, host, URL, user, key path or id. |
+| `hermes.desktop.layout` | `sidebar_style` (`cards`/`slim`/`rows`), `portal_density` (`comfortable`/`compact`), `session_list_density` (`compact`/`comfortable`/`detailed`), `shell` (`redesign`/`classic`) | Which layouts people keep. One count per Desktop per finished active UTC day, with the active interface and the three saved preferences at the last interaction with collection on, including defaults. The preferences are reported even when the active interface does not display them. For adoption, split by `shell` first: use `redesign` for sidebar style and interface density, `classic` for session list density. |
 | `hermes.desktop.connection_switch` | connection type, trigger (`launch` = the saved connection restored at app start, `switch` = the user picked another), outcome (`ok`, `failed_dial`, `failed_sign_in`, `failed_activate`, `timed_out`), count bucket | Whether connecting to each type of machine works. The outcome names the stage that failed: `failed_dial` = opening the connection (an SSH or token sign-in rejection lands here, as does a launch restore the app gave up on because the machine was reported down), `failed_sign_in` = the sign-in check only OAuth remote and Cloud connections run, `failed_activate` = connected but never became the active machine, `timed_out` = any stage ran out of time. Counted in the app per finished day with `hermes.desktop.connections` and sent with it; a pick the user abandons or a newer pick supersedes is not counted. |
 | `hermes.desktop.dislike` | signal (`quick_close`, `cancelled`, `setting_off_default`, `rage_click`, `undo`, `feature_disabled`), target, setting, direction | Signals that a feature is unwanted: a pane closed within 5s of opening, a dialog/flow backed out of, a setting moved to or away from its default (the key only; the backend compares the saved value to the default itself), three clicks on one control within a second, an undo, a shipped feature switched off. Capped per signal per day. |
 | `hermes.desktop.onboarding` | step (first-run steps: provider picker, sign-in, API key, local endpoint, model pick, choose later, free-tier screen, guided setup cards, consent, first message, first message with no earlier first-run step), event (`reached`/`completed`/`abandoned`) | Where first run stops. Each step event once per agent: the agent's metrics store records the row and its once-only claim in one write, and the app keeps resending a step until that write is confirmed, so a backend restart or timeout no longer loses it (a resend is counted once). `abandoned` is a step still open when the app next starts. First run happens before the consent question, so until it is answered the app holds the step events in memory only (never on disk, never sent) and records them if the user opts in during that app session; a "no" or quitting first discards them. `consent` only ever reports a yes, so it is not a rate. A first message counts as `first_message` only when an earlier first-run step is on record; otherwise (a later opt-in, or an agent set up elsewhere) it is `first_message_unattributed`, kept apart so it never inflates the funnel. Steps are separate counters, not a per-install join: compare them only within one cohort. Switching collection off in the Desktop deletes the claims with the app's own copy. Older clients latched in a per-agent file and marked a step sent before delivery; those files are still honoured (never re-counted) and deleted with the claims. |
@@ -828,6 +849,7 @@ Async pin outcomes are discarded after consent, scope or interface changes.
 | `ia.messaging_filter.*` | Chats sidebar messaging-source filter and platform-icon tooltip (HADESK-611): explicit `hidden` / `shown` transitions from the **Source → Hide messaging chats** checkbox or **Reset to defaults** (only when the value actually changes; never on hydration or rerender), and `tooltip_shown` when a platform-icon tooltip actually opens on hover or keyboard focus (never on pointer move). |
 | `ia.check_in.*` | The check-in on a newcomer's new chat after two chats in which a task finished ("How's Hermes going so far?"): the answer `going_well` or `could_be_better`, `dismissed`, `reopened` from the notifications tray, or the suggestion taken (`try_video`, `try_weekly`, `open_tour`). Closed codes only; no free text is asked for or sent. |
 | `ia.developer_view.*` | The developer-view offer in a chat whose answer held a long code block: `offered`, `previewed` (its preview row hovered or focused), `accepted` (turned on), or `declined` (Not now). |
+| `ia.chat_plugin_card.*` | The host's in-chat catalog card for plugins (HADESK-1188): `offered` for a plugin in a session, `install_clicked` (Install, Advanced › Install, or Try again), or `declined` (Not now / Skip remaining). Each counter is taken at most once per session, so a remount, a second plugin row or a retry does not inflate it; cards that only hold skills do not count. Never the plugin's name or the session ID. |
 | `ia.alias_search.*` | A command-palette query that is exactly one of the classic words (`sessions`, `profiles`, `artifacts`, `cron` including "cron jobs", `gateways`), once per palette opening. The code names the word's family; the query itself is never recorded. |
 | `ia.sign_in.*` | The free tier's sign-in dialog: `shown` (opened by the backend's timed offer or a Sign in button), how the attempt started (`from_offer`, `from_button`; a try again after a failure is not a new start), `completed`, or the closed reason it failed (`failed_busy`, `failed_error`, `failed_timed_out`, `failed_unavailable`, `failed_unreachable`). Never the account, its address, the device code or the error text. The account's own sign-in method is chosen on the account page and never reaches the app. |
 | `ia.first_result.*` | A newcomer's first result: `instance_ready` (connected with setup off screen, before any task of theirs finished; once per page load), `message` (their first message before any task finished; once per page load), `task_finished` (the first chat a task of theirs finished in), `proactive` (the first finished routine run to land in an Inbox that had none, counted by the window that raises Inbox alerts). "First" is read from state the app already keeps; a first that passed while collection was explicitly off is spent, never counted by a later opt-in. |
@@ -1041,7 +1063,8 @@ packages use v4, which adds `failure_class` to `hermes.compression.count` and
 `hermes.memory.op.count` and still accepts their v3 field sets (and, extended in place with additive values only, also after v4 shipped in a stable release,
 `failure_class` on `hermes.extension.install.count` / `hermes.update.run` plus `registry` on the
 former, still accepting their earlier v4 field sets; `hermes.prepared_compaction.count` and the
-snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts and `hosting` arrived the same way), as v3 accepted the v2
+snapshot's optional `compression_prepare_ahead`, `group_chat_*` counts, `hosting` and
+`experiment_routine_offer`, and `hermes.routine_offer.count`, arrived the same way), as v3 accepted the v2
 field sets of `hermes.model_route.count`, `hermes.tool_call.count` and the task
 counters, so counters recorded before an upgrade drain safely.
 Vocabularies derived from in-repo registries (tool names, platforms, memory
@@ -1395,3 +1418,32 @@ by older clients may lack steps lost to a failed emit and may count
 late opt-ins as `first_message`; they are not re-labelled. Nothing new
 is persisted before the consent answer, and the unacknowledged list is
 purged with the rest of the scope's local record on withdrawal.
+
+### A.11 Desktop layout preferences
+
+`hermes.desktop.layout` reports the last layout of an active day, not a history
+of changes. Counting only changes would miss people who keep the defaults.
+An open but untouched window contributes nothing. The existing
+`shared_metrics.desktop_connections` report carries the finished UTC day’s snapshot,
+so switching agents or machines does not add another count. It shares that
+report's consent checks, withdrawal handling and retry rules. Older clients
+may report connections without a layout; absence does not mean defaults.
+
+Only the four fields listed for `hermes.desktop.layout` and their fixed sets
+of values are allowed on this counter. It adds
+no raw settings, interaction timestamps, identifiers or other setting values.
+For each layout share, divide by layout reports for the same day and shell,
+not by all connection reports or all active agents. Two apps reporting through
+the same agent on the same day can count only once, so these are reporting
+app-days, not distinct people.
+
+### A.12 Feature test groups
+
+The group is one of three words on a row that was already sent, so it adds no package, request or identifier.
+It does change one thing: sharing can now affect which features a new install gets in its first weeks. The
+consent copy says so on the terminal and in Desktop. Installs that agreed under the earlier copy are normally
+over a day old when they receive this version, so they are never drawn and report `none`. The exception is an
+install that agreed and updated within its first day.
+
+The names of tests are a closed list in `shared_metrics_experiments.py`, matched by the package schema, so a
+new test cannot send anything without a schema change and its privacy review.

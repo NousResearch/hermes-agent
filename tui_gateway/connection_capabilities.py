@@ -11,6 +11,27 @@ on the other, so the body lives here and both callers import it.
 from __future__ import annotations
 
 
+def owner_draining(draining: bool):
+    """Mark the requests dispatched inside as served by a draining owner. The marker lives with the
+    device bridge, which enforces the drain rule for every path that could declare a device."""
+    from gateway.user_device_bridge import owner_draining as mark
+
+    return mark(draining)
+
+
+def _owner_is_draining() -> bool:
+    from gateway.user_device_bridge import _owner_draining
+
+    return _owner_draining.get()
+
+
+def _draining_declaration(params: dict) -> dict:
+    """What a declaration may change on a draining owner: who answers the parked prompt, the client label,
+    and a device WITHDRAWAL (the bridge applies only that while draining: ``declare`` ->
+    ``withdraw_only``). The local Desktop boot waits for the next owner, which gets the full declaration."""
+    return {key: params[key] for key in ("server_requests", "client", "device") if key in params}
+
+
 class ClientCapabilitiesRefused(ValueError):
     """The declaration names a malformed ``client``: nothing in it took effect (wire code ``4001``)."""
 
@@ -65,8 +86,10 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
     if "client" in params and hasattr(transport, "client_identity"):
         from gateway.session_client import client_problem, normalized_client
         if problem := client_problem(params["client"]):
-            raise ClientCapabilitiesRefused(problem)
+            raise ClientCapabilitiesRefused(problem)  # validated in full first: a refused declaration changes nothing
         client = normalized_client(params["client"])
+    if _owner_is_draining():
+        params = _draining_declaration(params)
     order = current_receipt_order()
     orders = _caps_order_map(transport) if order is not None else None
     if client is not None and _is_fresh_cap(orders, order, "client"):
@@ -85,6 +108,7 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
             else:
                 from tui_gateway import server
                 server.begin_local_desktop_boot()
+    names_owner = bool(getattr(transport, "has_session_authority", False))
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
@@ -93,8 +117,8 @@ def apply_client_capabilities(transport, params: dict, *, on_desktop_boot=None) 
             # Per-agent Off (``off_profiles``), its saved connection (``connection_id``) and the owner on each
             # request need the session authority; the legacy sidecar's routes have no profile, so the app
             # applies its strictest setting there.
-            "device_bridge_profiles": bool(getattr(transport, "has_session_authority", False)),
-            "device_bridge_connections": bool(getattr(transport, "has_session_authority", False))}
+            "device_bridge_profiles": names_owner, "device_bridge_connections": names_owner,
+            "device_bridge_allowlist": names_owner}
 
 
 def _device_descriptor(raw) -> dict | None:

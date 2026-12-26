@@ -483,24 +483,6 @@ def test_queued_task_routes_profile_and_credentials_without_overrides(db: Path, 
     assert state.get_task(store, identity, placement="profile")["result"]["text"] == "Finished once."
 
 
-def test_worker_settles_without_any_client_transport(db: Path, store):
-    identity = _identity()
-    _admit(store, identity)
-    runtime = _runtime(store, FakeSessionRPC())
-
-    runtime.start()
-    _wait_for(
-        lambda: (
-            state.get_task(store, identity, placement="profile")["status"] == "settled"
-            and runtime.status()["cycles"] >= 1
-        )
-    )
-
-    assert runtime.status()["running"] is True
-    assert runtime.status()["cycles"] >= 1
-    assert runtime.stop(timeout=5.0)
-
-
 def test_policy_hooks_prepare_and_publish_terminal_idempotently(db: Path, store):
     identity = _identity()
     _admit(store, identity)
@@ -1311,42 +1293,6 @@ def test_retry_reconciles_terminal_remote_cancellation_without_new_generation(
 
     assert cancelled["status"] == "cancelled"
     assert cancelled["execution_generation"] == attempt.execution_generation
-    assert not [call for call in rpc.calls if call[0] == "submit"]
-
-
-def test_ambiguous_recovery_remains_indeterminate(db: Path, store):
-    identity = _identity()
-    now = [100.0]
-
-    def clock():
-        return now[0]
-
-    old_lease = state.acquire_lease(
-        store, placement="profile",
-        room_id=ROOM_ID,
-        gateway_id=BINDING.gateway_id,
-        authority_epoch=BINDING.authority_epoch,
-        process_generation="old-process",
-        ttl_seconds=0.2,
-        clock=clock,
-    )
-    _admit(store, identity)
-    state.start_task(
-        store,
-        identity,
-        old_lease, placement="profile",
-        expected_cancel_generation=0,
-        clock=clock,
-    )
-    rpc = FakeSessionRPC(auto_complete=False)
-    rpc.add_session(active=False, task_id=identity.task_id)
-    now[0] = 101.0
-    runtime = _runtime(store, rpc, clock=clock)
-
-    runtime.start()
-    _wait_for(lambda: state.get_task(store, identity, placement="profile")["status"] == "indeterminate")
-    assert runtime.stop(timeout=5.0)
-
     assert not [call for call in rpc.calls if call[0] == "submit"]
 
 

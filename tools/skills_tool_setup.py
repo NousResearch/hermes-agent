@@ -7,6 +7,7 @@ import re
 from enum import Enum
 from typing import Any, Dict, List
 
+from approval.context import _no_user_can_answer
 from hermes_constants import display_hermes_home
 from utils import env_var_enabled
 
@@ -91,7 +92,10 @@ def _capture_required_environment_variables(
     if not missing_entries:
         return _capture_result([])
     missing_names = [entry["name"] for entry in missing_entries]
-    callback = _st._turn_secret_capture.get()
+    # A single-query run, a scheduled job or an API turn has nobody to type the value: asking would hold
+    # the tool for the prompt's whole timeout. Checked here, not where the turn binds its callback: a job
+    # started from an open chat inherits that chat's callback with its context (#174895).
+    callback = None if _no_user_can_answer() else _st._turn_secret_capture.get()
     # Messaging-platform gateway surfaces can't prompt for a secret, so they get the "unsupported"
     # hint. Interactive gateway surfaces (desktop app / TUI) set HERMES_INTERACTIVE (same flag
     # approval/gate.py uses) and register a callback routing to a secure secret.request overlay.

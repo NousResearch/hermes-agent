@@ -20,7 +20,7 @@ from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
 from gateway.run_loop_acceptance import LOOP_TICK_METADATA, claim_of_identity, loop_tick_id
 from gateway.platforms.event import MessageEvent, MessageType
-from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -33,13 +33,17 @@ _QUEUED_TICK_GRACE_SECONDS = 30.0
 logger = logging.getLogger("gateway.run")
 
 
-def goal_round_key(state: Any) -> str:
-    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
-    goal text lands in an admission id."""
-    import hashlib
-    import json
-    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
-    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
+def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], ...]:
+    """The human portion of this turn, never a gateway wake, hidden prompt or prior transcript row."""
+    from gateway.response_filters import display_kind_for_event
+    if (event is None or is_internal or getattr(event, "inherit_channel_pin", False)
+            or display_kind_for_event(event) or (getattr(event, "metadata", None) or {}).get("turn_author")):
+        return ""
+    reply = getattr(event, "_goal_reply", None)
+    if reply is not None:
+        return reply
+    reply = getattr(event, "text", None)
+    return reply if isinstance(reply, str) else ""
 
 
 class GatewayGoalsMixin:
@@ -357,6 +361,7 @@ class GatewayGoalsMixin:
     async def _post_turn_goal_continuation(
         self, *, session_entry: Any, source: Any, final_response: str,
         run_generation: int | None = None, turn_received_at: float | None = None, stop_epoch: int | None = None,
+        user_message: str | tuple[tuple[int, str], ...] = "",
     ) -> None:
         """Run the goal judge after a gateway turn (AFTER delivery) and, if still active, enqueue a
         continuation through the adapter FIFO so a simultaneous real user message takes priority.
@@ -374,14 +379,26 @@ class GatewayGoalsMixin:
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
+        # A claimed event is constructed at dequeue. Only its original admission order
+        # tells us which parts were sent after the question, including across restarts.
+        if isinstance(user_message, tuple):
+            mark = mgr.state.blocker_seq if mgr.awaiting_user() else 0
+            user_message = "\n\n".join(text for seq, text in user_message
+                                       if mark is not None and seq > mark and isinstance(text, str))
+        elif mgr.awaiting_user() and not mgr.state.accepts_reply_at(turn_received_at):
+            user_message = ""
+
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
-                return mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=True,
+                result = mgr.evaluate_after_turn(
+                    final_response or "", user_initiated=bool(user_message), user_message=user_message,
                 )
+                if mgr.superseded:
+                    return mgr.continue_after_edit(result) or result
+                return result
         decision = await self._run_in_executor_with_context(
             judge,
         )
@@ -474,6 +491,9 @@ class GatewayGoalsMixin:
                     return "goal parked on a wait barrier"
             if count_active_delegations(sid):
                 return "a delegation of this session is still running"
+            if row_round and mgr.state.edited_round_key:
+                # The queued text predates the edit. Rebuild only this automatic wake, never user input.
+                event.text = mgr.next_continuation_prompt(queued=event.text)
             return ""
         try:
             reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)
@@ -542,7 +562,8 @@ class GatewayGoalsMixin:
         hooks = [("loop completion", functools.partial(self._post_turn_loop_completion, turn_id=tick))]
         if final_text.strip() and not no_evidence:
             hooks.insert(0, ("goal continuation", functools.partial(
-                self._post_turn_goal_continuation, stop_epoch=stop_epoch, turn_received_at=getattr(event, "_received_at", None))))
+                self._post_turn_goal_continuation, stop_epoch=stop_epoch, user_message=_goal_reply(event, is_internal),
+                turn_received_at=getattr(event, "_received_at", None))))
         for label, hook in hooks:
             try:
                 # Both hooks may defer a notice into this turn's post-delivery slot: each needs

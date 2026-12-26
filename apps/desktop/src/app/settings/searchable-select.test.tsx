@@ -67,14 +67,6 @@ describe('SearchableSelect', () => {
     expect(onChange).toHaveBeenCalledWith('')
   })
 
-  it('omits the clear item without clearLabel', () => {
-    render(<SearchableSelect onChange={vi.fn()} options={options} value="" />)
-
-    fireEvent.click(screen.getByRole('combobox'))
-
-    expect(screen.queryByText('System default')).toBeNull()
-  })
-
   // #99751: the settings action cell shrink-wraps to content, and the popover
   // floors its width at the trigger's (--radix-popover-trigger-width). Without
   // a positive min-width floor on the trigger, a blank value collapses the

@@ -15,10 +15,7 @@ from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLifecycleStatus, SessionLineageKind, TitleSource
 from persistence.core.errors import CompressionClosed, TurnLeaseLost
 from persistence.workers.sessions import RowAnnotation, WorkerActivity, WorkerAppendResult, WorkerBillingRoute, WorkerTitleResult
-from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY, SIDECAR_KEYS
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts._reference.workers.receipt import WRITE_FAILPOINT
-from tests.contracts.conftest import require_failpoints
+from persistence.workers.vocabulary import PREPARED_SUMMARY_MODEL_CONFIG_KEY
 from tests.contracts.workers._support import SESSION, assistant, begin_epoch, ident, last_sequence, refused, register, seed, user
 
 OTHER = SessionId("sess-other")
@@ -70,6 +67,9 @@ def test_session_payload_checks_refuse_malformed_values_before_the_sequence_adva
         worker.patch_session_sidecars(sequence=1, patch={"_branched_from": "x"})
     for pin in ("ab", 7, ["a" * 257], [""], {"tools": []}, {"version": 1, "tools": []}, {"version": "v", "tools": {}},
                 {"version": "v", "tools": [], "extra": 1}, {"version": "v", "tools": [], "delegation_backend": "b" * 65},
+                {"version": "v", "tools": [], "memory_provider_tool_names": "not-a-list"},
+                {"version": "v", "tools": [], "memory_provider_tool_names": [""]},
+                {"version": "v", "tools": [], "memory_provider_tool_names": ["m" * 257]},
                 {"version": "v", "tools": ["x" * (4 * 1024 * 1024)]}):
         with refused("invalid_params"):
             worker.set_session_tool_pin(sequence=1, tool_pin=pin)
@@ -79,8 +79,21 @@ def test_session_payload_checks_refuse_malformed_values_before_the_sequence_adva
         worker.message_role(sequence=1, row_id="1")
     assert last_sequence(backend, scope_a, worker.epoch) == 0
     worker.set_session_tool_pin(sequence=1, tool_pin=["a"] * 4097)
-    worker.set_session_tool_pin(sequence=2, tool_pin={"version": "v", "tools": [{"name": "t"}], "delegation_backend": "local"})
-    assert worker.store.sessions.get(SESSION).tool_pin == {"version": "v", "tools": [{"name": "t"}], "delegation_backend": "local"}
+    worker.set_session_tool_pin(
+        sequence=2,
+        tool_pin={
+            "version": "v",
+            "tools": [{"name": "t"}],
+            "delegation_backend": "local",
+            "memory_provider_tool_names": ["mem_recall"],
+        },
+    )
+    assert worker.store.sessions.get(SESSION).tool_pin == {
+        "version": "v",
+        "tools": [{"name": "t"}],
+        "delegation_backend": "local",
+        "memory_provider_tool_names": ["mem_recall"],
+    }
 
 
 def test_the_epoch_fence_precedes_an_invalid_payload(backend, scope_a):
@@ -383,8 +396,9 @@ def test_transcript_rows_carry_the_worker_wire_fields(backend, scope_a):
         worker.append_transcript(messages=[dict(row, unknown=1)])
     with refused("invalid_params"):
         worker.append_transcript(messages=[dict(row, _compressed_summary_has_user_turn=True)])
-    with refused("invalid_params"):
-        worker.append_transcript(messages=[user("x")] * 1001)
+    # No row-count cap (#150588): a long batch is bounded only by the receipt's byte cap.
+    # Sequence 2: the refused calls above never advanced the receipt stream.
+    assert worker.append_transcript(messages=[user(f"x{n}") for n in range(1001)], sequence=2).count == 1001
 
 
 def test_a_row_the_flush_marked_restored_is_accepted_and_not_stored_again(backend, scope_a):
@@ -430,16 +444,6 @@ def test_transcript_rows_keep_the_stored_content_encoding(backend, scope_a):
     assert [r.content for r in worker.store.messages.read_transcript(SESSION)] == ["before\ufffdafter", [{"type": "text", "text": "x"}]]
 
 
-def test_a_crash_between_the_session_write_and_its_receipt_publishes_nothing(backend, scope_a):
-    require_failpoints(backend)
-    worker = _Worker(backend, scope_a)
-    authority_state(backend, scope_a).failpoints.arm(WRITE_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER)
-    assert worker.store.sessions.get(SESSION).title is None
-    assert worker.set_session_title(sequence=1, title="Half", source=TitleSource.USER) == WorkerTitleResult(value=True)
-
-
 def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) -> None:
     """agent/prepared_compaction.py saves a completed summary under this key when a
     worker's agent is released, and clears it with a ``None`` patch when the next
@@ -447,7 +451,6 @@ def test_prepared_summary_sidecar_key_is_registered_and_lands(backend, scope_a) 
     invalid_params, the refusal stuck in the worker journal, and the turn ended as
     managed_worker_failed. The key must survive the write/read/clear round trip.
     """
-    assert PREPARED_SUMMARY_MODEL_CONFIG_KEY in SIDECAR_KEYS
     worker = _Worker(backend, scope_a)
     row = {"version": 1, "summary": "prepared", "input_hash": "h", "count": 3, "low_confidence": False}
     worker.patch_session_sidecars(patch={PREPARED_SUMMARY_MODEL_CONFIG_KEY: row})

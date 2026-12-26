@@ -7,9 +7,8 @@
  * server-side and would otherwise hide a pinned chat, and a second Desktop app
  * pointed at the same gateway has its own, separate localStorage.
  *
- * Push: PATCH `pinned` whenever the local set changes, and re-assert the whole
- * set at boot — which transparently migrates pre-existing pins with no user
- * action.
+ * Push: PATCH user edits, including ones still awaiting acknowledgement at
+ * restart. Only a live row without a pin flag warrants migrating a cached pin.
  *
  * Pull: session rows now carry `pinned`, and the list endpoints back-fill
  * pinned conversations past their LIMIT, so a row's absence from a page no
@@ -23,7 +22,13 @@
 
 import { atom, batch } from 'nanostores'
 
-import { ambientOwnerConnectionId } from '@/api/client'
+import {
+  ambientOwnerConnectionId,
+  getApiRequestConnection,
+  getApiRequestProfile,
+  type ProfileScope,
+  sessionMutationOwnerPin
+} from '@/api/client'
 import { setSessionPinnedRemote } from '@/hermes'
 import {
   activeConnectionScopeSuffix,
@@ -58,6 +63,8 @@ import {
 } from '@/store/session'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { isSessionRemovalPending } from '@/store/session-removal'
+import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
+import { isSidebarSnapshotRow } from '@/store/sidebar-snapshot'
 import type { SessionInfo } from '@/types/hermes'
 
 // pin ids we've successfully PATCHed pinned=true this session.
@@ -75,8 +82,9 @@ const inflight = new Map<string, number>()
 
 let lastRev = 0
 
-/** Pins migrated from a backend predating the flag: written without an intent of the user's. */
-const legacy = new Set<string>()
+function needsPinMigration(row: SessionInfo): boolean {
+  return !isSidebarSnapshotRow(row) && typeof row.pinned !== 'boolean'
+}
 
 /**
  * Journal the user's pin or unpin of `id` (layout's pinSession/unpinSession, the SDK). Only this
@@ -90,7 +98,7 @@ function recordPinIntent(id: string, pinned: boolean): void {
   updatePinIntent(id, {
     pinned,
     rev: lastRev,
-    profile: row?.profile ?? profileFor(id) ?? null,
+    profile: row?.profile?.trim() || null,
     connectionId: row?.connection_id?.trim() || null
   })
   countLocalToggle(id)
@@ -130,18 +138,131 @@ function countLocalToggle(id: string): void {
   localToggles.set(id, localPinToggleCount(id) + 1)
 }
 
+interface PinOwnerTarget {
+  connectionId: null | string
+  profile: string
+  requestedProfile: string
+}
+
+export interface CapturedPinEdits {
+  /** The pin-sync generation the request started in; a switch makes it stale. */
+  generation: number
+  intents: PinIntents
+  matches: (edit: PinIntent) => boolean
+  /** Whether the edited row belonged to the pin scope the request started in. */
+  owned: boolean
+  /** The gateway storage scope the journal snapshot was read from. */
+  scope: string
+  superseded: () => boolean
+}
+
+/** The pre-request snapshot a late acknowledgement may drop pin journal entries against. */
+export type CapturedPinSync = Pick<CapturedPinEdits, 'generation' | 'intents' | 'matches' | 'owned' | 'scope'>
+
+function effectiveSidebarOwner(row: SessionInfo): PinOwnerTarget {
+  const connectionId = trimmed(row.connection_id) || null
+  const requestedProfile = normalizeProfileKey(row.profile)
+  const ownerPin = connectionId ? {} : sessionMutationOwnerPin(row.id, { profile: requestedProfile })
+  const effectiveConnectionId =
+    connectionId ||
+    trimmed(ownerPin.connectionId) ||
+    trimmed(getApiRequestConnection()) ||
+    trimmed($connection.get()?.connectionId) ||
+    null
+
+  return {
+    connectionId: effectiveConnectionId,
+    profile: normalizeProfileKey(trimmed(ownerPin.profile) || requestedProfile),
+    requestedProfile
+  }
+}
+
 /**
- * The local toggle counts for a row's conversation, by every id it can be
- * pinned under. A row on a gateway the pin set is not scoped to cannot be
- * touched by it, so its snapshot never moves.
+ * Whether `edit` was the user's pin of the chat `owner` describes. Two routes to one gateway count
+ * as one machine when the roster folds their `installId`s: a PATCH sent over `ssh` settles the
+ * journal entry journaled for the local route, and a local toggle supersedes that write. Unknown or
+ * distinct install ids stay separate machines — only a positive shared identity widens the match.
  */
-export function localPinToggles(row: SessionInfo): string {
-  if (!ownedByPinScope(row)) {
-    return ''
+function matchesPinOwner(
+  edit: PinIntent,
+  owner: PinOwnerTarget,
+  installIdOf?: (connectionId: string) => string | undefined
+): boolean {
+  if (edit.profile !== null) {
+    const editProfile = normalizeProfileKey(edit.profile)
+
+    if (editProfile !== owner.profile && (edit.routeLocked || editProfile !== owner.requestedProfile)) {
+      return false
+    }
   }
 
-  return [sessionPinId(row), row.id, ...(row._lineage_ids ?? [])].map(localPinToggleCount).join()
+  const editConnection = trimmed(edit.connectionId) || null
+
+  // An edit that names no machine and was not frozen onto the primary route is this window's.
+  if (!editConnection && !edit.routeLocked) {
+    return true
+  }
+
+  // A bare route reaches the primary machine: whatever its socket (or the ambient request) talks to.
+  const primaryOwner = primaryConnectionOwner() || ambientOwnerConnectionId() || 'local'
+  const editRoute = editConnection || primaryOwner
+  const ownerRoute = owner.connectionId || primaryOwner
+
+  if (editRoute === ownerRoute) {
+    return true
+  }
+
+  if (!installIdOf) {
+    return false
+  }
+
+  const editInstall = installIdOf(editRoute)?.trim()
+  const ownerInstall = installIdOf(ownerRoute)?.trim()
+
+  return Boolean(editInstall && editInstall === ownerInstall)
 }
+
+/** Other windows change the journal without moving this window's toggle counts. `installIdOf` folds
+ *  two routes to one gateway, so a write sent over a secondary route captures the shared pin scope
+ *  (and its journal entries) rather than reading itself as another machine's. */
+export function capturePinEdits(
+  row: SessionInfo,
+  installIdOf?: (connectionId: string) => string | undefined
+): CapturedPinEdits {
+  const generation = scopeGeneration
+  const baseOwned = ownedByPinScope(row)
+  const owned = ownedByPinScopeForInstall(row, installIdOf)
+  const scope = activeGatewayScopeSuffix()
+  const owner = effectiveSidebarOwner(row)
+  const matches = (edit: PinIntent) => matchesPinOwner(edit, owner, installIdOf)
+  const ids = [sessionPinId(row), row.id, ...(row._lineage_ids ?? [])]
+  const toggles = ids.map(localPinToggleCount)
+  const intents = readPinIntents(scope)
+
+  function superseded(): boolean {
+    if (generation !== scopeGeneration || baseOwned !== ownedByPinScope(row)) {
+      return true
+    }
+
+    if (!ownedByPinScopeForInstall(row, installIdOf)) {
+      return false
+    }
+    const current = readPinIntents()
+
+    return ids.some((id, i) => {
+      if (localPinToggleCount(id) !== toggles[i]) {
+        return true
+      }
+
+      const edit = current[id]
+
+      return Boolean(edit && edit.rev !== intents[id]?.rev && matches(edit))
+    })
+  }
+
+  return { generation, intents, matches, owned, scope, superseded }
+}
+
 // pin ids awaiting their row so we can resolve the owning profile before PATCH.
 const pending = new Set<string>()
 // Writes we've issued, id -> the value we wrote and when. A list page already
@@ -149,7 +270,7 @@ const pending = new Set<string>()
 // our ack — so the ack is not proof the page we're reading is newer than the
 // write. Hold the guard until a page actually CONFIRMS the written value,
 // with a cooldown so a row that never comes back can't fence itself forever.
-const unconfirmed = new Map<string, { at: number; value: boolean }>()
+const unconfirmed = new Map<string, { at: number; profile?: string; value: boolean }>()
 // Marker stamped on rows this module repainted to match a local toggle. They
 // carry OUR intent, not the server's, so they may never confirm (release) a
 // write guard — only a row a real list page delivered can do that. It is an
@@ -203,10 +324,36 @@ function publishUnconfirmed(): void {
   $unconfirmedPinWrites.set(new Set(unconfirmed.keys()))
 }
 
-function profileFor(pinId: string): null | string | undefined {
-  return loadedRowFor(pinId)?.profile
-}
+/** Whether an unconfirmed write guard applies to this row: scoped to the ambient pin-scope gateway
+ *  (including its same-install aliases) and, when recorded, the edited profile, so unpinning a local
+ *  chat never hides a same-ID pinned twin on another machine or profile. */
+export function isUnconfirmedPinWriteForRow(
+  row: SessionInfo,
+  pendingIds: ReadonlySet<string>,
+  installIdOf?: (connectionId: string) => string | undefined
+): boolean {
+  const pinId = sessionPinId(row)
 
+  if (!pendingIds.has(row.id) && !pendingIds.has(pinId)) {
+    return false
+  }
+
+  if (!ownedByPinScopeForInstall(row, installIdOf)) {
+    return false
+  }
+
+  const entry = unconfirmed.get(pinId) ?? unconfirmed.get(row.id)
+
+  if (entry?.profile) {
+    const listedProfile = normalizeProfileKey(row.profile)
+    const targetProfile = normalizeProfileKey(sessionOwnerRouteFromRow(row)?.targetProfile ?? row.profile)
+
+    if (listedProfile !== entry.profile && targetProfile !== entry.profile) {
+      return false
+    }
+  }
+  return true
+}
 /** The machine the primary socket's pool belongs to: `local` for a local primary, else its registry
  *  id. A primary with no id describes no machine, and the ambient request tag answers instead. */
 function primaryConnectionOwner(): string | undefined {
@@ -252,6 +399,31 @@ function ownedByPinScope(row: SessionInfo, portalOwner?: string): boolean {
   return rowConnectionId(row, portalOwner) === ambientConnectionOwner()
 }
 
+/**
+ * `ownedByPinScope`, but two routes to one gateway count as one machine. A sidebar write can travel
+ * over an `ssh` (or other secondary) connection while the pin set follows the local primary; when
+ * the roster folds both to the same `installId`, that write is still this window's pin and must
+ * settle `$pinnedSessionIds` (and its guard) or a pre-PATCH list page resurrects the old value.
+ * Unknown or distinct install ids stay false: only a positive shared identity widens the scope.
+ */
+function ownedByPinScopeForInstall(
+  row: SessionInfo,
+  installIdOf?: (connectionId: string) => string | undefined,
+  portalOwner?: string
+): boolean {
+  if (ownedByPinScope(row, portalOwner)) {
+    return true
+  }
+
+  if (!installIdOf) {
+    return false
+  }
+
+  const installId = installIdOf(rowConnectionId(row, portalOwner))?.trim()
+
+  return Boolean(installId && installId === installIdOf(ambientConnectionOwner())?.trim())
+}
+
 function loadedSessionRows(): SessionInfo[] {
   return [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get(), ...portalSessionRows()].filter(row =>
     ownedByPinScope(row)
@@ -286,6 +458,10 @@ function rowsByPinId(rows: readonly SessionInfo[]): Map<string, SessionInfo> {
   const gateway = normalizeProfileKey($activeGatewayProfile.get())
 
   for (const row of rows) {
+    if (isSidebarSnapshotRow(row)) {
+      continue
+    }
+
     const pinId = sessionPinId(row)
     const existing = byId.get(pinId)
 
@@ -320,19 +496,32 @@ function applyRowPinned(
   pinned: boolean,
   profile?: null | string,
   markMatching = false,
-  connectionId?: null | string
+  connectionId?: null | string,
+  installIdOf?: (connectionId: string) => string | undefined
 ): void {
   // Session ids are only unique per profile; when the write names its owner,
   // leave a same-id twin in another profile carrying its own server flag.
   const owner = profile == null ? null : normalizeProfileKey(profile)
   // A named owner fences the paint to that machine: the same chat can be cached
   // for the local pool and for a remote gateway, and one gateway's write must
-  // never flip the other's copy.
+  // never flip the other's copy. Two connections that reach ONE gateway (a
+  // direct address and an SSH route sharing an install id) are that same
+  // machine, so both copies learn the value (#HADESK-1258).
   const connection = connectionId?.trim()
     ? connectionId.trim() === 'local'
       ? 'local'
       : connectionId.trim()
     : undefined
+  const install = connection ? installIdOf?.(connection) : undefined
+  const matchesPinnedConnection = (row: SessionInfo, portalOwner?: string) => {
+    if (!connection) {
+      return ownedByPinScope(row, portalOwner)
+    }
+
+    const rowConnection = rowConnectionId(row, portalOwner)
+
+    return rowConnection === connection || Boolean(install && installIdOf?.(rowConnection) === install)
+  }
 
   const patchRows = (rows: SessionInfo[], portalOwner?: PortalSessionOwner): SessionInfo[] => {
     let changed = false
@@ -342,9 +531,7 @@ function applyRowPinned(
         typeof row.pinned !== 'boolean' ||
         (row.pinned === pinned && (!markMatching || (row as OptimisticSessionRow)[optimisticPin])) ||
         !sessionMatchesStoredId(row, pinId) ||
-        !(connection
-          ? rowConnectionId(row, portalOwner?.connectionId) === connection
-          : ownedByPinScope(row, portalOwner?.connectionId)) ||
+        !matchesPinnedConnection(row, portalOwner?.connectionId) ||
         (owner != null && normalizeProfileKey(row.profile) !== owner)
       ) {
         return row
@@ -365,22 +552,81 @@ function applyRowPinned(
   patchPortalSessionRows(patchRows)
 }
 
+function trimmed(value?: null | string): string {
+  return value?.trim() || ''
+}
+
+function resolveLockedPinRoute(intent: PinIntent) {
+  const connectionId = trimmed(intent.connectionId) || null
+  const profile = normalizeProfileKey(trimmed(intent.profile))
+  const scope: ProfileScope = connectionId
+    ? { connectionId, profile }
+    : { connectionId: null, pinnedRoute: true, profile }
+
+  return {
+    connectionId: connectionId ?? undefined,
+    effectiveConnectionId: connectionId,
+    ownerPin: {} as { connectionId?: string; profile?: string },
+    profile,
+    resolvedProfile: profile,
+    scope
+  }
+}
+
+function resolvePinWriteRoute(id: string, row: SessionInfo | undefined, intent?: PinIntent) {
+  if (intent?.routeLocked) {
+    return resolveLockedPinRoute(intent)
+  }
+
+  const profile = trimmed(intent?.profile) || trimmed(row?.profile) || undefined
+  const connectionId = trimmed(intent?.connectionId) || trimmed(row?.connection_id) || undefined
+  const scopeConnectionId = connectionId || trimmed($connection.get()?.connectionId) || null
+  const requestProfile = profile || (scopeConnectionId ? $activeGatewayProfile.get() : getApiRequestProfile())
+  const ownerPin = scopeConnectionId ? {} : sessionMutationOwnerPin(id, requestProfile || undefined)
+  const effectiveConnectionId =
+    scopeConnectionId || trimmed(ownerPin.connectionId) || trimmed(getApiRequestConnection()) || null
+  const resolvedProfile = normalizeProfileKey(trimmed(ownerPin.profile) || requestProfile)
+  const scope: ProfileScope = scopeConnectionId
+    ? { connectionId: scopeConnectionId, profile: resolvedProfile }
+    : profile
+
+  return { connectionId, effectiveConnectionId, ownerPin, profile, resolvedProfile, scope }
+}
+
 /** PATCH the flag, guarding reads against pages that predate the write. */
-function writePin(id: string, pinned: boolean, profile?: null | string, connectionId?: null | string): Promise<void> {
-  const ownerConnectionId =
-    connectionId?.trim() || $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || null
-  const resolvedProfile = normalizeProfileKey(profile || $activeGatewayProfile.get())
+function writePin(id: string, pinned: boolean, row: SessionInfo | undefined, intent?: PinIntent): Promise<void> {
+  const { connectionId, effectiveConnectionId, ownerPin, profile, resolvedProfile, scope } = resolvePinWriteRoute(
+    id,
+    row,
+    intent
+  )
+  // A pin can predate its row, and bare writes follow sessionMutationOwnerPin. Freeze the effective route at
+  // first dispatch so a retry hits the same target after a profile switch or owner-hint change.
+  if (
+    intent &&
+    (!intent.routeLocked || intent.profile !== resolvedProfile || intent.connectionId !== effectiveConnectionId)
+  ) {
+    updatePinIntent(
+      id,
+      { ...intent, profile: resolvedProfile, connectionId: effectiveConnectionId, routeLocked: true },
+      { onlyRev: intent.rev }
+    )
+  }
+
   $sessionPinWriteIntent.set({
     id,
-    connectionId: ownerConnectionId,
+    connectionId: effectiveConnectionId || ambientOwnerConnectionId() || null,
     profile: resolvedProfile,
     value: pinned
   })
-  unconfirmed.set(id, { at: Date.now(), value: pinned })
-  applyRowPinned(id, pinned, profile, false, connectionId)
-
-  const scopeConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ''
-  const scope = scopeConnectionId ? { connectionId: scopeConnectionId, profile: resolvedProfile } : profile
+  unconfirmed.set(id, { at: Date.now(), profile: normalizeProfileKey(resolvedProfile), value: pinned })
+  applyRowPinned(
+    id,
+    pinned,
+    ownerPin.profile ? resolvedProfile : profile,
+    false,
+    ownerPin.connectionId ? effectiveConnectionId : connectionId
+  )
 
   const generation = scopeGeneration
 
@@ -611,12 +857,7 @@ function sendUnpin(id: string, intent: PinIntent): void {
   const row = loadedRowFor(id)
   inflight.set(id, intent.rev)
 
-  void writePin(
-    id,
-    false,
-    intent.profile ?? row?.profile ?? profileFor(id),
-    intent.connectionId ?? row?.connection_id
-  ).then(
+  void writePin(id, false, row, intent).then(
     () => settleIntent(id, intent.rev, scope, generation),
     (error: unknown) => {
       if (isSessionNotFoundError(error)) {
@@ -643,7 +884,7 @@ function flushPendingPins(intents: PinIntents): void {
     const intent = intents[id]?.pinned ? intents[id] : undefined
 
     // Settled meanwhile (another window's acknowledged write cleared the intent): a cache now.
-    if (!intent && !legacy.has(id)) {
+    if (!intent && !needsPinMigration(row)) {
       unverified.add(id)
 
       continue
@@ -655,10 +896,8 @@ function flushPendingPins(intents: PinIntents): void {
     const rev = intent?.rev
 
     // The owner recorded with the pin, not whichever same-id row resolved first.
-    void writePin(id, true, intent?.profile ?? row.profile, intent?.connectionId ?? row.connection_id).then(
+    void writePin(id, true, row, intent).then(
       () => {
-        legacy.delete(id)
-
         if (rev !== undefined) {
           settleIntent(id, rev, scope, generation)
         }
@@ -758,10 +997,9 @@ function reconcileInner(): void {
     const row = loadedRowFor(id)
 
     // A backend predating the flag has no opinion to wait for: migrate the local pin.
-    if (row && typeof row.pinned !== 'boolean') {
+    if (row && needsPinMigration(row)) {
       unverified.delete(id)
       pending.add(id)
-      legacy.add(id)
       countLocalToggle(id)
     }
   }
@@ -829,16 +1067,51 @@ export function resetSessionPinMirror(): void {
  * unpinning a pin whose session is gone, so the reconcile listener (fired
  * synchronously by `unpinSession`) doesn't re-PATCH the dead id — which would
  * produce exactly the 404 the prune exists to remove.
+ *
+ * `captured` bounds the journal clear to the edit observed before the request:
+ * the journal is shared across profiles, so a same-lineage-root edit made for
+ * another profile, or a newer revision written while the request was out, is
+ * not this deletion's to drop.
  */
-export function forgetPinSyncState(id: string): void {
+export function forgetPinSyncState(id: string, captured?: CapturedPinSync): void {
+  if (!captured) {
+    mirrored.delete(id)
+    pending.delete(id)
+    unverified.delete(id)
+    inflight.delete(id)
+    updatePinIntent(id, null)
+    unconfirmed.delete(id)
+    // Dropped here, quietly: the prune's own removal that follows is no unpin to send.
+    dropPinnedSession(id)
+
+    return
+  }
+
+  const edit = readPinIntents(captured.scope)[id]
+  const unchanged = Boolean(edit && captured.intents[id]?.rev === edit.rev && captured.matches(edit))
+
+  // The live bookkeeping now describes another gateway, or the deleted row was never the pin
+  // scope's. Settle only the captured gateway's own journal; B's pin set and guards stay.
+  if (captured.generation !== scopeGeneration || !captured.owned) {
+    if (edit && unchanged) {
+      updatePinIntent(id, null, { onlyRev: edit.rev, scope: captured.scope })
+    }
+
+    return
+  }
+
+  // Another profile's edit, or a newer one written while the request was out, owns this id's
+  // bookkeeping too: leaving it alone keeps its pending PATCH and pin in place.
+  if (edit && !unchanged) {
+    return
+  }
+
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
   inflight.delete(id)
-  updatePinIntent(id, null)
+  updatePinIntent(id, null, edit ? { onlyRev: edit.rev, scope: captured.scope } : { scope: captured.scope })
   unconfirmed.delete(id)
-  legacy.delete(id)
-  // Dropped here, quietly: the prune's own removal that follows is no unpin to send.
   dropPinnedSession(id)
 }
 
@@ -855,9 +1128,17 @@ export function forgetPinSyncState(id: string): void {
  * the profile, not when the id resolves to a same-id chat in another profile.
  * The caller skips a write a newer local toggle superseded.
  */
-export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
+export function settleRemotePinWrite(
+  row: SessionInfo,
+  pinned: boolean,
+  captured?: Pick<CapturedPinEdits, 'intents' | 'matches'>,
+  installIdOf?: (connectionId: string) => string | undefined
+): void {
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
+  const intents = captured?.intents ?? readPinIntents()
+  const matches = (edit: PinIntent) =>
+    matchesPinOwner(edit, effectiveSidebarOwner(row), installIdOf) || Boolean(captured?.matches(edit))
   // Pins omit the profile: an id that resolves to a same-id chat in another
   // profile is that chat's pin, not this one's.
   const ownedHere = (id: string) => {
@@ -872,8 +1153,8 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
   // PATCHed: leaving the stale `pinned: true` behind makes the chat return to
   // Pinned the moment the caller's 10 s guard expires. Paint strictly under the
   // row's own (connection, profile) and touch no bookkeeping.
-  if (!ownedByPinScope(row) || !ownedHere(pinId)) {
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+  if (!ownedByPinScopeForInstall(row, installIdOf) || !ownedHere(pinId)) {
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row), installIdOf)
 
     return
   }
@@ -893,16 +1174,19 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
     for (const id of new Set([...ids, pinId])) {
       pending.delete(id)
       unverified.delete(id)
-      unconfirmed.set(id, { at: Date.now(), value: pinned })
-      // The sidebar's write carried the latest intent; an older one must not replay over it.
+      unconfirmed.set(id, { at: Date.now(), profile, value: pinned })
+
       inflight.delete(id)
-      updatePinIntent(id, null)
+      const edit = intents[id]
+      if (edit && matches(edit)) {
+        updatePinIntent(id, null, { onlyRev: edit.rev })
+      }
     }
 
     // Loaded rows already showing the value are marked too: a row cached
     // before this write is no confirmation of it, so only a later real page
     // releases the guard.
-    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row))
+    applyRowPinned(pinId, pinned, row.profile, true, rowConnectionId(row), installIdOf)
 
     // The mirror matches what the backend now has, so the push pass sends
     // nothing, now or once the row loads.

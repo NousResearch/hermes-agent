@@ -30,8 +30,17 @@
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* 0s, not 0.01ms: transition-property defaults to `all`, so a non-zero duration turns on
+       `transition: all` for EVERY element and each tab switch (visibility/opacity flip on a
+       whole pane) pays for it (~3-5x main-thread time). See #146383. */
+    transition-duration: 0s !important;
     scroll-behavior: auto !important;
+  }
+
+  /* Elements with an explicit transition utility keep a near-zero (not zero) duration so
+     `transitionend` still fires (e.g. generated-image-result unmounts its canvas on it). */
+  [class*='transition'] {
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -430,6 +439,9 @@
        mode, nudged down in dark so a widget settles into the transcript
        instead of glowing above it (see the `.dark` override). */
     --ui-widget-surface-background: var(--ui-bg-editor);
+    /* Catalog Plugin/Skill badges (HADESK-1188): a quiet tile darker than the card carrying it,
+       in both themes, so the type never reads as an Install/Installed state. */
+    --ui-surface-type-badge: color-mix(in srgb, #000 7%, transparent);
     --ui-chat-bubble-background: color-mix(
       in srgb,
       var(--theme-bubble-seed) var(--theme-mix-bubble),
@@ -655,6 +667,7 @@
        touch — still clearly a surface, no longer the brightest thing in the
        transcript. Derived from the card so every skin follows its own seed. */
     --ui-widget-surface-background: color-mix(in srgb, var(--ui-bg-editor) 88%, #000);
+    --ui-surface-type-badge: color-mix(in srgb, #000 32%, transparent);
   }
 
   /* ── Window glass (Settings → Appearance → Window Translucency: Glass) ──
@@ -2358,6 +2371,19 @@ body.guest-pointer-lock :is(webview, iframe) {
   min-height: 2.375rem;
 }
 
+/* Thread parked above the bottom: ghost the composer content and the status
+   tray until the dock is hovered or holds focus. The flag is an attribute on the
+   dock (set imperatively on scroll), so scroll frames never re-render the card. */
+[data-slot='composer-dock'][data-thread-scrolled-up] [data-slot='composer-fade'],
+[data-slot='composer-dock'][data-thread-scrolled-up] [data-slot='status-stack-content'] {
+  opacity: 0.3;
+}
+
+[data-slot='composer-dock']:is(:hover, :focus-within) [data-slot='composer-fade'],
+[data-slot='composer-dock']:is(:hover, :focus-within) [data-slot='status-stack-content'] {
+  opacity: 1;
+}
+
 [data-slot='composer-rich-input'] {
   color: var(--ui-text-primary);
   font-size: var(--conversation-text-font-size);
@@ -2532,7 +2558,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   background: transparent !important;
 }
 
-/* A bubble whose every part folded into its turn's "Worked for" line (turn-work-fold.tsx). */
+/* A bubble whose every part folded into a "Worked for" line (turn-work-fold.tsx). */
 [data-slot='aui_assistant-message-root']:has(> [data-slot='aui_work-folded-message']) {
   display: none;
 }
@@ -2644,6 +2670,28 @@ body.guest-pointer-lock :is(webview, iframe) {
   > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md)
   + :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure'], [data-slot='aui_turn-activity'], .aui-md) {
   margin-top: var(--turn-block-gap);
+}
+
+/* A "Worked for" line stands one block clear of what follows it (its opened rows, the answer) and of
+   what came before it, the same between two parts of a bubble and between two bubbles of a live turn. */
+[data-slot='aui_assistant-message-content'] > * + [data-slot='aui_turn-work-summary'] {
+  margin-top: var(--turn-block-gap);
+}
+
+[data-slot='aui_assistant-message-content'] > [data-slot='aui_turn-work-summary'] + * {
+  margin-top: var(--turn-block-gap);
+}
+
+/* Bubbles of a settled turn sit one block apart, so an opened line reads evenly whether the turn is
+   still in its live bubbles or history has folded it into one. */
+[data-slot='aui_response-group'] > * + [data-slot='aui_turn-work-summary'],
+[data-slot='aui_response-group'] > [data-slot='aui_turn-work-summary'] ~ [data-slot='aui_assistant-message-root'] {
+  margin-top: calc(var(--turn-block-gap) - var(--scaffold-block-gap));
+}
+
+/* The line is the only way back to a turn's work, so its chevron shows at rest. */
+[data-slot='aui_turn-work-summary'] > [data-slot='disclosure-row'] {
+  --disclosure-caret-rest: 0.8;
 }
 
 /* Except prose ↔ prose: one reading column that happens to arrive as several

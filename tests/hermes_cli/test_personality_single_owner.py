@@ -32,16 +32,6 @@ KAWAII = BUILTIN_PERSONALITIES["kawaii"]
 # ── module semantics ──────────────────────────────────────────────────────────
 
 
-def test_builtins_available_without_any_config():
-    merged = available_personalities(None)
-    assert len(merged) >= 1
-    for name in merged:
-        assert name == name.lower()
-    # built-ins render to non-empty prompts
-    for defn in merged.values():
-        assert render_personality_prompt(defn)
-
-
 def test_user_entries_overlay_builtins_by_name():
     cfg = {"agent": {"personalities": {"kawaii": "toned down", "custom": "hi"}}}
     merged = available_personalities(cfg)

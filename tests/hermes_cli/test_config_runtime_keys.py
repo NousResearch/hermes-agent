@@ -121,6 +121,16 @@ def test_setting_half_an_aggregator_slot_says_the_default_runs_until_it_is_compl
     assert resolve_moa_preset(load_config()["moa"], "review.v2")["aggregator"] == dict([first, second])
 
 
+def test_an_unescaped_dotted_preset_name_still_gets_the_dropped_slot_warning(hermes_home, capsys):
+    slot = {"provider": "openrouter", "model": "test/actor"}
+    _write_config(hermes_home, {"moa": {"presets": {
+        "review.v2": {"reference_models": [slot]}, "other": {"aggregator": {"model": "test/unrelated"}}}}})
+
+    set_config_value("moa.presets.review.v2.aggregator.model", "test/judge")
+    out = capsys.readouterr().out
+    assert "'review.v2' ignores its aggregator" in out and "other" not in out
+
+
 @pytest.mark.parametrize("key", [
     pytest.param("moa.presets.default.fanoutt", id="field-typo"),
     pytest.param("moa.presets.review.reference_timeot", id="field-typo-custom"),

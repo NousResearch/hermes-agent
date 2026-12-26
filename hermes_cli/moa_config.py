@@ -207,21 +207,33 @@ def validate_moa_payload(raw: Any) -> list[str]:
     return problems
 
 
+def _slot_names(*slots: dict[str, str]) -> str:
+    return ", ".join(f"{slot['provider']}:{slot['model']}" for slot in slots)
+
+
 def dropped_slot_notices(moa: Any, only_preset: str | None = None) -> list[str]:
     """One line per configured slot of ``moa.presets`` that ``_normalize_preset`` drops, naming what
     runs in its place. A slot nobody configured is not a problem: its default is the documented value."""
     presets = moa.get("presets") if isinstance(moa, dict) else None
+    # Keyed as ``normalize_moa_config`` keys them, so a padded name finds the preset that runs.
+    by_name = {str(name or "").strip(): preset for name, preset in presets.items()} if isinstance(presets, dict) else {}
     notices: list[str] = []
-    for name, preset in (presets.items() if isinstance(presets, dict) else ()):
-        if not isinstance(preset, dict) or (only_preset is not None and str(name) != only_preset):
+    for name, preset in by_name.items():
+        if not name or not isinstance(preset, dict) or (only_preset is not None and name != only_preset.strip()):
             continue
-        fix = f"Give it both a provider and a model, or run `hermes moa configure {shlex.quote(str(name))}`."
-        problem = _slot_problem(preset["aggregator"]) if preset.get("aggregator") else None
+        fix = f"Give it both a provider and a model, or run `hermes moa configure {shlex.quote(name)}`."
+        problem = _slot_problem(preset["aggregator"]) if preset.get("aggregator") is not None else None
         if problem:
-            fallback = f"{DEFAULT_MOA_AGGREGATOR['provider']}:{DEFAULT_MOA_AGGREGATOR['model']}"
+            fallback = _slot_names(DEFAULT_MOA_AGGREGATOR)
             notices.append(f"⚠ MoA preset '{name}' ignores its aggregator ({problem}) and uses {fallback}. {fix}")
-        problems = [_slot_problem(slot) for slot in _reference_slots(preset.get("reference_models"))]
-        outcome = "uses the default reference models" if all(problems) else "runs without it"
+        raw_refs = preset.get("reference_models")
+        problems = [_slot_problem(slot) for slot in _reference_slots(raw_refs)]
+        defaults = f"uses the default reference models ({_slot_names(*DEFAULT_MOA_REFERENCE_MODELS)})"
+        if raw_refs and not problems:
+            notices.append(
+                f"⚠ MoA preset '{name}' ignores its reference_models (must be a list of objects with 'provider' "
+                f"and 'model') and {defaults}. {fix}")
+        outcome = defaults if all(problems) else "runs without it"
         notices.extend(
             f"⚠ MoA preset '{name}' ignores reference model {index} ({problem}) and {outcome}. {fix}"
             for index, problem in enumerate(problems, start=1) if problem)
@@ -233,7 +245,11 @@ def config_set_slot_notice(user_config: dict[str, Any], parts: list[str]) -> str
     A warning, not a refusal: provider and model are separate keys, so one is always written first."""
     if parts[:2] != ["moa", "presets"]:
         return ""
-    return "\n".join(dropped_slot_notices(user_config.get("moa"), parts[2] if len(parts) > 2 else None))
+    from hermes_cli.config import _greedy_literal_match
+    moa = user_config.get("moa")
+    # An unescaped dotted name was written to the preset this match finds, not to ``parts[2]``.
+    match = _greedy_literal_match(moa.get("presets"), parts[2:]) if isinstance(moa, dict) else None
+    return "\n".join(dropped_slot_notices(moa, match[0] if match else None))
 
 
 def _normalize_preset(raw: Any) -> dict[str, Any]:

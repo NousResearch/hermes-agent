@@ -79,7 +79,12 @@ class CLITuiRuntimeMixin:
             self._drain_process_notifications("cli-idle")  # adopts the admission on its message.start
         item = hold.take_gateway_turn(self._pending_input)
         if item is not None:
-            return hold, item
+            from hermes_cli.cli_loops_mixin import AutomaticPrompt
+            if isinstance(hold.item, AutomaticPrompt):
+                return hold, item
+            # Back in line while that turn runs: what the user queues meanwhile must land behind it.
+            self._mutate_pending_input(lambda items: [hold.item, *items])  # ty: ignore[missing-attribute]
+            return None, item
         if hold.done():
             return None, hold.item
         time.sleep(0.05)
@@ -116,6 +121,8 @@ class CLITuiRuntimeMixin:
         from cli import _DIM, _PASTE_REF_RE, _RST, _cprint, _detect_file_drop, _looks_like_slash_command, _strip_leaked_bracketed_paste_wrappers, _strip_leaked_terminal_responses_with_meta
         from agent.completion_notices.rendering import TimelineNotification
         from hermes_cli.cli_loops_mixin import AutomaticPrompt, SubmittedPrompt
+        from hermes_cli.gateway_queue import join_queued_prompts
+        user_input = join_queued_prompts(self, user_input)
         original = user_input[0] if isinstance(user_input, tuple) else user_input
         original = getattr(original, "text", original)
         automatic = original if isinstance(original, AutomaticPrompt) else None
@@ -123,6 +130,8 @@ class CLITuiRuntimeMixin:
         user_input, is_voice_input, is_seeded_query = self._tui_unwrap_input(user_input)
         if not user_input:
             return
+        literal = isinstance(original, SubmittedPrompt) and original.literal
+        is_seeded_query = is_seeded_query or literal
         notification_preview = user_input if isinstance(user_input, TimelineNotification) else None
         self._status_bar_suppressed_after_resize = False  # input ends post-resize suppression
 
@@ -179,6 +188,8 @@ class CLITuiRuntimeMixin:
 
         if isinstance(user_input, str) and _PASTE_REF_RE.search(user_input):
             user_input = self._expand_paste_references(user_input)
+        if literal:  # chat() may put it back in line: it must come back as text
+            user_input = SubmittedPrompt(user_input, submitted_at=original.submitted_at, literal=True)
         _cprint("")
         self._print_user_message_preview(notification_preview or user_input)
 

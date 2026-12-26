@@ -649,6 +649,81 @@ def test_probe_slash_command_typed_after_queue_runs_after_it():
         conn.close()
 
 
+def test_prompts_queued_after_a_command_run_after_it_even_when_queued_during_the_turn_before_it():
+    """X, then ``/clear`` queued during a turn; while X's turn runs the user queues two more prompts. The
+    owner would start them the moment X settles, in the chat ``/clear`` is about to wipe."""
+    from tests.hermes_cli.test_gateway_agent import SID, frame
+    from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli
+    conn, client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        state = conn.state(SID)
+        state.queued_inputs["adm-q"] = TEXT
+        row = {"admission_id": "adm-q", "status": "queued", "sequence": 2, "text": TEXT}
+        state.apply_event("session.info", {"running": True, "pending": [row]})
+        cli._pending_input.put("/clear")
+        processed, stop = _run_loop(cli, 4)
+        record = cli._tui_process_one_input
+
+        def one(item):
+            if str(item) == TEXT:
+                cli._agent_running = True
+                _queue_command(cli, cli._queue_enqueue, "third")
+                _queue_command(cli, cli._queue_enqueue, "fourth")
+                cli._agent_running = False
+                state.queued_inputs.pop("adm-q")
+            record(item)
+        cli._tui_process_one_input = one
+
+        async def put():
+            await client.events.put(frame("message.start", {}, admission="adm-q"))
+        asyncio.run_coroutine_threadsafe(put(), conn.loop).result(5)
+        stop(5)
+        assert [str(item) for _, item in processed] == [TEXT, "/clear", "third", "fourth"]
+        assert "prompt.submit" not in [method for method, _ in client.calls]
+    finally:
+        conn.close()
+
+
+def test_plain_prompts_waiting_here_run_as_one_message_up_to_the_next_command():
+    from hermes_cli.cli_loops_mixin import SubmittedPrompt
+    from hermes_cli.gateway_queue import join_queued_prompts
+    from tests.hermes_cli.test_gateway_tools_notify import _connected, _idle_cli
+    conn, _client = _connected()
+    try:
+        cli = _idle_cli(conn)
+        cli._pending_resume_sessions = None
+        for item in ("two", "/help", "three", ("look", ["a.png"]), "four"):
+            cli._pending_input.put(SubmittedPrompt(item) if isinstance(item, str) else item)
+        ran, item = [], SubmittedPrompt("one")
+        while item is not None:
+            ran.append(join_queued_prompts(cli, item))
+            item = None if cli._pending_input.empty() else cli._pending_input.get_nowait()
+        assert ran == ["one\n\ntwo", "/help", "three", ("look", ["a.png"]), "four"]
+
+        # Text queued as a prompt stays text here too, as in the gateway's queue; what was typed as a command runs.
+        sent, shell, slash = [], [], []
+        for attr, value in {"_typed_voice_stop": lambda t: False, "_turn_summary_begin": lambda: None,
+                            "_tui_after_turn": lambda **kw: None, "_app": SimpleNamespace(invalidate=lambda: None),
+                            "handle_bang_shell": lambda t: t.startswith("!") and not shell.append(t),
+                            "_tui_run_slash_input": slash.append, "chat": lambda m, **kw: sent.append(m)}.items():
+            setattr(cli, attr, value)
+        cli._agent_running = True
+        cli._pending_input.put(SubmittedPrompt("/clear now"))
+        for text in ("!echo CELL\n# two", "Explain this cell"):
+            _queue_command(cli, cli._queue_enqueue, text)
+        cli._pending_input.put(SubmittedPrompt("!echo TYPED"))
+        for command in ("/queue add /help LITERAL", "/queue edit 5 /help EDITED", "/queue add last"):
+            _queue_command(cli, cli._cmd_queue, command)
+        cli._agent_running = False
+        while not cli._pending_input.empty():
+            cli._tui_process_one_input(cli._pending_input.get_nowait())
+        assert sent == ["!echo CELL\n# two\n\nExplain this cell", "/help EDITED", "last"]
+        assert (slash, shell) == (["/clear now"], ["!echo TYPED"])
+    finally:
+        conn.close()
+
+
 @pytest.mark.parametrize("pending, running", [
     ([{"admission_id": "adm-0", "status": "unknown", "sequence": 1, "text": "lost"},
       {"admission_id": "adm-q", "status": "queued", "sequence": 2, "text": TEXT}], False),

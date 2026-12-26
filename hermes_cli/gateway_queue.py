@@ -113,6 +113,46 @@ def published_queue(cli, store) -> list[str]:
     return [str(row.get("text") or "") for row in rows if row.get("status") == "queued"] + fresh
 
 
+def _is_owner_turn(item) -> bool:
+    """An entry of ``_pending_input`` that stands for a turn the owner is running now."""
+    from agent.completion_notices.rendering import TimelineNotification
+    return bool(getattr(item, "admission_id", None)) or isinstance(item, TimelineNotification)
+
+
+def local_input_waits(cli) -> bool:
+    """The user already queued something only this process can run (a slash or ``!`` command, a message
+    with images). The owner starts its FIFO as soon as the turn ends, so a prompt queued after it must
+    wait behind it here. Automatic prompts never count: queued user input goes before them."""
+    from hermes_cli.cli_loops_mixin import AutomaticPrompt
+    return any(not _is_owner_turn(item) and not isinstance(item, AutomaticPrompt)
+               for item in cli._pending_input_items())
+
+
+def join_queued_prompts(cli, item):
+    """``item`` plus the plain prompts queued right behind it, as one message (the owner joins its own
+    FIFO the same way, ``gateway.session_queue_batch``). Commands, images and dropped files end the run."""
+    from cli import _detect_file_drop
+    from hermes_cli.cli_loops_mixin import SubmittedPrompt
+
+    def plain(entry):
+        # A leading ``/`` always runs alone, as in the owner's FIFO (which reads its own commands there).
+        return isinstance(entry, SubmittedPrompt) and not entry.lstrip().startswith("/") and (entry.literal or not (
+            cli._pending_resume_sessions  # a typed bare number may answer the /resume list
+            or entry.startswith("!") or _detect_file_drop(entry)))
+    if not plain(item):
+        return item
+    parts = [item]
+
+    def take(items):
+        while items and plain(items[0]):
+            parts.append(items.pop(0))
+        return items
+    cli._mutate_pending_input(take)
+    if len(parts) == 1:
+        return item
+    return SubmittedPrompt("\n\n".join(parts), submitted_at=item.submitted_at, literal=True)
+
+
 # How long the input loop holds a local input behind this viewer's own ``/queue`` admission at most.
 OWN_QUEUE_HOLD_S = 2.0
 
@@ -173,12 +213,11 @@ class OwnQueueHold:
     def take_gateway_turn(self, pending):
         """Pop a turn the owner is running now (an adopted admission, a notification header) from the
         head of ``_pending_input``: those run before the held item, typed items stay behind it."""
-        from agent.completion_notices.rendering import TimelineNotification
         with pending.mutex:
             if not pending.queue:
                 return None
             head = pending.queue[0]
-            if not (getattr(head, "admission_id", None) or isinstance(head, TimelineNotification)):
+            if not _is_owner_turn(head):
                 return None
             pending.queue.popleft()
             pending.unfinished_tasks = max(0, pending.unfinished_tasks - 1)

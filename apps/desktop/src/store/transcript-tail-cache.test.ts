@@ -70,6 +70,137 @@ describe('transcript tail cache', () => {
     expect(window.localStorage.getItem('hermes.transcript-tail.v2:sess-bad')).toBeNull()
   })
 
+  it('drops sealed tool calls without results from a persisted tail', () => {
+    const poisoned = {
+      messages: [
+        {
+          id: 'assistant-stale',
+          role: 'assistant',
+          parts: [
+            { type: 'text', text: 'Keep the reply.' },
+            {
+              type: 'tool-call',
+              toolCallId: 'call-lost',
+              toolName: 'terminal',
+              args: {},
+              argsText: '{}',
+              completedAt: 2
+            }
+          ]
+        }
+      ],
+      savedAt: Date.now()
+    }
+
+    window.localStorage.setItem('hermes.transcript-tail.v2:sess-stale-tool', JSON.stringify(poisoned))
+
+    const loaded = loadTranscriptTail('sess-stale-tool')
+
+    expect(loaded).toHaveLength(1)
+    expect(loaded?.[0].parts).toEqual([{ type: 'text', text: 'Keep the reply.' }])
+  })
+
+  it('self-evicts a persisted tail that is only an unavailable tool call', () => {
+    const poisoned = {
+      messages: [
+        {
+          id: 'assistant-only-tool',
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'call-lost',
+              toolName: 'terminal',
+              args: {},
+              argsText: '{}',
+              completedAt: 2
+            }
+          ]
+        }
+      ],
+      savedAt: Date.now()
+    }
+
+    window.localStorage.setItem('hermes.transcript-tail.v2:sess-only-tool', JSON.stringify(poisoned))
+
+    expect(loadTranscriptTail('sess-only-tool')).toBeNull()
+    expect(window.localStorage.getItem('hermes.transcript-tail.v2:sess-only-tool')).toBeNull()
+  })
+
+  it('keeps a user-interrupted tool call in the persisted tail', () => {
+    const interrupted = {
+      id: 'assistant-stopped',
+      role: 'assistant',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-stop',
+          toolName: 'terminal',
+          args: {},
+          argsText: '{}',
+          completedAt: 2,
+          interrupted: true
+        }
+      ]
+    } as ChatMessage
+
+    saveTranscriptTail('sess-interrupted', [interrupted])
+
+    const loaded = loadTranscriptTail('sess-interrupted')
+
+    expect(loaded).toHaveLength(1)
+    expect(loaded?.[0].parts).toMatchObject([{ interrupted: true, toolCallId: 'call-stop' }])
+  })
+
+  it('does not cache a settled tail that still contains unavailable tool parts', () => {
+    saveTranscriptTail('sess-incomplete', [msg('before')])
+
+    const incomplete = {
+      id: 'assistant-incomplete',
+      role: 'assistant',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-lost',
+          toolName: 'terminal',
+          args: {},
+          argsText: '{}',
+          completedAt: 2
+        }
+      ]
+    } as ChatMessage
+
+    saveTranscriptTail('sess-incomplete', [incomplete])
+
+    expect(loadTranscriptTail('sess-incomplete')).toBeNull()
+  })
+
+  it('only rejects an unavailable tool call inside the bounded tail it would write', () => {
+    const stale = {
+      id: 'assistant-old',
+      role: 'assistant',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call-old',
+          toolName: 'terminal',
+          args: {},
+          argsText: '{}',
+          completedAt: 2
+        }
+      ]
+    } as ChatMessage
+    const tail = Array.from({ length: 40 }, (_, index) => msg(`fresh-${index}`))
+
+    saveTranscriptTail('sess-old-poison', [stale, ...tail])
+
+    const loaded = loadTranscriptTail('sess-old-poison')
+
+    expect(loaded).toHaveLength(40)
+    expect(loaded?.[0].id).toBe('fresh-0')
+    expect(loaded?.[39].id).toBe('fresh-39')
+  })
+
   it('drops a deleted session and wipes everything on a gateway re-home', () => {
     saveTranscriptTail('sess-1', [msg('a')])
     saveTranscriptTail('sess-2', [msg('b')])

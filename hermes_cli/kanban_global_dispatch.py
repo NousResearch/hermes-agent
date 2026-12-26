@@ -19,12 +19,41 @@ protective, never less), claims stay atomic through
 :func:`hermes_cli.kanban_db_dispatch._dispatch_lane_task`, and the tick hook
 fires once for the aggregated result. Pure SQL + the existing spawn
 machinery; no model calls.
+
+Admission and fault policy (hardening):
+
+* **Lock/cap admission.** A board whose dispatch lock is contended collects
+  no candidates here (its lock owner works it), but its running workers still
+  count against ``max_in_progress`` and the per-profile cap — the budget is
+  host-wide, so ignoring a contended board's occupancy would overspend the
+  cap. Occupancy is a point-in-time snapshot: a concurrent owner may claim
+  between the count and this sweep's spawns, the same bounded race every
+  legacy mixed-board tick has (``count_running_tasks_other_boards`` counts
+  other boards the same way).
+* **Review reservation.** One slot is held back for review only when a
+  review candidate can actually consume one this sweep (legacy
+  ``_any_spawnable_review`` parity); an unused reserved slot returns to the
+  ready lane instead of idling (work conservation).
+* **Per-board faults.** A board whose connect/reclaim/read raises is isolated:
+  recorded on ``DispatchResult.failed_boards``, logged once, skipped.
+  Corrupt-looking DBs are quarantined per fingerprint and retried after
+  ``CORRUPT_BOARD_RETRY_AFTER_SECONDS`` or on file change, mirroring the
+  legacy gateway quarantine. An unreadable board's occupancy fails open to 0
+  (legacy ``count_running_tasks_other_boards`` parity), so the host cap is
+  NOT unconditionally guaranteed while a board is unreadable — the documented
+  conservative behavior.
+* **Scope lifetime.** The whole machine flow — enumeration, locks, connect,
+  reclaim, candidate collection, spawn and the aggregate tick hook — runs
+  under the launch profile's secret scope and pin-first board resolution,
+  mirroring the legacy gateway tick; the hook still fires strictly after the
+  locks are released.
 """
 
 from __future__ import annotations
 
 import contextlib
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -93,44 +122,89 @@ def dispatch_all_once(
     one shared budget ordered ``priority DESC, created_at ASC`` with a
     deterministic ``(slug, id)`` tie-break. Returns ONE aggregated
     :class:`DispatchResult`; ``_fire_dispatch_tick_hook`` fires once with
-    ``board=None`` strictly after the locks are released.
+    ``board=None`` strictly after the locks are released. Per-board faults are
+    isolated and recorded on ``DispatchResult.failed_boards`` — see the module
+    docstring's admission and fault policy.
     """
     result = _kbd().DispatchResult()
-    boards = _active_boards()
+    # Dynamic attribute (not a DispatchResult field): the global sweep's
+    # per-board fault telemetry. Keeping it here leaves the 2710-line
+    # kanban_db_dispatch.py ratchet untouched.
+    result.failed_boards = []
+    with _secret_scope(), _kb.pin_first_board_resolution():
+        boards = _active_boards()
+        _sweep_boards(
+            boards, result,
+            spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
+            max_spawn=max_spawn, max_in_progress=max_in_progress,
+            failure_limit=failure_limit,
+            stale_timeout_seconds=stale_timeout_seconds,
+            default_assignee=default_assignee,
+            max_in_progress_per_profile=max_in_progress_per_profile,
+            reconcile_orphans=reconcile_orphans,
+        )
+        # Hook after the locks are released, still inside the launch-profile
+        # scope: a slow subscriber must never stall a sibling's tick, and its
+        # off-turn reads must resolve like the legacy tick's (#151126 parity).
+        _kb._fire_dispatch_tick_hook(result, board=None, dry_run=dry_run)
+    return result
+
+
+def _sweep_boards(
+    boards: list[tuple[str, str]],
+    result: DispatchResult,
+    *,
+    spawn_fn,
+    ttl_seconds: Optional[int],
+    dry_run: bool,
+    max_spawn: Optional[int],
+    max_in_progress: Optional[int],
+    failure_limit: int,
+    stale_timeout_seconds: int,
+    default_assignee: Optional[str],
+    max_in_progress_per_profile: Optional[int],
+    reconcile_orphans: bool,
+) -> None:
+    """Lock, connect, reclaim, budget, collect, consume — under the scopes
+    :func:`dispatch_all_once` installed. Never raises on a per-board fault."""
+    kbc = _kbc()
     conns: dict[str, sqlite3.Connection] = {}
+    locked: list[tuple[str, str]] = []
+    targets: list[tuple[str, str]] = []
     with contextlib.ExitStack() as stack:
-        included: list[tuple[str, str]] = []
         for slug, resolved in boards:
-            held = stack.enter_context(_kbc()._dispatch_tick_lock(Path(resolved)))
+            if not _quarantine_allows(slug, _board_fingerprint(resolved)):
+                continue  # legacy parity: a quarantined board is skipped this tick
+            targets.append((slug, resolved))
+            held = stack.enter_context(kbc._dispatch_tick_lock(Path(resolved)))
             if held:
-                included.append((slug, resolved))
+                locked.append((slug, resolved))
             else:
                 # Another dispatcher owns this board's lock: it is making
-                # progress there; this sweep simply does not include it.
+                # progress there. This sweep collects no candidates from it,
+                # but its running workers still count against the host budget.
                 result.skipped_locked = True
-        if included:
-            try:
-                conns = _connect_boards(included)
-                try:
-                    _run_sweep(
-                        conns, included, result,
-                        spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
-                        max_spawn=max_spawn, max_in_progress=max_in_progress,
-                        failure_limit=failure_limit,
-                        stale_timeout_seconds=stale_timeout_seconds,
-                        default_assignee=default_assignee,
-                        max_in_progress_per_profile=max_in_progress_per_profile,
-                        reconcile_orphans=reconcile_orphans,
-                    )
-                finally:
-                    for conn in conns.values():
-                        with contextlib.suppress(Exception):
-                            conn.close()
-            except Exception:
-                _log().exception("kanban global dispatch: sweep failed")
-                raise
-    _kb._fire_dispatch_tick_hook(result, board=None, dry_run=dry_run)
-    return result
+        try:
+            conns, faults = _connect_boards(targets)
+            for slug, exc in faults:
+                _note_board_fault(result, slug, exc)
+            # A board can lock yet fail connect: the sweep works the locked
+            # boards that actually have a connection (faults already recorded).
+            connected_locked = [pair for pair in locked if pair[0] in conns]
+            _run_sweep(
+                conns, connected_locked, result,
+                spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
+                max_spawn=max_spawn, max_in_progress=max_in_progress,
+                failure_limit=failure_limit,
+                stale_timeout_seconds=stale_timeout_seconds,
+                default_assignee=default_assignee,
+                max_in_progress_per_profile=max_in_progress_per_profile,
+                reconcile_orphans=reconcile_orphans,
+            )
+        finally:
+            for conn in conns.values():
+                with contextlib.suppress(Exception):
+                    conn.close()
 
 
 def run_daemon_tick(caps: dict, failure_limit: int, dispatch_once_fn, connect_fn):
@@ -175,21 +249,119 @@ def _active_boards() -> list[tuple[str, str]]:
     return boards
 
 
-def _connect_boards(included: list[tuple[str, str]]) -> dict[str, sqlite3.Connection]:
-    """One dedicated connection per included board, under the same scopes the
-    embedded dispatcher ticks use (env-pin-first path resolution + the
-    launch profile's secret scope, so ``get_secret`` works off-turn)."""
-    kb = _kb
+# ---------------------------------------------------------------------------
+# Corrupt-board quarantine (mirrors the legacy gateway's per-fingerprint
+# quarantine in kanban_watchers_dispatcher._KanbanDispatcher): a board whose
+# DB fails integrity checks is skipped until the file changes or the retry
+# timer expires, so one corrupt board neither aborts the sweep nor spams the
+# log every tick. Module state is process-local, like the legacy dict.
+# ---------------------------------------------------------------------------
+
+CORRUPT_BOARD_RETRY_AFTER_SECONDS = 300.0
+
+_QUARANTINED_BOARDS: dict[str, tuple[tuple[str, Optional[int], Optional[int]], float]] = {}
+
+_CORRUPT_DB_MARKERS = ("file is not a database", "database disk image is malformed")
+
+
+def reset_board_quarantine() -> None:
+    """Clear the quarantine registry (test isolation seam)."""
+    _QUARANTINED_BOARDS.clear()
+
+
+def _board_fingerprint(resolved: str) -> tuple:
+    """``(resolved_path, mtime_ns, size)`` — the legacy fingerprint shape."""
+    path = Path(resolved)
+    try:
+        stat = path.stat()
+    except OSError:
+        return (resolved, None, None)
+    return (resolved, stat.st_mtime_ns, stat.st_size)
+
+
+def _quarantine_allows(slug: str, fingerprint: tuple) -> bool:
+    """False while *slug* stays quarantined; lift (and log) otherwise."""
+    entry = _QUARANTINED_BOARDS.get(slug)
+    if entry is None:
+        return True
+    disabled_fingerprint, disabled_at = entry
+    age = time.monotonic() - disabled_at
+    if disabled_fingerprint == fingerprint and age < CORRUPT_BOARD_RETRY_AFTER_SECONDS:
+        return False
+    if disabled_fingerprint == fingerprint:
+        _log().info(
+            "kanban global dispatch: board %s database fingerprint unchanged "
+            "after %.0fs quarantine; retrying dispatch", slug, age,
+        )
+    else:
+        _log().info("kanban global dispatch: board %s database changed; retrying dispatch", slug)
+    _QUARANTINED_BOARDS.pop(slug, None)
+    return True
+
+
+def _quarantine_board(slug: str, fingerprint: tuple) -> None:
+    _QUARANTINED_BOARDS[slug] = (fingerprint, time.monotonic())
+
+
+def _is_corrupt_db_error(exc: Exception) -> bool:
+    if isinstance(exc, _kbc().KanbanDbCorruptError):
+        return True
+    return isinstance(exc, sqlite3.DatabaseError) and any(
+        marker in str(exc).lower() for marker in _CORRUPT_DB_MARKERS
+    )
+
+
+def _note_board_fault(result: DispatchResult, slug: str, exc: Exception) -> None:
+    """Record one isolated per-board fault (``(slug, reason)`` telemetry).
+
+    ``failed_boards`` is a dynamic attribute initialized by
+    :func:`dispatch_all_once`; ``getattr`` keeps the read off the dataclass
+    type that does not declare it.
+    """
+    getattr(result, "failed_boards", []).append((slug, f"{type(exc).__name__}: {exc}"))
+
+
+def _connect_boards(
+    targets: list[tuple[str, str]],
+) -> tuple[dict[str, sqlite3.Connection], list[tuple[str, Exception]]]:
+    """One connection per target board, isolated per board (fault policy).
+
+    A board whose connect raises (corrupt/unavailable DB) is recorded, logged
+    once and quarantined when the error looks like corruption; the healthy
+    boards keep their connections and the sweep continues. The caller closes
+    every connection returned. The secret scope and pin-first resolution are
+    installed by :func:`dispatch_all_once` for the whole flow, so connect
+    needs no scopes of its own.
+    """
+    kbc = _kbc()
     conns: dict[str, sqlite3.Connection] = {}
-    for slug, _resolved in included:
-        with kb.pin_first_board_resolution(), _secret_scope():
-            conns[slug] = _kbc().connect(board=slug)
-    return conns
+    faults: list[tuple[str, Exception]] = []
+    for slug, resolved in targets:
+        try:
+            conns[slug] = kbc.connect(board=slug)
+        except Exception as exc:  # health: allow BLE001 -- per-board fault isolation: one unreadable board must not abort the sweep; the corrupt path logs one actionable error, the rest logs the traceback
+            faults.append((slug, exc))
+            if _is_corrupt_db_error(exc):
+                _quarantine_board(slug, _board_fingerprint(resolved))
+                _log().error(
+                    "kanban global dispatch: board %s database %s is not a valid "
+                    "SQLite database; skipping this board until the file changes "
+                    "or the quarantine timer expires",
+                    slug, resolved,
+                )
+            else:
+                _log().exception("kanban global dispatch: board %s connect failed", slug)
+    return conns, faults
 
 
 @contextlib.contextmanager
 def _secret_scope():
-    """Best-effort gateway secret scope; a no-op where the gateway is absent."""
+    """Best-effort gateway secret scope; a no-op where the gateway is absent.
+
+    Installed by :func:`dispatch_all_once` around the WHOLE machine flow
+    (locks, connect, reclaim, collection, spawn and the aggregate hook), so
+    off-turn ``get_secret`` reads resolve like the legacy gateway tick's.
+    """
     try:
         from gateway.kanban_watchers_dispatcher import _default_profile_secret_scope
     except Exception:  # health: allow BLE001 -- no gateway importable means no secret scope to install (CLI/daemon context)
@@ -201,7 +373,7 @@ def _secret_scope():
 
 def _run_sweep(
     conns: dict[str, sqlite3.Connection],
-    included: list[tuple[str, str]],
+    locked: list[tuple[str, str]],
     result: DispatchResult,
     *,
     spawn_fn,
@@ -217,35 +389,46 @@ def _run_sweep(
 ) -> None:
     """Reclaim, budget, collect, order and consume — all under the board locks."""
     kbd = _kbd()
-    for slug, _resolved in included:
+    for slug, _resolved in locked:
         board_res = kbd.DispatchResult()
-        kbd._run_reclaim_phase(
-            conns[slug], board_res,
-            stale_timeout_seconds=stale_timeout_seconds,
-            failure_limit=failure_limit,
-            reconcile_orphans=reconcile_orphans,
-            board=slug,
-        )
+        try:
+            kbd._run_reclaim_phase(
+                conns[slug], board_res,
+                stale_timeout_seconds=stale_timeout_seconds,
+                failure_limit=failure_limit,
+                reconcile_orphans=reconcile_orphans,
+                board=slug,
+            )
+        except Exception as exc:  # health: allow BLE001 -- one board's reclaim fault must not abort the sweep
+            _log().exception("kanban global dispatch: board %s reclaim failed", slug)
+            _note_board_fault(result, slug, exc)
+            continue
         _merge_reclaim(result, board_res)
 
-    budget, headroom = _global_budget(conns, included, max_spawn, max_in_progress, result)
+    budget, headroom = _global_budget(conns, locked, max_spawn, max_in_progress, result)
     per_profile_cap, per_profile_running = _aggregate_profile_counts(
-        conns, included, max_in_progress_per_profile,
+        conns, max_in_progress_per_profile,
     )
     candidates = _collect_candidates(
-        conns, included, default_assignee, result, dry_run,
+        conns, locked, default_assignee, result, dry_run,
         per_profile_cap, per_profile_running,
     )
     ordered_ready, ordered_review = _order_candidates(candidates)
 
-    # Review reservation (global starvation guard): when spawnable review work
-    # exists and there is any budget, hold one slot back for it. NOT a priority
-    # bypass — within the review lane, priority ordering applies. The two lanes
-    # share ONE budget like legacy ``_dispatch_once_locked``: ready spends at
-    # most ``budget - 1`` here, review at most what ready did not consume.
+    # Review reservation (global starvation guard): hold one slot back ONLY
+    # when a review candidate can actually consume one this sweep — a row the
+    # lane loop would refuse (its board at ``max_spawn`` headroom) must not
+    # pin ``ready_budget`` to 0 (legacy ``_any_spawnable_review`` parity).
+    # NOT a priority bypass — within the review lane, priority ordering
+    # applies. The two lanes share ONE budget like legacy
+    # ``_dispatch_once_locked``: ready spends at most ``budget - 1`` here,
+    # review at most what ready did not consume.
     ready_budget = budget
-    if budget is not None and budget > 0 and ordered_review:
+    reserved = 0
+    if budget is not None and budget > 0 and ordered_review \
+            and _review_spendable(ordered_review, headroom):
         ready_budget = max(budget - 1, 0)
+        reserved = budget - ready_budget
 
     ready_used = _consume(
         ordered_ready, ready_budget, result, lane="ready",
@@ -253,7 +436,7 @@ def _run_sweep(
         failure_limit=failure_limit, per_profile_cap=per_profile_cap,
         per_profile_running=per_profile_running, headroom=headroom,
     )
-    _consume(
+    review_used = _consume(
         ordered_review,
         None if budget is None else max(budget - ready_used, 0),
         result, lane="review",
@@ -261,7 +444,35 @@ def _run_sweep(
         failure_limit=failure_limit, per_profile_cap=per_profile_cap,
         per_profile_running=per_profile_running, headroom=headroom,
     )
-    _checkpoint_wals(conns, included)
+    if reserved and budget is not None and review_used < reserved and ready_used < budget:
+        # Work conservation: review could not spend its reserved slot (claim
+        # race, spawn failure) — the unused budget returns to the ready lane
+        # instead of idling. Already-claimed rows fail atomically and skip.
+        _consume(
+            ordered_ready[ready_used:], budget - ready_used, result, lane="ready",
+            spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
+            failure_limit=failure_limit, per_profile_cap=per_profile_cap,
+            per_profile_running=per_profile_running, headroom=headroom,
+        )
+    _checkpoint_wals(conns, locked)
+
+
+def _review_spendable(
+    ordered_review: list,
+    headroom: dict[str, Optional[int]],
+) -> bool:
+    """True when any review candidate can actually consume a slot this sweep.
+
+    Mirrors the legacy ``_any_spawnable_review`` gate: a row :func:`_consume`
+    would refuse — its board at ``max_spawn`` headroom — cannot spend the
+    reservation. Profile, per-profile cap and respawn gates already ran at
+    collection time, so headroom is the only remaining refusal here.
+    """
+    for _key, slug, _conn, _lane, _row, _assignee in ordered_review:
+        room = headroom.get(slug)
+        if room is None or room > 0:
+            return True
+    return False
 
 
 def _merge_reclaim(total: DispatchResult, part: DispatchResult) -> None:
@@ -277,25 +488,30 @@ def _merge_reclaim(total: DispatchResult, part: DispatchResult) -> None:
 
 def _global_budget(
     conns: dict[str, sqlite3.Connection],
-    included: list[tuple[str, str]],
+    locked: list[tuple[str, str]],
     max_spawn: Optional[int],
     max_in_progress: Optional[int],
     result: DispatchResult,
 ) -> tuple[Optional[int], dict[str, Optional[int]]]:
     """``(spawn_budget, per-board max_spawn headroom)``; ``None`` = uncapped.
 
-    ``max_in_progress`` bounds the HOST: every included board's running tasks
-    count against it. ``max_spawn`` keeps its per-board semantics inside the
-    global budget. The memory-pressure guard applies once, globally.
+    ``max_in_progress`` bounds the HOST: every CONNECTED board's running
+    tasks count against it — including lock-contended boards, whose owners
+    are spawning from them right now, so excluding their occupancy would
+    overspend the cap. ``max_spawn`` keeps its per-board semantics for the
+    locked boards that collect candidates. An unreadable board's occupancy
+    fails open to 0 (``count_running_tasks`` parity), so the cap is not
+    unconditionally guaranteed while a board is unreadable. The memory-
+    pressure guard applies once, globally.
     """
     kbd = _kbd()
-    running = {slug: kbd.count_running_tasks(conns[slug]) for slug, _ in included}
+    running = {slug: kbd.count_running_tasks(conn) for slug, conn in conns.items()}
     budget: Optional[int] = None
     if max_in_progress is not None:
         budget = max(max_in_progress - sum(running.values()), 0)
     headroom: dict[str, Optional[int]] = {
-        slug: None if max_spawn is None else max(max_spawn - running[slug], 0)
-        for slug, _ in included
+        slug: None if max_spawn is None else max(max_spawn - running.get(slug, 0), 0)
+        for slug, _ in locked
     }
     pressure = kbd._memory_pressure_level()
     if pressure == "critical":
@@ -318,14 +534,16 @@ def _global_budget(
 
 def _aggregate_profile_counts(
     conns: dict[str, sqlite3.Connection],
-    included: list[tuple[str, str]],
     max_in_progress_per_profile: Optional[int],
 ) -> tuple[Optional[int], dict[str, int]]:
-    """Per-profile cap resolved and its running counts AGGREGATED across boards.
+    """Per-profile cap resolved and its running counts AGGREGATED across
+    every CONNECTED board.
 
     The per-board tick counts one board's running rows only; a global sweep
-    must sum every included board, else the cap multiplies by board count.
-    Fails open per board, like :func:`count_running_tasks_other_boards`.
+    must sum every board — contended ones included, else the cap multiplies
+    by board count and a profile running on a locked board still caps its
+    cards everywhere. Fails open per board, like
+    :func:`count_running_tasks_other_boards`.
     """
     cap = (
         max_in_progress_per_profile
@@ -335,9 +553,9 @@ def _aggregate_profile_counts(
     counts: dict[str, int] = {}
     if cap is None:
         return cap, counts
-    for slug, _ in included:
+    for slug, conn in conns.items():
         try:
-            for prow in conns[slug].execute(
+            for prow in conn.execute(
                 "SELECT assignee, COUNT(*) AS n FROM tasks "
                 "WHERE status = 'running' AND assignee IS NOT NULL "
                 "GROUP BY assignee"
@@ -379,9 +597,14 @@ def _collect_candidates(
     candidates = []
     for slug, _ in included:
         conn = conns[slug]
-        lanes = (("ready", _lane_rows_ordered(conn, "ready")),)
-        if review_on:
-            lanes += (("review", _lane_rows_ordered(conn, "review")),)
+        try:
+            lanes = (("ready", _lane_rows_ordered(conn, "ready")),)
+            if review_on:
+                lanes += (("review", _lane_rows_ordered(conn, "review")),)
+        except Exception as exc:  # health: allow BLE001 -- one board's read fault must not abort the sweep
+            _log().exception("kanban global dispatch: board %s candidate read failed", slug)
+            _note_board_fault(result, slug, exc)
+            continue
         for lane, rows in lanes:
             for row in rows:
                 assignee = row["assignee"]

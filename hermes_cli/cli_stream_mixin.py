@@ -497,6 +497,14 @@ class CLIStreamMixin:
         for row in rows:
             _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
 
+    def _math_row(self, row: str) -> str:
+        """A completed source row with its LaTeX macros as symbols (``raw`` prints the row as sent)."""
+        if self.final_response_markdown == "raw":  # ty: ignore[missing-attribute]
+            return row
+        from hermes_cli.cli_render import math_as_unicode
+        row, self._math_fence = math_as_unicode(row, getattr(self, "_math_fence", None))
+        return row
+
     def _flush_stream_table_buf(self) -> None:
         """Emit the held table block re-aligned as a whole. Cell-level markdown is stripped FIRST
         so the realigner pads to the final visible width, not the marker-decorated width."""
@@ -566,6 +574,7 @@ class CLIStreamMixin:
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            line = self._math_row(line)
             # The preview mirrored this line; drop it before anything prints (printing above the
             # prompt repaints the spinner, so no separate invalidate).
             blanked = self._drop_stream_preview()
@@ -637,6 +646,8 @@ class CLIStreamMixin:
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
         self._drop_stream_preview()  # before the rest prints (that repaint clears it)
+        if self._stream_buf:
+            self._stream_buf = self._math_row(self._stream_buf)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (
@@ -702,6 +713,7 @@ class CLIStreamMixin:
         self._stream_box_live = False
         self._stream_preview = None  # the spinner text this segment's partial-line preview set
         self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle
+        self._math_fence = None  # the open code fence, whose rows keep their LaTeX
         self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:

@@ -1061,7 +1061,10 @@ def print_reply_box(cli, response, *, mode=None):
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            from hermes_cli.cli_render import math_as_unicode
             _strip = mode == "strip"
+            if _strip:
+                response = math_as_unicode(response)[0]
             _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
                 _text = realign_markdown_tables(_text, _terminal_width_for_streaming())

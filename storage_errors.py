@@ -111,6 +111,7 @@ _DB_CORRUPTION_MARKERS = (
 
 # The module constant exists on Python 3.11+; the numeric value is stable across SQLite releases.
 SQLITE_CORRUPT_VTAB = getattr(sqlite3, "SQLITE_CORRUPT_VTAB", 267)
+_SQLITE_CONSTRAINT_FOREIGNKEY = getattr(sqlite3, "SQLITE_CONSTRAINT_FOREIGNKEY", 787)
 
 # Every FTS object hangs off this prefix: the virtual tables and their _data/_idx/_content/
 # _docsize/_config shadow b-trees. FTS5 names the table in its own corruption reports.
@@ -192,7 +193,7 @@ def classify_persistence_error(exc_or_str) -> str:
         return "fts_index"
     if _sqlite_primary_code(exc_or_str) in _SQLITE_LOCK_CODES:
         return "locked"
-    if getattr(exc_or_str, "sqlite_errorcode", None) == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+    if getattr(exc_or_str, "sqlite_errorcode", None) == _SQLITE_CONSTRAINT_FOREIGNKEY:
         return "session_row_missing"
     text = str(exc_or_str).lower()
     for markers, cause in _PERSISTENCE_CAUSE_BY_PHRASE:

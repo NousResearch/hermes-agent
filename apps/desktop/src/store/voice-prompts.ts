@@ -190,8 +190,8 @@ async function answerSpokenApproval(sessionId: string, choice: 'deny' | 'once'):
   return true
 }
 
-/** Answer the prompt with what the user said. False when the words do not answer it (an approval
- *  needs a yes or a no) or it is already gone. A clarify takes a named choice, else the words. */
+/** Answer the prompt with what the user said. False when the words do not answer it or it is already
+ *  gone. A choice-based clarify keeps non-exact refusals pending, including the free-text fallback. */
 export async function answerVoicePrompt(prompt: VoicePrompt, transcript: string): Promise<boolean> {
   if (pendingVoicePrompt(prompt.sessionId)?.key !== prompt.key) {
     return false
@@ -201,6 +201,13 @@ export async function answerVoicePrompt(prompt: VoicePrompt, transcript: string)
     const choice = spokenApproval(transcript)
 
     return choice ? answerSpokenApproval(prompt.sessionId, choice) : false
+  }
+
+  const said = normalize(transcript)
+
+  // Exact labels such as "Cancel" remain valid; other refusals must not fall through to free text.
+  if (prompt.choices.length && NO_RE.test(said) && !prompt.choices.some(choice => normalize(choice) === said)) {
+    return false
   }
 
   const answer = spokenChoice(transcript, prompt.choices) ?? transcript.trim()

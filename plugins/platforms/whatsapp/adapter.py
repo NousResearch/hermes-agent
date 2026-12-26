@@ -1426,6 +1426,16 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             else:
                 await self.handle_message(event)
 
+    def _text_batch_key(self, event: MessageEvent) -> str:
+        """A poll vote is its own batch: a merged event keeps only the first event's ``metadata``,
+        the one place that says which poll was voted on."""
+        key = super()._text_batch_key(event)
+        if event.metadata.get("whatsapp_native_type") == "pollUpdateMessage":
+            # Not ``message_id``: the bridge stamps it from its clock, so votes it handles in one
+            # loop can share it. The pending map holds the event, so its ``id`` stays unique there.
+            return f"{key}:vote:{id(event)}"
+        return key
+
     def _may_transcribe_at_gate(self, data: dict[str, Any]) -> bool:
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"

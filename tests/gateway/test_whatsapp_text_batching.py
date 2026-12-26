@@ -77,6 +77,32 @@ def test_shared_group_senders_get_separate_batches_same_sender_coalesces():
                                   ("15550000002@s.whatsapp.net", "from Bob")]
 
 
+def test_poll_votes_dispatch_alone_while_texts_coalesce():
+    """A merged event keeps only the first event's metadata, so a vote merged into another vote or
+    a text would lose which poll it answers. Votes on one poll can share the bridge's message ID."""
+    async def run():
+        adapter = _make_adapter(text_batch_delay_seconds=0.05)
+        adapter.handle_message = AsyncMock()
+
+        def vote(poll_id, option):
+            event = _event(option)
+            event.message_id = f"{poll_id}:update:1"
+            event.metadata = {"whatsapp_native_type": "pollUpdateMessage",
+                              "whatsapp_native": {"pollUpdate": {"pollId": poll_id, "selectedOptions": [option]}}}
+            return event
+
+        for event in (_event("part one"), vote("POLL-A", "Yes"), vote("POLL-B", "Yes"),
+                      vote("POLL-A", "No"), _event("part two")):
+            adapter._enqueue_text_event(event)
+        await async_wait_until(lambda: not adapter._pending_text_batches and not adapter._pending_text_batch_tasks,
+                               what="text batches flushed")
+        events = [c.args[0] for c in adapter.handle_message.call_args_list]
+        return sorted((e.text, e.metadata.get("whatsapp_native", {}).get("pollUpdate", {}).get("pollId", ""))
+                      for e in events)
+
+    assert asyncio.run(run()) == [("No", "POLL-A"), ("Yes", "POLL-A"), ("Yes", "POLL-B"), ("part one\npart two", "")]
+
+
 def test_shared_group_flush_info_log_omits_member_phone(caplog):
     """The batch key carries the member's JID in a shared group; INFO lines name it only by digest."""
     async def run():

@@ -1,0 +1,27 @@
+name: now-running
+repo: https://github.com/JPTranter/HermesNowRunning
+sha: c0faa7bffb6234f370ee3eb04e6caa7821a4d58b
+title: Now Running
+description: >-
+  Desktop status-bar chip naming the tool call the focused chat is running: tool
+  name, the essential argument (command with paths cut to file names, patch/read/write
+  file name, search pattern, URL host) and elapsed seconds; the tooltip lists all
+  running tools. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no
+  agent tools, hooks, middleware or env vars. Subscribes to the gateway tool.start /
+  tool.complete / message.complete / session.updated / sessions.changed events, keeps
+  running entries per session and renders only the focused chat's entries while it is
+  busy; redacts credential-shaped strings (bearer/basic tokens, API keys, key=value
+  secrets, Authorization/Cookie headers, user:pass@host) before any label or tooltip
+  is stored. Disclosure - no network calls, no credentials, no env
+  vars, no telemetry, no background processes; read-only.
+maintainer: JPTranter
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.1.1"
+image: https://raw.githubusercontent.com/JPTranter/HermesNowRunning/c0faa7bffb6234f370ee3eb04e6caa7821a4d58b/assets/banner.jpg
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

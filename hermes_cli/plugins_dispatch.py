@@ -244,9 +244,20 @@ def _hook_call_identity(kwargs: dict[str, Any], hook_name: str = "") -> Optional
     Concurrent invocations of the same tool in one session must not collapse into one
     gate key: they are different work, and treating the second as a duplicate drops the
     hook as if a callback had timed out (upstream #98382). The identity is already in the
-    payload; nothing new is plumbed. Deliberately not ``api_request_id`` — one API request
-    carries many tool calls, which would re-collapse the keys.
+    payload; nothing new is plumbed. Tool hooks deliberately avoid ``api_request_id``:
+    one API request carries many tool calls. Provider hooks identify each logical request.
     """
+    # Independent logical requests can share a turn (auxiliary fan-out). Tool hooks
+    # retain their tool-call identity; request hooks must not collapse on turn_id.
+    if hook_name in {"pre_api_request", "post_api_request", "api_request_error",
+                     "pre_auxiliary_call", "post_auxiliary_call"}:
+        request_id = kwargs.get("api_request_id")
+        if isinstance(request_id, str) and request_id:
+            return request_id
+        # Legacy/background requests may lack request IDs. The live payload is
+        # retained by the worker closure, so its identity cannot be reused while
+        # that callback is in flight. Timeout suppression remains callback-wide.
+        return f"payload:{id(kwargs)}"
     for field in _HOOK_CALL_IDENTITY_FIELDS.get(hook_name, ("tool_call_id", "turn_id")):
         value = kwargs.get(field)
         if isinstance(value, str) and value:

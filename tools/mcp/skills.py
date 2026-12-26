@@ -28,7 +28,7 @@ def supports_skills(server) -> bool:
             and isinstance(extensions.get(EXTENSION), dict))
 
 
-def _valid_uri(uri: str) -> bool:
+def _valid_uri(uri: object) -> bool:
     if not isinstance(uri, str) or not uri or re.search(r"[\x00-\x20\\]", uri):
         return False
     parsed = urlsplit(uri)

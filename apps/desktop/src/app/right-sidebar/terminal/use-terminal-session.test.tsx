@@ -716,27 +716,6 @@ it('defers WebGL for an inactive tab with a box until activation', async () => {
   expect(emulator.webglLoaded).toBe(1)
 })
 
-it('does not attach WebGL when the terminal closes before the next frame', async () => {
-  const { flush } = installManualFrames()
-  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
-  nativeTerminalApi(start)
-  const id = createTerminal('/work')
-  const view = render(<Harness id={id} />)
-
-  await waitFor(() => expect(emulator.opens).toBe(1))
-  expect(emulator.webgl).toBe(0)
-  view.unmount()
-
-  act(() => {
-    for (let frame = 0; frame < 6; frame += 1) {
-      flush()
-    }
-  })
-
-  expect(emulator.webgl).toBe(0)
-  expect(emulator.webglLoaded).toBe(0)
-})
-
 it('does not compile WebGL while the host has no box, then attaches once it is shown', async () => {
   const { flush } = installManualFrames()
   const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)

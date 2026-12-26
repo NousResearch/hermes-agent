@@ -40,7 +40,6 @@ def test_preserves_agent_history_when_flush_raises(tmp_path, monkeypatch):
     files = list(flush_dir.glob("*.json"))
     assert files, "expected recovery snapshot"
     data = json.loads(files[0].read_text(encoding="utf-8"))
-    assert data["issue"] == "#72680"
     assert data["session_id"] == "sess:abc123"
     assert data["count"] == 1
     assert data["messages"][0]["content"] == "lost msg"

@@ -2,6 +2,8 @@
 import { act, renderHook } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { requestThreadPageScroll } from '@/store/thread-scroll'
+
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 
 interface PinProps {
@@ -65,6 +67,53 @@ describe('useNewerPagePin', () => {
 })
 
 describe('useTranscriptEdgePaging', () => {
+  it('PageDown and wheel resume only detached readers at the device-pixel end', () => {
+    const el = document.createElement('div')
+    Object.defineProperties(el, { scrollHeight: { value: 1000 }, clientHeight: { value: 500 } })
+    const requestToLatest = vi.fn()
+    const stopScroll = vi.fn()
+    const { rerender, unmount } = renderHook(
+      (isAtBottom: boolean) => useTranscriptEdgePaging({
+        cancelRestoreRef: { current: null },
+        expandNewerWindow: vi.fn(),
+        hiddenCount: 0,
+        isAtBottom,
+        isHistorical: false,
+        loadSettledRef: { current: true },
+        newerAvailable: false,
+        olderAvailable: false,
+        onNewerRequested: vi.fn(),
+        paneVisible: true,
+        restoreFromBottomRef: { current: null },
+        requestToLatest,
+        scrollRef: { current: el },
+        sessionKey: 'scaled',
+        showEarlier: vi.fn(),
+        stopScroll
+      }),
+      { initialProps: false }
+    )
+    try {
+      for (const [scale, gap] of [[1, 1], [2, 1], [1.25, 1.5], [0.8, 2]] as const) {
+        vi.stubGlobal('devicePixelRatio', scale)
+        rerender(false)
+        el.scrollTop = 500 - gap
+        requestToLatest.mockClear()
+        requestThreadPageScroll(1, 'scaled')
+        el.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))
+        expect(requestToLatest).toHaveBeenCalledTimes(2)
+        rerender(true)
+        requestThreadPageScroll(1, 'scaled')
+        expect(requestToLatest).toHaveBeenCalledTimes(2)
+        expect(el.scrollTop).toBe(500 - gap)
+        expect(stopScroll).not.toHaveBeenCalled()
+      }
+    } finally {
+      unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('pages newer when the first scroll after an effect re-run reaches the historical bottom', () => {
     const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(1)
 

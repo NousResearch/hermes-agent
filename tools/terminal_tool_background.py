@@ -254,7 +254,6 @@ def spawn_background_process(
                 proc_session.completion_output_chars = int(completion_output_chars)
             # Not a bare flag write: a command that already exited would never queue its notice.
             process_registry.arm_completion_notice(proc_session)
-            result_data["notify_on_complete"] = True
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
             result_data.update(_completion_notification_receipt(proc_session))
@@ -336,7 +335,7 @@ def _completion_notification_receipt(session) -> dict:
     if not session.notify_on_complete:
         receipt["notify_unsupported"] = _ASYNC_UNSUPPORTED_NOTE
     elif is_delegated_child_context():
-        suppressed = not should_surface_notification({"owner_task_id": session.owner_task_id})
+        suppressed = not should_surface_notification({"owner_task_id": session.owner_task_id, "task_id": session.task_id})
         receipt["notification_suppressed"] = suppressed
         receipt["subagent_note"] = (
             "Completion delivery is currently suppressed by child-process policy. " if suppressed else

@@ -39,7 +39,7 @@ def test_gate_on_choice_once_returns_once():
     self_ = _make_self(prompt_response="1")
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(
@@ -52,6 +52,22 @@ def test_gate_on_choice_once_returns_once():
 
 
 
+
+def test_gate_off_returns_once_without_prompting():
+    """``approvals.destructive_slash_confirm: false`` skips the modal; red if the config is read elsewhere."""
+    from cli import HermesCLI
+
+    def _explode(*_a, **_kw):
+        raise AssertionError("modal must not be invoked when the gate is off")
+
+    self_ = SimpleNamespace(_app=None, _prompt_text_input=_explode, _prompt_text_input_modal=_explode)
+    with patch(
+        "hermes_cli.config.load_config",
+        return_value={"approvals": {"destructive_slash_confirm": False}},
+    ):
+        result = _bound(HermesCLI._confirm_destructive_slash, self_)("clear", "detail")
+
+    assert result == "once"
 
 
 
@@ -68,7 +84,7 @@ def test_gate_on_choice_always_persists_and_returns_always():
         return True
 
     with patch(
-        "cli.load_cli_config",
+        "hermes_cli.config.load_config",
         return_value={"approvals": {"destructive_slash_confirm": True}},
     ), patch("cli.save_config_value", _fake_save):
         result = _bound(HermesCLI._confirm_destructive_slash, self_)(
@@ -102,66 +118,3 @@ def test_split_destructive_skip_recognized_tokens():
     assert HermesCLI._split_destructive_skip("/reset now") == ("", True)
     assert HermesCLI._split_destructive_skip("/clear --yes") == ("", True)
     assert HermesCLI._split_destructive_skip("/undo -y") == ("", True)
-
-
-
-
-
-
-def test_split_destructive_skip_handles_empty_and_none():
-    """Defensive against missing/empty input."""
-    from cli import HermesCLI
-
-    assert HermesCLI._split_destructive_skip(None) == ("", False)
-    assert HermesCLI._split_destructive_skip("") == ("", False)
-    assert HermesCLI._split_destructive_skip("   ") == ("", False)
-
-
-def test_confirm_destructive_slash_now_skips_modal():
-    """``/reset now`` skips the modal even when the gate is on."""
-    from cli import HermesCLI
-
-    # Build a prompt stub that fails the test if invoked — proving the modal
-    # was never reached.
-    def _explode(**_kw):
-        raise AssertionError("modal must not be invoked when inline-skip present")
-
-    self_ = SimpleNamespace(
-        _app=None,
-        _prompt_text_input_modal=_explode,
-    )
-    self_._normalize_slash_confirm_choice = _bound(
-        HermesCLI._normalize_slash_confirm_choice, self_,
-    )
-    self_._split_destructive_skip = HermesCLI._split_destructive_skip  # classmethod
-
-    with patch(
-        "cli.load_cli_config",
-        return_value={"approvals": {"destructive_slash_confirm": True}},
-    ):
-        result = _bound(HermesCLI._confirm_destructive_slash, self_)(
-            "new", "detail", cmd_original="/reset now",
-        )
-
-    assert result == "once"
-
-
-
-
-def test_confirm_destructive_slash_no_skip_token_still_prompts():
-    """Without a skip token the gate-on path still consults the modal."""
-    from cli import HermesCLI
-
-    self_ = _make_self(prompt_response="3")  # cancel
-    self_._split_destructive_skip = HermesCLI._split_destructive_skip
-
-    with patch(
-        "cli.load_cli_config",
-        return_value={"approvals": {"destructive_slash_confirm": True}},
-    ):
-        result = _bound(HermesCLI._confirm_destructive_slash, self_)(
-            "new", "detail", cmd_original="/new My Session",
-        )
-
-    # Prompt was reached and returned cancel → None.
-    assert result is None

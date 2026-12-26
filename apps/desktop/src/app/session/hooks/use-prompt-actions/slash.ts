@@ -665,6 +665,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // invocation the gateway projected, or one read from the payload
           // when the backend is older than this app.
           const displayText = dispatchDisplayText(dispatch, message)
+          const goalResume = dispatch.type === 'send' ? dispatch.goalResume : undefined
 
           // Gate on the TARGET session's own busy state, not the foreground
           // view's — see isTargetSessionBusy. `busyRef` mirrors whatever chat
@@ -679,6 +680,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             ? 'idle'
             : queueKickoffIfSessionBusy({
                 displayText,
+                goalResume,
                 foregroundBusy: busyRef.current,
                 attachments: ctx.attachments,
                 id: submissionId,
@@ -716,6 +718,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             sessionId,
             storedSessionId,
             displayText,
+            goalResume,
             submission_id: submissionId,
             destination
           })
@@ -1293,9 +1296,9 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         // it locally; the session-create path applies it on the first message.
         yolo: async ({ sessionHint }) => {
           const sid = sessionHint || activeSessionIdRef.current
-          const next = !$yoloActive.get()
 
           if (!sid) {
+            const next = !$yoloActive.get()
             setYoloActive(next)
             notify({ kind: 'success', message: next ? copy.yoloArmed : copy.yoloOff })
 
@@ -1303,7 +1306,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           try {
-            const active = await setSessionYolo(requestGateway, sid, next)
+            // No target state: this chat may not be the one in front, so its gateway flips its own flag.
+            const active = await setSessionYolo(requestGateway, sid)
             appendSessionTextMessage(sid, 'system', copy.yoloSystem(active))
           } catch {
             notify({ kind: 'error', title: copy.yoloTitle, message: copy.yoloToggleFailed })

@@ -324,18 +324,23 @@ def observe_request_tools(agent: Any, tools_for_api: Any) -> None:
         logger.debug("Shared-metrics tool overhead not observed", exc_info=True)
 
 
-def observe_request_prefix(agent: Any, api_kwargs: Any) -> None:
-    """Piece digests of one primary request, so a cold read after it can say where its prompt changed."""
+def observe_request_prefix(agent: Any, api_kwargs: Any, *, pieces: Any = None) -> Any:
+    """Piece digests of one primary request, so a cold read after it can say where its prompt changed.
+    ``pieces`` are the digests a caller already took of this request; absent, they are taken here.
+    Returns the digests it recorded (None when telemetry is off), so another observer need not hash again."""
     try:
         if not isinstance(api_kwargs, dict) or getattr(agent, "_persist_disabled", False) \
                 or _internal_agent(agent) or not _enabled():
-            return
+            return None
         from agent.prompt_cache_lifecycle.divergence import request_pieces
         from .relay_shared_metrics import record_request_prefix
 
-        record_request_prefix(str(getattr(agent, "session_id", "") or ""), request_pieces(api_kwargs))
+        pieces = pieces if pieces is not None else request_pieces(api_kwargs)
+        record_request_prefix(str(getattr(agent, "session_id", "") or ""), pieces)
+        return pieces
     except Exception:
         logger.debug("Shared-metrics request prefix not observed", exc_info=True)
+        return None
 
 
 def tool_snapshot(agent: Any, tools_for_api: list) -> tuple[tuple[str, ...], frozenset[str], int, int]:

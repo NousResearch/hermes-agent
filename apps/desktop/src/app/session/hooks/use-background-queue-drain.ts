@@ -212,6 +212,7 @@ export function useBackgroundQueueDrain({
             attachments: sent.attachments,
             ...(sent.displayText ? { displayText: sent.displayText } : {}),
             ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
+            ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
             ...(liveEntry.replyTo ? { replyTo: liveEntry.replyTo } : {}),
             fromQueue: true,
             submission_id: sent.submissionId,

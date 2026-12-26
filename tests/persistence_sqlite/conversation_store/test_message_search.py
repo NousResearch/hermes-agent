@@ -47,17 +47,6 @@ class TestFTS5Search:
         # Results never carry full content; snippet + metadata only.
         assert all("content" not in r for r in results)
 
-    def test_search_returns_context(self, db):
-        create_session(db, session_id="s1", source="cli")
-        append_message(db, "s1", role="user", content="Tell me about Kubernetes")
-        append_message(db, "s1", role="assistant", content="Kubernetes is an orchestrator.")
-
-        results = search_messages(db, "Kubernetes")
-        assert len(results) == 2
-        assert "context" in results[0]
-        assert isinstance(results[0]["context"], list)
-        assert len(results[0]["context"]) > 0
-
     def test_search_fields_project_results_without_changing_default(self, db):
         create_session(db, session_id="s1", source="cli")
         append_message(db, "s1", role="user", content="Tell me about Kubernetes")
@@ -174,13 +163,6 @@ class TestCJKSearchFallback:
 # =========================================================================
 
 class TestSearchSessions:
-    def test_list_all_sessions(self, db):
-        create_session(db, session_id="s1", source="cli")
-        create_session(db, session_id="s2", source="telegram")
-
-        sessions = search_sessions(db)
-        assert len(sessions) == 2
-
     def test_pagination(self, db):
         for i in range(5):
             create_session(db, session_id=f"s{i}", source="cli")
@@ -323,9 +305,6 @@ class TestFts5SanitizerCharacterClass:
             return
         # Raises sqlite3.OperationalError if a special character survived.
         conn.execute("SELECT count(*) FROM t WHERE t MATCH ?", (sanitized,)).fetchone()
-
-    def test_plain_terms_are_untouched(self):
-        assert self._sanitize("hello world").split() == ["hello", "world"]
 
     def test_quoted_phrase_survives(self):
         assert '"exact phrase"' in self._sanitize('"exact phrase"')

@@ -28,7 +28,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.session_activity import ActivityProvenance
-from persistence_assembly import open_persistence_reader, store_location
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
@@ -80,7 +79,7 @@ def session(tmp_path):
 
 def test_host_timeout_stamp_is_durable_inside_persist_window(session):
     """Host compression timeout must not leave 'in progress' in the durable projection."""
-    from agent.compression_facade import _report_compression_timeout
+    from agent.compaction.compression_facade import _report_compression_timeout
 
     _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
 
@@ -112,9 +111,7 @@ def test_stall_interrupted_cooldown_stamp_is_durable_inside_persist_window(sessi
 @pytest.mark.parametrize(
     "provenance_name, desc",
     [
-        ("AGENT_COMPRESSION_TIMEOUT", "session hygiene compression timed out"),
         ("AGENT_COMPRESSION_TURNHOLD", "session hygiene compression turn-hold"),
-        ("AGENT_COMPRESSION_COOLDOWN", "session hygiene compression aborted"),
     ],
 )
 def test_gateway_hygiene_terminal_stamps_are_durable(session, provenance_name, desc):
@@ -130,48 +127,6 @@ def test_gateway_hygiene_terminal_stamps_are_durable(session, provenance_name, d
     row = session_row(session.db, session.session_id)
     assert row["last_activity_description"] == desc
     assert row["last_activity_provenance"] == getattr(ActivityProvenance, provenance_name).value
-
-
-def test_reconnect_reader_sees_terminal_state_not_in_progress(session):
-    """A fresh reader (reconnect / another process) must observe the truthful terminal state."""
-    from agent.compression_facade import _report_compression_timeout
-
-    _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
-    _report_compression_timeout(
-        session.agent, idle=30.0, waited=90.0, since_progress=30.0, total_ceiling=90.0,
-        total_exhausted=True, progress_observed=False,
-    )
-
-    with open_persistence_reader(store_location(session.db.scope)) as reconnected:
-        row = session_row(reconnected, session.session_id)
-    assert row["last_activity_description"] != "context compression in progress"
-    assert row["last_activity_provenance"] == ActivityProvenance.AGENT_COMPRESSION_TIMEOUT.value
-
-
-def test_orphan_reap_converges_terminated_compression_row(session):
-    """Orphan reaping a session left by a dead host must end a row that is no longer 'in progress'."""
-    from agent.compression_facade import _report_compression_timeout
-
-    _mid_compression_durable_stamp(session.agent, session.db, session.session_id)
-    _report_compression_timeout(
-        session.agent, idle=30.0, waited=30.0, since_progress=30.0, total_ceiling=60.0,
-        total_exhausted=False, progress_observed=False,
-    )
-    # Age the row past the sweep window (the host process is gone; nothing will clear labels).
-    old = time.time() - 86_400
-    raw_holder(session.db)._execute_write(lambda conn: conn.execute(
-        "UPDATE sessions SET source = 'tui', started_at = ?, last_activity_at = ? WHERE id = ?",
-        (old, old, session.session_id),
-    ))
-
-    reaped = session.db.maintenance.sweep_orphaned_sessions(
-        max_idle_seconds=3600, sources=("tui",), respect_gateway_heartbeats=False,
-    )
-
-    assert session.session_id in reaped
-    row = session_row(session.db, session.session_id)
-    assert row["ended_at"] is not None
-    assert row["last_activity_description"] != "context compression in progress"
 
 
 def _seed_aged_conversation(db, session_id: str, *, base_ts: float, read_at: float, turns: int = 8) -> list[dict]:

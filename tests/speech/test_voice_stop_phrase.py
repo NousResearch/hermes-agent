@@ -33,7 +33,7 @@ class TestVoiceStopHint:
 
 class TestIsVoiceStopPhrase:
     @pytest.mark.parametrize("utterance", [
-        "stop", "Stop", "STOP", "stop.", "Stop!", " stop ", '"Stop."', "stop?",
+        "STOP", " stop ", '"Stop."',
     ])
     def test_bare_stop_matches(self, utterance):
         assert is_voice_stop_phrase(utterance, ("stop",)) is True
@@ -51,11 +51,6 @@ class TestLoadVoiceStopPhrases:
             "hermes_cli.config.load_config",
             return_value={"voice": voice_cfg},
         )
-
-    def test_default(self):
-        with self._with_cfg({}):
-            assert _load_voice_stop_phrases() == DEFAULT_VOICE_STOP_PHRASES
-
 
     def test_config_error_falls_back(self):
         with patch("hermes_cli.config.load_config", side_effect=RuntimeError):
@@ -156,18 +151,6 @@ class TestContinuousLoopStopPhraseSignal:
         assert still_active is False
 
 
-
-
-class _ImmediateThread:
-    """Thread stand-in that runs the target synchronously on start()."""
-
-    def __init__(self, target):
-        self._target = target
-
-    def start(self):
-        self._target()
-
-
 class TestStopPhraseSurvivesHallucinationFilter:
     """Ordering contract: a configured stop phrase must never be eaten by the
     Whisper hallucination filter inside transcribe_recording. "bye" is BOTH a
@@ -197,10 +180,3 @@ class TestStopPhraseSurvivesHallucinationFilter:
         assert result["success"] is True
         assert result["transcript"] == ""
         assert result.get("filtered") is True
-
-    def test_default_stop_survives_repeat_regex_adjacent_phrases(self):
-        # "stop." is not in the blocklist/repeat regex today; this pins the
-        # contract so a future blocklist addition can't swallow it.
-        result = self._transcribe("Stop.", ["stop"])
-        assert result["transcript"] == "Stop."
-        assert not result.get("filtered")

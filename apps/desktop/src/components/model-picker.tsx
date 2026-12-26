@@ -57,7 +57,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
-import { hasPersistentUsage, usePickerUsage } from './use-picker-usage'
+import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from './use-picker-usage'
 
 interface ModelPickerDialogProps {
   open: boolean
@@ -134,6 +134,8 @@ export function ModelPickerDialog({
     queryFn: catalog => requestModelOptions({ catalog, gateway: gw, profile, request, sessionId }),
     enabled: open
   })
+
+  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch, open)
 
   // Live load state for the managed local server: which model is loading
   // into memory right now, with a REAL percent (per-tensor callback relayed

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -217,7 +218,12 @@ def _electron_env(run: Run, leg: dict, node_env: dict) -> dict:
     sock = paths.socket_dir(run.id) / leg["name"]
     sock.mkdir(parents=True, exist_ok=True)
     (root / "tmp").mkdir(exist_ok=True)
-    return {**seed.isolated_env(dirs, get_hermes_home() / "tools"), "PATH": node_env["PATH"],
+    # Opt-in main-process fixture (`DESKTOP_RIG_ELECTRON_REQUIRE=<file.cjs> just desktop-rig up ...`):
+    # loaded before the app's main bundle, controlled per leg through <leg>/fixture/.
+    fixture = os.environ.get("DESKTOP_RIG_ELECTRON_REQUIRE")
+    extra = {"NODE_OPTIONS": f"--require {Path(fixture).resolve()}",
+             "DESKTOP_RIG_FIXTURE_DIR": str(root / "fixture")} if fixture else {}
+    return {**seed.isolated_env(dirs, get_hermes_home() / "tools"), **extra, "PATH": node_env["PATH"],
             "TMPDIR": str(sock), "HERMES_DESKTOP_TMPDIR": str(root / "tmp"),
             "HERMES_DESKTOP_USER_DATA_DIR": str(root / "ud"), "HERMES_DESKTOP_IGNORE_EXISTING": "1",
             "HERMES_DESKTOP_APP_NAME": f"HermesRig-{run.id}-{leg['name']}",

@@ -2,7 +2,9 @@ import { cleanup, render, waitFor } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { type DiffLine, FileDiffPanel } from './diff-lines'
+import type { DiffLine } from '@/lib/diff-parse'
+
+import { FileDiffPanel } from './diff-lines'
 import SyntaxDiff from './syntax-diff'
 
 afterEach(() => {

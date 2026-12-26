@@ -7,12 +7,39 @@ import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
+import { diffRevision } from '@/lib/review-comment-anchors'
 import { modeBound } from '@/store/interface-mode'
 
-import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
+import { $repoStatusByCwd, refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
+import { $draftAgentProfile } from './focused-agent'
+import { $activeGatewayProfile } from './profile'
 import { stampSessionPrBranch } from './pull-requests'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import {
+  bindReviewCommentsOwner,
+  clearReviewComments,
+  reconcileReviewComments,
+  type ReviewCommentOwner,
+  type ReviewCommentReader
+} from './review-comments'
+import { $reviewTurnBase } from './review-turn-base'
+import {
+  $reviewRevisions,
+  $reviewViewedKey,
+  $reviewViewedMarks,
+  $reviewViewedRenames,
+  reviewViewedScopeKey,
+  setReviewViewed,
+  syncReviewViewed
+} from './review-viewed'
+import {
+  $busy,
+  $currentCwd,
+  $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
+  $sessions,
+  rememberedSessionProfile
+} from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
@@ -75,48 +102,6 @@ export const $reviewScope = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncomm
   encode: value => value
 })
 
-// HEAD sha per repo cwd, captured when the most recent turn started in that
-// repo — the baseRef for the 'lastTurn' scope. Keyed by cwd so a pinned tile
-// worktree or a background session gets its own baseline instead of inheriting
-// the foreground cwd's. Empty until a turn has been observed for a given cwd.
-//
-// Normalization contract: keys are written from `state.cwd.trim()` at capture
-// and read through `repoCwd()` (which trims too). Both sides ultimately carry
-// the same gateway-reported absolute path for a given repo, so they match
-// byte-for-byte; any other divergence (trailing slash, symlink, case) would
-// silently miss and degrade lastTurn to empty rather than mislead.
-//
-// Capture is best-effort and inherently racy: HEAD is resolved asynchronously
-// after `busy` flips, so a turn that commits immediately can beat the reply
-// and bake its own commits into the baseline (lastTurn then shows slightly
-// less than the turn changed). Accepted — the alternative is blocking turn
-// start on a git probe.
-export const $reviewTurnBase = atom<Record<string, string>>({})
-
-// Cap on tracked baselines. Bounded by repos-worked-in in practice, but a
-// long-lived session shouldn't hoard stale entries for abandoned worktrees:
-// beyond the cap, the least-recently-captured cwd is evicted.
-const MAX_TURN_BASES = 8
-
-function recordTurnBase(cwd: string, sha: string): void {
-  const prev = $reviewTurnBase.get()
-
-  if (prev[cwd] === sha) {
-    return
-  }
-
-  // Re-insert the cwd so object key order tracks recency (oldest first),
-  // then evict from the front beyond the cap.
-  const rest = Object.entries(prev).filter(([key]) => key !== cwd)
-
-  while (rest.length >= MAX_TURN_BASES) {
-    rest.shift()
-  }
-
-  rest.push([cwd, sha])
-  $reviewTurnBase.set(Object.fromEntries(rest))
-}
-
 export const $reviewFiles = atom<HermesReviewFile[]>([])
 export const $reviewLoading = atom(false)
 // False when the active session isn't in a local git repo (detached/fresh chat,
@@ -136,6 +121,138 @@ export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, n
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
 
+/** Which review a comment hand-off belongs to: the pane's chat, repo,
+ *  checkout and diff scope. */
+function reviewCommentOwner(): ReviewCommentOwner {
+  const cwd = repoCwd() ?? ''
+
+  // The 'main' target is whichever chat is in the main slot: the chat id
+  // (and, for a draft, its agent) tells two main chats in one checkout apart.
+  return {
+    target: $reviewScopeTarget.get(),
+    chatId: reviewOwnerChatId() ?? '',
+    profile: $reviewOwnerProfile.get(),
+    cwd,
+    branch: cwd ? (repoStatusForCwd(cwd).get()?.branch ?? '') : '',
+    scope: $reviewScope.get()
+  }
+}
+
+/** How the comment store re-reads a noted file: from the pane's repo and
+ *  scope as they are now. A file no longer in the list has no diff (''). */
+export function reviewCommentReader(): ReviewCommentReader {
+  const ctx = reviewCtx()
+  const { scope, baseRef } = reviewReadParams()
+
+  const read = async (path: string): Promise<null | string> => {
+    const listed = $reviewFiles.get().find(file => file.path === path)
+
+    if (!ctx) {
+      return null
+    }
+
+    return listed ? ctx.review.diff(ctx.cwd, path, scope, baseRef, listed.staged).catch(() => null) : ''
+  }
+
+  return { owner: reviewCommentOwner, read, target: $reviewScopeTarget.get() }
+}
+
+// ── Viewed marks ────────────────────────────────────────────────────────────
+// Which changed files the reviewer has read, at which revision. Storage and
+// the revision sync live in review-viewed.ts; this side supplies the list,
+// the owning chat's keys and the diff reads.
+
+export const $reviewViewedPaths = computed(
+  [$reviewViewedMarks, $reviewViewedKey, $reviewRevisions, $reviewFiles],
+  (all, key, revisions, files) => {
+    const marks = key ? (all[key] ?? {}) : {}
+
+    return new Set(files.filter(file => marks[file.path] && marks[file.path] === revisions[file.path]).map(f => f.path))
+  }
+)
+
+/** The stored id of the chat the pane belongs to: its pinned tile, else the
+ *  main chat (null while the main chat is an unsaved draft). */
+function reviewOwnerChatId(): null | string {
+  const target = $reviewScopeTarget.get()
+
+  return target.startsWith('tile:') ? target.slice('tile:'.length) : $selectedStoredSessionId.get()
+}
+
+// Which review the marks belong to: the owning chat's agent, the checked-out
+// branch, and its PR once ship info for that same branch is in.
+function viewedKeysFor(cwd: string): { branchKey: string; key: string } {
+  const branch = repoStatusForCwd(cwd).get()?.branch ?? ''
+  const pr = shipInfoBranch === branch ? $reviewShipInfo.get().pr : null
+  const profile = $reviewOwnerProfile.get()
+  const keyFor = (review: string) => reviewViewedScopeKey(profile, cwd, $reviewScope.get(), review)
+  const branchKey = keyFor(branch)
+
+  return { branchKey, key: pr ? keyFor(`${branch}#${pr.number}`) : branchKey }
+}
+
+/** Mark/unmark the selected file as read at the revision on screen. */
+export function toggleReviewViewed(path: string): void {
+  const key = $reviewViewedKey.get()
+  const revision = $reviewRevisions.get()[path]
+
+  if (!key || !revision) {
+    return
+  }
+
+  setReviewViewed(key, path, $reviewViewedPaths.get().has(path) ? null : revision)
+  $reviewViewedRenames.set(Object.fromEntries(Object.entries($reviewViewedRenames.get()).filter(([p]) => p !== path)))
+}
+
+/** The next changed file (list order, after the selected one, wrapping) that
+ *  is not viewed at its current revision. */
+export function nextUnviewedReviewFile(): HermesReviewFile | null {
+  const files = $reviewFiles.get()
+  const viewed = $reviewViewedPaths.get()
+  const from = files.findIndex(file => file.path === $reviewSelectedPath.get())
+
+  for (let step = 1; step <= files.length; step += 1) {
+    const file = files[(from + step + files.length) % files.length]
+
+    if (!viewed.has(file.path) && file.path !== $reviewSelectedPath.get()) {
+      return file
+    }
+  }
+
+  return null
+}
+
+// The checkout the file list on screen was read for (null while it is cleared
+// for a load). Viewed marks are pruned only against a completed list of the
+// pane's own checkout: an empty loading list must not erase saved progress.
+let reviewFilesCwd: null | string = null
+
+function setReviewFiles(files: HermesReviewFile[], cwd: null | string): void {
+  reviewFilesCwd = cwd
+  $reviewFiles.set(files)
+}
+
+const loadedFor = (cwd: string): boolean => !$reviewLoading.get() && reviewFilesCwd === cwd
+
+function syncPaneViewed(
+  files: HermesReviewFile[],
+  ctx: { cwd: string; review: ReviewBridge },
+  owns: () => boolean
+): Promise<void> {
+  const keys = viewedKeysFor(ctx.cwd)
+  const { scope, baseRef } = reviewReadParams()
+
+  return syncReviewViewed({
+    files,
+    keys,
+    onScreen: { diff: $reviewDiff.get(), path: $reviewSelectedPath.get() },
+    // The pane moved to another chat, agent, branch or PR while reading.
+    owns: () => owns() && viewedKeysFor(ctx.cwd).key === keys.key,
+    read: file => ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged).catch(() => null),
+    scope
+  })
+}
+
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
 export const $reviewShipInfo = atom<HermesReviewShipInfo>({ ghReady: false, pr: null })
@@ -153,6 +270,27 @@ export const $reviewScopeCwd = atom<null | string>(null)
 // surface, but its "let the agent ship it" action must return to the session
 // whose worktree the user is reviewing, not broadcast to every mounted tile.
 export const $reviewScopeTarget = atom('main')
+
+/** The agent of the chat the pane belongs to (its pinned tile, else the main
+ *  chat), not whichever chat has focus: a pane pinned to A keeps A's marks
+ *  while B is focused. An unsaved draft belongs to the agent it will be sent
+ *  to (its route or pinned new-chat profile), not the window's agent. */
+export const $reviewOwnerProfile = computed(
+  [
+    $reviewScopeTarget,
+    $selectedStoredSessionId,
+    $sessions,
+    $activeGatewayProfile,
+    $draftAgentProfile,
+    // A chat's owner hint can land after it is selected (rememberedSessionProfile reads it).
+    $sessionOwnerHintsVersion
+  ],
+  (target, selected, sessions, activeProfile, draftProfile) => {
+    const owner = target.startsWith('tile:') ? target.slice('tile:'.length) : selected
+
+    return owner ? rememberedSessionProfile(sessions, owner, activeProfile) : draftProfile
+  }
+)
 
 /** The stored id of the chat the open pane belongs to when that chat is NOT the focused one, else
  *  null. A pane opened for a tile stays pinned to it, and a main-chat pane stays on the main chat,
@@ -177,8 +315,11 @@ type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+let reviewDiffReadSeq = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
+// The branch the current ship info (its PR) was read for.
+let shipInfoBranch: null | string = null
 
 // The two things every review op needs: the repo cwd + the IPC bridge. Null when
 // either is missing (no session, remote backend), so callers bail in one line.
@@ -223,7 +364,7 @@ export async function refreshReview(): Promise<boolean> {
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
-      $reviewFiles.set([])
+      setReviewFiles([], null)
       $reviewIsRepo.set(Boolean(ctx))
 
       // Critical: clear loading on the no-cwd / not-a-repo path too. It's set
@@ -253,7 +394,8 @@ export async function refreshReview(): Promise<boolean> {
     // .gitignored paths are already dropped upstream by `git status`.
     const files = result.files.filter(file => !isExcludedPath(file.path))
 
-    $reviewFiles.set(files)
+    setReviewFiles(files, cwd)
+    void syncPaneViewed(files, ctx, ownsList)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff
     // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a
@@ -264,15 +406,18 @@ export async function refreshReview(): Promise<boolean> {
 
       if (selected && !selectedFile) {
         clearReviewSelection()
-      } else if (selectedFile && $reviewDiff.get() === null) {
-        void selectReviewFile(selectedFile)
+      } else if (selectedFile) {
+        // A loaded diff is re-read in place (no skeleton, no scroll reset):
+        // the file may have been rewritten since, and line comments re-check
+        // their anchors against what is on screen.
+        void selectReviewFile(selectedFile, { quiet: $reviewDiff.get() !== null })
       }
     }
 
     return true
   } catch {
     if (ownsList()) {
-      $reviewFiles.set([])
+      setReviewFiles([], null)
     }
 
     return ownsList()
@@ -303,15 +448,28 @@ function scheduleReviewRefresh(): void {
   }, REVIEW_REFRESH_DEBOUNCE_MS)
 }
 
-export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
-  const seq = (reviewSelectionSeq += 1)
+export async function selectReviewFile(file: HermesReviewFile, { quiet = false } = {}): Promise<void> {
+  // A quiet re-read joins the current selection instead of superseding it,
+  // so it can never strand a user-started load's spinner.
+  if (quiet && $reviewDiffLoading.get()) {
+    return
+  }
+
+  const seq = quiet ? reviewSelectionSeq : (reviewSelectionSeq += 1)
+  // Every read gets its own number: two quiet re-reads of the same selection
+  // share `seq`, and only the newest may publish (an older one finishing
+  // last would put old code back on screen and re-check notes against it).
+  const read = (reviewDiffReadSeq += 1)
   $reviewSelectedPath.set(file.path)
 
   const intentCwd = repoCwd()
   const ctx = reviewCtx()
 
   const ownsSelection = () =>
-    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && repoCwd() === intentCwd
+    seq === reviewSelectionSeq &&
+    read === reviewDiffReadSeq &&
+    $reviewSelectedPath.get() === file.path &&
+    repoCwd() === intentCwd
 
   if (!ctx) {
     if (ownsSelection()) {
@@ -321,7 +479,9 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     return
   }
 
-  $reviewDiffLoading.set(true)
+  if (!quiet) {
+    $reviewDiffLoading.set(true)
+  }
 
   try {
     const { scope, baseRef } = reviewReadParams()
@@ -331,11 +491,12 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiff.set(diff || '')
     }
   } catch {
-    if (ownsSelection()) {
+    // A failed background re-read keeps what is on screen.
+    if (ownsSelection() && !quiet) {
       $reviewDiff.set('')
     }
   } finally {
-    if (ownsSelection()) {
+    if (ownsSelection() && !quiet) {
       $reviewDiffLoading.set(false)
     }
   }
@@ -360,12 +521,20 @@ export async function refreshShipInfo(): Promise<void> {
     return
   }
 
+  const branch = repoStatusForCwd(ctx.cwd).get()?.branch ?? ''
+
   try {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
     if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+      shipInfoBranch = branch
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
+
+      // The PR is now known: viewed marks move to (and are read from) its key.
+      if ($reviewOpen.get() && loadedFor(ctx.cwd) && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+        void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
+      }
     }
   } catch {
     if (seq === shipInfoSeq) {
@@ -385,6 +554,16 @@ function refreshShipInfoIfStale(): void {
  *  session's cwd when null — see `$reviewScopeCwd`. Keep the originating
  *  composer target alongside it for agent-ship actions. */
 export function openReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
+  // Comments anchor to the repo they were written against; a different
+  // origin starts a fresh review conversation.
+  const originChanged =
+    ($reviewScopeCwd.get() ?? null) !== (scopeCwd?.trim() || null) ||
+    $reviewScopeTarget.get() !== (scopeTarget.trim() || 'main')
+
+  if (originChanged) {
+    clearReviewComments()
+  }
+
   $reviewScopeCwd.set(scopeCwd?.trim() || null)
   $reviewScopeTarget.set(scopeTarget.trim() || 'main')
   $reviewOpen.set(true)
@@ -509,6 +688,8 @@ export function revealReview(scopeCwd: null | string = null, scopeTarget = 'main
     // Already open but on another worktree's diff — re-home it. The scope
     // subscription below clears the stale list and re-probes. Keep the
     // originating composer target alongside the cwd for the agent-ship action.
+    // Comments were written against the old repo's lines: drop them too.
+    clearReviewComments()
     $reviewScopeCwd.set(scopeCwd?.trim() || null)
     $reviewScopeTarget.set(target)
   }
@@ -768,6 +949,50 @@ export async function createOrOpenPr(): Promise<void> {
 // A file-mutating tool finished (event-driven, not polled) → refresh the open
 // pane's changed-file list. gh/PR re-check is NOT here (gh is slow); it runs on
 // the settle edge below.
+// Every diff the pane shows for the selected file re-checks the notes on it.
+$reviewDiff.subscribe(diff => {
+  const path = $reviewSelectedPath.get()
+
+  if (path && diff !== null) {
+    reconcileReviewComments(path, diff)
+
+    const revision = diffRevision(diff)
+
+    if ($reviewRevisions.get()[path] !== revision) {
+      $reviewRevisions.set({ ...$reviewRevisions.get(), [path]: revision })
+    }
+  }
+})
+
+// Notes and the open draft follow the review they were written in: a new
+// owner (another chat in the main slot, another agent, repo, branch or
+// scope) puts them aside and brings back that owner's own
+// (review-comments.ts::bindReviewCommentsOwner).
+computed(
+  [
+    $reviewScopeTarget,
+    $selectedStoredSessionId,
+    $reviewOwnerProfile,
+    $reviewScope,
+    $reviewScopeCwd,
+    $currentCwd,
+    // The owner names the checked-out branch: a branch switch is a new review.
+    $repoStatusByCwd
+  ],
+  () => reviewCommentOwner()
+).subscribe(bindReviewCommentsOwner)
+
+// The pane's chat changed agent (a draft switched profile, or was saved under
+// it): its marks move to that agent's key. A read still in flight for the old
+// key is dropped by syncPaneViewed's key check.
+$reviewOwnerProfile.subscribe(() => {
+  const ctx = reviewCtx()
+
+  if (ctx && $reviewOpen.get() && loadedFor(ctx.cwd) && $reviewViewedKey.get() !== viewedKeysFor(ctx.cwd).key) {
+    void syncPaneViewed($reviewFiles.get(), ctx, () => repoCwd() === ctx.cwd)
+  }
+})
+
 $workspaceChangeTick.subscribe(() => {
   if ($reviewOpen.get()) {
     scheduleReviewRefresh()
@@ -787,41 +1012,6 @@ $busy.subscribe(busy => {
   prevBusy = busy
 })
 
-// Last-turn baseline capture: HEAD per repo cwd at the moment a turn started in
-// that repo. Driven off $sessionStates (every session — tiles and background
-// sessions included) rather than $busy, which only mirrors the foreground: a
-// pinned tile worktree or a background turn would otherwise inherit the wrong
-// (or no) baseline. Best-effort — a non-repo / remote backend resolves null and
-// lastTurn simply shows empty for that cwd.
-let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
-  Object.entries($sessionStates.get()).map(([runtimeId, state]) => [runtimeId, state.busy])
-)
-
-$sessionStates.subscribe(states => {
-  const nextBusy: Record<string, boolean> = {}
-
-  for (const [runtimeId, state] of Object.entries(states)) {
-    nextBusy[runtimeId] = state.busy
-    const wasBusy = prevBusyByRuntime[runtimeId] ?? false
-
-    if (state.busy && !wasBusy) {
-      const cwd = state.cwd?.trim()
-
-      if (cwd) {
-        void desktopGit()
-          ?.review?.revParse(cwd, 'HEAD')
-          .then(sha => {
-            if (sha) {
-              recordTurnBase(cwd, sha)
-            }
-          })
-      }
-    }
-  }
-
-  prevBusyByRuntime = nextBusy
-})
-
 // The pane's repo moved under it. For the classic (unscoped) pane that's the
 // active session's cwd changing; for a scoped pane it's a re-home to another
 // tile's worktree — and a main-pane cwd change is deliberately IGNORED while
@@ -830,9 +1020,12 @@ $sessionStates.subscribe(states => {
 // straight to its loading skeleton instead of blipping the previous repo's
 // diff into the new one.
 function onReviewRepoMoved(): void {
+  // Comments quote file:line of the checkout they were written on.
+  clearReviewComments()
+
   if ($reviewOpen.get()) {
     clearReviewSelection()
-    $reviewFiles.set([])
+    setReviewFiles([], null)
     $reviewLoading.set(true)
     scheduleReviewRefresh()
     void refreshShipInfo()

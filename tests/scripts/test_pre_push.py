@@ -210,6 +210,37 @@ def test_from_stdin_checks_actual_push_range_using_remote_sha(tmp_path):
     assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == parent_sha
 
 
+def test_fast_forward_that_merges_main_is_judged_against_main_not_the_old_remote(tmp_path):
+    repo = _init_repo(tmp_path)
+    fork = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "pkg/b.py").write_text("B = 1\n", encoding="utf-8")
+    _git(repo, "add", "pkg/b.py")
+    _git(repo, "commit", "-q", "-m", "feature work")
+    pushed = _git(repo, "rev-parse", "HEAD")
+
+    # Main moves on (a file the branch never touched), the branch merges it and adds a commit.
+    _git(repo, "checkout", "-q", "main")
+    (repo / "pkg/main_only.py").write_text("M = 1\n", encoding="utf-8")
+    _git(repo, "add", "pkg/main_only.py")
+    _git(repo, "commit", "-q", "-m", "main moves")
+    main_tip = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", main_tip)
+    _git(repo, "checkout", "-q", "feature")
+    _git(repo, "merge", "-q", "--no-edit", "main")
+    (repo / "pkg/b.py").write_text("B = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "more feature work")
+    tip = _git(repo, "rev-parse", "HEAD")
+
+    base = pre_push._resolve_push_base(repo, None, tip, pushed)
+    assert base == main_tip
+    assert pre_push._changed_files(repo, base, tip) == ["pkg/b.py"]
+
+    # Without a main merge a fast-forward is still judged from the remote head.
+    _git(repo, "update-ref", "refs/remotes/origin/main", fork)
+    assert pre_push._resolve_push_base(repo, None, tip, pushed) == pushed
+
+
 def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")

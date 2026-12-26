@@ -48,6 +48,7 @@ import { $currentCwd } from '@/store/session'
 
 import { pickRevealLabel } from '../file-actions'
 
+import { ReviewViewedBadge } from './review-viewed'
 import {
   buildReviewFlatList,
   buildReviewTree,
@@ -452,6 +453,7 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
           </Tip>
         </span>
 
+        <ReviewViewedBadge path={file.path} />
         <DiffCount
           added={node.added}
           className="text-[0.64rem] leading-4 group-hover/review-row:hidden"

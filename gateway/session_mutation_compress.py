@@ -118,7 +118,7 @@ async def prepare_compress(authority, live, payload, prepared):
             return rejoin_compressed_head_and_tail(compressed, tail), compressor
     compressed, compressor = await asyncio.to_thread(summarize)
     owner.context_compressor = compressor
-    owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
+    owner.owned = resident is None and type(compressor) is not ContextCompressor
     # The same report every native /compress prints ("Compressed: N → M messages").
     from agent.compaction.manual_compression_feedback import summarize_manual_compression
     if compressed is None:
@@ -161,9 +161,10 @@ def _engine_compress(engine, head, tail, messages, request, memory_context):
     from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
     from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
     engine._last_compress_refused_would_grow = False
+    # fresh_summary: ``here N`` (a kept tail) asks for its own summary, as on the built-in compressor.
     compressed = engine.compress(json.loads(json.dumps(head)), **_supported_compression_kwargs(
         engine.compress, current_tokens=estimate_request_tokens_rough(head),
-        focus_topic=request.focus_topic, force=True, memory_context=memory_context))
+        focus_topic=request.focus_topic, force=True, memory_context=memory_context, fresh_summary=bool(tail)))
     if compressed == head:
         return None
     compressed = rejoin_compressed_head_and_tail(compressed, tail)
@@ -213,7 +214,7 @@ def _plugin_engine(authority, policy, config, model, runtime, resident, target, 
     from agent.context_compressor import ContextCompressor
     if resident is not None:
         engine = getattr(resident, 'context_compressor', None)
-        return None if engine is None or isinstance(engine, ContextCompressor) else engine
+        return None if engine is None or type(engine) is ContextCompressor else engine
     if policy.safe_mode:
         return None
     from agent.agent_init import _select_context_engine

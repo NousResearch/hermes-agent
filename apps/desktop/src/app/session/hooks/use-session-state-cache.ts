@@ -25,7 +25,7 @@ import {
   setCurrentModelTransient,
   setCurrentPersonality,
   setCurrentProviderTransient,
-  setCurrentReasoningEffort,
+  setCurrentReasoningEffortTransient,
   setCurrentReasoningEffortWire,
   setCurrentServiceTier,
   setSessionStartedAt,
@@ -121,7 +121,7 @@ function syncRuntimeMetadataToView(state: ClientSessionState) {
   // the gateway-stamped value). Only take that path when the effort itself
   // moved; an unchanged effort must not flicker the wire atom.
   if ($currentReasoningEffort.get() !== reasoningEffort) {
-    setCurrentReasoningEffort(reasoningEffort)
+    setCurrentReasoningEffortTransient(reasoningEffort)
   }
 
   const reasoningEffortWire = state.reasoningEffortWire ?? ''

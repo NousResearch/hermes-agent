@@ -8,8 +8,12 @@ import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $currentProvider,
+  $currentReasoningEffort,
   $currentReasoningEffortWire,
+  $defaultReasoningEffort,
+  applySavedReasoningEffort,
   clearComposerSelectionOwner,
+  getComposerReasoningEffortSelection,
   markComposerSelectionManual,
   restoreComposerModelSelection,
   setComposerSelectionOwner,
@@ -18,6 +22,7 @@ import {
   setCurrentModelSource,
   setCurrentProvider,
   setCurrentProviderTransient,
+  setCurrentReasoningEffort,
   setCurrentReasoningEffortWire
 } from '@/store/session'
 
@@ -188,6 +193,73 @@ describe('new chats launch on the picked route', () => {
     setCurrentReasoningEffortWire('max')
     restoreComposerModelSelection()
     expect([$currentProvider.get(), $currentReasoningEffortWire.get()]).toEqual([picked.provider, ''])
+  })
+
+  it('does not persist runtime reasoning effort or ship it on session.create', async () => {
+    window.localStorage.removeItem('hermes.desktop.composer.reasoning-effort')
+    window.localStorage.removeItem('hermes.desktop.composer.reasoning-effort-source')
+
+    applyRuntimeInfo({ model: 'runtime-model', provider: 'opencode-go', reasoning_effort: 'medium' })
+    expect($currentReasoningEffort.get()).toBe('medium')
+    expect(window.localStorage.getItem('hermes.desktop.composer.reasoning-effort')).toBeNull()
+    expect(window.localStorage.getItem('hermes.desktop.composer.reasoning-effort-source')).toBeNull()
+    await expect(desktopSessionCreateParams('')).resolves.not.toHaveProperty('reasoning_effort')
+
+    applyStoredSessionPreviewRuntimeInfo({ model: 'runtime-model' }, 'abandoned-resume')
+    expect($currentReasoningEffort.get()).toBe('')
+    expect(window.localStorage.getItem('hermes.desktop.composer.reasoning-effort')).toBeNull()
+    await expect(desktopSessionCreateParams('')).resolves.not.toHaveProperty('reasoning_effort')
+  })
+
+  it('ships an explicit manual effort pick even when modelSource is default, without leaking across profiles', async () => {
+    setPrimaryGatewayConnection({ connectionId: 'local', mode: 'local' }, 'default')
+    $activeGatewayProfile.set('default')
+    setComposerSelectionOwner('local', 'default')
+    setCurrentModel('default-model')
+    setCurrentProvider('openai-codex')
+    setCurrentModelSource('default')
+    setCurrentReasoningEffort('high')
+
+    const defaultParams = await desktopSessionCreateParams('', { connectionId: 'local', profile: 'default' })
+    expect(defaultParams).not.toHaveProperty('model')
+    expect(defaultParams).toMatchObject({ reasoning_effort: 'high' })
+
+    const localbotParams = await desktopSessionCreateParams('', { connectionId: 'local', profile: 'localbot' })
+    expect(localbotParams).not.toHaveProperty('reasoning_effort')
+  })
+
+  it('releases a manual effort override when applySavedReasoningEffort saves a new default', async () => {
+    // Live session: keeps the live pill authoritative, flips source to default so new chats omit effort.
+    $activeSessionId.set('live-session')
+    setCurrentReasoningEffort('medium')
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'medium', source: 'manual' })
+
+    applySavedReasoningEffort('xhigh')
+    expect($defaultReasoningEffort.get()).toBe('xhigh')
+    expect($currentReasoningEffort.get()).toBe('medium')
+    expect(getComposerReasoningEffortSelection().source).toBe('default')
+    await expect(desktopSessionCreateParams('')).resolves.not.toHaveProperty('reasoning_effort')
+
+    // Returning to a fresh draft repaints the saved default.
+    restoreComposerModelSelection()
+    expect($currentReasoningEffort.get()).toBe('xhigh')
+
+    // Draft (no active session): updates both default and visible composer effort as default-sourced.
+    $activeSessionId.set(null)
+    setCurrentReasoningEffort('low')
+    applySavedReasoningEffort('xhigh')
+    expect($currentReasoningEffort.get()).toBe('xhigh')
+    expect($defaultReasoningEffort.get()).toBe('xhigh')
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'xhigh', source: 'default' })
+    await expect(desktopSessionCreateParams('')).resolves.not.toHaveProperty('reasoning_effort')
+  })
+
+  it('omits a legacy un-sourced reasoning effort stored in localStorage without a source key', async () => {
+    window.localStorage.setItem('hermes.desktop.composer.reasoning-effort', 'medium')
+    window.localStorage.removeItem('hermes.desktop.composer.reasoning-effort-source')
+
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'medium', source: '' })
+    await expect(desktopSessionCreateParams('')).resolves.not.toHaveProperty('reasoning_effort')
   })
 })
 

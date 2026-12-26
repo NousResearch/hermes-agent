@@ -15,10 +15,11 @@ import { $connection } from '@/store/session'
 import {
   getComposerSelectionGeneration,
   getCurrentModelSource,
+  getCurrentReasoningEffortSource,
+  seedDefaultReasoningEffort,
   setAvailablePersonalities,
   setCurrentFastMode,
   setCurrentPersonality,
-  setCurrentReasoningEffort,
   setCurrentServiceTier,
   setDefaultReasoningEffort,
   setIntroPersonality
@@ -125,14 +126,14 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         const shouldSeedComposer =
           !activeSessionIdRef.current &&
           getComposerSelectionGeneration() === selectionGeneration &&
-          (force || getCurrentModelSource() !== 'manual')
+          (force || (getCurrentModelSource() !== 'manual' && getCurrentReasoningEffortSource() !== 'manual'))
 
         if (shouldSeedComposer) {
           if (!canPublish()) {
             return
           }
 
-          setCurrentReasoningEffort(reasoning)
+          seedDefaultReasoningEffort(reasoning)
           setCurrentFastMode(tier === 'priority' || tier === 'ultrafast')
           setCurrentServiceTier(tier)
         }

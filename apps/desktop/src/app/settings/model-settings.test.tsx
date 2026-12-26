@@ -7,6 +7,18 @@ import type * as ConfigApi from '@/api/config'
 import { I18nProvider, resolveTranslations } from '@/i18n'
 import { $notifications, clearNotifications } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
+import {
+  $activeSessionId,
+  $currentReasoningEffort,
+  $defaultReasoningEffort,
+  clearComposerSelectionOwner,
+  composerScopeForOwner,
+  getComposerReasoningEffortSelection,
+  setComposerSelectionOwner,
+  setConnection,
+  setCurrentReasoningEffort,
+  setDefaultReasoningEffort
+} from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { ModelSettings } from './model-settings'
@@ -1390,5 +1402,52 @@ describe('ModelSettings code-skew 503', () => {
 
     await waitFor(() => expect(recycleBackend).toHaveBeenCalledWith(undefined))
     await waitFor(() => expect(getGlobalModelOptions.mock.calls.length).toBeGreaterThan(1))
+  })
+})
+
+describe('ModelSettings reasoning effort default save', () => {
+  afterEach(() => {
+    $activeSessionId.set(null)
+    $activeGatewayProfile.set('default')
+    clearComposerSelectionOwner()
+    setConnection(null)
+    setDefaultReasoningEffort('')
+    window.localStorage.clear()
+  })
+
+  it('releases a prior manual effort override when saving agent.reasoning_effort for active or non-active profiles', async () => {
+    setConnection({ baseUrl: 'http://127.0.0.1:8642', connectionId: 'local', mode: 'local', profile: 'default', registryScoped: true } as never)
+    setComposerSelectionOwner('local', 'default')
+    setCurrentReasoningEffort('medium')
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'medium', source: 'manual' })
+
+    renderModelSettings()
+    const reasoningTrigger = await screen.findByRole('combobox', { name: 'Reasoning' })
+    fireEvent.click(reasoningTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: resolveTranslations('en').shell.modelOptions.xhigh }))
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ agent: { reasoning_effort: 'xhigh' } }))
+    expect($defaultReasoningEffort.get()).toBe('xhigh')
+    expect($currentReasoningEffort.get()).toBe('xhigh')
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'xhigh', source: 'default' })
+
+    // Editing a non-active profile clears that profile's manual override without disturbing the active profile.
+    cleanup()
+    setComposerSelectionOwner('local', 'localbot')
+    setCurrentReasoningEffort('low')
+    setComposerSelectionOwner('local', 'default')
+    setCurrentReasoningEffort('high')
+
+    renderModelSettings('localbot')
+    const scopedTrigger = await screen.findByRole('combobox', { name: 'Reasoning' })
+    fireEvent.click(scopedTrigger)
+    fireEvent.click(await screen.findByRole('option', { name: resolveTranslations('en').shell.modelOptions.xhigh }))
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenLastCalledWith({ agent: { reasoning_effort: 'xhigh' } }))
+    expect(getComposerReasoningEffortSelection(composerScopeForOwner('local', 'localbot'))).toEqual({
+      effort: 'xhigh',
+      source: 'default'
+    })
+    expect(getComposerReasoningEffortSelection()).toEqual({ effort: 'high', source: 'manual' })
   })
 })

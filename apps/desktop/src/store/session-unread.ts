@@ -949,11 +949,21 @@ export function forgetSessionUnread(candidateIds: readonly (null | string | unde
   }
 }
 
+/** The backend watermark (`last_read_at`, written by any surface) postdates the row's last
+ *  activity. NULL means never tracked and 0 means marked unread: neither is a read. */
+function readOnBackendSinceActivity(row: SessionInfo & { last_read_at?: null | number }): boolean {
+  const readAt = row.last_read_at
+
+  return typeof readAt === 'number' && readAt > 0 && row.unread !== true && readAt >= (row.last_active || row.started_at)
+}
+
 /** Seed/refresh watermarks from freshly loaded lists: the SELECTED session
  *  tracks its live count (it's on screen — nothing there is unread), and a
  *  session never seen before seeds at its current count instead of lighting
- *  up green on first sight. Known, unselected rows are left alone — the gap
- *  between their watermark and live count IS the unread signal. */
+ *  up green on first sight. A row read on another surface since its last
+ *  activity (backend `last_read_at`) tracks its live count too. Other known
+ *  rows are left alone — the gap between their watermark and live count IS
+ *  the unread signal. */
 function ingestRows(rows: readonly SessionInfo[]): void {
   // Only the OWNING profile's row counts as on-screen: a same-id row in
   // another profile is a different session and keeps its unread gap.
@@ -975,12 +985,13 @@ function ingestRows(rows: readonly SessionInfo[]): void {
     const durableId = sessionPinId(row)
     const bucket = next?.[profile] ?? seen[profile]
 
-    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id))) {
+    // On screen, or read on another surface (Mobile, another window) since its last activity: the
+    // backend owns read state and this record is its cache, so any lingering marker is stale.
+    if (onScreen.some(s => s.profile === profile && isSelected(row, s.id)) || readOnBackendSinceActivity(row)) {
       if (bucket?.[durableId] !== row.message_count) {
         write(profile, durableId, row.message_count)
       }
 
-      // Any lingering explicit marker for the on-screen session is stale.
       const markers = $unreadFinishedMarkers.get()[profile]
 
       if (markers) {

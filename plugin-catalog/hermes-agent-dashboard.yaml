@@ -1,18 +1,19 @@
 name: hermes-agent-dashboard
 title: Agent Dashboard
 repo: https://github.com/itpartypattaya/hermes-agent-dashboard
-sha: e000c487164de6f1268b09d9f4d6f1f860c48c29
-version: "0.18.1"
+sha: 6a8e8d79b0689ee185021194b9ce5fec64ccd709
+version: "0.19.0"
 description: >-
   A read-only page about your agent in Hermes Desktop and the Webapp: what needs attention, what it costs and what to
-  change, what is left of the quota, how the memory works, every cron job with its price, what is set in
+  change, what is left of the quota, how the memory works, every cron job with its price, what was changed in
   config.yaml, and a map of what is connected.
   In all nine languages of Hermes; follows the language, the theme and the agent of Hermes.
   Disclosure: reads state.db (including tool results and the system prompt, to count failures and sizes; no text of a
   message or prompt is shown), cron jobs and their ledger, logs, config.yaml and its backups, SOUL.md, memory files and databases,
   skills and plugins of the agent, and the rule files Hermes loads from its working folder; never .env or auth.json.
   With the Holographic memory plugin 0.61.0 or newer the page shows the texts of the facts the agent keeps; one setting turns
-  that off. The Config section shows values that look like settings and hides keys, ids, people and texts. Runs
+  that off. The Config section shows values that look like settings, with the defaults of Hermes beside them, and hides keys, ids, people and texts.
+  A failed cron job is shown with the beginning of its error. Runs
   its own build as a separate Python process when the page is opened or refreshed, and in it hermes auth list, hermes
   holographic map --json and hermes usage --json, which asks the signed-in providers for plan limits. No telemetry and no other network calls, except
   api.anthropic.com for the real bill if you save the optional ANTHROPIC_ADMIN_KEY. Writes only to its own plugin-data
@@ -23,14 +24,14 @@ tier: community
 category: desktop
 requires_hermes: ">=1.1.0"
 docs_url: https://github.com/itpartypattaya/hermes-agent-dashboard
-image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/overview.webp
+image: https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/overview.webp
 screenshots:
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/overview.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/cost.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/automation.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/config.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/memory-map.webp
-  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/e000c487164de6f1268b09d9f4d6f1f860c48c29/screenshots/capability-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/overview.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/cost.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/automation.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/config.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/memory-map.webp
+  - https://raw.githubusercontent.com/itpartypattaya/hermes-agent-dashboard/6a8e8d79b0689ee185021194b9ce5fec64ccd709/screenshots/capability-map.webp
 capabilities:
   provides_tools: []
   provides_hooks: []

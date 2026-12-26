@@ -1,4 +1,6 @@
 """Tests for agent.models_dev — models.dev registry integration."""
+import json
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -230,6 +232,43 @@ class TestFetchModelsDev:
         assert md._models_dev_retry_after == 0
         assert not md._models_dev_refresh_in_flight
 
+
+    @patch("agent.models_dev.requests.get")
+    def test_background_refresh_keeps_the_originating_profile(self, mock_get, tmp_path, monkeypatch):
+        """A stale profile cache keeps its own conditional GET, registry and ETag."""
+        import agent.models_dev as md
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        root = tmp_path / "home"
+        profile = root / "profiles" / "scoped"
+        profile.mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        stale_registry = {"stale": {"models": {"old": {"id": "old"}}}}
+        profile_cache = profile / "models_dev_cache.json"
+        profile_cache.write_text(json.dumps(stale_registry), encoding="utf-8")
+        expired = time.time() - md._MODELS_DEV_CACHE_TTL - 60
+        os.utime(profile_cache, (expired, expired))
+        profile_etag = profile / "models_dev_cache.etag"
+        profile_etag.write_text('"profile-old"', encoding="utf-8")
+        (root / profile_etag.name).write_text('"launch-old"', encoding="utf-8")
+        mock_get.return_value = self._mock_response(SAMPLE_REGISTRY, etag='"profile-new"')
+
+        token = set_hermes_home_override(profile)
+        try:
+            fetch_models_dev()
+        finally:
+            reset_hermes_home_override(token)
+        for worker in threading.enumerate():
+            if worker.name == "models-dev-refresh":
+                worker.join(timeout=5)
+                assert not worker.is_alive()
+
+        mock_get.assert_called_once()
+        assert mock_get.call_args.kwargs["headers"]["If-None-Match"] == '"profile-old"'
+        assert json.loads(profile_cache.read_text(encoding="utf-8")) == SAMPLE_REGISTRY
+        assert profile_etag.read_text(encoding="utf-8") == '"profile-new"'
+        assert (root / profile_etag.name).read_text(encoding="utf-8") == '"launch-old"'
+        assert not (root / profile_cache.name).exists()
 
     @patch("agent.models_dev.requests.get")
     def test_concurrent_refreshes_share_one_network_request(self, mock_get):

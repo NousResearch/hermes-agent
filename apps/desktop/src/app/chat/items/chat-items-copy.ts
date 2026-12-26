@@ -185,7 +185,24 @@ const ar: ChatItemsCopy = {
   close: 'إغلاق'
 }
 
-const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, ChatItemsCopy> = { cs: {
+    pane: 'Položky',
+    tabs: { all: 'Vše', artifacts: 'Knihovna', files: 'Soubory', web: 'Web' },
+    tabsLabel: 'Položky chatu',
+    seeAll: section => `Zobrazit všech ${section}`,
+    seeAllShort: 'Zobrazit vše',
+    artifactsIntro:
+      'Stránky, grafika a dlouhý kód vytvořené v tomto chatu. Nová verze stejného díla zůstává v jedné kartě.',
+    madeForYou: 'Vytvořeno pro vás',
+    allItems: 'Všechny položky',
+    itemsButton: count => `${count} položek`,
+    emptyTitle: 'Zatím je tu prázdno',
+    emptyDescription: 'Stránky, soubory a odkazy, které agent v tomto chatu vytvoří nebo najde, se objeví zde.',
+    noChat: 'Otevřete chat a uvidíte, co vytvořil.',
+    version: version => `v${version}`,
+    close: 'Zavřít'
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const chatItemsCopy = redesignCopy('chatItems', COPY)
 

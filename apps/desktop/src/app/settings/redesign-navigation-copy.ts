@@ -13,6 +13,15 @@ export interface RedesignNavigationCopy {
 }
 
 const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
+  cs: {
+    accountPlan: 'Účet a tarif',
+    models: 'Modely',
+    gateways: 'Stroje',
+    sessions: 'Chaty a historie',
+    about: 'O aplikaci a aktualizace',
+    agentSettings: 'Nastavení agenta',
+    agentSettingsDescription: 'Model, bezpečnost, paměť a další, pro každého agenta'
+  },
   en: {
     accountPlan: 'Account & Plan',
     models: 'Models',

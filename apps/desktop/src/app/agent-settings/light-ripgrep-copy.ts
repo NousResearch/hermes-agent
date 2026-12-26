@@ -10,6 +10,14 @@ interface Copy {
 }
 
 const copy: Record<BundledLocale, Copy> = {
+  cs: {
+    description:
+      'Stáhněte ripgrep z GitHubu pro hledání souborů pomocí rg. Používat ho mohou všichni agenti s oprávněním k terminálu na tomto počítači. Instalace neuděluje přístup k zařízení.',
+    cancelled: 'Stahování zrušeno.',
+    failed: 'Nepodařilo se stáhnout ani ověřit ripgrep.',
+    invalid: 'Tuto kopii se nepodařilo ověřit. Před přeinstalováním ji odstraňte.',
+    unavailable: 'Pro tento počítač není k dispozici.'
+  },
   en: {
     description:
       'Download ripgrep from GitHub to search files with rg. All agents with terminal permission on this computer can use it. Installation grants no device access.',

@@ -24,6 +24,27 @@ export interface AppearanceAdvancedCopy {
 }
 
 const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
+  cs: {
+    groups: { text: 'Text', chat: 'Chat', layout: 'Rozvržení', device: 'Toto zařízení' },
+    interfaceScale: ['Měřítko rozhraní', 'Určuje velikost nabídek a ovládacích prvků. Funguje i Ctrl/Cmd + a −.'],
+    chatFont: ['Písmo chatu', 'Nahradí písmo čitelnější variantou, například OpenDyslexic.'],
+    textDirection: ['Směr textu', 'Automaticky se řídí prvním písmenem odstavce. Kód zůstává zleva doprava.'],
+    toolCalls: ['Volání nástrojů', 'Jednoduché skryje surová data; Technické zobrazí celý vstup i výstup.'],
+    hideCodeDiffs: [
+      'Skrýt rozdíly v kódu',
+      'Zobrazuje úpravy souborů jako jednořádkové shrnutí přidaných a odebraných řádků.'
+    ],
+    linkPreviews: ['Náhledy odkazů', 'Bohaté vložené prvky ze stránek, jako jsou YouTube a X.'],
+    reactions: ['Reakce na zprávy', 'Emoji reakce na zprávy, oběma směry.'],
+    vibeHearts: ['Vibe srdíčka', 'Plovoucí srdíčka, když poděkujete.'],
+    bubble: ['Průhlednost bublin zpráv', 'Při 0 % plná, při 100 % jen obrys.'],
+    collapseThinking: ['Sbalit uvažování', 'Nechá uvažování Hermese skryté, dokud ho nerozbalíte.'],
+    density: ['Rozestupy', 'Kolik místa zabírají řádky v seznamech a v postranním panelu.'],
+    readingWidth: ['Šířka pro čtení', 'Jak široce se zprávy chatu a vstupní pole roztahují na velkých monitorech.'],
+    timeline: ['Časová osa vlákna', 'Navigační pruhy podél pravého okraje konverzace.'],
+    pricing: ['Ceny modelů', 'Zobrazuje ceny za milion tokenů ve výběru modelu.'],
+    welcome: ['Uvítací obrazovka', 'Logo a úvodní výzva v prázdném chatu.']
+  },
   en: {
     groups: { text: 'Text', chat: 'Chat', layout: 'Layout', device: 'This device' },
     interfaceScale: ['Interface scale', 'Sizes menus and controls. Ctrl/Cmd + and − work too.'],
@@ -218,6 +239,7 @@ const COPY: Record<BundledLocale, AppearanceAdvancedCopy> = {
 export const appearanceAdvancedCopy = redesignCopy('appearanceAdvanced', COPY)
 
 const READING_WIDTH_LABELS: Record<BundledLocale, { comfortable: string; wide: string; full: string }> = {
+  cs: { comfortable: 'Pohodlná', wide: 'Široká', full: 'Plná šířka' },
   en: { comfortable: 'Comfortable', wide: 'Wide', full: 'Full' },
   fr: { comfortable: 'Confortable', wide: 'Large', full: 'Plein' },
   de: { comfortable: 'Komfortabel', wide: 'Breit', full: 'Voll' },

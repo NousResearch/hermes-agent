@@ -16,6 +16,10 @@ describe('desktop i18n languages', () => {
     expect(normalizeLocale('AR-SA')).toBe('ar')
     expect(normalizeLocale('Русский')).toBe('ru')
     expect(normalizeLocale('ES-419')).toBe('es')
+    expect(normalizeLocale('cs-CZ')).toBe('cs')
+    expect(normalizeLocale('Čeština')).toBe('cs')
+    expect(normalizeLocale('Czech')).toBe('cs')
+    expect(isLocale('cs')).toBe(true)
   })
 
   it('falls back to English for empty or unsupported values', () => {

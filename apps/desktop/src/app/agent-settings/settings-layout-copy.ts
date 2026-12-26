@@ -16,6 +16,47 @@ export interface AgentSettingsLayoutCopy {
 }
 
 const COPY: Record<BundledLocale, AgentSettingsLayoutCopy> = {
+  cs: {
+    groups: {
+      responses: 'Odpovědi',
+      memory: 'Paměť',
+      longChats: 'Dlouhé chaty',
+      project: 'Projekt',
+      execution: 'Spouštění'
+    },
+    summaries: {
+      model: 'Kontextové okno, subagenti a nastavení s více modely',
+      chat: 'Přílohy a časové pásmo',
+      memory: 'Rozpočty a ladění komprese',
+      workspace: 'Vyhledávání repozitářů, prostředí shellu a limity souborů',
+      limits: 'Opakování, časové limity a limity výstupu',
+      safety: 'Časové limity, povolené seznamy a obnova',
+      browser: 'Profil prohlížeče a přístup do privátní sítě',
+      providers: 'Vlastní koncové body a proměnné prostředí',
+      tools: 'Klíče API a koncové body služeb, které volají některé sady nástrojů'
+    },
+    rows: {
+      'display.personality': [
+        'Osobnost',
+        'Výchozí styl pro nové chaty. Tón můžete v kterémkoli chatu kdykoli usměrnit.'
+      ],
+      'display.show_reasoning': ['Zobrazovat uvažování', 'Jak se zobrazuje myšlení modelu, když se o něj podělí.'],
+      'memory.memory_enabled': ['Trvalá paměť', 'Ukládá trvalé vzpomínky, které pomohou budoucím chatům.'],
+      'memory.user_profile_enabled': ['Uživatelský profil', 'Uchovává stručný profil vašich preferencí.'],
+      'memory.provider': ['Poskytovatel paměti', 'Kde se vzpomínky ukládají.'],
+      'context.engine': ['Kontextový engine', 'Co udržuje dlouhé chaty v kontextu modelu.'],
+      'compression.enabled': ['Automatická komprese', 'Shrnuje starší kontext, když je chat dlouhý.'],
+      'stt.enabled': ['Převod řeči na text', 'Převádí vaše hlasové zprávy na text.'],
+      'stt.provider': ['Poskytovatel převodu řeči na text', 'Přepisuje, co říkáte.'],
+      'voice.auto_tts': ['Číst odpovědi nahlas', 'Automaticky předčítá odpovědi tohoto agenta.'],
+      'tts.provider': ['Poskytovatel převodu textu na řeč', 'Převádí odpovědi na řeč.'],
+      'terminal.cwd': ['Pracovní adresář', 'Výchozí složka pro práci nástrojů a terminálu tohoto agenta.'],
+      'code_execution.mode': ['Režim spouštění kódu', 'Jak přísně kód zůstává v rámci aktuálního projektu.'],
+      'terminal.backend': ['Backend spouštění', 'Kde se spouštějí příkazy terminálu.'],
+      'agent.max_turns': ['Max. kroků agenta', 'Nejvyšší počet tahů s voláním nástrojů, než se běh zastaví.'],
+      vault: ['Hesla a přihlášení', 'Přihlašovací údaje, které může použít agent prohlížeče.']
+    }
+  },
   en: {
     groups: {
       responses: 'Responses',

@@ -1809,7 +1809,253 @@ const es: BotsWording = {
   }
 }
 
+const cs: BotsWording = {
+  avatar: {
+    blobFromName: 'Obličej vytvořený podle jména agenta',
+    pickPet: 'Vyberte mazlíčka jako obrázek tohoto agenta.',
+    tabBot: 'Agent',
+    unlockFollowsName: 'Odemknout – obličej se opět přizpůsobí jménu agenta'
+  },
+  bot: {
+    attentionBlocked: 'Agent nemůže pokračovat – přečtěte si jeho poslední zprávu',
+    attentionProviderAuth: 'Přihlaste se pro tohoto agenta znovu',
+    createFailed: 'Agenta se zatím nepodařilo vytvořit',
+    createFirstHint: 'Otevřete panel Agenti a klikněte na „Nový agent“.',
+    deleteTitle: 'Odstranit agenta?',
+    descriptionHint: 'Nechte prázdné pro vygenerování podle jména a popisu agenta.',
+    editTitle: 'Upravit agenta',
+    groupsLoadFailed: 'Skupiny agentů se nepodařilo načíst',
+    helpPromptPlaceholder: 'S čím má tento agent pomáhat?',
+    hiddenToast: name => `Agent ${name} je skrytý. Skryté agenty zobrazíte tlačítkem s okem v záhlaví panelu Agenti.`,
+    loadFailed: 'Agenta se nepodařilo načíst',
+    metadataLoadFailed: 'Metadata agenta se nepodařilo načíst',
+    newChatWith: 'Nový chat s tímto agentem',
+    newTitle: 'Nový agent',
+    openAnotherChatUnsupported: 'Chcete-li otevřít další chat s agentem, aktualizujte Hermes Desktop.',
+    openBotChat: 'Otevřít chat s agentem',
+    openBotChatInNewTab: 'Otevřít chat s agentem na nové kartě',
+    openGateways: 'Otevřít Počítače',
+    openNeedsUpdateTitle: 'Tento agent používá starší verzi Hermes',
+    openUnreachableTitle: 'Hermes se nemůže spojit s počítačem, na kterém tento agent běží',
+    remoteConnectionsUnsupported: 'Pro chat s agenty na jiných připojeních aktualizujte Hermes Desktop.'
+  },
+  canonical: {
+    roomDisbanded: 'Skupinový chat byl odstraněn',
+    disbandUnconfirmed:
+      'Odstranění skupinového chatu se nepodařilo potvrdit. Počítač některého agenta může být uspaný nebo odpojený. Zkuste to znovu, až bude dostupný.',
+    disbandPeerUnreachable:
+      'Práce se zastavila. Počítač jednoho z členů neodpovídá. Znovu ho připojte a zkuste skupinový chat odstranit ještě jednou.',
+    disbandStopPending:
+      'Zastavení zatím nepotvrdili všichni agenti ve skupinovém chatu. Až ho potvrdí, zkuste chat znovu odstranit. U čekajícího kroku zvolte ve skupinovém chatu Zkusit znovu nebo Zahodit, pokud jsou tyto možnosti dostupné.',
+    disbandMemberHomeUnknown:
+      'Skupinový chat může stále běžet, ale jeden z agentů už není nastaven na počítači, kde chat běží. Vraťte ho do hosted_rooms.profiles, aby mohl potvrdit zastavení, a pak zkuste chat znovu odstranit.',
+    disbandInProgress:
+      'Skupinový chat zatím nelze odstranit. Chvíli počkejte, zkontrolujte ho a případně zkuste odstranění znovu.',
+    disbandRevokeUnsupported:
+      'Práce se zastavila. Jeden člen nemůže zrušit svůj přístup ke skupinovému chatu. Aktualizujte Hermes na jeho počítači a zkuste chat znovu odstranit.',
+    disbandServiceRequired:
+      'Aby bylo možné zastavit agenty a odebrat jim přístup, musí na počítači se skupinovým chatem běžet Hermes. Spusťte ho tam nebo ho znovu připojte a zkuste chat znovu odstranit.',
+    peerStartWithoutKept:
+      'Nový skupinový chat byl vytvořen a původní zůstal zachován. {reason} Původní chat odstraňte, až budete připraveni.',
+    createDuplicateMember:
+      'Skupinový chat na tomto počítači vyžaduje různé agenty s jedinečnými přezdívkami. @all a @everyone jsou vyhrazené.',
+    createEnded:
+      'Hermes tento skupinový chat odmítl. Mohl být změněn nebo odstraněn jinde. Zkuste to znovu a založte nový chat.',
+    createGroupSize: 'Skupinový chat na tomto počítači vyžaduje dva až šest agentů.',
+    createOtherConnection: 'Do skupinového chatu na tomto počítači lze přidat jen agenty z tohoto připojení.',
+    createRefused: 'Hermes nemohl vytvořit tento skupinový chat.',
+    createUncertain:
+      'Hermes neodpověděl. Skupinový chat už možná existuje. Zkuste ho znovu otevřít. Nevytvoří se dvakrát.',
+    discardWarning:
+      'Některé změny už mohly proběhnout. Zahozením je nevrátíte zpět. U vzdáleného agenta se čeká na potvrzení jeho počítače, že krok skončil nebo vůbec nezačal.',
+    driverUnavailable:
+      'Skupinový chat není dostupný. Aktualizujte Hermes na počítači, kde chat běží, nebo se k němu znovu připojte.',
+    groupDriverStopped:
+      'Na připojeném počítači neběží služba skupinových chatů. Restartujte nebo aktualizujte tam Hermes a zkuste to znovu. Předchozí zprávy zůstanou zachovány.',
+    groupsUnreachable:
+      'Počítač se skupinovým chatem není dostupný. Zkontrolujte, že na něm běží Hermes a že jste připojeni, a zkuste to znovu. Předchozí zprávy zůstanou zachovány.',
+    legacyRoom:
+      'Tento chat dříve zajišťovala aplikace Desktop, proto v něm na tomto počítači nelze pokračovat. Založte novou skupinu se stejnými agenty. Poběží i po zavření aplikace. Dřívější zprávy se nezkopírují.',
+    legacyRoomBlocked:
+      'Tento chat dříve zajišťovala aplikace Desktop, proto v něm na tomto počítači nelze pokračovat. Tito agenti tu nyní nemohou založit skupinu (důvod níže). Založte nový skupinový chat a vyberte agenty. Dřívější zprávy se nezkopírují.',
+    legacyRoomElsewhere:
+      'Tento chat obsahuje agenty z jiných počítačů. Zde lze použít jen agenty z jednoho připojení. Přepněte na připojení, kde agenti běží, a založte skupinu tam, nebo založte nový chat s místními agenty. Dřívější zprávy se nezkopírují.',
+    otherConnections: 'Agenti na jiných připojeních: {connections}',
+    peerJoinChanged:
+      'Agent {name} se nemůže připojit, protože se od založení chatu změnilo nastavení agentů na jeho počítači. Chcete-li ho přidat, založte nový skupinový chat.',
+    peerStartWithoutConfirm:
+      'S ostatními agenty vznikne nový skupinový chat. Původní skončí, až se všichni připojí a každý původní člen potvrdí zastavení a odebrání přístupu. Při neúspěchu zůstanou oba chaty. Staré zprávy se nezkopírují. Opakováním akce založíte další chat.',
+    peerStartWithoutRetry: 'U těchto agentů v novém skupinovém chatu zvolte Zkusit znovu.',
+    peerTargetSetup:
+      'Připojení {connection} zatím nemůže hostovat agenta pro skupinový chat na jiném počítači. {reason}',
+    readTimedOut: 'Hermes neodpověděl včas. Možná čeká na počítač některého agenta. Zkuste to znovu tlačítkem Obnovit.',
+    reasonAgentBlocked: 'Agent je zablokovaný',
+    reasonGatewayRestarted: 'Hermes na počítači agenta se restartoval',
+    reasonMemberUnavailable: 'Agent není dostupný',
+    reasonPrepareFailed: 'Agenty se nepodařilo spustit',
+    reasonRuntimeOffline: 'Agent je odpojený',
+    reasonSlotWait: 'Běží příliš mnoho agentů',
+    reasonTargetBusy: 'Agent je zaneprázdněný',
+    reasonTargetScope: 'Agent nemá přístup ke svým přihlašovacím údajům',
+    sendRefused: 'Hermes zprávu odmítl. Upravte ji a odešlete znovu.',
+    turnNoAnswer: 'agent neodpověděl včas'
+  },
+  cron: {
+    botChatTarget: bot => `Chat s agentem ${bot} (agent odpoví)`,
+    detailDescription: 'Co tento plán spouští a kdy se spustí příště.',
+    filterHint:
+      'Pro tohoto agenta existují plány, ale žádný nemá jeho značku. Aby se zde plán zobrazil, pojmenujte ho „[bot:<name>] …“. Všechny plány najdete níže v části Plány.',
+    instructionNul: 'Pokyny plánu nesmějí obsahovat znak NUL (U+0000).',
+    legacyUnsafe: 'Z bezpečnostních důvodů pozastaveno. Před dalším spuštěním starý plán odstraňte a vytvořte znovu.',
+    nameNul: 'Název plánu nesmí obsahovat znak NUL (U+0000).',
+    needsRosterFirst: 'Agent se nejprve musí objevit v seznamu.',
+    staleNotice: 'Plány se nepodařilo obnovit. Zobrazuje se poslední dostupný seznam.',
+    untitled: 'Nepojmenovaný plán'
+  },
+  crossGateway: {
+    gatewayPeer: (owner, local = false) =>
+      `Běží na ${local ? 'tomto zařízení' : owner} i po zavření aplikace Desktop. Agentům na jiných počítačích se odesílá jen text.`,
+    ownerCannotSeatPeers: place =>
+      `Hermes na počítači ${place} zatím nepodporuje členy z jiných počítačů. Aktualizujte ho tam, spusťte jeho bránu (hermes gateway run) a zkuste to znovu.`,
+    peerGatewayChanged: place =>
+      `Na počítači ${place} nyní běží jiná instalace Hermes než ta, ze které agent pochází. Obnovte připojení a zkuste to znovu.`,
+    peerRouteMissing: 'Počítač vybraného agenta není připojený. Znovu ho připojte a zkuste to ještě jednou.',
+    pickBots: max => `Vyberte 2 až ${max} agentů.`,
+    selectionElsewhere: connection =>
+      `Všichni tito agenti běží na připojení ${connection}. Přidejte agenta z aktuálního připojení nebo přepněte na ${connection} a založte skupinu tam.`
+  },
+  editor: {
+    cloneFrom: 'Vytvořit kopii agenta',
+    cloneFromOn: target => `Vytvořit kopii agenta (na ${target})`,
+    createBot: 'Vytvořit agenta',
+    created: name => `Přidán agent „${name}“`,
+    createdOn: (name, target) => `Agent „${name}“ přidán na ${target}`,
+    freshProfile: 'Nový agent s přibalenými dovednostmi',
+    fullConfigHint: 'Úplné nastavení vyžaduje novější verzi Hermes. Aktualizujte Hermes a restartujte ho.',
+    gatewayDefault: 'výchozí nastavení počítače',
+    inheritLaunch: 'Převzít od spouštěcího agenta',
+    inheritedModel: 'převzato od spouštěcího agenta',
+    mcpHint:
+      'Nastavené servery se zkopírují od hlavního agenta. Další server přidejte v části Připojení nebo příkazem `hermes mcp add`.',
+    nameFirstHint: 'Nejprve agenta pojmenujte. Otevřením této karty vytvoříte koncept, který se při zrušení zahodí.',
+    newerGateway: 'Katalog funkcí vyžaduje novější verzi Hermes. Aktualizujte Hermes a restartujte ho.',
+    noImageModel:
+      'Není dostupný žádný obrazový model. Pokud jste ho právě zapnuli nebo aktualizovali Hermes, restartujte Hermes přes Ctrl+K → „Restartovat Hermes“.',
+    remoteHint: target =>
+      `Agent vznikne na počítači ${target} a v seznamu se objeví jako agent z Připojení. Chat bude směrován na tento počítač.`,
+    shareKeys: 'Sdílet klíče a účty s hlavním agentem',
+    shareKeysHint:
+      'Přihlášení zůstávají sdílená s hlavním agentem, nekopírují se. Obnovení tokenů je tak navzájem nezneplatní. Pokud nový agent vychází z agenta s vlastním přihlášením (při kopírování nebo při vytvoření nového agenta jiným pojmenovaným agentem), dostane místo toho kopii tohoto přihlášení. Klíče API se kopírují vždy. Zrušením zaškrtnutí vytvoříte oddělenou kopii. Přihlášení k předplatnému, která nelze kopírovat, se čtou od hlavního agenta, pokud kopie nemá pro daného poskytovatele vlastní uložené přihlášení.',
+    shareKeysOn: target => `Sdílet klíče a účty s výchozím agentem na ${target}`
+  },
+  group: {
+    disbandTitle: 'Odstranit skupinový chat?',
+    disbandHint: group => `Odstranit skupinový chat „${group}“`,
+    disbandLabel: group => `Odstranit skupinový chat „${group}“`,
+    disbandAction: 'Odstranit skupinový chat',
+    disbanding: 'Odstraňuje se…',
+    disbandDone: 'Skupinový chat byl odstraněn',
+    disbanded: group => `Skupinový chat „${group}“ byl odstraněn`,
+    disbandDescPrefix: 'Odstraníte tím „',
+    disbandDescSuffix: () => '“ i společnou historii chatu. Agenti a jejich individuální chaty zůstanou zachovány.',
+    activityBot: 'Agent',
+    activitySlotWait: 'spuštění se nezdařilo – běží příliš mnoho agentů',
+    allHeldStatus: count =>
+      count === 1 ? 'Agent je pozastavený' : `Všichni agenti jsou pozastaveni (celkem ${count})`,
+    attachHint: 'Přiložit soubory – uvidí je každý odpovídající agent',
+    composerPlaceholder: 'Napište zprávu – uvidí ji každý agent v tomto skupinovém chatu.',
+    createBotFirst: 'Zatím nemáte žádné agenty. Nejdřív nějakého vytvořte.',
+    noSeatableBots: 'Do skupinového chatu se zde zatím nemůže připojit žádný z vašich agentů:',
+    cannotJoinHere: 'Tito agenti se zde nemohou připojit ke skupinovému chatu:',
+    nonePicked: 'Zatím nejsou vybráni žádní agenti',
+    unseatableHere:
+      'Hermes na tomto počítači ho nepřidává do skupinových chatů, protože ho neobsluhuje nebo ho vyřazuje z provozu',
+    createDesc: max =>
+      `Vyberte 2 až ${max} agentů. Místní členství se synchronizuje přes jednotlivé agenty. U agentů na jiných počítačích se členství uloží jen v tomto skupinovém chatu.`,
+    created: (group, count) => `Skupinový chat „${group}“ byl vytvořen (počet agentů: ${count})`,
+    deleteDesc: group =>
+      `Odeberete tím „${group}“ jeho agentům a vymažete společnou historii skupinového chatu. Agenti a jejich individuální chaty zůstanou zachovány.`,
+    dropToRoom: 'Přetažením přiložíte soubor – uvidí ho každý odpovídající agent',
+    everyoneMeta: 'Všichni agenti ve skupinovém chatu',
+    holdReleaseHint: 'Pro obnovení práce zmiňte pozastaveného agenta nebo pošlete @all resume.',
+    manageDesc: 'Agent může být členem více skupinových chatů. Členství se synchronizuje na všech počítačích.',
+    manageMembersDesc: (max, group) =>
+      `Vyberte 2 až ${max} agentů pro „${group}“. Skupinový chat, jeho historie a relace členů zůstanou zachovány.`,
+    memberCount: count => `${count} ${count === 1 ? 'agent' : count >= 2 && count <= 4 ? 'agenti' : 'agentů'}`,
+    memberSizeError: max => `Skupinový chat vyžaduje 2 až ${max} agentů`,
+    mentionBot: 'Agent v tomto skupinovém chatu',
+    needsYourInput: 'Agent ve skupinovém chatu potřebuje vaši odpověď',
+    noBots: 'V tomto skupinovém chatu nejsou žádní agenti',
+    noBotsMatch: query => `Dotazu „${query}“ neodpovídá žádný agent`,
+    noMembersToSend: group =>
+      `V chatu ${group} nejsou členové, kterým by šlo psát. Přidejte agenta, nebo pokud se členové ještě načítají, otevřete chat znovu.`,
+    searchToAdd: 'Vyhledat agenty k přidání',
+    searchToAddPlaceholder: 'Vyhledat agenty k přidání…',
+    sendRouteRequired: 'K odeslání potřebujete připojení, agenta a ID skupinového chatu',
+    slashCommandsUnsupported:
+      'Skupinové chaty nepodporují příkazy začínající lomítkem. Použijte je v samostatném chatu s agentem.'
+  },
+  roster: {
+    allGateways: 'Všechny počítače',
+    allHidden: 'Všichni agenti jsou skrytí',
+    botsAndGroups: 'Agenti a skupinové chaty',
+    botsOnly: 'Pouze agenti',
+    currentGateway: 'Aktuální počítač',
+    emptyDesc: 'Vytvořte prvního agenta.',
+    emptyTitle: 'Zatím žádní agenti',
+    gatewayRemoved: 'Počítač odebrán',
+    loadingGatewayBots: 'Načítání agentů počítače',
+    newBotOrGroup: 'Nový agent nebo skupinový chat',
+    noHiddenMatch: 'Filtrům neodpovídají žádní skrytí agenti.',
+    noMatchFilters: 'Filtrům neodpovídají žádní agenti ani skupinové chaty.',
+    noMatchFiltersOn: gateway => `Na počítači ${gateway} filtrům neodpovídají žádní agenti ani skupinové chaty`,
+    noMatchQuery: query => `Dotazu „${query}“ neodpovídají žádní agenti ani skupinové chaty`,
+    noMatchQueryOn: (query, gateway) =>
+      `Na počítači ${gateway} dotazu „${query}“ neodpovídají žádní agenti ani skupinové chaty`,
+    rosterUnavailable: reason =>
+      `Seznam není dostupný: ${reason}. Pokud vaše verze Hermes nepodporuje profiles.list, aktualizujte Hermes a restartujte ho.`,
+    search: 'Vyhledat agenty a skupinové chaty',
+    searchPlaceholder: 'Vyhledat agenty a skupinové chaty…',
+    showHidden: 'Zobrazit skryté agenty',
+    title: 'Agenti',
+    waitingForGateway:
+      'Čeká se na připojení počítače… U vzdálených počítačů to může trvat několik sekund. Pokus se automaticky opakuje.'
+  },
+  screen: {
+    holderAgent: 'Agent',
+    agentControls: 'Ovládá agent',
+    autoOpenMenu: 'Automaticky otevřít Obrazovku',
+    imageSwitchBody: (current, target) =>
+      `V izolovaném prostředí stále běží ${current} bez pracovní plochy. Při přechodu na ${target} se při příštím použití terminálu agentem znovu vytvoří kontejner. Soubory v /root a /workspace na tomto počítači zůstanou, balíčky instalované v kontejneru se podle potřeby nainstalují znovu.`,
+    installHint: 'Spustí se na počítači pod stejným uživatelem jako Hermes. O oprávnění sudo vás Hermes požádá jednou.',
+    managedNotIncludedBody:
+      'Hermes Cloud nabízí obrazovku agentům s alespoň 8 GB paměti. U menších agentů ji nelze nainstalovat.',
+    managedNotIncludedTitle: 'Tento agent nemá obrazovku k dispozici',
+    needsHttps:
+      'Obrazovka agenta vyžaduje zabezpečené připojení. Otevřete webovou aplikaci přes HTTPS nebo přes tunel SSH na 127.0.0.1.',
+    noPackageManager: 'Na počítači nebyl nalezen podporovaný správce balíčků (apt, dnf, pacman).',
+    notInstalledBody:
+      'Pro obrazovku agenta je nutné nainstalovat TigerVNC a základní prostředí Xfce. Na počítači spusťte:',
+    openNeedsUpdate: 'Pro otevření obrazovek agentů aktualizujte Hermes Desktop.',
+    portalUnavailable: 'Pro použití obrazovky aktualizujte Hermes u tohoto agenta',
+    portalWatching: 'Živě · ovládá agent',
+    stoppedBody:
+      'Spusťte pracovní plochu agenta, abyste mohli sledovat jeho práci a v případě potřeby převzít ovládání.',
+    unsupportedBody: 'Obrazovky agentů fungují na počítačích s Linuxem. Tento agent používá vlastní displej počítače.',
+    unsupportedTitle: 'Na tomto počítači není obrazovka agenta dostupná'
+  },
+  sections: {
+    deleted: (name, count) =>
+      count === 0
+        ? `Sekce „${name}“ byla odstraněna`
+        : `Sekce „${name}“ byla odstraněna. Počet agentů přesunutých do sekce Nepřiřazení: ${count}`,
+    emptyHint: 'Přetáhněte sem agenty',
+    headingTip: 'Přetáhněte sem agenty · dvojklikem sekci přejmenujete'
+  }
+}
+
 export const BOTS_REDESIGN_WORDING: PluginLocaleBundles = {
+  cs,
   en,
   ja,
   zh,

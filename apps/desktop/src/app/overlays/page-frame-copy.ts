@@ -13,6 +13,16 @@ export interface PageFrameCopy {
 }
 
 const COPY: Record<BundledLocale, PageFrameCopy> = {
+  cs: {
+    agentsDescription:
+      'Všichni agenti na tomto zařízení a na strojích, které připojíte. Otevřete některého a uvidíte i změníte jeho nastavení.',
+    libraryDescription: 'Obrázky, soubory a odkazy, které agenti vytvořili nebo uložili, na jednom místě.',
+    messagingDescription:
+      'Spojte se s agenty z chatovacích aplikací, které už používáte, a určete, kdo s nimi smí mluvit.',
+    schedulesDescription:
+      'Úlohy, které agenti spouštějí podle plánu. Co naplánovaná úloha dělá, změníte v nastavení jejího agenta.',
+    webhooksTitle: 'Webhooky'
+  },
   en: {
     agentsDescription:
       'Every agent on this device and the machines you connect. Open one to see and change its settings.',

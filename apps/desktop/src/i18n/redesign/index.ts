@@ -16,6 +16,7 @@ import { isBundledLocale, TRANSLATIONS } from '../catalog'
 import type { BundledLocale, Locale, Translations } from '../types'
 
 import { arRedesign } from './ar'
+import { csRedesign } from './cs'
 import { deRedesign } from './de'
 import { enRedesign } from './en'
 import { esRedesign } from './es'
@@ -34,6 +35,7 @@ export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
   'zh-hant': zhHantRedesign,
   ja: jaRedesign,
   ar: arRedesign,
+  cs: csRedesign,
   ru: ruRedesign,
   fr: frRedesign,
   de: deRedesign,

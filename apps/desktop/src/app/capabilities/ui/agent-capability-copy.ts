@@ -52,6 +52,53 @@ export interface AgentCapabilityCopy {
 }
 
 const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
+  cs: {
+    showAll: count => `Zobrazit všech ${count}`,
+    moreTools: count => `+${count} dalších`,
+    less: 'Méně',
+    notAdded: 'Nepřidáno k tomuto agentovi',
+    notAddedDesc: 'V katalogu, ale zatím ne u tohoto agenta.',
+    tools: {
+      summary: (toolsets, tools) =>
+        `${toolsets} sad nástrojů zapnuto · ${tools} nástrojů. Vypněte ty, které tento agent nemá používat.`,
+      bannerTitle: 'Další sady nástrojů v katalogu',
+      bannerBody: 'Vyhledávání, média, ovládání desktopu a další. Vše vestavěné.',
+      onDesc: 'Sada nástrojů zapíná a vypíná všechny své nástroje najednou.',
+      offDesc: (shown, total) =>
+        `Zobrazeno ${shown} z ${total}. Zapněte některou a dejte tomuto agentovi její nástroje.`,
+      otherKeys: 'Jiné'
+    },
+    skills: {
+      summary: count => `${count} dovedností zapnuto pro tohoto agenta. Vypněte ty, které nemá používat.`,
+      bannerTitle: 'Dejte tomuto agentovi novou odbornost',
+      bannerBody: count => `${count} hotových dovedností, přidání jedním kliknutím.`,
+      browse: 'Procházet katalog dovedností',
+      builtIn: 'Vestavěné',
+      builtInDesc: (shown, total) => `Jsou součástí každého agenta. Zobrazeno ${shown} z ${total}.`,
+      added: 'Přidáno z katalogu',
+      addedDesc: 'Nainstalováno jen pro tohoto agenta. Odebrání jednoho neovlivní ostatní agenty.'
+    },
+    connectors: {
+      bannerTitle: 'Přineste své aplikace do chatu',
+      bannerBody: 'Přihlaste se jednou a používejte ji v každém agentovi.',
+      browse: 'Připojit aplikace a přidat servery MCP',
+      connected: 'Připojené aplikace',
+      connectedDesc: 'Přihlášení jednou pro všechny agenty. Vypněte ty, které tento agent nemá používat.',
+      servers: 'Servery MCP',
+      serversDesc: 'Nainstalováno jen pro tohoto agenta, s vlastní adresou serveru a argumenty.',
+      addServer: 'Přidat server MCP'
+    },
+    plugins: {
+      bannerTitle: 'Rozšiřte Hermes pomocí pluginů',
+      bannerBody: count => `${count} pluginů od Nous a komunity.`,
+      browse: 'Procházet katalog pluginů',
+      onAgent: 'U tohoto agenta',
+      onAgentDesc: 'Kopie každého pluginu pro tohoto agenta. Odebrání zde neovlivní ostatní agenty.',
+      inApp: 'Běží v aplikaci',
+      inAppDesc:
+        'Pluginy pro desktop fungují pro všechny agenty najednou. Přepnutí nebo odebrání zde platí pro všechny.'
+    }
+  },
   en: {
     showAll: count => `Show all ${count}`,
     moreTools: count => `+${count} more`,

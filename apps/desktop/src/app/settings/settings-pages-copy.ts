@@ -70,6 +70,91 @@ export function forHost(wording: HostWording): string {
 }
 
 const COPY: Record<BundledLocale, SettingsPagesCopy> = {
+  cs: {
+    archive: 'Archiv',
+    newSessions: 'Nové chaty',
+    hostIntro: {
+      notifications: {
+        browser: 'Upozornění z tohoto prohlížeče, když vás Hermes potřebuje, zatímco je karta na pozadí.',
+        device: 'Upozornění z tohoto počítače, když vás Hermes potřebuje, zatímco je aplikace na pozadí.'
+      },
+      keybinds: {
+        browser: 'Klávesové zkratky pro tento prohlížeč. Kliknutím na zkratku ji změníte.',
+        device: 'Klávesové zkratky pro tento počítač. Kliknutím na zkratku ji změníte.'
+      }
+    },
+    savedHere: { browser: 'Uloženo v tomto prohlížeči', device: 'Uloženo na tomto počítači' },
+    archiveChats: {
+      period: 'Archivovat po',
+      off: 'Nikdy',
+      afterDays: days => `Po ${days} dnech`,
+      archived: 'Archivované chaty',
+      archivedDesc: 'Vraťte chaty z archivu nebo je trvale odstraňte.',
+      view: 'Zobrazit archiv',
+      hide: 'Skrýt archiv'
+    },
+    intro: {
+      account: 'Váš účet Nous: tarif, kredity a platba. Stejný na každém zařízení, kde se přihlásíte.',
+      gateways:
+        'Kde běží vaši agenti a na které stroje se Hermes dostane. Agenti se zjišťují ze strojů, které připojíte.',
+      sessions: 'Historie chatů a kde začínají nové chaty, napříč všemi agenty.',
+      about: 'Údaje o verzi této aplikace a vašich strojů.'
+    },
+    gateway: {
+      connectionMode: 'Režim připojení',
+      thisHost: 'Tento stroj',
+      saved: 'Uložená připojení',
+      savedDesc: 'Každý stroj s Hermesem, na který se tato aplikace dostane.',
+      manage: 'Spravovat',
+      advancedDesc: 'Vzdálené aktualizace, spouštění a diagnostika',
+      agents: count => `${count} agentů`
+    },
+    about: {
+      whatsNew: 'Co je nového',
+      checkForUpdates: 'Zkontrolovat aktualizace',
+      detailsDesc: 'Údaje o sestavení, běhovém prostředí a instalaci'
+    },
+    keybinds: { bindings: 'Klávesové zkratky', reset: 'Obnovit výchozí zkratky' },
+    notifications: {
+      advancedDesc: 'Méně častá upozornění',
+      browserAlerts: 'Upozornění v prohlížeči',
+      completionSound: 'Zvuk dokončení'
+    },
+    account: { planCredits: 'Tarif a kredity' },
+    schedules: {
+      scheduled: 'Naplánované úlohy',
+      scheduledDesc: 'Každý běh začíná od začátku a výsledky posílá tam, kam zvolíte.'
+    },
+    model: {
+      fallbacks: 'Záložní modely',
+      fallbacksDesc:
+        'Záložní dvojice poskytovatele a modelu, které se zkoušejí v pořadí, když hlavní model selže nebo narazí na limit požadavků.'
+    },
+    providers: { addKey: 'Přidat klíč' },
+    messaging: {
+      channels: 'Kanály',
+      channelsDesc: 'Zprávy odeslané sem dorazí tomuto agentovi.',
+      addChannel: 'Přidat kanál',
+      manage: 'Spravovat',
+      reconnect: 'Připojit znovu'
+    },
+    vault: {
+      credentials: 'Uložené přihlašovací údaje',
+      credentialsDesc: 'Přihlašovací údaje, karty a adresy uložené v šifrované podobě. Model nikdy nevidí heslo.',
+      managers: 'Správci hesel',
+      managersDesc: 'Odemkněte je jednou za relaci, aby je agent mohl používat.',
+      offline: 'Hermes je offline. Uložené přihlašovací údaje se zobrazí po opětovném připojení.'
+    },
+    configuration: {
+      title: 'Konfigurace',
+      exportDesc: 'Stáhněte nastavení tohoto agenta jako soubor JSON.',
+      importDesc: 'Nahraďte nastavení dříve exportovaným souborem JSON.',
+      resetDesc: 'Vrátí všechna nastavení na výchozí hodnoty Hermes. Nelze vrátit zpět.',
+      export: 'Exportovat',
+      import: 'Importovat',
+      reset: 'Obnovit výchozí…'
+    }
+  },
   en: {
     archive: 'Archive',
     newSessions: 'New chats',

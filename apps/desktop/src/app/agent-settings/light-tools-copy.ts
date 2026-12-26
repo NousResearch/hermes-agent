@@ -14,6 +14,18 @@ interface Copy {
 }
 
 const copy: Record<BundledLocale, Copy> = {
+  cs: {
+    title: 'Příkazy a ovládání počítače',
+    commands: 'Příkazy',
+    computerUse: 'Ovládání počítače',
+    offer: (tools, megabytes) =>
+      `Stáhněte ${tools} z GitHubu (asi ${megabytes} MB), aby agenti, které povolíte, mohli pracovat na tomto počítači. Instalace neuděluje přístup k zařízení.`,
+    downloading: percent => `Stahování… ${percent} %`,
+    installed: 'Nainstalováno. K dispozici v nových chatech.',
+    cancelled: 'Stahování zrušeno.',
+    failed: 'Nepodařilo se stáhnout ani ověřit tyto nástroje.',
+    removeFailed: 'Tyto nástroje se nepodařilo odebrat. Nějaký agent je možná stále používá.'
+  },
   en: {
     title: 'Commands and computer use',
     commands: 'Commands',

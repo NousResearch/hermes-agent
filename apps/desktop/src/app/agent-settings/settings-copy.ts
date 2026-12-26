@@ -32,6 +32,51 @@ export interface EditorCopy {
 }
 
 const copy = {
+  cs: {
+    general: 'Obecné',
+    access: 'Přístup',
+    runtime: 'Runtime',
+    limits: 'Runtime a limity',
+    browser: 'Prohlížeč a přihlášení',
+    providers: 'Poskytovatelé a klíče',
+    safety: 'Bezpečnost a schvalování',
+    invalid: 'Toto nastavení k tomuto agentovi nepatří. Vyberte níže některou sekci.',
+    soulDescription: 'Prostý text nebo Markdown. Změny platí pro nové chaty.',
+    characters: 'Znaky',
+    voiceGroups: { conversation: 'Konverzace', listening: 'Poslech', speaking: 'Mluvení' },
+    voiceAdvancedDescription: 'Možnosti nahrávání, přepisu a poskytovatele',
+    sttNotReady: provider =>
+      `${provider} zatím není pro tohoto agenta připraven. Hlasový vstup bude selhávat, dokud nedokončíte nastavení níže.`,
+    sttAutomatic: provider => `Automaticky: ${provider}`,
+    sttAutomaticNone: 'Automaticky: nic není připraveno',
+    sttAutomaticOff: 'Automaticky (přepis řeči je vypnutý)',
+    sttNotInPlan: 'Není ve vašem plánu',
+    sttNothingReady:
+      'Pro tohoto agenta zatím nemůže běžet žádný poskytovatel přepisu řeči. Hlasový vstup bude selhávat, dokud jej nenastavíte: Whisper lokálně níže, nebo vyberte jiného poskytovatele.',
+    sttOrApiKey: 'Nebo místo toho použijte klíč API:',
+    sttNotEntitled: 'Váš plán Nous nezahrnuje přepis řeči. Změňte plán nebo vyberte jiného poskytovatele.',
+    sttViewPlans: 'Zobrazit plány',
+    voiceModeDescription:
+      'Chained převádí vaši řeč na text pro agenta a pak odpověď přečte nahlas. GPT-Live, Grok Voice a Gemini Live mluví jedním živým hlasovým modelem, který agentovi předává skutečné úkoly. GPT-Live běží na vašem přihlášení ChatGPT nebo na klíči OpenAI API, který za hlasovou vrstvu účtuje $0.05 za minutu.',
+    descriptions: {
+      general: 'Název, barva a kde tento agent běží.',
+      instructions: 'Systémový prompt a persona tohoto agenta. Každý nový chat z něj vychází.',
+      model: 'Které modely tento agent používá a co se stane, když některý selže.',
+      chat: 'Jak s vámi tento agent mluví a jak nakládá s tím, co mu pošlete.',
+      memory: 'Co si tento agent pamatuje mezi chaty a jak si poradí s dlouhými chaty.',
+      voice: 'Jak tento agent poslouchá a odpovídá.',
+      tools: 'Vypněte nástroje, které tento agent nemá používat.',
+      skills: 'Vyberte dovednosti, které tento agent může používat.',
+      plugins: 'Pluginy nainstalované pro tohoto agenta.',
+      messaging: 'Kanály, přes které můžete s tímto agentem mluvit mimo Hermes.',
+      schedules: 'Úlohy, které tento agent spouští podle plánu, a kam posílá výsledky.',
+      safety: 'Kdy se tento agent nejprve zeptá a co může vidět a čeho dosáhnout.',
+      browser: 'Uložená přihlášení, která tento agent může použít, a chování jeho prohlížeče.',
+      providers: 'Účty a klíče, které tento agent používá k přístupu k modelům.',
+      workspace: 'Kde tento agent pracuje a jak běží jeho kód.',
+      limits: 'Kde běží příkazy tohoto agenta a kam až může běh zajít.'
+    }
+  },
   en: {
     general: 'General',
     access: 'Access',
@@ -442,6 +487,7 @@ const copy = {
 } satisfies Record<BundledLocale, EditorCopy>
 
 const duplicate = {
+  cs: 'Duplikovat',
   en: 'Duplicate',
   fr: 'Dupliquer',
   de: 'Duplizieren',
@@ -476,6 +522,27 @@ interface GeneralCopy {
 }
 
 const general = {
+  cs: {
+    identity: 'Identita',
+    nameDescription: 'Zobrazuje se v seznamu agentů a v záhlaví chatů.',
+    profile: 'Soubory',
+    folder: 'Složka agenta',
+    folderDescription: 'Zde najdete nastavení, SOUL.md a paměť tohoto agenta.',
+    manage: 'Správa',
+    duplicateDescription: 'Vytvořte nového agenta jako kopii tohoto agenta.',
+    deleteTitle: 'Odstranit agenta',
+    deleteDescription: 'Trvale odstraní tohoto agenta i jeho nastavení.',
+    color: 'Barva',
+    colorDescription: 'Touto barvou se agent odliší v seznamu.',
+    colorSwatch: 'Barva',
+    envKeys: 'Klíče prostředí',
+    envKeysDescription: 'Proměnné a klíče API v souboru .env tohoto agenta.',
+    editKeys: 'Upravit klíče',
+    defaultAgent: 'Výchozí agent',
+    defaultAgentDescription: 'Použije se pro nové chaty, pokud nevyberete agenta.',
+    isDefaultAgentDescription:
+      'Použije se pro nové chaty, pokud nevyberete agenta. Chcete-li to změnit, nastavte jako výchozího jiného agenta.'
+  },
   en: {
     identity: 'Identity',
     nameDescription: 'Shown in the agent list and chat headers.',

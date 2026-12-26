@@ -411,7 +411,44 @@ const ar: LibraryCopy = {
   imageUnavailable: 'الصورة غير متاحة'
 }
 
-const COPY: Record<BundledLocale, LibraryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, LibraryCopy> = { cs: {
+    summary: (items, time) => `${items} položek · Aktualizováno ${time}`,
+    tabs: { all: 'Vše', image: 'Obrázky', file: 'Soubory', link: 'Odkazy' },
+    search: { all: 'Hledat v knihovně', image: 'Hledat obrázky', file: 'Hledat soubory', link: 'Hledat odkazy' },
+    refresh: 'Obnovit',
+    refreshing: 'Obnovuje se',
+    viewAll: 'Zobrazit vše',
+    columns: { name: 'Název', location: 'Umístění', path: 'Cesta', url: 'URL', chat: 'Chat' },
+    range: (start, end, total, tab) => `${start}–${end} z ${total} položek`,
+    pages: 'Strany',
+    page: page => `Strana ${page}`,
+    previousPage: 'Předchozí stránka',
+    nextPage: 'Další stránka',
+    position: (index, total) => `${index} z ${total}`,
+    previousImage: 'Předchozí obrázek',
+    nextImage: 'Další obrázek',
+    meta: { chat: 'Chat', created: 'Vytvořeno', path: 'Cesta' },
+    copyPath: 'Kopírovat cestu',
+    download: 'Stáhnout',
+    openChat: 'Otevřít chat',
+    close: 'Zavřít',
+    zoomIn: 'Přiblížit',
+    zoomOut: 'Oddálit',
+    fit: 'Přizpůsobit',
+    enlarge: 'Otevřít v plné velikosti',
+    imageSource: (type, chat, when) => `${type} · Z „${chat}“ · ${when}`,
+    thumbnails: 'Obrázky',
+    emptyTitle: 'Zatím je tu prázdno',
+    emptyDescription: 'Obrázky, soubory a odkazy z nedávných chatů se zobrazí tady.',
+    noMatchesTitle: 'Žádné shody',
+    noMatchesDescription: query => `Nic tu neodpovídá „${query}“.`,
+    errorTitle: 'Knihovnu se nepodařilo načíst',
+    errorDescription: 'Chaty se nepodařilo zkontrolovat. Co se našlo dřív, je tu pořád.',
+    retry: 'Zkusit znovu',
+    loading: 'Načítání knihovny',
+    imageUnavailable: 'Obrázek není k dispozici'
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const libraryCopy = redesignCopy('library', COPY)
 

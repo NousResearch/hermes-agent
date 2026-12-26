@@ -15,6 +15,18 @@ interface AgentDirectoryCopy {
 }
 
 const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
+  cs: {
+    addSection: 'Přidat sekci',
+    importAgent: 'Importovat agenta ze souboru…',
+    createAgent: 'Vytvořit agenta',
+    sectionDialog: {
+      title: 'Přidat sekci',
+      name: 'Název sekce',
+      create: 'Vytvořit sekci',
+      helper:
+        'Uspořádejte agenty pod nadpis, například Klienti. Až ji vytvoříte, přesuňte sem agenta pomocí jeho nabídky.'
+    }
+  },
   en: {
     addSection: 'Add section',
     importAgent: 'Import agent from file…',

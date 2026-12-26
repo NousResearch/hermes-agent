@@ -61,7 +61,12 @@ const ar: SshAgentToolsCopy = {
   rowBadge: 'أدوات الوكيل'
 }
 
-const COPY: Record<BundledLocale, SshAgentToolsCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, SshAgentToolsCopy> = { cs: {
+    toggleTitle: 'Povolit nástroje agenta',
+    toggleDesc: 'Povolte agentovi na tomto počítači používat terminál a pracovat se soubory přes SSH.',
+    rowBadge: 'Nástroje agenta'
+  },
+  en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const sshAgentToolsCopy = redesignCopy('sshAgentTools', COPY)
 

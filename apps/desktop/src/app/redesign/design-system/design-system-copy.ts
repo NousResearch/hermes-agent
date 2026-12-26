@@ -465,7 +465,55 @@ const ar: DesignSystemCopy = {
   stillToUnifyIntro: 'حيث ما زال التنفيذ يختلف عن اللغة، وفق DESIGN.md الذي يحتفظ بالقائمة.'
 }
 
-const COPY: Record<BundledLocale, DesignSystemCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DesignSystemCopy> = { cs: {
+    title: 'Design systém',
+    description:
+      'Tokeny a primitivy, ze kterých redesign vychází, nakreslené podle kódu, který je dodává. Směr určuje Figma; tato stránka, tokeny a DESIGN.md jsou referencí.',
+    contents: 'Obsah',
+    preview: 'Náhled',
+    previewNote: 'Toto mění nastavení vzhledu.',
+    mode: 'Režim',
+    light: 'Světlý',
+    dark: 'Tmavý',
+    accent: 'Akcent',
+    tokens: 'Tokeny',
+    tokensIntro:
+      'Každý token v src/app/redesign/tokens, načtený z CSS. Hodnoty jsou vyřešené v aktuálním motivu; vyberte název a zkopírujte ho.',
+    tokenCount: count => `${count} tokenů`,
+    families: {
+      raw: 'Primitivy',
+      color: 'Barvy',
+      type: 'Typografie',
+      space: 'Prostor a rozvržení',
+      shape: 'Tvar',
+      motion: 'Pohyb',
+      layers: 'Vrstvy',
+      bridge: 'Most',
+      sidebar: 'Postranní panel chatu',
+      tailwind: 'Pomocné třídy'
+    },
+    copyName: name => `Kopírovat ${name}`,
+    components: 'Komponenty',
+    componentsIntro:
+      'Základní prvky v src/components/ui a rámec stránky, vykreslené naživo ve svých variantách a stavech.',
+    groups: {
+      actions: 'Akce',
+      inputs: 'Vstupy',
+      overlays: 'Překryvy',
+      feedback: 'Zpětná vazba',
+      layout: 'Rozvržení',
+      text: 'Text',
+      icons: 'Ikony'
+    },
+    notShown: 'Nezobrazené',
+    notShownIntro: 'Soubory v src/components/ui, které tato stránka nevykresluje, a proč.',
+    contentSystem: 'Systém obsahu',
+    contentSystemIntro:
+      'Jak sekce, její řádky, oznámení a řádek použití sdílejí jeden textový okraj, jedno písmo a dvě velikosti.',
+    stillToUnify: 'Ještě sjednotit',
+    stillToUnifyIntro: 'Kde se implementace stále liší od jazyka, podle DESIGN.md, který ten seznam spravuje.'
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const designSystemCopy = redesignCopy('designSystem', COPY)
 

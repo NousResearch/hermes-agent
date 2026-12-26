@@ -289,7 +289,34 @@ const ar: MachineVersionCopy = {
   updateAllUnknown: 'تعذّر التحقق، فيبقى كما هو'
 }
 
-const COPY: Record<BundledLocale, MachineVersionCopy> = { en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, MachineVersionCopy> = { cs: {
+    version: version => `v${version}`,
+    checking: 'Zjišťuje se verze…',
+    unknown: 'Verze neznámá',
+    upToDate: 'Aktuální',
+    updateAvailable: 'Dostupná aktualizace',
+    updateAvailableMove: (from, to) => `Dostupná aktualizace (v${from} → v${to})`,
+    cloudManaged: 'Aktualizuje Hermes Cloud',
+    update: 'Aktualizovat',
+    updating: 'Aktualizuje se…',
+    confirmTitle: machine => `Aktualizovat ${machine}?`,
+    confirmDesc: 'Hermes se na tomto stroji aktualizuje a restartuje. Běžící chaty se zastaví, dokud nebude zpět.',
+    started: 'Aktualizace spuštěna',
+    failed: 'Tento stroj se nepodařilo aktualizovat',
+    machineAvailable: machine => `${machine}: dostupná aktualizace`,
+    machineAvailableBody: (from, to) => `Nyní na v${from}. Aktualizace nainstaluje v${to}.`,
+    machinesAvailable: count => `Aktualizace pro stroje (${count})`,
+    machinesTitle: 'Stroje',
+    thisWindow: 'Toto okno',
+    updateAll: 'Aktualizovat vše',
+    updateAllTitle: 'Aktualizovat zastaralé stroje?',
+    updateAllConfirm: count => `Aktualizovat stroje (${count})`,
+    updateAllDesc:
+      'Hermes aktualizuje a restartuje zastaralé stroje. Běžící chaty se na nich zastaví, dokud nebudou zpět.',
+    updateAllNothing: 'Všechny stroje jsou aktuální.',
+    updateAllUnknown: 'Nepodařilo se zkontrolovat, proto zůstává beze změny'
+  },
+  en, de, es, fr, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const machineVersionCopy = redesignCopy('machineVersions', COPY)
 

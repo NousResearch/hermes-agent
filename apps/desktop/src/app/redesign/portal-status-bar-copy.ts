@@ -12,6 +12,13 @@ interface StatusBarCopy {
 }
 
 const copy = {
+  cs: {
+    collapse: 'Sbalit stavový řádek',
+    open: 'Otevřít stavový řádek',
+    resetOrder: 'Obnovit pořadí',
+    reorderInstructions:
+      'Chcete-li tuto položku přesunout, stiskněte mezerník nebo Enter. Šipkami ji posouvejte, mezerníkem nebo Enterem upusťte a Escapem akci zrušte.'
+  },
   en: {
     collapse: 'Collapse status bar',
     open: 'Open status bar',

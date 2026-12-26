@@ -273,7 +273,33 @@ const ar: UsageStatsCopy = {
   }
 }
 
-const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, UsageStatsCopy> = { cs: {
+    card: {
+      title: 'Sdílet statistiky používání?',
+      body: 'Pomozte zlepšit své prostředí sdílením údajů o používání Hermesu.',
+      details: 'Podrobnosti',
+      share: 'Sdílet s Nous',
+      decline: 'Ne, děkuji',
+      later: 'Přesunout do oznámení'
+    },
+    dialog: {
+      title: 'Pomozte zlepšit Hermes',
+      intro:
+        'Sdílejte statistiky používání, abychom mohli hledat chyby a zjistit, co funguje. Vaše chaty a soubory se nikdy nesdílejí.',
+      sending:
+        'Statistiky zahrnují rozvržení aplikace Desktop, styl postranního panelu a rozestupy, i když používáte výchozí nastavení. Odesílají se jednou denně s náhodným identifikátorem. Sdílení můžete kdykoli vypnout v nastavení. Abychom mohli porovnat výsledky, v nové instalaci se zapnutým sdílením můžete některé funkce získat později než ostatní.',
+      seeShared: 'Zobrazit, co se sdílí',
+      share: 'Sdílet statistiky',
+      notNow: 'Teď ne'
+    },
+    tray: {
+      title: 'Sdílet statistiky používání?',
+      description: 'Pomozte zlepšit Hermes. Vaše chaty a soubory se nikdy nesdílejí.',
+      action: 'Zkontrolovat',
+      clear: 'Vymazat'
+    }
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const usageStatsCopy = redesignCopy('usageStats', COPY)
 

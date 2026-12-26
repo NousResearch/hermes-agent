@@ -672,7 +672,77 @@ const ar: DiscoveryCopy = {
   formerlyLine: classic => `سابقًا ${classic}`
 }
 
-const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
+const COPY: Record<BundledLocale, DiscoveryCopy> = { cs: {
+    classicNames: {
+      sessions: 'Relace',
+      profiles: 'Profily',
+      artifacts: 'Artefakty',
+      cron: 'Cron úlohy',
+      gateways: 'Brány'
+    },
+    tray: {
+      title: 'Oznámení',
+      unseen: 'Něco nového',
+      empty: 'Teď nic nového.',
+      markAllRead: 'Označit vše jako přečtené',
+      dismissNotification: 'Zavřít oznámení',
+      dismissNamed: headline => `Zavřít oznámení: ${headline}`,
+      closeTray: 'Zavřít lištu',
+      unread: 'Nepřečtené',
+      notifications: count => `${count} oznámení`,
+      appUpdates: 'Aktualizace aplikace',
+      fromHermes: 'Od Hermese',
+      opensInNewTab: 'otevře se v nové kartě',
+      openIntroduction: 'Otevřít představení'
+    },
+    renameItem: {
+      title: 'Hermes má nový vzhled',
+      description: 'Podívejte se na nové názvy a na to, kde žije vaše práce',
+      action: 'Otevřít'
+    },
+    updateItem: {
+      title: 'Je dostupná aktualizace',
+      description: 'Nainstalujte, až budete chtít',
+      action: 'Aktualizovat'
+    },
+    routineResult: { description: (agent, when) => `${agent} · dokončeno ${when}`, action: 'Otevřít' },
+    mobileApp: {
+      title: 'Hermes ve vašem telefonu',
+      description: 'Naskenujte kamerou telefonu a získejte aplikaci pro iOS nebo Android.',
+      action: 'Získat aplikaci',
+      cloudDescription:
+        'Chatujte s agenty z telefonu. Váš tarif zahrnuje Hermes Cloud: přeneste tam agenty a budou pořád běžet, připraveni v aplikaci.',
+      cloudAction: 'Přenést agenty do Hermes Cloud',
+      qrLabel: 'QR kód ke stažení mobilní aplikace Hermes'
+    },
+    newVersion: {
+      eyebrow: 'Aktualizace je připravena',
+      title: 'Nová verze Hermes je připravena',
+      description: 'Načte se, když začnete nový chat. Nic, co právě děláte, se neztratí.',
+      notice: 'Nová verze Hermes je připravena. Načte se, když začnete nový chat.',
+      refresh: 'Obnovit teď',
+      later: 'Později'
+    },
+    renameSplash: {
+      eyebrow: 'Vítejte zpět / Co se přesunulo',
+      title: 'Hermes má nový vzhled',
+      subtitle: 'Nové názvy, známé pojmy. Vyberte řádek a najděte jeho nový domov.',
+      listLabel: 'Co se přejmenovalo',
+      renamed: (classic, current) => `${classic}, nyní ${current}`,
+      lines: {
+        chats: 'Každý chat je pod agentem, který ho vedl',
+        agents: 'Vaši experti, s jejich nastavením a pamětí',
+        library: 'Vše, co vaši agenti vytvoří',
+        routines: 'Úlohy, které běží podle plánu',
+        machines: 'Kde vaši agenti běží'
+      },
+      atLeast: count => `${count}+`,
+      footnote: 'Zavřete kliknutím na položku navigace nebo stiskem Esc. Znovu otevřete v Oznámeních.',
+      done: 'Jdeme na to'
+    },
+    formerlyLine: classic => `Dříve ${classic}`
+  },
+  en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
 export const discoveryCopy = redesignCopy('discovery', COPY)
 

@@ -396,7 +396,7 @@ class GatewayStartupMixin:
             sendable.append(row)
         return sendable
 
-    async def _claim_pending_obligations(self) -> list:
+    async def _claim_pending_obligations(self, *, primary_platform: Optional[Platform] = None) -> list:
         """Claim recoverable delivery-ledger rows and clear their ``resume_pending`` flags (pure DB
         work, no sends). Must run INLINE BEFORE ``_schedule_resume_pending_sessions`` and the
         abandonable boot-send task: these sessions already produced their answer, so the resume path
@@ -408,6 +408,8 @@ class GatewayStartupMixin:
         re-paying for) a turn whose output we hold, regardless of how long the sends ahead of redelivery
         take (#91969). Flood-refused rows adopted inside their wait come back flagged ``adopted``: their
         flags are cleared here too, and ``_redeliver_claimed_obligations`` leaves them to the timer.
+        ``primary_platform`` narrows the claim to that one bot: a late connection recovers its own
+        previous-owner rows only, so it cannot spend another bot's retry budget.
         """
         try:
             from gateway.delivery_ledger import ledger_enabled, sweep_recoverable
@@ -428,6 +430,10 @@ class GatewayStartupMixin:
                 _deliverable_targets.update((p, None) for p in _relay_targets)
             for _profile, _adapters in _profile_adapters.items():
                 _deliverable_targets.update((_pval(p), _profile) for p in _adapters)
+            if primary_platform is not None:
+                # Only the launch bot that just came up: no other profile's and no other platform's rows.
+                _deliverable_targets.intersection_update({(_pval(primary_platform), "default"),
+                                                          (_pval(primary_platform), None)})
             claimed = await asyncio.to_thread(
                 sweep_recoverable, None,
                 deliverable_platforms={platform for platform, _ in _deliverable_targets},
@@ -566,10 +572,14 @@ class GatewayStartupMixin:
             await self._arm_flood_timers_for_waiting_rows()
         return redelivered
 
-    async def _redeliver_pending_obligations(self) -> int:
+    async def _redeliver_pending_obligations(self, *, primary_platform: Optional[Platform] = None) -> int:
         """Claim + redeliver in one call. Stable shape for tests/external callers; the startup path
-        calls the halves separately so the DB half runs inline before the abandonable send task."""
-        return await self._redeliver_claimed_obligations(await self._claim_pending_obligations())
+        calls the halves separately so the DB half runs inline before the abandonable send task.
+
+        ``primary_platform``: claim only that bot's rows, for a platform the startup sweep found no
+        adapter for and which has just connected."""
+        return await self._redeliver_claimed_obligations(
+            await self._claim_pending_obligations(primary_platform=primary_platform))
 
     async def _redeliver_failed_obligations_for_platform(
         self, platform: Platform, *, profile: Optional[str] = None, relay_adapter=None,

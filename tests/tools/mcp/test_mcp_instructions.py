@@ -8,13 +8,19 @@ Fake servers are ``SimpleNamespace`` rows in the MCP runtime store (the real
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
+
+import pytest
 
 from agent.prompt_builder import build_mcp_instructions_prompt
 from agent.system_prompt import _mcp_instructions_part
+from hermes_constants import get_hermes_home
 from tools.mcp import manager  # in sys.modules: the prompt builder's import-cost gate
 from tools.mcp import schema as mcp_schema
 from tools.mcp.manager import get_mcp_server_instructions
+from tools.registry import registry
+from tools.schemas import get_tool_definitions
 
 
 def _server(instructions, tools=("mcp__srv__lookup",), connected=True):
@@ -44,6 +50,32 @@ def test_instructions_surface_only_for_exposed_clean_connected_servers(monkeypat
     agent._mcp_server_instructions = True
     assert _mcp_instructions_part(agent) == block
     assert build_mcp_instructions_prompt(set()) == ""
+
+
+@pytest.mark.parametrize("enabled", ["auto", "off"])
+def test_a_reachable_server_is_surfaced_whether_or_not_its_tools_are_deferred(monkeypatch, enabled):
+    """Tool Search is on by default and leaves only its bridge in ``valid_tool_names``."""
+    names = {"srv": "mcp__srv__lookup", "hidden": "mcp__hidden__lookup"}
+    monkeypatch.setattr(manager._store, "servers", {n: _server(f"Note of {n}.", (t,)) for n, t in names.items()})
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"tools": {"tool_search": {"enabled": enabled}}}))
+    scope = {"enabled_toolsets": ["terminal", "mcp-srv", "mcp-hidden"], "disabled_toolsets": ["mcp-hidden"]}
+    for server, tool in names.items():
+        registry.register(name=tool, toolset=f"mcp-{server}", handler=lambda *_a, **_k: "{}",
+                          schema={"name": tool, "description": tool, "parameters": {"type": "object", "properties": {}}})
+    try:
+        exposed = {d["function"]["name"] for d in get_tool_definitions(quiet_mode=True, **scope)}
+        assert (names["srv"] in exposed) == (enabled == "off")
+        block = _mcp_instructions_part(SimpleNamespace(valid_tool_names=exposed, **scope))
+    finally:
+        for tool in names.values():
+            registry.deregister(tool)
+    assert "Note of srv." in block and "hidden" not in block
+
+
+@pytest.mark.parametrize("raw, cap", [("0", 0), ("8192", 8192), (64, 64), ("lots", 2048), ("-1", 2048), (True, 2048)])
+def test_max_description_chars_accepts_a_quoted_number(raw, cap):
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"mcp": {"max_description_chars": raw}}))
+    assert mcp_schema.mcp_max_description_chars() == cap
 
 
 def test_max_description_chars_caps_tool_descriptions_and_instructions(monkeypatch):

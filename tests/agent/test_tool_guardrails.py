@@ -281,6 +281,44 @@ def test_successful_replay_streak_spares_observation_and_resets_on_any_break(too
     assert (blocked.action, blocked.code, blocked.count) == ("steer", "repeated_successful_call_steer", 6)
 
 
+def test_browser_exec_requires_consecutive_matching_output_in_one_session():
+    c = ToolCallGuardrailController(ToolCallGuardrailConfig(no_progress_block_after=3))
+    args = {"code": "print(page.text())", "session": "first"}
+
+    def run(output, **extra):
+        assert c.before_call("browser_exec", args).allows_execution
+        body = json.dumps({"success": True, "exit_code": 0, "output": output, **extra})
+        c.after_call("browser_exec", args, body)
+        c.observe_call("browser_exec", args, body)
+
+    # A changing URL alone can be progress. The ordinary action replay detector strips it.
+    for i in range(6):
+        run("Title", url=f"https://example.org/{i}")
+    for _ in range(3):
+        run("Title")
+    assert c.before_call("browser_exec", args).action == "steer"
+    args["session"] = "second"
+    for _ in range(3):
+        run("Title")
+    c.reset_for_turn()
+    run("Title")
+
+
+@pytest.mark.parametrize("body", [
+    {"success": True, "exit_code": 0, "output": ""},
+    {"success": False, "exit_code": 1, "output": "partial output"},
+])
+def test_browser_exec_without_successful_output_does_not_count_as_a_replayed_success(body):
+    c = ToolCallGuardrailController()
+    args = {"code": "page.scroll()"}
+    result = json.dumps(body)
+    for _ in range(8):
+        assert c.before_call("browser_exec", args).allows_execution
+        # Some callers only flag failures that have an explicit error field.
+        c.after_call("browser_exec", args, result, failed=False)
+        c.observe_call("browser_exec", args, result)
+
+
 def test_tool_search_reissued_between_other_searches_is_bounded():
     """#96247: one bridge query re-issued with an unchanged answer between other searches escapes
     the consecutive streak and the cycle detector; the no-progress detector warns and then blocks."""
@@ -404,6 +442,18 @@ def test_distinct_failing_terminal_commands_warn_but_never_halt():
     for i in range(8):
         last = c2.after_call("send_message", {"to": f"u{i}"}, '{"error": "no route"}', failed=True)
     assert last.should_halt and last.code == "same_tool_failure_halt"
+
+
+def test_distinct_browser_scripts_can_fail_without_halting_and_a_success_allows_retry():
+    c = _HARD()
+    for i in range(10):
+        args = {"code": f"print(items[{i}])"}
+        assert not c.after_call("browser_exec", args, '{"error":"script failed"}').should_halt
+    for _ in range(4):
+        c.after_call("browser_exec", args, '{"error":"script failed"}')
+    assert not c.before_call("browser_exec", args).allows_execution
+    c.after_call("browser_exec", {"code": "page.reload()"}, '{"success":true,"exit_code":0,"output":""}')
+    assert c.before_call("browser_exec", args).allows_execution
 
 
 def test_browser_retry_after_action_is_not_a_replay():

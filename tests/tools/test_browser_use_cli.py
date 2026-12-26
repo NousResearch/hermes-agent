@@ -822,13 +822,28 @@ class TestBrowserExec:
         assert "error" in result
         assert "session" in result["error"].lower()
 
-    def test_nonzero_exit_reports_failure_and_stderr(self, tmp_path, monkeypatch):
-        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "boom" >&2\nexit 3\n')
-        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
-        result = json.loads(bu_cli.browser_exec("print(1)"))
-        assert result["success"] is False
-        assert result["exit_code"] == 3
-        assert "boom" in result["stderr"]
+    @pytest.mark.parametrize("native", [False, True])
+    @pytest.mark.parametrize("exit_code", [0, 3])
+    def test_browser_exec_exit_status_with_output_and_stderr(self, tmp_path, monkeypatch, native, exit_code):
+        from agent.display import _detect_tool_failure
+
+        script = f"import sys; print('partial'); print('boom', file=sys.stderr); sys.exit({exit_code})"
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-c", script])
+        if native:
+            monkeypatch.setattr(bu_cli, "_find_screenshot", lambda *a: str(tmp_path / "shot.png"))
+            monkeypatch.setattr("tools.vision_tools._should_use_native_vision_fast_path", lambda: True)
+            monkeypatch.setattr("tools.vision_tools._resize_image_for_vision", lambda *a, **kw: "data:image/png;base64,QUJD")
+        raw = bu_cli.browser_exec("print(1)")
+        result = json.loads(raw["text_summary"] if native else raw)
+        assert result["success"] is (exit_code == 0)
+        assert result["exit_code"] == exit_code
+        assert "boom" in result["stderr"] and "partial" in result["output"]
+        failed, suffix = _detect_tool_failure("browser_exec", raw)
+        assert failed is (exit_code != 0)
+        if failed:
+            assert "3" in suffix and "boom" not in suffix
+        else:
+            assert "error" not in result and suffix == ""
 
 
 

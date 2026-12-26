@@ -58,14 +58,14 @@ _RESULT_STUB_ARGS_PREVIEW_CHARS = 120
 # same_tool_failure (DIFFERENT commands) never halts these; only an exact-args replay with
 # no intervening change, or an identical-result streak, can.
 FAILURE_TOLERANT_TOOL_NAMES = frozenset({
-    "terminal", "execute_code", "process_manage", "process", "browser_navigate", "web_extract",
+    "terminal", "execute_code", "process_manage", "process", "browser_navigate", "browser_exec", "web_extract",
 })
 
 # A successful call to one of these marks progress for every failing signature still counted
 # this turn: the next retry is a new experiment (edit -> re-run), not a replay.
 PROGRESS_RESET_TOOL_NAMES = frozenset({
     "write_file", "patch", "terminal", "execute_code", "browser_click", "browser_type", "browser_press",
-    "browser_navigate", "process_manage", "process", "delegate_task", "send_message", "cronjob",
+    "browser_navigate", "browser_exec", "process_manage", "process", "delegate_task", "send_message", "cronjob",
     "cronjob_manage", "todo", "todo_list", "memory", "skill_manage",
 })
 
@@ -403,14 +403,13 @@ class ToolCallGuardrailController:
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
-        # Argument-only replay protection: the (block_after+1)-th identical successful call never runs.
+        # Only eligible successes can start a streak in after_call.
         # Steers (every surface) refuse the replay and count it, so a model that ignores the steer
         # reads a rising count; the turn goes on and the iteration budget is the backstop.
-        elif (
-            self._tracks_successful_replay(tool_name, args)
-            and self._successful_streak_count >= self.config.no_progress_block_after
-        ):
+        elif self._successful_streak_count >= self.config.no_progress_block_after:
             self._successful_streak_count += 1
+            if tool_name == "browser_exec":
+                return self._steer("idempotent_no_progress_steer", tool_name, self._successful_streak_count, signature)
             return self._steer("repeated_successful_call_steer", tool_name, self._successful_streak_count, signature)
 
         # A mutation since this call last failed makes the retry a new experiment.
@@ -488,7 +487,7 @@ class ToolCallGuardrailController:
             self._same_tool_failure_sigs.clear()
             # The state reads observe may have moved, so a read refused as unchanged runs again.
             self._no_progress.clear()
-        replay_hash = _replay_result_hash(result) if self._tracks_successful_replay(tool_name, args) else None
+        replay_hash = self._successful_replay_hash(tool_name, args, result)
         if replay_hash is None:
             self._successful_streak_sig = None
             self._successful_streak_count = 0
@@ -512,23 +511,27 @@ class ToolCallGuardrailController:
     def _is_idempotent(self, tool_name: str) -> bool:
         return tool_name in self.config.idempotent_tools
 
-    def _tracks_successful_replay(self, tool_name: str, args: Mapping[str, Any]) -> bool:
-        """Whether an identical-args success counts toward the successful-replay streak.
+    def _successful_replay_hash(self, tool_name: str, args: Mapping[str, Any], result: Any) -> str | None:
+        """Return a fingerprint only for successes that can establish a replay streak.
 
         Read-only tools (the idempotent set, or no side effect such as ``read_terminal``) have the
         result-based detectors; execution/navigation tools,
         pollers and read-only ``action`` calls legitimately re-run while their subject moves, so
         only identical-result evidence may stop them.
         """
+        if tool_name == "browser_exec":
+            return _browser_replay_hash(result)
         action = args.get("action")
-        return not (
+        if (
             self._is_idempotent(tool_name)
             or not tool_may_have_side_effect(tool_name)
             or tool_name in FAILURE_TOLERANT_TOOL_NAMES
             or is_stall_guard_repeatable(tool_name)
             or _drives_live_ui(tool_name)
             or (isinstance(action, str) and action.strip().lower() in _READ_ONLY_ACTIONS)
-        )
+        ):
+            return None
+        return _replay_result_hash(result)
 
     def observe_call(
         self, tool_name: str, args: Mapping[str, Any] | None, result: str | None,
@@ -791,6 +794,20 @@ def _without_identifiers(value: Any) -> Any:
     if isinstance(value, list):
         return [_without_identifiers(v) for v in value]
     return value
+
+
+def _browser_replay_hash(result: Any) -> str | None:
+    """Count printed successes only. A silent script can scroll or type on every run (#173680)."""
+    # Native vision puts the same JSON in text_summary. Compare the full response:
+    # even a changed URL, id or new image at the same screenshot path can mean progress.
+    summary = result.get("text_summary") if isinstance(result, dict) and result.get("_multimodal") else result
+    data = safe_json_loads(summary) if isinstance(summary, str) else None
+    if not isinstance(data, dict) or data.get("success") is not True:
+        return None
+    output = data.get("output")
+    if not isinstance(output, str) or not output.strip():
+        return None
+    return _sha256(result if isinstance(result, str) else _canonical_json(result))
 
 
 def _replay_result_hash(result: Any) -> str:

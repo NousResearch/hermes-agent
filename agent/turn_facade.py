@@ -79,7 +79,7 @@ class TurnFacadeMixin:
             reset_affinity_scope, reset_conversation_context, set_affinity_scope,
             set_conversation_context,
         )
-        from agent.prompt_cache_scope import declared_conversation_scope_safe
+        from agent.prompt_cache_scope import turn_affinity_scope
         from agent.relay_cwd import resolve_relay_scope_cwds
         from agent.review_idle_queue import QUEUE as _review_queue
         from agent.subagent_lifecycle import bind_subagent_parent
@@ -170,7 +170,7 @@ class TurnFacadeMixin:
             # vision, MoA, review forks) inherits `conversation=<root>`; host-declared
             # affinity scope falls back to it; accounting handles route aux usage to the session.
             token = set_conversation_context(self._conversation_root_id())
-            affinity_token = set_affinity_scope(declared_conversation_scope_safe(self))
+            affinity_token = set_affinity_scope(turn_affinity_scope(self))
             # Publish the session accounting handles the same way so auxiliary calls record their token
             # usage into session_model_usage (task dimension) — the fix for aux spend being invisible in
             # analytics (issue #23270).

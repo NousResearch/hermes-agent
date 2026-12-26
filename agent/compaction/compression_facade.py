@@ -271,7 +271,7 @@ class CompressionFacadeMixin:
             get_affinity_scope, get_conversation_context, reset_affinity_scope, reset_conversation_context,
             set_affinity_scope, set_conversation_context,
         )
-        from agent.prompt_cache_scope import declared_conversation_scope_safe
+        from agent.prompt_cache_scope import turn_affinity_scope
         # Out-of-turn compaction (/compact, gateway /compress, partial head compression) runs outside
         # run_conversation's ambient scope; publish the root as a fallback so the summarizer's call carries
         # the conversation tag. No-op for in-turn callers. Same for the ROUTING scope when declared.
@@ -285,9 +285,9 @@ class CompressionFacadeMixin:
         # (UnboundLocalError otherwise — the 4 red cross-process lease tests on PR #97158).
         affinity_token = None
         if get_affinity_scope() is None:
-            declared = declared_conversation_scope_safe(self)
-            if declared:
-                affinity_token = set_affinity_scope(declared)
+            scope = turn_affinity_scope(self)
+            if scope:
+                affinity_token = set_affinity_scope(scope)
         # Every compression has a fence; hard_interrupt() uses this exact instance to serialize cancel
         # admission against begin_commit(). Publication is serialized so overlapping automatic/manual
         # entrypoints cannot replace the fence of the attempt currently committing.

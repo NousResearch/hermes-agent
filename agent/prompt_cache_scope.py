@@ -5,7 +5,8 @@ into a fresh cache bucket. ``resolve_prompt_cache_scope()`` maps the physical id
 of its compression lineage — NOT ``get_conversation_root`` (the Portal-attribution walk),
 which would collapse /branch children and delegate trees into one id. ``/new`` starts a
 fresh scope; fork children (branch, delegate, tool-tagged) are isolated from their parent, and one
-parent's delegated children share a scope of their own (``sibling_cache_scope``). Hosts minting one id
+parent's delegated children share a scope of their own (``sibling_cache_scope``) unless the route keeps
+them apart. Hosts minting one id
 per RESPONSE declare the conversation via ``gateway_session_key``, which wins over the lineage
 walk and is hashed to ``gwk_<sha256[:24]>`` (it embeds platform/chat/user identifiers).
 """
@@ -191,11 +192,11 @@ def resolve_prompt_cache_scope(agent: Any) -> str:
     fork, else the declared scope, else the compression-lineage root of ``agent.session_id``
     (the physical id without ancestry/DB). Memoized on the agent."""
     inherited = getattr(agent, "_inherited_cache_scope", None)
-    # Two sibling streams under one key evict each other on a slot-keyed route. Read per call:
-    # a child can fall back onto such a route after it was built.
-    if is_sibling_cache_scope(inherited) and is_slot_keyed_cache_route(
+    # Two sibling streams under one key evict each other on a slot-keyed route, or where the provider entry
+    # says so. Read per call: a child can fall back onto such a route after it was built.
+    if is_sibling_cache_scope(inherited) and (is_slot_keyed_cache_route(
         getattr(agent, "provider", ""), getattr(agent, "model", ""), getattr(agent, "base_url", ""),
-    ):
+    ) or _entry_separates_child(agent)):
         inherited = None
     if isinstance(inherited, str) and inherited:
         return _apply_fork_tag(agent, inherited)
@@ -228,7 +229,8 @@ def sibling_cache_scope(parent: Any) -> Optional[str]:
     Providers that cache automatically only match inside the scope the client sends, and a
     scope per child made each sibling pay for the prefix they all share. The scope is not the
     parent's own, so a delegation tree adds one bucket rather than joining its parent's.
-    ``resolve_prompt_cache_scope`` ignores it while the child is on a slot-keyed route.
+    ``resolve_prompt_cache_scope`` ignores it while the child is on a slot-keyed route, or on a
+    provider entry that sets ``subagent_cache_scope: own``.
     """
     parent_scope = resolve_prompt_cache_scope_safe(parent)
     if not parent_scope:
@@ -239,6 +241,31 @@ def sibling_cache_scope(parent: Any) -> Optional[str]:
 def is_sibling_cache_scope(scope: Any) -> bool:
     """True when *scope* is the one a parent's children share (:func:`sibling_cache_scope`)."""
     return isinstance(scope, str) and scope.startswith(_SIBLING_SCOPE_PREFIX)
+
+
+def _entry_separates_child(agent: Any) -> bool:
+    """True when *agent* is a delegated child whose provider entry sets ``subagent_cache_scope: own``."""
+    if not is_sibling_cache_scope(getattr(agent, "_inherited_cache_scope", None)):
+        return False
+    try:
+        from hermes_cli.config_providers import custom_provider_separates_subagents
+        return custom_provider_separates_subagents(
+            str(getattr(agent, "base_url", "") or ""), str(getattr(agent, "provider", "") or ""))
+    except Exception:
+        logger.debug("subagent_cache_scope lookup failed", exc_info=True)
+        return False  # an unreadable config must not fail the request
+
+
+def separate_child_scope(agent: Any) -> Optional[str]:
+    """A delegated child's own scope where its provider entry separates subagents, else None. Never raises.
+    ``session_affinity_header`` carries it, so the header splits along with the cache key."""
+    return resolve_prompt_cache_scope_safe(agent) if _entry_separates_child(agent) else None
+
+
+def turn_affinity_scope(agent: Any) -> Optional[str]:
+    """The routing scope to publish for *agent*'s turn: the host-declared one, else a separated child's
+    own. None: consumers fall back to the conversation root."""
+    return declared_conversation_scope_safe(agent) or separate_child_scope(agent)
 
 
 # ``<scope>::<tag>`` — double colon so gateway session keys that already contain single

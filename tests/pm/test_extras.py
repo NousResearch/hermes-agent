@@ -115,6 +115,24 @@ def test_declared_extra_gates_match_dependency_selection():
                 )
 
 
+@pytest.mark.parametrize(("system", "base", "e2ee"), [
+    ("win32", True, False), ("linux", True, True),
+])
+def test_matrix_platforms_select_complete_extras(system, base, e2ee):
+    """A fresh install needs both PM admission and every package in the extra."""
+    import tomllib
+    from pathlib import Path
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    optional = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    environment = {"sys_platform": system}
+    for name, supported in (("matrix", base), ("matrix-e2ee", e2ee)):
+        assert extras.extra_supported(name, environment=environment, importable=lambda _: False) is supported
+        for req in map(Requirement, optional[name]):
+            assert (req.marker is None or req.marker.evaluate(environment)) is supported, req
+
+
 def test_faster_whisper_targets_are_gated(monkeypatch):
     """The local-STT extra's anchor is faster-whisper, which has no win_arm64 or darwin-x64 build.
 

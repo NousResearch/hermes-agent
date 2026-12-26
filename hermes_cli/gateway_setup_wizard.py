@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import shutil
 import subprocess
-import sys
 
 from hermes_cli.gateway_service_owner import separate_service_operations
 
@@ -59,18 +58,17 @@ _PLATFORMS = [
 def _all_platforms(catalog: bool = False) -> list[dict]:
     """Built-in ``_PLATFORMS`` plus registry plugin platforms (same dict shape, source in
     ``_registry_entry``). Plugins are discovered here (idempotent) so the setup menu works without a
-    running gateway; user-installed ones still need ``plugins.enabled`` (untrusted code). Matrix is
-    hidden on Windows: python-olm has no wheel or native build (use WSL). ``catalog`` (the pick menus)
-    appends the catalog platforms nothing loaded provides yet (``_catalog_platform``): picking one
-    installs it first. Status summaries leave it off: a row that is not installed is no progress."""
+    running gateway; user-installed ones still need ``plugins.enabled`` (untrusted code).
+    ``catalog`` (the pick menus) appends the catalog platforms nothing loaded provides yet
+    (``_catalog_platform``): picking one installs it first. Status summaries leave it off: a row
+    that is not installed is no progress."""
     try:
         from hermes_cli.catalog_platform_listing import refresh_platform_plugins
         refresh_platform_plugins()  # a plugin installed since the menu last drew (background default install)
     except Exception as e:
         _gw().logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
-    hide_matrix = sys.platform == "win32"
-    platforms = [dict(p) for p in _gw()._PLATFORMS if not (hide_matrix and p.get("key") == "matrix")]
+    platforms = [dict(p) for p in _gw()._PLATFORMS]
     by_key = {p["key"]: p for p in platforms}
 
     try:
@@ -79,7 +77,7 @@ def _all_platforms(catalog: bool = False) -> list[dict]:
         return platforms
 
     for entry in platform_registry.all_entries():
-        if entry.name in by_key or (hide_matrix and entry.name == "matrix"):
+        if entry.name in by_key:
             continue
         platforms.append(_registry_row(entry))
     if catalog:

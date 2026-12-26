@@ -88,6 +88,24 @@ def test_an_empty_alias_whose_anchor_is_core_does_not_rebuild_a_healthy_generati
     assert sorted(_recorded(legacy_tree)) == ["all", "telegram"]
 
 
+@pytest.mark.platforms("windows")
+def test_windows_sync_carries_plain_matrix_from_an_incomplete_ledger(legacy_tree):
+    """#173005: PM must keep the installed SDK even if the ledger only records [all]."""
+    from pathlib import Path
+
+    import pm
+
+    _committed(legacy_tree, "mautrix", "asyncpg", "aiosqlite", "markdown", "aiohttp_socks", recorded=["all"])
+    # Use the real platform gates, not the fixture's ungated dependency table.
+    shutil.copyfile(Path(__file__).resolve().parents[2] / "pyproject.toml", legacy_tree / "pyproject.toml")
+
+    pm.sync_venv(["slack"], explicit=True)
+
+    recorded = _recorded(legacy_tree)
+    assert "matrix" in recorded
+    assert "matrix-e2ee" not in recorded
+
+
 def test_an_update_keeps_matrix_e2ee_for_a_generation_holding_python_olm(legacy_tree):
     """#139398 moved E2EE out of [matrix]: a ledger recording only [matrix] must not drop python-olm."""
     import tomllib

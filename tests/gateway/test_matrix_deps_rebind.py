@@ -95,22 +95,33 @@ def test_extra_names_track_the_platform_configs_e2ee_mode(monkeypatch):
         assert matrix_adapter._extra_names(PlatformConfig(extra={"e2ee_mode": mode})) == ["matrix", "matrix-e2ee"]
 
 
-def test_setup_enabling_e2ee_prepares_the_e2ee_extra(tmp_path, monkeypatch):
-    """Saying yes to E2EE in setup must install the closure, not just the plain SDK."""
+@pytest.mark.parametrize("supported", [True, False])
+def test_setup_only_offers_e2ee_where_pm_can_install_it(monkeypatch, supported):
+    """Setup must not save an encryption requirement PM cannot fulfill."""
     import pm
     from hermes_cli import cli_output, config
 
     answers = iter(["https://matrix.example.test", "test-token", "@bot:example.test",
                     "@owner:example.test", "!home:example.test"])
     monkeypatch.setattr(cli_output, "prompt", lambda *args, **kwargs: next(answers))
-    monkeypatch.setattr(cli_output, "prompt_yes_no", lambda *args, **kwargs: True)
+
+    def accept_e2ee(*args, **kwargs):
+        assert supported, "setup offered E2EE on an unsupported host"
+        return True
+
+    monkeypatch.setattr(cli_output, "prompt_yes_no", accept_e2ee)
+    gates = {} if supported else {"matrix-e2ee": "sys_platform == 'unsupported'"}
+    monkeypatch.setattr(pm_extras, "_PLATFORM_GATES", gates)
     patch_setup_env_reader(monkeypatch, {})
-    monkeypatch.setattr(config, "save_env_value", lambda *args: None)
+    saved = {}
+    monkeypatch.setattr(config, "save_env_value", saved.__setitem__)
     calls = []
     monkeypatch.setattr(pm, "sync_venv", lambda extras, **kwargs: calls.append((extras, kwargs)))
     monkeypatch.setattr(pm_extras, "missing", lambda extra: ())
     matrix_adapter.interactive_setup()
-    assert calls == [(["matrix", "matrix-e2ee"], {"explicit": True})]
+    assert ("MATRIX_ENCRYPTION" in saved) is supported
+    expected = ["matrix", "matrix-e2ee"] if supported else ["matrix"]
+    assert calls == [(expected, {"explicit": True})]
 
 
 def _locked_closure(extras) -> set[str]:

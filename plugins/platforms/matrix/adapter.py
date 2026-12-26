@@ -3039,18 +3039,16 @@ def interactive_setup() -> None:
     print_header("Matrix")
     if declines_reconfigure("Matrix", "Reconfigure Matrix?", "MATRIX_ACCESS_TOKEN", "MATRIX_PASSWORD"):
         return
-    for line in ("Works with any Matrix homeserver (Synapse, Conduit, Dendrite, or matrix.org).",
-                 "   1. Create a bot user on your homeserver, or use your own account",
-                 "   2. Get an access token from Element, or provide user ID + password"):
-        print_info(line)
+    print_info("Works with any Matrix homeserver (Synapse, Conduit, Dendrite, or matrix.org).")
+    print_info("   1. Create a bot user on your homeserver, or use your own account")
+    print_info("   2. Get an access token from Element, or provide user ID + password")
     def _ask(key: str, question: str, **kw) -> str:
         value = prompt(question, **kw)
         if value:
             save_env_value(key, value.rstrip("/") if key == "MATRIX_HOMESERVER" else value)
         return value
     _ask("MATRIX_HOMESERVER", "Homeserver URL (e.g. https://matrix.example.org)")
-    print_info("Auth: provide an access token (recommended), or user ID + password.")
-    token = _ask("MATRIX_ACCESS_TOKEN", "Access token (leave empty for password login)", password=True)
+    token = _ask("MATRIX_ACCESS_TOKEN", "Access token (recommended; leave empty for password login)", password=True)
     if token:
         _ask("MATRIX_USER_ID", "User ID (@bot:server — optional, will be auto-detected)")
         print_success("Matrix access token saved")
@@ -3059,13 +3057,15 @@ def interactive_setup() -> None:
         if _ask("MATRIX_PASSWORD", "Password", password=True):
             print_success("Matrix credentials saved")
     if token or get_env_value("MATRIX_PASSWORD"):
-        want_e2ee = prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
+        from pm import extras, sync_venv
+        can_encrypt = extras.extra_supported("matrix-e2ee", importable=lambda _: False)
+        if not can_encrypt:
+            print_warning("PM cannot install Matrix E2EE here. If E2EE is required, use a Linux gateway.")
+        want_e2ee = can_encrypt and prompt_yes_no("Enable end-to-end encryption (E2EE)?", False)
         if want_e2ee:
             save_env_value("MATRIX_ENCRYPTION", "true")
             print_success("E2EE enabled")
         try:
-            from pm import sync_venv
-
             print_info("Preparing Matrix dependencies...")
             sync_venv(["matrix", "matrix-e2ee"] if want_e2ee else ["matrix"], explicit=True)
             print_success("Matrix dependencies prepared. Restart Hermes to use them.")

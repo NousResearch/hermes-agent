@@ -7,6 +7,23 @@ from gateway.config import Platform
 logger = logging.getLogger("gateway.run")
 
 
+def boot_owes_a_message(runner: Any, claimed: list) -> bool:
+    """Whether the start is about to message a chat: a /restart answer, a reply it still owes (*claimed*),
+    a chat to resume, a message queued while the platforms connected, or the state.db warning. Only such a
+    start gives fresh adapters a moment first. Errs towards True: an extra second, never a lost thread."""
+    from gateway.run import _restart_notification_pending
+    if (claimed or _restart_notification_pending() or getattr(runner, "_startup_restore_queue", None)
+            or getattr(runner, "_session_db_init_error", None)):
+        return True
+    try:
+        store = runner.session_store
+        store._ensure_loaded()
+        with store._lock:
+            return any(entry.resume_pending and not entry.suspended for entry in store._entries.values())
+    except Exception:  # health: allow BLE001 -- resume_pending_candidates reports the same failure right after
+        return True
+
+
 def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) -> Optional[list]:
     """Snapshot pending entries unless enumeration fails or the boot loop breaker trips."""
     relay = runner._primary_adapters().get(Platform.RELAY) if platform == Platform.RELAY else None

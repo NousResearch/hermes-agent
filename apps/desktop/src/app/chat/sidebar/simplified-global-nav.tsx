@@ -15,6 +15,7 @@ import { useLocation } from 'react-router'
 
 import catalogWingRetro from '@/assets/catalog-wing-retro.svg'
 import figmaRobot from '@/assets/figma-rail-robot.svg'
+import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip, TipKeybindLabel } from '@/components/ui/tooltip'
@@ -50,6 +51,7 @@ import { $sidebarOpen, toggleSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $focusedSessionIsTile } from '@/store/session-focus'
 import { applySidebarNavPrefs, SIDEBAR_NAV_PREFS_AREA } from '@/store/sidebar-nav'
+import { useTheme } from '@/themes/context'
 
 import { useConnectionsCopy } from '../../capabilities/connectors/redesign/connections-copy'
 import { $pageHasSidebar, togglePageSidebar } from '../../overlays/page-sidebar'
@@ -236,16 +238,24 @@ function GlobalNavWingBadge({
   onToggle: () => void
 }) {
   const { t } = useI18n()
-  const glyph = (
-    <span
-      aria-hidden
-      className="portal-nav-wing-glyph"
-      style={{
-        WebkitMaskImage: `url(${catalogWingRetro})`,
-        maskImage: `url(${catalogWingRetro})`
-      }}
-    />
-  )
+  const { railMark } = useTheme().theme
+  const glyph =
+    railMark === 'app-icon' ? (
+      <BrandMark className="size-full" />
+    ) : typeof railMark?.path === 'string' && railMark.path.trim() ? (
+      <svg aria-hidden className="size-full" fill="currentColor" focusable="false" viewBox="0 0 24 24">
+        <path d={railMark.path} />
+      </svg>
+    ) : (
+      <span
+        aria-hidden
+        className="portal-nav-wing-glyph"
+        style={{
+          WebkitMaskImage: `url(${catalogWingRetro})`,
+          maskImage: `url(${catalogWingRetro})`
+        }}
+      />
+    )
 
   if (compact) {
     return (

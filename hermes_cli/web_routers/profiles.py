@@ -34,7 +34,7 @@ import anyio
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import hide_internal_sources, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.config import get_process_hermes_home
 from hermes_cli.isolated_scope import scope_to_launch_profile
@@ -598,12 +598,14 @@ def get_profiles_sessions(
     archived: str = "exclude", order: str = "recent", profile: str = "all",
     source: str | None = None, sources: str | None = None, exclude_sources: str | None = None, full: bool = False,
     search: str | None = None, active_before: float | None = None, max_messages: int | None = Query(None, ge=0),
-    exclude_pinned: bool = False):
+    exclude_pinned: bool = False, include_internal: bool = False):
     """Unified, read-only session list aggregated across ALL profiles: opens each profile's
     ``state.db`` directly (no dashboard backend per profile) and tags rows with their owning
     ``profile``. Rows omit ``system_prompt`` / ``model_config`` unless ``full=1`` — same
     projection as ``/api/sessions``. ``search`` / ``active_before`` / ``max_messages`` /
     ``exclude_pinned`` filter rows server-side (:class:`_ListRowFilter`); the answer echoes the applied ``search``.
+
+    One-shot, kanban and tool runs are left out as in ``/api/sessions``; a ``search`` finds them too.
 
     Clients revalidate this aggregate with If-None-Match, so it gets the same conditional
     treatment as ``/api/sessions`` (#165247): content ETag + no-cache, and a matching
@@ -641,7 +643,12 @@ def get_profiles_sessions(
             include_subagents, exclude = subagent_listing_scope(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            hide_runs = not (filters["source"] or filters["sources"] or include_internal
+                             or filters["archived_only"] or row_filter.search)
+            if hide_runs:
+                exclude = hide_internal_sources(exclude, chosen=bool(filters["exclude_sources"]))
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",

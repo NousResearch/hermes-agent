@@ -49,6 +49,16 @@ def subagent_listing_scope(
     return True, [s for s in excluded if s != SUBAGENT_SOURCE] or None
 
 
+def hide_internal_sources(exclude_sources: list[str] | None, *, chosen: bool) -> list[str]:
+    """``exclude_sources`` plus the worker sources a conversation list leaves out (#172287). One-shot runs
+    are dropped row by row instead (``SessionQuery.exclude_oneshot_runs``): a person can make a chat of one.
+
+    ``chosen``: the request sent its own exclusions. Kanban workers are then its call, because the
+    mobile apps list them behind their "Kanban workers" filter; tool runs stay out.
+    """
+    return [*(exclude_sources or []), "tool", *([] if chosen else ["kanban"])]
+
+
 def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:
     """Parse `/resume` words into ``(include_all_sources, include_unnamed, target, search_query)``.
 

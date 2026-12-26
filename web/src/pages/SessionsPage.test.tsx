@@ -193,6 +193,15 @@ describe("SessionsPage per-row profile routing (#99387)", () => {
   });
 });
 
+describe("SessionsPage lists internal runs (#172287)", () => {
+  it("asks /api/sessions for one-shot, kanban and tool runs, which the server hides by default", async () => {
+    await renderSessionsPage([{ id: "run-1", source: "oneshot", title: null, started_at: 1, message_count: 1 }]);
+    const calls = apiMocks.getSessions.mock.calls as [number, number, { includeInternal?: boolean }][];
+    expect(calls.length).toBeGreaterThan(0);
+    for (const call of calls) expect(call[2].includeInternal).toBe(true);
+  });
+});
+
 describe("structured reasoning rendering (#59957)", () => {
   const reasoningSession = () => {
     apiMocks.getSessionMessages.mockResolvedValue({

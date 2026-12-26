@@ -124,7 +124,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     setFilePage(1)
 
     try {
-      const sessions = (await listAllProfileSessions(30, 1)).sessions
+      const sessions = (await listAllProfileSessions(30, 1, 'exclude', 'recent', 'all', { includeInternal: true })).sessions
 
       const publish = (records: ArtifactRecord[]) =>
         setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))

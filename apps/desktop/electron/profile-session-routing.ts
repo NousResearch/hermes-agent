@@ -1457,6 +1457,8 @@ export async function findRemoteOwnerProfileForSession(
   const params = new URLSearchParams()
   params.set('limit', '200')
   params.set('offset', '0')
+  // An ownership lookup, not a chat list: one-shot, kanban and tool runs count. Older gateways ignore it.
+  params.set('include_internal', '1')
 
   // Bounded: each lookup is one socket from the shared 50-slot JSON pool, so a
   // stalled multi-profile gateway must not consume the whole pool in one scan.

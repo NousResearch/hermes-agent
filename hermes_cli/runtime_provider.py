@@ -963,7 +963,21 @@ def _creds_fallback(api_key, explicit_base_url, base_url, expiry, expiry_key, re
     return creds.get("api_key", ""), explicit_base_url or creds.get("base_url", "").rstrip("/") or base_url, creds.get(expiry_key)
 
 
+def _explicit_official_codex_pool_runtime(requested_provider, base_url, target_model) -> Optional[dict[str, Any]]:
+    """A launch that records the official Codex URL names the endpoint, not a different credential: take the
+    pool's pick and keep the pool attached, so a spent usage window rotates as on the ordinary route."""
+    if base_url != DEFAULT_CODEX_BASE_URL:
+        return None
+    picked = choose_pool_key(_optional_runtime_pool("openai-codex"), "openai-codex", model=target_model, endpoint_url=base_url)
+    if picked is None:
+        return None
+    return _runtime("openai-codex", "codex_responses", base_url, picked.api_key, source=getattr(picked.entry, "source", None) or "pool",
+                    credential_pool=picked.pool, requested_provider=requested_provider)
+
+
 def _explicit_codex(requested_provider, model_cfg, api_key, explicit_base_url, target_model):
+    if not api_key and (pooled := _explicit_official_codex_pool_runtime(requested_provider, explicit_base_url, target_model)):
+        return pooled
     api_key, base_url, last_refresh = _creds_fallback(api_key, explicit_base_url, explicit_base_url or DEFAULT_CODEX_BASE_URL,
                                                       None, "last_refresh", resolve_codex_runtime_credentials)
     return _runtime("openai-codex", "codex_responses", base_url, api_key, source="explicit", last_refresh=last_refresh,

@@ -254,6 +254,40 @@ def test_global_review_reservation_caps_ready_lane(monkeypatch, kanban_home, all
     assert len(spawned) == 2
 
 
+def test_shared_budget_caps_ready_plus_review_spawns(monkeypatch, kanban_home, all_assignees_spawnable):
+    """B1 regression: the review lane spends the SAME host budget as the
+    ready lane — never a second full budget on top of it.
+
+    Quinn's repro: 3 ready (p9/p8/p7) + 2 spawnable review at
+    ``max_in_progress=2``. Legacy semantics: total <= 2 (ready <= B-1 = 1,
+    review <= B - ready_used = 1). The pre-fix ``_run_sweep`` passed the FULL
+    budget to the review ``_consume`` with its own counter, running 3 workers
+    per sweep — the single-review test above cannot see that.
+    """
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config", lambda *a, **k: {"kanban": {"review_dispatch": True}},
+    )
+    kb.create_board("second")
+    with kbc.connect() as conn:
+        r1 = _ready(conn, "ready-1", priority=9)
+        r2 = _ready(conn, "ready-2", priority=8)
+        _ready(conn, "ready-3", priority=7)
+    with kbc.connect(board="second") as conn:
+        v1 = _review(conn, "review-1", assignee="reviewer")
+        v2 = _review(conn, "review-2", assignee="reviewer")
+        # Distinct created_at pins the review tie-break (random ids would
+        # otherwise coin-flip which review card leads the lane).
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET created_at = 1000 WHERE id = ?", (v1,))
+            conn.execute("UPDATE tasks SET created_at = 2000 WHERE id = ?", (v2,))
+    spawns: list = []
+    res = kgd.dispatch_all_once(spawn_fn=_spawn(spawns), max_in_progress=2)
+    spawned = [s[0] for s in res.spawned]
+    assert len(spawned) <= 2  # one shared budget, not ready_budget + budget
+    assert r1 in spawned and v1 in spawned  # top of each lane in priority order
+    assert r2 not in spawned and v2 not in spawned
+
+
 def test_review_dispatch_disabled_skips_review_lane(monkeypatch, kanban_home, all_assignees_spawnable):
     """``review_dispatch: false``: review rows are not collected, so the ready
     lane keeps the FULL budget (no reservation)."""

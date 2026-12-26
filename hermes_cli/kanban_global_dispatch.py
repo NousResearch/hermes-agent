@@ -240,19 +240,23 @@ def _run_sweep(
 
     # Review reservation (global starvation guard): when spawnable review work
     # exists and there is any budget, hold one slot back for it. NOT a priority
-    # bypass — within the review lane, priority ordering applies.
+    # bypass — within the review lane, priority ordering applies. The two lanes
+    # share ONE budget like legacy ``_dispatch_once_locked``: ready spends at
+    # most ``budget - 1`` here, review at most what ready did not consume.
     ready_budget = budget
     if budget is not None and budget > 0 and ordered_review:
         ready_budget = max(budget - 1, 0)
 
-    _consume(
+    ready_used = _consume(
         ordered_ready, ready_budget, result, lane="ready",
         spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
         failure_limit=failure_limit, per_profile_cap=per_profile_cap,
         per_profile_running=per_profile_running, headroom=headroom,
     )
     _consume(
-        ordered_review, budget, result, lane="review",
+        ordered_review,
+        None if budget is None else max(budget - ready_used, 0),
+        result, lane="review",
         spawn_fn=spawn_fn, ttl_seconds=ttl_seconds, dry_run=dry_run,
         failure_limit=failure_limit, per_profile_cap=per_profile_cap,
         per_profile_running=per_profile_running, headroom=headroom,
@@ -359,6 +363,13 @@ def _collect_candidates(
     fill, profile-exists, per-profile cap, respawn guard) so the global order
     is computed over what would actually spawn; the claim itself stays atomic
     inside ``_dispatch_lane_task``.
+
+    The default-assignee fill runs at COLLECTION time, not inside the budget
+    loop as legacy does: a candidate must carry its resolved assignee to be
+    gated and ordered, so an unassigned P10 card can compete on priority
+    against assigned cards. Known deviation: rows beyond the consumed budget
+    are filled too (legacy fills only the rows it reaches), leaving them
+    assigned-but-ready for a later sweep.
     """
     kbd = _kbd()
     kb = _kb
@@ -469,8 +480,11 @@ def _consume(
     per_profile_cap: Optional[int],
     per_profile_running: dict[str, int],
     headroom: dict[str, Optional[int]],
-) -> None:
+) -> int:
     """Spawn candidates in global order until their budget slice is exhausted.
+
+    Returns the number of slots this lane consumed, so the caller can share
+    ONE budget across lanes (legacy ``_dispatch_once_locked`` semantics).
 
     Each candidate goes through the existing ``_dispatch_lane_task``: atomic
     claim, workspace resolution, ``spawn_fn``, PID persistence, hooks and
@@ -494,6 +508,7 @@ def _consume(
             spawned += 1
             if board_headroom is not None:
                 headroom[slug] = board_headroom - 1
+    return spawned
 
 
 def _checkpoint_wals(conns: dict[str, sqlite3.Connection], included: list[tuple[str, str]]) -> None:

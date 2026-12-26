@@ -42,6 +42,7 @@ logger = logging.getLogger("hermes_state")
 # makes ``json_each`` materialise all of it at once; 5,000 routes a statement keeps the statement count
 # in single digits without holding the index a second time.
 _SAVE_BATCH = 5_000
+_SLOW_ROUTING_SAVE_SECONDS = 1.0
 
 
 def _topic_binding_from_row(row) -> TopicBinding:
@@ -137,23 +138,52 @@ class SQLiteRoutingRepository:
         # handful of set statements per _SAVE_BATCH routes and fetches no route into Python.
         batches = route_save_batches(routes, _SAVE_BATCH)
         keys = json.dumps([k for k, _ in routes])
+        phase_seconds = {"retirement": 0.0, "delete": 0.0, "upsert": 0.0}
+        changed = 0
+        callback_started = None
 
         def _do(conn):
+            nonlocal callback_started, changed
+            if callback_started is None:
+                callback_started = time.perf_counter()
+            phase_seconds.update(retirement=0.0, delete=0.0, upsert=0.0)
+            changed = 0
             # The predicate is re-judged every save (a fence can land between two saves), so an
             # unchanged route that was since retired still leaves the index.
             retired: list[str] = []
+            phase_started = time.perf_counter()
             for wanted in batches:
                 retired += json.loads(
                     conn.execute(ROUTE_RETIRED_MANY_SQL, route_retired_many_params(wanted, now)).fetchone()[0])
+            phase_seconds["retirement"] = time.perf_counter() - phase_started
             skip = json.dumps(retired)
-            conn.execute(ROUTE_SAVE_DELETE_SQL, {'scope': routing_scope, 'keys': keys, 'retired': skip})
+            phase_started = time.perf_counter()
+            cursor = conn.execute(ROUTE_SAVE_DELETE_SQL, {'scope': routing_scope, 'keys': keys, 'retired': skip})
+            changed = max(cursor.rowcount, 0)
+            phase_seconds["delete"] = time.perf_counter() - phase_started
+            phase_started = time.perf_counter()
             for wanted in batches:
-                conn.execute(ROUTE_SAVE_UPSERT_SQL,
-                             {'scope': routing_scope, 'now': now, 'wanted': wanted, 'retired': skip})
+                cursor = conn.execute(ROUTE_SAVE_UPSERT_SQL,
+                                      {'scope': routing_scope, 'now': now, 'wanted': wanted, 'retired': skip})
+                changed += max(cursor.rowcount, 0)
+            phase_seconds["upsert"] = time.perf_counter() - phase_started
             return set(retired)
         with translated():
             holder = self._store.holder()
-            return holder._execute_write(_do)
+            write_started = time.perf_counter()
+            retired = holder._execute_write(_do)
+            total_seconds = time.perf_counter() - write_started
+        if total_seconds >= _SLOW_ROUTING_SAVE_SECONDS:
+            # The write wrapper commits after _do returns. The residual captures that commit plus
+            # the small Python/wrapper overhead, so a slow log can distinguish SQL from lock hold.
+            lock_wait_seconds = max(0.0, callback_started - write_started) if callback_started is not None else 0.0
+            writer_seconds = max(0.0, total_seconds - lock_wait_seconds - sum(phase_seconds.values()))
+            logger.warning(
+                "Slow routing save: total=%.3fs retirement=%.3fs delete=%.3fs upsert=%.3fs "
+                "mutex_wait_and_begin=%.3fs commit_and_writer=%.3fs routes=%d batches=%d retired=%d changed=%d scope=%s",
+                total_seconds, phase_seconds["retirement"], phase_seconds["delete"], phase_seconds["upsert"],
+                lock_wait_seconds, writer_seconds, len(routes), len(batches), len(retired), changed, routing_scope)
+        return retired
 
     def fence_retired_routes(self, session_ids: Iterable[str], *, namespace: str, expiring: Iterable[str] = ()) -> None:
         ids = sorted({str(sid) for sid in session_ids if sid})

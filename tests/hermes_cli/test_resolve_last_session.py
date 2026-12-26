@@ -103,3 +103,59 @@ def test_resolve_last_session_cli_continues_a_oneshot(monkeypatch, tmp_path):
     monkeypatch.setattr("hermes_cli.main.get_hermes_home", lambda: tmp_path)
     assert _resolve_last_session("cli") == "oneshot_run"
     assert _resolve_last_session("tui") == "tui_chat"
+
+
+def test_bare_continue_skips_sessions_open_in_another_process(monkeypatch, tmp_path):
+    """Bare `-c` / `--resume latest` resume the newest chat NO live process holds (a compressed chat
+    counts by its live tip), and start a new chat, never the refusal, when every candidate is open."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    from functools import partial
+    from hermes_cli.active_sessions import try_acquire_active_session
+    from hermes_cli.main import _latest_session_id
+    from hermes_cli.main_resume_args import latest_free_session_id
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_holder import raw_holder
+    from tests.fixtures.storage_seed import seed_session
+
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        for sid, source in (("older", "cli"), ("parent", "cli"), ("tip", "cli"), ("tui_chat", "tui")):
+            seed_session(store, sid, source)
+        raw_holder(store)._execute_write(lambda conn: (
+            conn.executemany("UPDATE sessions SET started_at=?, message_count=1 WHERE id=?",
+                             ((100.0, "older"), (200.0, "parent"), (300.0, "tip"), (50.0, "tui_chat"))),
+            conn.execute("UPDATE sessions SET ended_at=250.0, end_reason='compression' WHERE id='parent'"),
+            conn.execute("UPDATE sessions SET parent_session_id='parent' WHERE id='tip'"),
+        ))
+    monkeypatch.setattr("hermes_cli.main._resolve_workspace_key", lambda: None)
+    monkeypatch.setattr("hermes_cli.main.get_hermes_home", lambda: tmp_path)
+
+    def hold(sid):
+        lease = try_acquire_active_session(session_id=sid, surface="cli", config={}, registry_home=tmp_path)[0]
+        assert lease
+        return lease
+
+    cli, tui = partial(_latest_session_id, False), partial(_latest_session_id, True)
+    assert latest_free_session_id(cli) == ("tip", False)
+    leases = [hold("parent")]  # the lease names the segment the chat started on
+    assert latest_free_session_id(cli) == ("older", False)
+    assert latest_free_session_id(cli, crumb="tip") == ("older", False)
+    leases.append(hold("tip"))
+    leases.append(hold("tui_chat"))
+    assert latest_free_session_id(tui) == (None, True)  # never another interface's chat instead
+    leases.append(hold("older"))
+    assert latest_free_session_id(cli) == (None, True)
+
+
+def test_the_lease_follows_the_chat_this_terminal_has_open(tmp_path, monkeypatch):
+    """A fresh chat claims its lease before the gateway names the session; every later id change
+    (that adoption, /new, /resume, /branch, /compress) moves the lease with it."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from types import SimpleNamespace
+    from hermes_cli.active_sessions import live_owned_session_ids, try_acquire_active_session
+    from hermes_cli.cli_session_mixin import CLISessionMixin
+
+    lease = try_acquire_active_session(session_id="provisional", surface="cli", config={})[0]
+    CLISessionMixin._write_terminal_breadcrumb(SimpleNamespace(session_id="open_chat", _active_session_lease=lease))
+    assert live_owned_session_ids() == {"open_chat"}

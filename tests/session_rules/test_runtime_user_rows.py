@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _synthetic_user_row,
 )
 from agent.conversation_compression import _is_real_user_message
-from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from agent.compaction.conversation_compression_scaffolding import is_user_role_scaffolding
 from gateway.message_timestamps import render_user_content_with_timestamp
 from session_rules.display_kinds import (
     INTERNAL_NOTIFICATION_DISPLAY_KIND,
@@ -510,7 +510,7 @@ def test_source_boundary_survives_edit_and_sqlite_reload(tmp_path, notice_first,
     from types import SimpleNamespace
 
     from agent.agent_runtime_helpers import drop_thinking_only_and_merge_users
-    from agent.micro_compaction import MicroCompactionMixin
+    from agent.compaction.micro_compaction import MicroCompactionMixin
     from agent.session_persistence import SessionPersistenceMixin, _db_flush_row
     from hermes_state import SessionDB
 

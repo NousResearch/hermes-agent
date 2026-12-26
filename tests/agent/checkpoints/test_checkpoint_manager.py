@@ -25,6 +25,7 @@ from agent.checkpoints.maintenance import (
     clear_all, clear_legacy, maybe_auto_prune_checkpoints, prune_checkpoints, store_status,
 )
 from hermes_constants import get_hermes_home
+from tests.waiting import wait_until
 
 
 # =========================================================================
@@ -692,6 +693,147 @@ class TestErrorResilience:
 class TestDirFileCount:
     """The 50k-file breadth guard counts only what a snapshot would stage."""
 
+    def test_unchanged_directories_are_not_listed_again_and_a_shrunken_tree_gets_its_snapshot(
+        self, mgr, work_dir, monkeypatch
+    ):
+        for name in ("a", "b", "c"):
+            (work_dir / name).mkdir()
+            (work_dir / name / "one.py").write_text("1\n")
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 4)  # the tree holds 5
+        clock, monotonic, scandir, listed = time.time_ns(), time.monotonic, os.scandir, []
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
+
+        def recorded(path):
+            listed.append(Path(path))
+            return scandir(path)
+
+        def take():
+            listed.clear()
+            mgr.new_turn()
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "scandir", recorded)
+                taken = mgr.ensure_checkpoint(str(work_dir), "edit")
+            return taken, {path for path in listed if path.is_relative_to(work_dir)}
+
+        assert take()[0] is False
+        assert work_dir in take()[1]  # just changed: it may change again within one timestamp tick
+        clock += 10**10
+        take()
+        assert take() == (False, set())
+        monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 1000)
+        assert work_dir in take()[1]  # periodic full read, for filesystems without folder timestamps
+        (work_dir / "b" / "one.py").unlink()
+        os.utime(work_dir / "b", ns=(1, 1))  # a distinct timestamp however coarse the clock is
+        taken, relisted = take()
+        assert taken and work_dir / "b" in relisted and work_dir not in relisted
+
+    def test_a_listing_cut_at_the_limit_is_read_again_once_there_is_more_room(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "tree"
+        work_dir.mkdir()
+        (work_dir / "r.py").write_text("1\n")
+        (work_dir / "b").mkdir()
+        for name in ("one.py", "two.py", "three.py"):
+            (work_dir / "b" / name).write_text("1\n")
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 2)
+        clock = time.time_ns() + 10**10  # every folder counts as settled
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
+        assert _dir_file_count(str(work_dir)) == 3  # b was read only up to the limit
+        (work_dir / "r.py").unlink()
+        os.utime(work_dir, ns=(1, 1))
+        assert _dir_file_count(str(work_dir)) == 3  # b's remembered 2 is a minimum, not its count
+
+    def test_a_listing_with_an_unclassifiable_entry_is_never_reused(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "tree"
+        work_dir.mkdir()
+        from types import SimpleNamespace
+        from agent.checkpoints import candidates
+
+        (work_dir / "sub").mkdir()
+        for name in ("one.py", "two.py", "three.py"):
+            (work_dir / "sub" / name).write_text("1\n")
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 2)
+        clock = time.time_ns() + 10**10
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
+        scandir, failing = os.scandir, [True]
+
+        class Entry:
+            def __init__(self, entry):
+                self.name, self.path, self._entry = entry.name, entry.path, entry
+
+            def is_dir(self, follow_symlinks=True):
+                if failing[0] and self.name == "sub":
+                    raise PermissionError(13, "transient", self.path)
+                return self._entry.is_dir(follow_symlinks=follow_symlinks)
+
+        class Listing:
+            def __init__(self, path):
+                self._entries = scandir(path)
+
+            def __enter__(self):
+                return (Entry(entry) for entry in self._entries)
+
+            def __exit__(self, *exc):
+                self._entries.close()
+
+        monkeypatch.setattr(candidates, "os", SimpleNamespace(**{**vars(os), "scandir": Listing}))
+        assert _dir_file_count(str(work_dir)) == 1  # counted as a file, as os.walk does
+        failing[0] = False  # the error passes; no timestamp moves
+        assert _dir_file_count(str(work_dir)) == 3
+
+    @pytest.mark.platforms("linux")  # on Windows st_ctime_ns is the creation time
+    def test_a_deletion_behind_a_restored_modification_time_is_seen(self, tmp_path, monkeypatch):
+        work_dir = tmp_path / "tree"
+        work_dir.mkdir()
+        for name in ("one.py", "two.py"):
+            (work_dir / name).write_text("1\n")
+        clock = time.time_ns() + 10**10
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
+        assert _dir_file_count(str(work_dir)) == 2
+        before = os.stat(work_dir)
+        probe = tmp_path / "tick"
+
+        def ticked():  # the next change time must differ however coarse the kernel clock is
+            probe.write_text("")
+            return os.stat(probe).st_ctime_ns > before.st_ctime_ns
+
+        wait_until(ticked, what="the file-system clock to advance")
+        (work_dir / "two.py").unlink()
+        os.utime(work_dir, ns=(before.st_atime_ns, before.st_mtime_ns))
+        assert _dir_file_count(str(work_dir)) == 1  # the change time still moved
+
+    def test_rollback_counts_afresh_so_a_stale_refusal_never_loses_the_users_edits(
+        self, mgr, work_dir, monkeypatch
+    ):
+        from types import SimpleNamespace
+        from agent.checkpoints import candidates
+
+        (work_dir / "main.py").write_text("v1\n")
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 2)
+        clock = time.time_ns() + 10**10
+        monkeypatch.setattr(time, "time_ns", lambda: clock)
+        assert mgr.ensure_checkpoint(str(work_dir), "edit") is True
+        first = mgr.list_checkpoints(str(work_dir))[0]["hash"]
+        (work_dir / "x1.py").write_text("x")
+        (work_dir / "x2.py").write_text("x")
+        os.utime(work_dir, ns=(1, 1))  # a distinct timestamp however coarse the clock is
+
+        # A filesystem whose folder timestamps do not move: the root keeps its first stamp.
+        stamps, stat = {}, os.stat
+        monkeypatch.setattr(candidates, "os", SimpleNamespace(**{**vars(os), "stat": lambda path, *a, **k: (
+            stamps.setdefault(str(path), stat(path)) if str(path) == str(work_dir) else stat(path, *a, **k))}))
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir), "edit") is False  # 3 files: refused
+        (work_dir / "x1.py").unlink()
+        (work_dir / "x2.py").unlink()
+        (work_dir / "main.py").write_text("user edit\n")
+
+        assert mgr.restore(str(work_dir), first)["success"]
+        assert (work_dir / "main.py").read_text() == "v1\n"
+        undo = mgr.list_checkpoints(str(work_dir))[0]
+        assert undo["hash"] != first and "pre-rollback" in undo["reason"]
+        assert mgr.restore(str(work_dir), undo["hash"])["success"]
+        assert (work_dir / "main.py").read_text() == "user edit\n"
+
     def test_checkpoint_guard_ignores_default_excluded_trees(
         self, mgr, work_dir, monkeypatch
     ):
@@ -719,6 +861,29 @@ class TestDirFileCount:
 
         assert _dir_file_count(work_dir) == 6
         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+
+    def test_refused_root_never_registers_or_owns_nested_writes(self, mgr, work_dir, monkeypatch):
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 1)
+        project = work_dir / "nested"
+        target = project / "src" / "main.py"
+        target.parent.mkdir(parents=True)
+        target.touch()
+        (project / "pyproject.toml").touch()
+
+        _touch_project(_store_path(), str(work_dir))  # registered by a build that did so before the check
+        assert mgr.ensure_checkpoint(str(work_dir)) is False
+        assert mgr.get_working_dir_for_path(str(target)) == str(project)
+
+        # A root that outgrew the limit is still in use: retention must keep the snapshots it has.
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 50)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir)) is True
+        meta_path = _project_meta_path(_store_path(), _project_hash(str(work_dir)))
+        meta_path.write_text(json.dumps({"workdir": str(work_dir), "last_touch": 1}))
+        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 1)
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(work_dir)) is False
+        assert json.loads(meta_path.read_text())["last_touch"] > 1
 
 
 class TestSnapshotScopeGuards:

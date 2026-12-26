@@ -317,6 +317,9 @@
           },
           {
             "$ref": "#/$defs/task_reconciliation_counter"
+          },
+          {
+            "$ref": "#/$defs/routine_offer_counter"
           }
         ]
       }
@@ -1283,9 +1286,16 @@
                 "nous_cloud",
                 "self_hosted"
               ]
+            },
+            "experiment_routine_offer": {
+              "enum": [
+                "none",
+                "off",
+                "on"
+              ]
             }
           },
-          "description": "The five decision-data fields are absent on snapshots counted before they existed. The six version-lag/channel/hardware fields are absent on snapshots counted before they existed. compression_prepare_ahead is absent on snapshots counted before it existed. The four group_chat_* counts are absent on snapshots counted before they existed and when the profile's group chat stores cannot be read. hosting is absent on snapshots counted before it existed."
+          "description": "The five decision-data fields are absent on snapshots counted before they existed. The six version-lag/channel/hardware fields are absent on snapshots counted before they existed. compression_prepare_ahead is absent on snapshots counted before it existed. The four group_chat_* counts are absent on snapshots counted before they existed and when the profile's group chat stores cannot be read. hosting is absent on snapshots counted before it existed. experiment_routine_offer is absent on snapshots counted before it existed."
         },
         "value": {
           "const": 1
@@ -6880,6 +6890,48 @@
             }
           },
           "description": "tasks: one interrupted row per task run a process left open when it died without closing it (SIGKILL, OOM kill, hard crash), counted by the next Hermes start in the same profile only once the owner pid is provably gone (or reused). opened/closed/unresolved are reserved; task_run.started/finished already count opens and closes."
+        },
+        "value": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "routine_offer_counter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "dimensions",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "const": "hermes.routine_offer.count"
+        },
+        "type": {
+          "const": "counter"
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "event",
+            "execution_surface"
+          ],
+          "properties": {
+            "event": {
+              "enum": [
+                "accepted",
+                "declined",
+                "shown"
+              ]
+            },
+            "execution_surface": {
+              "$ref": "#/$defs/execution_surface"
+            }
+          }
         },
         "value": {
           "type": "integer",

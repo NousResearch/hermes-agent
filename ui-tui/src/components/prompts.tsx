@@ -1,6 +1,8 @@
 import { Box, Text, useInput, useStdout, wrapAnsi } from '@hermes/ink'
-import { useEffect, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { useEffect, useRef, useState } from 'react'
 
+import { $writingPastCard } from '../app/overlayStore.js'
 import { messages } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
 import { approvalInclude } from '../lib/approvalJobs.js'
@@ -270,7 +272,14 @@ function approvalHint(T: ReturnType<typeof useT>, telling: boolean, jobCount: nu
     : `↑/↓ select · Enter confirm · 1-${optCount} quick pick · Esc/Ctrl+C deny`
 }
 
-export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: ApprovalPromptProps) {
+/** Keys that start a message over a job suggestion: any text but a lone digit or `v`, which answer and page it. */
+export const startsMessage = (ch: string, paged: boolean): boolean =>
+  /[^\s\p{Cc}]/u.test(ch) && (ch.length > 1 || !(/\d/.test(ch) || (paged && /v/i.test(ch))))
+
+// An Enter this soon after a message was sent past the card is a second press of the one that sent it.
+const REPEAT_ENTER_MS = 1000
+
+export function ApprovalPrompt({ cols = 80, onChoice, onTell, onType, req, t }: ApprovalPromptProps) {
   const T = useT()
   const jobs = req.jobs ?? []
   // The cursor starts on the first choice; on a batched card the job rows sit above it.
@@ -280,6 +289,10 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const [instruction, setInstruction] = useState('')
   const [kept, setKept] = useState<ReadonlySet<number>>(() => new Set(jobs.map(j => j.index)))
   const opts = approvalRows(req)
+  const writing = useStore($writingPastCard)
+  const wroteAt = useRef(-REPEAT_ENTER_MS)
+  // Keys that share a read with the first typed one arrive here before the composer takes the keyboard.
+  const passing = useRef(false)
   const termRows = useStdout().stdout?.rows ?? 24
 
   useEffect(() => {
@@ -287,6 +300,12 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
     setSel(req.jobs?.length ?? 0)
     setKept(new Set(req.jobs?.map(j => j.index)))
   }, [req])
+
+  useEffect(() => {
+    passing.current = false
+
+    return writing ? () => void (wroteAt.current = performance.now()) : undefined
+  }, [writing])
 
   const toggle = (index: number) =>
     setKept(prev => {
@@ -319,6 +338,18 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       return
     }
 
+    if (req.optional) {
+      if (key.return && (passing.current || performance.now() - wroteAt.current < REPEAT_ENTER_MS)) {
+        return
+      }
+
+      if (!key.ctrl && !key.meta && !key.escape && (passing.current || startsMessage(ch, pages > 1))) {
+        passing.current = true
+
+        return onType?.(ch)
+      }
+    }
+
     const action = jobs.length
       ? batchApprovalAction(ch, key, sel, jobs.length, opts)
       : approvalAction(ch, key, sel, opts)
@@ -336,7 +367,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
     } else if (action.kind === 'page') {
       setPage(p => p + 1)
     }
-  })
+  }, { isActive: !writing })
 
   // Wrap long single-line commands to the panel width instead of clipping the
   // tail (mirrors the CLI approval panel fix — the full command must be
@@ -413,7 +444,7 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
         </Box>
       ) : null}
 
-      <Text color={t.color.muted}>{hint}</Text>
+      {writing ? null : <Text color={t.color.muted}>{hint}</Text>}
     </Box>
   )
 }
@@ -720,6 +751,8 @@ interface ApprovalPromptProps {
   /** `include`: the kept jobs (1-based) when a batched schedule card is allowed. */
   onChoice: (s: string, include?: number[]) => void
   onTell: (instruction: string) => void
+  /** Text typed over a job suggestion, for the composer. */
+  onType?: (text: string) => void
   req: ApprovalReq
   t: Theme
 }

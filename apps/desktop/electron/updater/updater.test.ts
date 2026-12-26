@@ -25,7 +25,7 @@ describe('build stamp → update ownership', () => {
     ['win32', 'store', 'microsoft-store', 'microsoft-store'],
     ['win32', 'light', 'external', 'external'],
     ['darwin', 'bundled', 'electron-updater', 'electron-updater'],
-    ['darwin', 'light', 'electron-updater', 'electron-updater'],
+    ['darwin', 'light', 'external', 'external'],
     ['darwin', 'store', 'microsoft-store', 'microsoft-store'],
     ['linux', 'bundled', 'electron-updater', 'electron-updater'],
     ['linux', 'light', 'external', 'external'],
@@ -46,6 +46,19 @@ describe('build stamp → update ownership', () => {
     expect(stamp.distribution).toBe('desktop-app')
     expect(stamp).not.toHaveProperty('store')
     expect(resolveUpdaterMechanism({ platform, updateMechanism: stamp.updateMechanism })).toBe(strategy)
+  })
+
+  it.each(['win32', 'darwin', 'linux'] as const)('a %s Light canary updates the way full Desktop does', platform => {
+    const owner = (variant: string): ReturnType<typeof buildStampPayload>['updateMechanism'] =>
+      buildStampPayload(
+        provenance,
+        { HERMES_DESKTOP_VARIANT: variant, HERMES_PAYLOAD_TAG: 'canary.20260906T000000Z-v0.29.0' },
+        platform,
+        { runtime }
+      ).updateMechanism
+
+    expect(owner('light')).toBe(owner('bundled'))
+    expect(resolveUpdaterMechanism({ platform, updateMechanism: owner('light') })).not.toBe('external')
   })
 
   it.each(['win32', 'darwin', 'linux'] as const)('unstamped %s development uses source updates', platform => {

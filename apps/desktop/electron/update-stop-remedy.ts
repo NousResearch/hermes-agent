@@ -7,7 +7,7 @@ import path from 'node:path'
 const STOP_CLASS_TOKEN = /^[a-z][a-z0-9_]{0,39}$/
 
 const UPDATES_GUIDE = 'https://hermes-agent.nousresearch.com/docs/getting-started/updating'
-const ROLLBACK_GUIDE = `${UPDATES_GUIDE}#rolling-back-to-an-older-release`
+export const ROLLBACK_GUIDE = `${UPDATES_GUIDE}#rolling-back-to-an-older-release`
 
 export interface UpdateStop {
   stopClass: string

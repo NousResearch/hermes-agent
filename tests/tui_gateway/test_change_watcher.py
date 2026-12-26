@@ -10,6 +10,7 @@ and the pet signature only moves for a *renderable* pet.
 import os
 import sqlite3
 import time
+from contextlib import closing
 
 import pytest
 
@@ -147,6 +148,33 @@ def test_session_row_changes_broadcast_sessions_changed(watcher_home, sql):
     payloads = _event_payloads(events, "sessions.changed")
     assert len(payloads) == 1
     assert payloads[0]["profiles"] == ["default"]
+
+
+@pytest.mark.parametrize("probe", ["sessions", "profile", "shared"])
+def test_locked_store_does_not_stall_the_watcher_or_replace_the_store_error(tmp_path, monkeypatch, probe):
+    """One busy store must not hold up every profile on the shared watcher thread."""
+    import storage_user_copy
+    from persistence import StoreContention
+
+    db = tmp_path / "state.db"
+    _seed_store(db)
+    locked = tmp_path / "shared-state.db" if probe == "shared" else db
+
+    def read():
+        if probe == "sessions":
+            return server._session_rows_sig(db, None)
+        return server._room_rows_sig(db, probe, locked, None)
+
+    monkeypatch.setattr(storage_user_copy, "_last_init_error", "previous error")
+    with closing(sqlite3.connect(locked)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        start = time.monotonic()
+        with pytest.raises(StoreContention):
+            read()
+        assert time.monotonic() - start < 2.0
+        assert storage_user_copy.get_last_init_error() == "previous error"
+    _, fallback = read()
+    assert not fallback
 
 
 def test_unreadable_store_keeps_last_digest(watcher_home):

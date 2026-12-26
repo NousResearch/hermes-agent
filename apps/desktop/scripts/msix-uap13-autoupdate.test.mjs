@@ -34,14 +34,15 @@ function makeFixture({ store = false, light = false, canary = false, tag = 'v0.2
   fs.mkdirSync(path.join(app, 'assets'), { recursive: true })
   fs.copyFileSync(path.join(desktop, 'assets/msix-manifest.xml'), path.join(app, 'assets/msix-manifest.xml'))
   const pascalSuffix = canary ? 'Canary' : ''
+  const product = light ? 'HermesLight' : 'HermesBundled'
   fs.writeFileSync(
     path.join(app, 'product-identity.cjs'),
     `module.exports = ${JSON.stringify({
       store,
       light,
-      appNamePascal: `HermesBundled${pascalSuffix}`,
-      artifactNamePascal: 'HermesBundled',
-      msixAppIdWithOrg: `NousResearch.HermesBundled${pascalSuffix}`
+      appNamePascal: `${product}${pascalSuffix}`,
+      artifactNamePascal: product,
+      msixAppIdWithOrg: `NousResearch.${product}${pascalSuffix}`
     })}\n`
   )
   fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name: 'hermes', version: '0.27.1' }))
@@ -81,18 +82,21 @@ test.each([
   ['v0.27.1', '', false, 'NousResearch.HermesBundled',
     'releases/win32/stable/stable.appinstaller', version => `releases/tag/v0.27.1/HermesBundled-${version}-win.msixbundle`],
   ['canary.20260907T001800Z-v0.27.1', '', true, 'NousResearch.HermesBundledCanary',
-    'releases/win32/canary/canary.appinstaller', version => `releases/win32/canary/HermesBundled-${version}-win.msixbundle`]
+    'releases/win32/canary/canary.appinstaller', version => `releases/win32/canary/HermesBundled-${version}-win.msixbundle`],
+  ['canary.20260907T001800Z-v0.27.1', '', true, 'NousResearch.HermesLightCanary',
+    'releases/win32/light/canary/canary.appinstaller', version => `releases/win32/light/canary/HermesLight-${version}-win.msixbundle`]
 ])(
   'sideload release manifest %s (archive "%s") embeds uap13:AutoUpdate and the descriptor its promotion publishes',
   (tag, archive, canary, expectedIdentity, feed, bundle) => {
-    const { app } = makeFixture({ canary, tag })
+    const light = expectedIdentity.includes('HermesLight')
+    const { app } = makeFixture({ canary, light, tag })
     if (canary) {
       fs.mkdirSync(path.join(app, 'build'), { recursive: true })
       fs.copyFileSync(path.join(app, 'assets/msix-manifest.xml'), path.join(app, 'build/msix-manifest.xml'))
     }
     const env = {
       ...process.env,
-      HERMES_DESKTOP_VARIANT: 'bundled',
+      HERMES_DESKTOP_VARIANT: light ? 'light' : 'bundled',
       HERMES_PAYLOAD_TAG: tag,
       HERMES_ARCHIVE_TAG: archive,
       CLOUDFLARE_R2_PUBLIC_URL: `${assets}/`
@@ -123,7 +127,7 @@ test.each([
   }
 )
 
-test('Store, commit, dev, light, and channel-request builds strictly exclude uap13 and Update.appinstaller', () => {
+test('Store, commit, dev, stable Light, and channel-request builds strictly exclude uap13 and Update.appinstaller', () => {
   // Store manifest never gets uap13 and clears any stale Update.appinstaller.
   const storeFx = makeFixture({ store: true, tag: 'v0.27.1' })
   const staleAi = path.join(storeFx.app, 'build', 'Update.appinstaller')
@@ -203,6 +207,7 @@ test('electron-builder win.extraResources includes Update.appinstaller only for 
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: 'canary.20260907T001800Z-v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'store', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
+  expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'light', HERMES_PAYLOAD_TAG: 'canary.20260907T001800Z-v0.27.1', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(true)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_BUILD_COMMIT: 'a'.repeat(40), CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
   expect(hasAi(loadConfig({ HERMES_DESKTOP_VARIANT: 'bundled', HERMES_PAYLOAD_TAG: '', CLOUDFLARE_R2_PUBLIC_URL: base }))).toBe(false)
 })

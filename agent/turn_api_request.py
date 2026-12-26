@@ -257,7 +257,7 @@ def build_api_request(
 def _deferred_marker_active(agent: Any) -> bool:
     """This session's deferral, and only while the compression that justified it still runs
     (or this retry cycle still owes its prepared-deferral wire fit check)."""
-    from agent.compression_lock_attestation import deferred_session
+    from agent.compaction.compression_lock_attestation import deferred_session
 
     marker = deferred_session.get()
     if marker is not None and marker.session_id == agent.session_id and marker.active():
@@ -282,7 +282,7 @@ def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
     output cap. ``pressure`` is a floor under the wire estimate. Only this payload's own cap is
     reserved; an uncapped route reserves nothing, never a reservation recorded for an earlier route."""
     from agent.chat_completion_helpers import estimate_request_context_tokens
-    from agent.conversation_compression_deadline import request_exceeds_model_window
+    from agent.compaction.conversation_compression_deadline import request_exceeds_model_window
 
     if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
         return False

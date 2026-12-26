@@ -5,6 +5,7 @@ the ``compaction`` vs ``compaction.attempt`` name rule, and that publishing can 
 compaction returns.
 """
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import json
 import logging
 import os
@@ -15,10 +16,10 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import compaction_events
+from agent.compaction import compaction_events
 from agent.context_compressor import ContextCompressor
 from agent.conversation_compression import CompressionCommitFence, compress_context
-from agent.conversation_compression_checkpoint import CompressionCheckpointUnavailable
+from agent.compaction.conversation_compression_checkpoint import CompressionCheckpointUnavailable
 from agent.transports.codex_app_server_session import TurnResult
 from tests.fixtures.storage_seed import seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
@@ -39,9 +40,9 @@ V1_FIELDS = {
 def published(monkeypatch):
     """Every (session_id, mark name, payload) handed to the Relay emitter."""
     marks = []
-    monkeypatch.setattr("agent.relay_compaction.compaction_target_available", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr("agent.compaction.relay_compaction.compaction_target_available", lambda *_args, **_kwargs: True)
     monkeypatch.setattr(
-        "agent.relay_compaction.emit_compaction_mark",
+        "agent.compaction.relay_compaction.emit_compaction_mark",
         lambda session_id, name, data, **_kwargs: marks.append((session_id, name, data)) or True,
     )
     return marks
@@ -168,13 +169,13 @@ def test_a_raising_emitter_never_changes_the_compaction_result(monkeypatch, capl
     def explode(*_args, **_kwargs):
         raise RuntimeError("relay down")
 
-    monkeypatch.setattr("agent.relay_compaction.emit_compaction_mark", explode)
+    monkeypatch.setattr("agent.compaction.relay_compaction.emit_compaction_mark", explode)
     monkeypatch.setattr(compaction_events, "_warned", False)
     results = []
     for _ in range(2):
         agent = _Agent(_compressor())
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"):
-            with caplog.at_level(logging.DEBUG, logger="agent.compaction_events"):
+            with caplog.at_level(logging.DEBUG, logger="agent.compaction.compaction_events"):
                 results.append(compress_context(agent, _messages(), "system prompt", approx_tokens=80_000))
 
     assert all(len(compressed) < len(_messages()) for compressed, _ in results)
@@ -186,8 +187,8 @@ def test_a_raising_emitter_never_changes_the_compaction_result(monkeypatch, capl
 def test_prune_without_relay_target_skips_transcript_estimates(monkeypatch):
     agent = _Agent(_compressor())
     messages = _messages()
-    monkeypatch.setattr("agent.relay_compaction.compaction_target_available", lambda *_args, **_kwargs: False)
-    with patch("agent.compaction_events.estimate_messages_tokens_rough") as estimate:
+    monkeypatch.setattr("agent.compaction.relay_compaction.compaction_target_available", lambda *_args, **_kwargs: False)
+    with patch("agent.compaction.compaction_events.estimate_messages_tokens_rough") as estimate:
         compaction_events.publish_prune(agent, messages, messages[:-1], 1)
     estimate.assert_not_called()
 
@@ -351,6 +352,7 @@ def _prune_after_tool_results(persist_disabled):
         agent, messages=msgs, system_message="sys", user_message="ask", active_system_prompt="sys",
         conversation_history=None, compression_attempts=3, max_compression_attempts=3, effective_task_id="task",
         final_response=None, turn_exit_reason=None, current_turn_user_idx=len(msgs) - 1,
+        turn_compaction_guard=TurnCompactionGuard(),
     )
     return msgs, verdict.messages
 

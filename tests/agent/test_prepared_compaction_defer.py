@@ -2,6 +2,7 @@
 prepared-compaction pass is still running, reusing #175172's full-wire fit guard."""
 from __future__ import annotations
 
+from agent.compaction.turn_compaction_guard import TurnCompactionGuard
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -431,7 +432,7 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
                 final_response=None,
                 turn_exit_reason="",
                 current_turn_user_idx=1,
-                effective_task_id="t1",
+                effective_task_id="t1", turn_compaction_guard=TurnCompactionGuard(),
             )
         assert not verdict.end_turn
         assert verdict.compression_attempts == 0

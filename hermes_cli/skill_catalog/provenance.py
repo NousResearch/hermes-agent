@@ -36,7 +36,8 @@ def _marker_file(directory):
     under ``templates/`` with main's own ``.hermes-catalog.json`` sidecar) or at the skills root claims
     nothing, so its skill is an ordinary local skill."""
     marker = directory / MARKER
-    if not (directory / 'SKILL.md').is_file():
+    # Asked first: almost no skill has one, and ``refuse`` asks for every installed skill on each write.
+    if not (marker.is_file() or marker.is_symlink()) or not (directory / 'SKILL.md').is_file():
         return None
     # A skill root is a folder with a SKILL.md that is neither the skills root nor inside another skill: a
     # folder holding a SKILL.md below a skill (a plugin tree with its own root SKILL.md kept under
@@ -45,7 +46,7 @@ def _marker_file(directory):
     if directory == root or any((parent / 'SKILL.md').is_file() for parent in directory.parents
                                 if parent != root and parent.is_relative_to(root)):
         return None
-    return marker if marker.is_file() or marker.is_symlink() else None
+    return marker
 
 
 def managed(directory):

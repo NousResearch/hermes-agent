@@ -457,6 +457,37 @@ describe('Md link labels', () => {
   })
 })
 
+describe('renderTable links', () => {
+  // cols picks the layout: single-line rows, wrapped rows, then the vertical label/value fallback.
+  it.each([120, 34, 16])('keeps every link target at %i columns without moving a character', cols => {
+    const cell = '[the *setup* guide](https://a.example/setup) or https://b.example/x_y.'
+    const table = (text: string) => ['| Site | Notes |', '|---|---|', `| ${text} | short words fit here |`].join('\n')
+
+    const md = (text: string) =>
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols, t: DEFAULT_THEME, text: table(text) }))
+
+    const linked = renderAnsi(md(cell))
+    const targets = [...linked.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}${ESC}]+)`, 'g'))].map(m => m[1])
+
+    expect([...new Set(targets)]).toEqual(['https://a.example/setup', 'https://b.example/x_y'])
+    // Same words without the markdown link: identical layout, so a link costs no width.
+    expect(renderPlain(md(cell))).toEqual(renderPlain(md('the setup guide or https://b.example/x_y.')))
+  })
+})
+
+describe('renderTable link pairing', () => {
+  it('never pairs a label with the target of a link the markup stripping removed', () => {
+    const text = '| Site | N |\n|---|---|\n| [a [b [c]]](https://a.example/) [docs](https://d.example/) | x |'
+
+    const out = renderAnsi(
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text }))
+    )
+
+    expect(out).toMatch(/8;[^;]*;https:\/\/d\.example\/[^\n]*docs/)
+    expect(out).not.toMatch(new RegExp(`a\\.example/${BEL}[^\\n]{0,40}docs`))
+  })
+})
+
 describe('renderTable CJK width alignment', () => {
   it('column starts share the same display offset across CJK rows', async () => {
     const { stringWidth } = await import('@hermes/ink')

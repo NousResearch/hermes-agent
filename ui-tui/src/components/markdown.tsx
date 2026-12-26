@@ -201,6 +201,84 @@ export const stripInlineMarkup = (v: string) =>
     .replace(/(?<!\$)\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?!\$)/g, '$1')
     .replace(/\\\(([^\n]+?)\\\)/g, '$1')
 
+// Table cells are laid out as plain strings: measured, wrapped and padded by display width. A link
+// travels through that as an OSC 8 run, which `stringWidth` counts as zero, and `linkedText` turns
+// the finished line back into <Link>s.
+const TABLE_LINK_RE = new RegExp(
+  '`[^`]+`' + // code spans keep their text and never link
+    `|(?<!!)\\[((?:[^\\[\\]]|\\[[^\\[\\]]*\\])+)\\]\\(${MD_URL_RE}\\)` +
+    '|<((?:https?:\\/\\/|mailto:)[^>\\s]+)>' +
+    '|(https?:\\/\\/[^\\s<`]*[^\\s<`*_),.;:!?])',
+  'g'
+)
+
+const linkRun = (url: string, label: string) => `\x1b]8;;${url}\x07${label}\x1b]8;;\x07`
+
+/** A cell's visible text, and the link target of each of its non-blank characters in order. */
+const tableCell = (raw: string): { text: string; urls: (string | undefined)[] } => {
+  const targets: string[] = []
+
+  // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // The index travels along because stripping may drop a whole marked link.
+  const marked = raw.replaceAll('\x1b', '').replace(TABLE_LINK_RE, (match, label, href, auto, bare) => {
+    if (match.startsWith('`')) {
+      return match
+    }
+
+    targets.push(sanitizeTerminalText(normalizeExternalUrl(href ?? auto ?? bare)))
+
+    return `\x1b${targets.length - 1};${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
+  })
+
+  const parts = stripInlineMarkup(marked)
+    .split('\x1b')
+    .map((part, i) => {
+      const [, index, label] = (i % 2 && /^(\d+);([^]*)$/.exec(part)) || []
+
+      return { text: label ?? part, url: index ? targets[Number(index)] : undefined }
+    })
+
+  return {
+    text: parts.map(part => part.text).join(''),
+    urls: parts.flatMap(({ text, url }) => Array<string | undefined>(text.replace(/\s/g, '').length).fill(url))
+  }
+}
+
+/** Put a cell's links back on its wrapped lines. Wrapping only moves blanks, so the n-th non-blank matches. */
+const relink = (lines: string[], urls: (string | undefined)[]): string[] => {
+  let at = 0
+
+  return lines.map(line => {
+    const runs: { text: string; url?: string }[] = []
+
+    for (const word of line.split(/(\s+)/)) {
+      const blank = !word.trim()
+
+      for (const ch of blank ? [word] : word.split('')) {
+        const url = blank ? (urls[at - 1] === urls[at] ? urls[at] : undefined) : urls[at++]
+        const last = runs.at(-1)
+
+        if (last && last.url === url) {
+          last.text += ch
+        } else {
+          runs.push({ text: ch, url })
+        }
+      }
+    }
+
+    return runs.map(run => (run.url ? linkRun(run.url, run.text) : run.text)).join('')
+  })
+}
+
+const linkedText = (line: string, t: Theme): ReactNode =>
+  // eslint-disable-next-line no-control-regex -- matching our own OSC 8 runs is the point
+  line.split(/(\x1b\]8;;[^\x07]+\x07[^\x1b]*\x1b\]8;;\x07)/).map((part, k) => {
+    // eslint-disable-next-line no-control-regex
+    const run = /^\x1b\]8;;([^\x07]+)\x07([^\x1b]*)/.exec(part)
+
+    return run ? renderLink(k, t, run[1]!, run[2]) : part
+  })
+
 const SAFETY_MARGIN = 4
 const MIN_COL_WIDTH = 3
 const COL_GAP = 2 // the '  ' between columns
@@ -212,11 +290,12 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return null
   }
 
-  const cellDisplayWidth = (raw: string) => stringWidth(stripInlineMarkup(raw))
+  const cellText = (raw: string) => tableCell(raw).text
+  const cellDisplayWidth = (raw: string) => stringWidth(cellText(raw))
 
   // Minimum width: longest word in a cell (to avoid breaking words)
   const minCellWidth = (raw: string) => {
-    const text = stripInlineMarkup(raw)
+    const text = cellText(raw)
     const words = text.split(/\s+/).filter(w => w.length > 0)
 
     if (words.length === 0) {
@@ -325,9 +404,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
 
   // Word-wrap plain text to fit within `width` display columns.
   // Operates on stripped text for correct width measurement.
-  const wrapCell = (raw: string, width: number, hard: boolean): string[] => {
-    const text = stripInlineMarkup(raw)
-
+  const wrapText = (text: string, width: number, hard: boolean): string[] => {
     if (width <= 0) {
       return [text]
     }
@@ -379,18 +456,22 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
     return lines.length > 0 ? lines : ['']
   }
 
+  const wrapCell = (raw: string, width: number, hard: boolean): string[] => {
+    const { text, urls } = tableCell(raw)
+
+    return relink(wrapText(text, width, hard), urls)
+  }
+
   const isHard = totalMin > availableWidth // tier 3 needs hard word breaks
   const sep = columnWidths.map(w => '─'.repeat(Math.max(1, w))).join('  ')
 
   // When wrapping isn't needed, build single-line strings per row.
-  // All cells render as plain text via stripInlineMarkup.
-  // TODO: follow-up — format to ANSI then wrap with wrapAnsi for inline markdown preservation.
-  // See free-code/src/components/MarkdownTable.tsx L44-L62 for approach.
+  // Links survive (see `relink`); other inline markup renders as plain text.
   if (!needsWrap) {
     const buildRowString = (row: string[]): string =>
       row
         .map((cell, ci) => {
-          const text = stripInlineMarkup(cell)
+          const [text = ''] = wrapCell(cell, Infinity, false)
           const pad = ' '.repeat(Math.max(0, columnWidths[ci]! - stringWidth(text)))
           const gap = ci < numCols - 1 ? '  ' : ''
 
@@ -403,7 +484,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
         {normalizedRows.map((row, ri) => (
           <Fragment key={ri}>
             <Text bold={ri === 0} color={ri === 0 ? t.color.accent : undefined} wrap="truncate-end">
-              {buildRowString(row)}
+              {linkedText(buildRowString(row), t)}
             </Text>
             {ri === 0 && normalizedRows.length > 1 ? (
               <Text color={t.color.muted} dimColor wrap="truncate-end">
@@ -478,7 +559,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
       return (
         <Box flexDirection="column" key={k} paddingLeft={TABLE_PADDING_LEFT}>
           <Text bold color={t.color.accent} wrap="wrap-trim">
-            {normalizedRows[0]!.map(h => stripInlineMarkup(h)).join(' · ')}
+            {linkedText(normalizedRows[0]!.map(h => wrapCell(h, Infinity, false)[0]).join(' · '), t)}
           </Text>
         </Box>
       )
@@ -499,14 +580,14 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
             ) : null}
             {headers.map((header, ci) => {
               const cell = row[ci] ?? ''
-              const label = stripInlineMarkup(header) || `Col ${ci + 1}`
+              const label = cellText(header) || `Col ${ci + 1}`
 
               return (
                 <Text key={ci} wrap="wrap-trim">
                   <Text bold color={t.color.accent}>
                     {label}:
                   </Text>{' '}
-                  {stripInlineMarkup(cell)}
+                  {linkedText(wrapCell(cell, Infinity, false)[0]!, t)}
                 </Text>
               )
             })}
@@ -527,7 +608,7 @@ const renderTable = (k: number, rows: string[][], t: Theme, cols?: number) => {
           key={i}
           wrap="truncate-end"
         >
-          {entry.text}
+          {linkedText(entry.text, t)}
         </Text>
       ))}
     </Box>

@@ -487,18 +487,19 @@ class LSPClient:
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[req_id] = fut
         try:
+            # _write queues the frame before awaiting drain(), so cancellation there
+            # abandons a request just as it would while waiting for the response.
             await self._write(make_request(req_id, method, params))
-        except _WRITE_ERRORS as e:
-            self._pending.pop(req_id, None)
-            raise LSPProtocolError(f"send failed for {method!r}: {e}") from e
-        try:
             return await fut
+        except _WRITE_ERRORS as e:
+            raise LSPProtocolError(f"send failed for {method!r}: {e}") from e
         except asyncio.CancelledError:
-            # The caller abandoned the request (wait_for timeout, or the pull/push race in
-            # wait_for_diagnostics cancelling the loser). Without $/cancelRequest the server
-            # keeps computing it and blocks the requests queued behind it. Written without
-            # drain: awaiting inside a cancelled task is unreliable.
-            self._notify_cancel_nowait(req_id)
+            if fut.done() and not fut.cancelled():
+                # The server already answered during drain(). Observe any error
+                # since the caller will never await this future.
+                fut.exception()
+            else:
+                self._notify_cancel_nowait(req_id)
             raise
         finally:
             self._pending.pop(req_id, None)

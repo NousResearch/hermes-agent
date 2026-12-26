@@ -77,7 +77,8 @@ async def test_client_receives_published_errors(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_abandoned_request_is_cancelled_and_its_late_answer_is_dropped(tmp_path: Path):
+@pytest.mark.parametrize("during_drain", [False, True])
+async def test_abandoned_request_is_cancelled_and_its_late_answer_is_dropped(tmp_path: Path, monkeypatch, during_drain):
     """A timed-out request sends ``$/cancelRequest`` for its id; the server's late answer to
     that id must not crash the reader or resolve the next request.  An abandoned ``shutdown``
     sends no cancel."""
@@ -90,8 +91,14 @@ async def test_abandoned_request_is_cancelled_and_its_late_answer_is_dropped(tmp
         await client.open_file(str(f), language_id="python")
         params = {"textDocument": {"uri": f.as_uri()}}
         abandoned_id = client._next_id
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(client._send_request("textDocument/diagnostic", params), timeout=0.5)
+        with monkeypatch.context() as patch:
+            if during_drain:
+                # The frame has been written, but a full pipe can hold drain() open.
+                assert client._proc is not None and client._proc.stdin is not None
+                patch.setattr(client._proc.stdin, "drain", asyncio.Event().wait)
+            with pytest.raises(asyncio.TimeoutError):
+                await asyncio.wait_for(client._send_request("textDocument/diagnostic", params), timeout=0.5)
+        assert abandoned_id not in client._pending
 
         # The mock answers requests in order, so by the time this one returns the cancel was
         # recorded and the late answer for the abandoned id was already read and dropped.

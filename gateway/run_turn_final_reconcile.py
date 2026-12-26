@@ -152,3 +152,15 @@ async def edit_streamed_message(consumer: Any, source: Any, response: dict, cont
         return
     response["already_sent"] = True
     logger.info(*ok)
+
+
+def outbound_hook_suppressed(consumer: Any, response: dict, session_key: Optional[str]) -> bool:
+    """True when ``pre_gateway_text_send`` suppressed the streamed reply with no fallback."""
+    if not getattr(consumer, "_outbound_hook_suppressed", False):
+        return False
+    response["already_sent"] = True
+    logger.info(
+        "Suppressing normal final send for session %s: outbound text suppressed by pre_gateway_text_send.",
+        session_key or "?",
+    )
+    return True

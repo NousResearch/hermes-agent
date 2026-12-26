@@ -181,6 +181,8 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         self._in_think_block = False  # think-tag filter state (mirrors CLI _stream_delta)
         self._think_buffer = ""
         self._before_finalize_notified = False
+        self._outbound_hook_suppressed = False
+        self._outbound_hook_overrode = False
         self._reset_message_state()
 
         # Transports, resolved in run().  Draft: animated frames via adapter.send_draft;
@@ -368,6 +370,9 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         target = self._display_payload(final_text)
         if not target:
             return None
+        if self._outbound_hook_overrode and self._delivered_final_text is not None:
+            # pre_gateway_text_send intentionally replaced the reply; do not reconcile it back.
+            return True
         if self._delivered_final_text is not None:
             # A segment break / commentary may have delivered it under another record.
             return (self._delivered_final_text.strip() == target
@@ -648,9 +653,12 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
         if _hook_blocked:
             await self._suppress_blocked_text()
             if not _hook_text:
+                self._outbound_hook_suppressed = True
                 return False
+            self._outbound_hook_overrode = True
             self._accumulated = self._stream_ledger = _hook_text
         elif _hook_text != self._accumulated:
+            self._outbound_hook_overrode = True
             self._accumulated = self._stream_ledger = _hook_text
             self._redacted_prefix = self._settled_for = ""
         return True

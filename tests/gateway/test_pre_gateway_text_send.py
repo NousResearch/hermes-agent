@@ -866,3 +866,188 @@ class TestStreamingHookIntegration:
             await consumer.run()
 
         assert hook_call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_rewrite_prevents_stale_finalize_overwrite(self):
+        """After a streaming rewrite, _run_agent_mark_streamed_delivery must NOT
+        treat the replaced reply as stale and edit it back to the original."""
+        from types import SimpleNamespace
+
+        from gateway.run_turn import GatewayTurnMixin
+        from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+
+        edited = []
+        adapter = MagicMock()
+        adapter.name = "test_adapter"
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        adapter.REQUIRES_EDIT_FINALIZE = False
+
+        async def mock_edit(chat_id, message_id, content, finalize=False, **kw):
+            edited.append((message_id, content))
+            return MagicMock(success=True, message_id=message_id)
+
+        adapter.edit_message = mock_edit
+        consumer = GatewayStreamConsumer(
+            adapter=adapter, chat_id="chat-1", config=StreamConsumerConfig(buffer_only=True)
+        )
+        consumer._preview_message_ids = {"prev-1"}
+        consumer._segment_preview_message_ids = {"prev-1"}
+        consumer._message_id = "prev-1"
+        consumer._last_sent_text = "original secret"
+        consumer._already_sent = True
+
+        with patch(
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
+            return_value=("[REDACTED]", False),
+        ):
+            consumer.on_delta("original secret value")
+            consumer.finish()
+            await consumer.run()
+
+        assert edited == [("prev-1", "[REDACTED]")]
+        assert consumer.delivered_final_matches("original secret value") is True
+
+        response = {"final_response": "original secret value", "response_previewed": True}
+        turn_ctx = SimpleNamespace(
+            stream_consumer_holder=[consumer],
+            source=SimpleNamespace(chat_id="chat-1"),
+            session_key="sess-1",
+        )
+        runner = object.__new__(GatewayTurnMixin)
+        await runner._run_agent_mark_streamed_delivery(response, turn_ctx)
+
+        assert response["already_sent"] is True
+        assert edited == [("prev-1", "[REDACTED]")]
+
+    @pytest.mark.asyncio
+    async def test_block_with_fallback_prevents_stale_finalize_overwrite(self):
+        """After BlockText(fallback) replaces a preview, gateway reconciliation must
+        keep the fallback message instead of editing it back to blocked text."""
+        from types import SimpleNamespace
+
+        from gateway.run_turn import GatewayTurnMixin
+        from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+
+        deleted, sent, edited = [], [], []
+        adapter = MagicMock()
+        adapter.name = "test_adapter"
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        adapter.REQUIRES_EDIT_FINALIZE = False
+
+        async def mock_delete(chat_id, message_id):
+            deleted.append(message_id)
+            return True
+
+        async def mock_send(chat_id, content, reply_to=None, metadata=None):
+            sent.append(content)
+            return MagicMock(success=True, message_id="fb-1")
+
+        async def mock_edit(chat_id, message_id, content, finalize=False, **kw):
+            edited.append((message_id, content))
+            return MagicMock(success=True, message_id=message_id)
+
+        adapter.delete_message = mock_delete
+        adapter.send = mock_send
+        adapter.edit_message = mock_edit
+
+        consumer = GatewayStreamConsumer(
+            adapter=adapter, chat_id="chat-1", config=StreamConsumerConfig(buffer_only=True)
+        )
+        consumer._preview_message_ids = {"prev-1"}
+        consumer._segment_preview_message_ids = {"prev-1"}
+        consumer._message_id = "prev-1"
+        consumer._last_sent_text = "blocked draft"
+        consumer._already_sent = True
+
+        with patch(
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
+            return_value=("Blocked by policy.", True),
+        ):
+            consumer.on_delta("blocked draft content")
+            consumer.finish()
+            await consumer.run()
+
+        assert deleted == ["prev-1"]
+        assert sent == ["Blocked by policy."]
+        assert edited == []
+        assert consumer.delivered_final_matches("blocked draft content") is True
+
+        response = {"final_response": "blocked draft content", "response_previewed": True}
+        turn_ctx = SimpleNamespace(
+            stream_consumer_holder=[consumer],
+            source=SimpleNamespace(chat_id="chat-1"),
+            session_key="sess-1",
+        )
+        runner = object.__new__(GatewayTurnMixin)
+        await runner._run_agent_mark_streamed_delivery(response, turn_ctx)
+
+        assert response["already_sent"] is True
+        assert edited == []
+
+    @pytest.mark.asyncio
+    async def test_block_empty_suppresses_normal_final_send(self):
+        """After BlockText() retracts a streamed preview, gateway reconciliation sets
+        already_sent=True so the blocked text is not re-sent via the non-streaming path."""
+        from types import SimpleNamespace
+
+        from gateway.run_turn import GatewayTurnMixin
+        from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+
+        deleted, sent, edited = [], [], []
+        adapter = MagicMock()
+        adapter.name = "test_adapter"
+        adapter.MAX_MESSAGE_LENGTH = 4096
+        adapter.REQUIRES_EDIT_FINALIZE = False
+
+        async def mock_delete(chat_id, message_id):
+            deleted.append(message_id)
+            return True
+
+        async def mock_send(chat_id, content, reply_to=None, metadata=None):
+            sent.append(content)
+            return MagicMock(success=True, message_id="unexpected")
+
+        async def mock_edit(chat_id, message_id, content, finalize=False, **kw):
+            edited.append((message_id, content))
+            return MagicMock(success=True, message_id=message_id)
+
+        adapter.delete_message = mock_delete
+        adapter.send = mock_send
+        adapter.edit_message = mock_edit
+
+        consumer = GatewayStreamConsumer(
+            adapter=adapter, chat_id="chat-1", config=StreamConsumerConfig(buffer_only=True)
+        )
+        consumer._preview_message_ids = {"prev-1"}
+        consumer._segment_preview_message_ids = {"prev-1"}
+        consumer._message_id = "prev-1"
+        consumer._last_sent_text = "secret draft"
+        consumer._already_sent = True
+
+        with patch(
+            "gateway.run_outbound_hooks.apply_text_send_hooks",
+            new_callable=AsyncMock,
+            return_value=("", True),
+        ):
+            consumer.on_delta("secret draft content")
+            consumer.finish()
+            await consumer.run()
+
+        assert deleted == ["prev-1"]
+        assert sent == []
+        assert edited == []
+
+        response = {"final_response": "secret draft content", "response_previewed": True}
+        turn_ctx = SimpleNamespace(
+            stream_consumer_holder=[consumer],
+            source=SimpleNamespace(chat_id="chat-1"),
+            session_key="sess-1",
+        )
+        runner = object.__new__(GatewayTurnMixin)
+        await runner._run_agent_mark_streamed_delivery(response, turn_ctx)
+
+        assert response["already_sent"] is True
+        assert sent == []
+        assert edited == []

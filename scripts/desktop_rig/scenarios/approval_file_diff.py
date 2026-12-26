@@ -47,14 +47,14 @@ def run(leg):
     _ask(leg, "edit", "switch the project to four spaces", "patch",
          {"mode": "replace", "path": str(agents), "old_string": OLD, "new_string": NEW}, OLD[2:], NEW[2:])
     _answer(leg, DENY)
-    ok = agents.read_text(encoding="utf-8") == BEFORE
+    ok = agents.read_text(encoding="utf-8-sig") == BEFORE
     _ask(leg, "new", "add notes for Claude", "write_file", {"path": str(claude), "content": FRESH}, "Read AGENTS.md first.")
     _answer(leg, "[data-approval-run]")
-    ok = ok and claude.exists() and claude.read_text(encoding="utf-8") == FRESH
+    ok = ok and claude.exists() and claude.read_text(encoding="utf-8-sig") == FRESH
     patch = f"*** Begin Patch\n*** Update File: {agents}\n@@\n-{OLD}\n+{NEW}\n*** End Patch"
     _ask(leg, "v4a", "try the four spaces change again", "patch", {"mode": "patch", "patch": patch}, OLD[2:], NEW[2:])
     _answer(leg, "[data-approval-run]")
-    ok = ok and agents.read_text(encoding="utf-8") == edited
+    ok = ok and agents.read_text(encoding="utf-8-sig") == edited
     # A rewrite taller than the card, with a line wider than it, in dark mode: it scrolls and wraps.
     leg.cdp("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark"}])
     wide = "- " + "Explain every decision in plain words before you change anything. " * 6
@@ -64,4 +64,4 @@ def run(leg):
     leg.record("long_fits", leg.eval(f"""(() => {{ const d = document.querySelector('{CARD} [data-slot="file-diff-panel"]')
         return !!d && d.scrollHeight > d.clientHeight && d.scrollWidth <= d.clientWidth }})()"""))
     _answer(leg, DENY)
-    leg.record("files_match_answers", ok and agents.read_text(encoding="utf-8") == edited)
+    leg.record("files_match_answers", ok and agents.read_text(encoding="utf-8-sig") == edited)

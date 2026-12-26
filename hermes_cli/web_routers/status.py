@@ -976,6 +976,21 @@ async def run_prompt_size(profile: Optional[str] = None):
     return _spawn_action(["prompt-size"], "prompt-size", "Failed", profile)
 
 
+@router.get("/api/ops/context-budget")
+async def get_context_budget(profile: Optional[str] = None):
+    """Read-only token breakdown of a fresh session's prompt for the System page card.
+
+    Same offline inspection as ``hermes prompt-size`` (no network, no live session): the
+    payload is the ``context`` budget by category plus the ``skills`` bloat summary. Token
+    counts are ESTIMATES (``context.estimated`` is always true).
+    """
+    from hermes_cli.prompt_size import compute_prompt_breakdown
+
+    data = await config_scoped_to_thread(profile, lambda: compute_prompt_breakdown("cli"))
+    return {"model": data["model"], "platform": data["platform"],
+            "context": data["context"], "skills": data["skills_summary"]}
+
+
 @router.post("/api/ops/dump")
 async def run_dump(profile: Optional[str] = None):
     return _spawn_action(["dump"], "dump", "Failed", profile)

@@ -48,6 +48,7 @@ from hermes_cli.doctor_platform import (
     _check_web_dashboard_import,
 )
 from hermes_cli.doctor_web_surface import _check_web_surface
+from hermes_cli.doctor_context import _check_context_overhead
 from hermes_cli.doctor_tools import (
     _check_git_and_rg,
     _check_node_and_browser,
@@ -129,6 +130,7 @@ DOCTOR_CHECKS = (
     ('External Tools', _check_git_and_rg), (None, _check_terminal_backend), (None, _check_node_and_browser),
     (None, _check_npm_audit), ('API Connectivity', _check_api_connectivity),
     ('Tool Availability', _check_tool_availability), ('Skills Hub', _check_skills_hub),
+    ('Context Overhead', _check_context_overhead),
     ('Memory Provider', _check_memory_provider), (None, _check_plugins_disabled_by_update),
     (None, _check_plugins_in_both_lists), (None, _check_shadowed_bundled_plugins),
     ('NeMo Relay Plugins', _check_relay_plugins),

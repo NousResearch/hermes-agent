@@ -44,6 +44,7 @@ import { useModalBehavior } from "@/hooks/useModalBehavior";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { HermesConsoleModal } from "@/components/HermesConsoleModal";
 import { BackendMigrationCard } from "@/components/BackendMigrationCard";
+import { ContextBudgetCard } from "@/components/ContextBudgetCard";
 import { MultiplexMigrateOffer } from "@/components/MultiplexMigrateOffer";
 import { cn, themedBody } from "@/lib/utils";
 import { useI18n } from "@/i18n";
@@ -1301,6 +1302,9 @@ export default function SystemPage() {
             </Button>
           </CardContent>
         </Card>
+
+        {/* What fills the context window and the skills directory, read-only. */}
+        <ContextBudgetCard />
 
         <Card>
           <CardContent className="flex flex-col gap-4 py-4">

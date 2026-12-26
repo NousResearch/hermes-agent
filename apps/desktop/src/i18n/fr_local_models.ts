@@ -37,6 +37,12 @@ export const frLocalModels: TranslationOverride<Translations['settings']['localM
   noRecommendationAction: 'Parcourir les modèles',
   downloaded: 'Téléchargé',
   downloadAction: size => `Télécharger · ${size}`,
+  savedProgress: (saved, total) => `${saved} sur ${total} déjà enregistrés lors d’un téléchargement précédent`,
+  resumeSavedAction: 'Reprendre le téléchargement',
+  startOverAction: 'Recommencer',
+  startOverConfirm: model =>
+    `Abandonner le téléchargement inachevé de ${model} et repartir de zéro ? Les fichiers terminés et les autres modèles sont conservés.`,
+  startOverFailed: model => `Impossible d’effacer le téléchargement inachevé de ${model}`,
   downloadProgress: (done, total) => `Téléchargement de ${done} sur ${total}`,
   downloadDoneToast: model => `${model} est prêt.`,
   installDoneToast: 'Le moteur local est installé et prêt.',

@@ -37,6 +37,12 @@ export const esLocalModels: TranslationOverride<Translations['settings']['localM
   noRecommendationAction: 'Explorar modelos',
   downloaded: 'Descargado',
   downloadAction: size => `Descargar · ${size}`,
+  savedProgress: (saved, total) => `${saved} de ${total} ya guardados de una descarga anterior`,
+  resumeSavedAction: 'Reanudar descarga',
+  startOverAction: 'Empezar de nuevo',
+  startOverConfirm: model =>
+    `¿Descartar la descarga incompleta de ${model} y empezar desde cero? Los archivos terminados y los demás modelos se conservan.`,
+  startOverFailed: model => `No se pudo borrar la descarga incompleta de ${model}`,
   downloadProgress: (done, total) => `Descargando ${done} de ${total}`,
   downloadDoneToast: model => `${model} está listo.`,
   installDoneToast: 'Entorno local instalado y listo.',

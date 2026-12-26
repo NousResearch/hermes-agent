@@ -1667,6 +1667,9 @@ export interface LocalCatalogModel {
   start_window?: number
   start_window_label?: string
   spilled?: boolean
+  /** Verified bytes an earlier, unfinished download left on disk (absent when none). */
+  saved_bytes?: number
+  saved_label?: string
 }
 
 export interface LocalRuntimeJob {

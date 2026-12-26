@@ -45,6 +45,12 @@ export const jaLocalModels: TranslationOverride<Translations['settings']['localM
   downloadPausedLabel: '一時停止中',
   downloadPauseAction: '一時停止',
   downloadResumeAction: '再開',
+  savedProgress: (saved, total) => `以前のダウンロードで ${total} 中 ${saved} を保存済み`,
+  resumeSavedAction: 'ダウンロードを再開',
+  startOverAction: '最初からやり直す',
+  startOverConfirm: model =>
+    `${model} の未完了のダウンロードを破棄して最初からやり直しますか？完了済みのファイルと他のモデルは残ります。`,
+  startOverFailed: model => `${model} の未完了のダウンロードを削除できませんでした`,
   downloadDoneToast: model => `${model} の準備ができました。`,
   installDoneToast: 'ローカルランタイムのインストールが完了しました。',
   useAction: '使用する',

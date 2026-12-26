@@ -2,12 +2,12 @@ import { type ReactElement, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Tip } from '@/components/ui/tooltip'
-import { Check, CheckCircle2, Cpu, Download, Eject, Loader2, Trash2 } from '@/lib/icons'
+import { Check, CheckCircle2, Cpu, Download, Eject, Loader2, RefreshCw, Trash2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { runningDownloadFor } from '@/store/local-runtime-jobs'
 import type { LocalCatalogModel, LocalModelPlacement, LocalModelsStatus, LocalRuntimeJob } from '@/types/hermes'
 
-import { downloadStatusText, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
+import { downloadStatusText, gbLabel, LocalModelDownloadActions, ProgressBar } from './local-model-download-progress'
 import {
   activateModel,
   deleteModel,
@@ -15,6 +15,7 @@ import {
   ejectModel,
   isActiveStatus,
   type LocalModelsActionScope,
+  startDownloadOver,
   useLocalModelsActionScope
 } from './local-models-actions'
 import { ListRow, Pill } from './primitives'
@@ -100,6 +101,53 @@ function EjectModelButton({ modelId }: ModelIdProps): ReactElement {
   )
 }
 
+interface SavedDownloadActionsProps {
+  model: LocalCatalogModel
+  disabled: boolean
+}
+
+// After a restart no job remembers an unfinished download, so the row offers
+// what the saved bytes allow: carry on from them, or drop only this model's
+// unfinished files and start again.
+function SavedDownloadActions({ model, disabled }: SavedDownloadActionsProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const [clearing, setClearing] = useState<boolean>(false)
+
+  async function handleStartOver(): Promise<void> {
+    if (!window.confirm(scope.copy.startOverConfirm(model.display_name))) {
+      return
+    }
+
+    setClearing(true)
+
+    try {
+      await startDownloadOver(scope, model)
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center justify-end gap-2">
+      {/* Clearing saved bytes needs no runtime or free memory; only Resume does. */}
+      <Button disabled={clearing} onClick={() => void handleStartOver()} size="sm" variant="ghost">
+        {clearing ? <Loader2 className="animate-spin" /> : <RefreshCw />}
+        {scope.copy.startOverAction}
+      </Button>
+
+      <Button
+        disabled={disabled || clearing}
+        onClick={() => void downloadCatalogModel(scope, model)}
+        size="sm"
+        variant="outline"
+      >
+        <Download />
+        {scope.copy.resumeSavedAction}
+      </Button>
+    </div>
+  )
+}
+
 function DeleteModelButton({ modelId }: ModelIdProps): ReactElement {
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const [deleting, setDeleting] = useState<boolean>(false)
@@ -132,6 +180,63 @@ function DeleteModelButton({ modelId }: ModelIdProps): ReactElement {
   )
 }
 
+interface NotDownloadedActionProps {
+  model: LocalCatalogModel
+  status: LocalModelsStatus
+  jobs: readonly LocalRuntimeJob[]
+}
+
+function NotDownloadedAction({ model, status, jobs }: NotDownloadedActionProps): ReactElement {
+  const scope: LocalModelsActionScope = useLocalModelsActionScope()
+  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
+  const disabled = !model.fits || anyDownloadRunning || !status.runtime_installed
+
+  if (model.saved_bytes) {
+    return <SavedDownloadActions disabled={disabled} model={model} />
+  }
+
+  return (
+    <Button disabled={disabled} onClick={() => void downloadCatalogModel(scope, model)} size="sm" variant="outline">
+      <Download />
+      {scope.copy.downloadAction(model.size_label)}
+    </Button>
+  )
+}
+
+interface CatalogRowProgressProps {
+  job: LocalRuntimeJob | null
+  model: LocalCatalogModel
+}
+
+// A running job's live progress, or what an earlier, interrupted transfer left on disk.
+function CatalogRowProgress({ job, model }: CatalogRowProgressProps): null | ReactElement {
+  const { copy } = useLocalModelsActionScope()
+
+  if (job) {
+    return (
+      <div className="mt-2 grid gap-1">
+        <ProgressBar paused={job.status === 'paused'} percent={job.percent} />
+
+        <p className="text-[0.68rem] text-muted-foreground">{downloadStatusText(job, copy)}</p>
+      </div>
+    )
+  }
+
+  if (!model.saved_bytes || model.downloaded) {
+    return null
+  }
+
+  return (
+    <div className="mt-2 grid gap-1">
+      <ProgressBar paused percent={(model.saved_bytes / model.size_bytes) * 100} />
+
+      <p className="text-[0.68rem] text-muted-foreground">
+        {copy.savedProgress(model.saved_label ?? gbLabel(model.saved_bytes), model.size_label)}
+      </p>
+    </div>
+  )
+}
+
 export interface CatalogModelRowProps {
   model: LocalCatalogModel
   status: LocalModelsStatus
@@ -142,8 +247,6 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
   const scope: LocalModelsActionScope = useLocalModelsActionScope()
   const { copy, owner } = scope
   const dJob: LocalRuntimeJob | null = runningDownloadFor(jobs, model.id)
-
-  const anyDownloadRunning = jobs.some(j => j.kind === 'model-download' && isActiveStatus(j.status))
 
   const activateTarget = model.downloaded_model_id ?? model.model_id
   const isActive = Boolean(activateTarget && status.active_model_id === activateTarget)
@@ -184,26 +287,10 @@ export function CatalogModelRow({ model, status, jobs }: CatalogModelRowProps): 
         ) : dJob ? (
           <LocalModelDownloadActions job={dJob} owner={owner} />
         ) : (
-          <Button
-            disabled={!model.fits || anyDownloadRunning || !status.runtime_installed}
-            onClick={() => void downloadCatalogModel(scope, model)}
-            size="sm"
-            variant="outline"
-          >
-            <Download />
-            {copy.downloadAction(model.size_label)}
-          </Button>
+          <NotDownloadedAction jobs={jobs} model={model} status={status} />
         )
       }
-      below={
-        dJob ? (
-          <div className="mt-2 grid gap-1">
-            <ProgressBar paused={dJob.status === 'paused'} percent={dJob.percent} />
-
-            <p className="text-[0.68rem] text-muted-foreground">{downloadStatusText(dJob, copy)}</p>
-          </div>
-        ) : undefined
-      }
+      below={<CatalogRowProgress job={dJob} model={model} />}
       description={
         <>
           {model.description}

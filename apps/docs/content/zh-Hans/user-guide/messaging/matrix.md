@@ -526,7 +526,9 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ## 代理模式（macOS 上的 E2EE）
 
-Matrix E2EE 需要 `python-olm`，它只能在 Linux 上安装（`matrix-e2ee` extra）。明文 Matrix 可以在 macOS 上原生运行，但不能在原生 Windows 上运行。如需在 macOS 上使用加密房间，或在 Windows 上使用 Matrix，代理模式允许你在 Linux 虚拟机的 Docker 容器中运行 Matrix 适配器和 E2EE，而实际的 agent 在主机上原生运行，可完整访问你的本地文件、记忆和技能。
+在 macOS 或 Windows 上使用未加密的房间时，可原生运行 `hermes pm install --extra matrix`，然后重启网关（`MATRIX_E2EE_MODE=off`）。
+
+Matrix E2EE 需要 `python-olm`，它只能在 Linux 上安装（`matrix-e2ee` extra）。如需在 macOS 或 Windows 上使用加密房间，代理模式允许你在 Linux 虚拟机的 Docker 容器中运行 Matrix 适配器和 E2EE，而实际的 agent 在主机上原生运行，可完整访问你的本地文件、记忆和技能。
 
 ### 工作原理
 

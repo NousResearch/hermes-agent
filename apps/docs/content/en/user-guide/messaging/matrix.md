@@ -756,12 +756,14 @@ history, so other clients trust it immediately.
 
 ## Proxy Mode (E2EE on macOS)
 
+For unencrypted rooms on macOS or Windows, run `hermes pm install --extra matrix`
+and restart the gateway. The base extra works natively with `MATRIX_E2EE_MODE=off`.
+
 Matrix E2EE needs `python-olm`, which only installs on Linux (the `matrix-e2ee`
-extra). Plaintext Matrix runs natively on macOS, but not on native Windows. For
-encrypted rooms on macOS, or for any Matrix use on Windows, run the Matrix adapter
-and its encryption dependencies in a Linux container and forward requests to the
-native agent. The example below uses a macOS host; the same separation applies to
-Windows with the corresponding host address and authentication.
+extra). For encrypted rooms on macOS or Windows, run the Matrix adapter and its
+encryption dependencies in a Linux container and forward requests to the native
+agent. The example below uses a macOS host; the same separation applies to Windows
+with the corresponding host address and authentication.
 
 ### How It Works
 

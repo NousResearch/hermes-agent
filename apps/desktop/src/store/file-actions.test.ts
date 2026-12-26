@@ -340,7 +340,7 @@ describe('executeFileRename and inline rename lifecycle', () => {
         }
       }
     ])
-    setPreviewDraft('file:///work/draft.txt', { baseline: 'a', draft: 'b', scope: '' })
+    setPreviewDraft('file:/work/draft.txt', { baseline: 'a', draft: 'b', scope: '' })
     try {
       const pending = retargetPreviewTabsForRename('/work/draft.txt', '/work/draft.html', {
         connectionId: 'gw-a',
@@ -354,9 +354,9 @@ describe('executeFileRename and inline rename lifecycle', () => {
         renderMode: 'source',
         transient: true
       })
-      expect(previewDraft('file:///work/draft.html')?.draft).toBe('b')
+      expect(previewDraft('file:/work/draft.txt')?.draft).toBe('b')
     } finally {
-      setPreviewDraft('file:///work/draft.html', null)
+      setPreviewDraft('file:/work/draft.txt', null)
       $activeSessionId.set(null)
       $sessions.set([])
     }

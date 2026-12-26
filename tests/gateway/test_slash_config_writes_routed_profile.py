@@ -11,6 +11,9 @@ through ``_gateway_config_home()`` like the reads do.
 
 from __future__ import annotations
 
+import asyncio
+import threading
+
 import pytest
 import hermes_yaml as yaml
 
@@ -82,6 +85,38 @@ async def test_slash_config_writes_hit_routed_profile_and_leave_default_untouche
     assert routed["memory"]["write_approval"] is True
     assert routed["skills"]["write_approval"] is True
     assert (default_home / "config.yaml").read_bytes() == default_before
+
+
+@pytest.mark.asyncio
+async def test_skills_approve_all_keeps_gateway_responsive_in_routed_profile(homes, monkeypatch):
+    """A watchdog probe must run while the skill write is still in progress (#164856)."""
+    from tools import skill_manager_tool
+
+    default_home, routed_home = homes
+    runner = _Runner()
+    runner.routed_home = routed_home
+    loop = asyncio.get_running_loop()
+    apply = skill_manager_tool.apply_skill_pending
+
+    def apply_with_probe(*args, **kwargs):
+        heartbeat = threading.Event()
+        loop.call_soon_threadsafe(heartbeat.set)
+        assert heartbeat.wait(5), "gateway loop stalled during skill approval"
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(skill_manager_tool, "apply_skill_pending", apply_with_probe)
+    with _profile_runtime_scope(routed_home):
+        wa.stage_write(
+            wa.SKILLS, {"action": "create", "name": "probe-skill",
+                        "content": "---\nname: probe-skill\ndescription: Test gateway probes.\n---\n\nCheck liveness.\n"},
+            summary="probe write", origin="foreground")
+
+    with _profile_runtime_scope(default_home):
+        reply = await runner.slash("skills", "approve all")
+
+    assert "Approved 1 skills write(s)." in reply, reply
+    assert (routed_home / "skills" / "probe-skill" / "SKILL.md").exists()
+    assert not (default_home / "skills").exists()
 
 
 @pytest.mark.asyncio

@@ -31,6 +31,11 @@ from agent.conversation_loop import (
 _ADMISSION = {"source_mode": "voice", "turn_id": "sess:t1:ab12cd34"}
 _HISTORY = [{"role": "user", "content": "hello"}]
 _SUCCESS_EXIT = "text_response(finish_reason=stop)"
+# Signature default of the declaring engine's ``trusted_admission``: the ONLY value that proves
+# the host omitted the keyword from the call. An explicitly delivered ``None`` stays ``None``
+# and a delivered payload is the payload — three distinguishable outcomes, so "keyword absent"
+# is proven, not inferred from a None-valued default.
+_UNSET = object()
 
 
 class _BaseEngine(ContextEngine):
@@ -55,15 +60,14 @@ class _ProducerEngine(_BaseEngine):
     """Declares the host keyword parameters explicitly, like the host producer does."""
 
     def __init__(self) -> None:
-        # Sentinel distinguishes "not delivered" from a delivered ``None``.
-        self.select_admission: Any = "NOT-DELIVERED"
+        self.select_admission: Any = _UNSET  # every call overwrites it
         self.outcome: dict[str, Any] = {}
 
     def select_context(self, request_messages: list[dict[str, Any]], *,
                        conversation_messages: list[dict[str, Any]] | None = None,
                        incoming_message: dict[str, Any] | None = None,
                        budget_tokens: int = 0,
-                       trusted_admission: dict[str, Any] | None = None) -> list[dict[str, Any]] | None:
+                       trusted_admission: Any = _UNSET) -> list[dict[str, Any]] | None:
         self.select_admission = trusted_admission
         return request_messages
 
@@ -71,6 +75,23 @@ class _ProducerEngine(_BaseEngine):
                          turn_status: str | None = None, turn_saved: bool = False,
                          **kwargs: Any) -> None:
         self.outcome = {"turn_status": turn_status, "turn_saved": turn_saved, "kwargs": kwargs}
+
+
+class _ProducerWithJobGate(_BaseEngine):
+    """Producer double that RUNS the job-scheduling predicate, not just records the pair.
+
+    Encodes the producer contract (the host memory plugin's ``_record_turn_outcome``: a
+    prepare-job starts only on ``turn_status == "completed"`` together with ``turn_saved is
+    True``) so the test drives the real host call site through to an observable job count."""
+
+    def __init__(self) -> None:
+        self.jobs: list[tuple[Any, Any]] = []
+
+    def on_turn_complete(self, messages: list[dict[str, Any]], usage: dict[str, Any] | None = None,
+                         turn_status: str | None = None, turn_saved: bool = False,
+                         **kwargs: Any) -> None:
+        if turn_status == "completed" and turn_saved is True:
+            self.jobs.append((turn_status, turn_saved))
 
 
 class _LegacyEngine(_BaseEngine):
@@ -115,25 +136,30 @@ def test_declaring_engine_receives_the_stashed_admission_payload():
         logger=SimpleNamespace(warning=lambda *a: None),
     )
     assert out == _HISTORY
+    assert engine.select_admission is not _UNSET  # the keyword WAS in the call
     assert engine.select_admission == _ADMISSION
 
 
 def test_absent_attribute_keeps_the_historical_call_form():
+    # The keyword must be ABSENT from the call, not delivered as ``None``: only the signature
+    # default ``_UNSET`` proves omission — an explicit ``trusted_admission=None`` would land
+    # as ``None`` and fail this assertion.
     engine = _ProducerEngine()
     _apply_context_engine_selection(
         _agent(engine), _HISTORY, None, None, logger=SimpleNamespace(warning=lambda *a: None),
     )
-    assert engine.select_admission is None  # parameter never passed → its default
+    assert engine.select_admission is _UNSET
 
 
 def test_unknown_admission_none_is_not_delivered():
-    # An unproven/absent admission stashes ``None``: the parameter stays undelivered.
+    # An unproven/absent admission stashes ``None`` on the agent: the host must keep the
+    # keyword out of the call entirely (``_UNSET``), never pass ``trusted_admission=None``.
     engine = _ProducerEngine()
     _apply_context_engine_selection(
         _agent(engine, _turn_trusted_admission=None), _HISTORY, None, None,
         logger=SimpleNamespace(warning=lambda *a: None),
     )
-    assert engine.select_admission is None
+    assert engine.select_admission is _UNSET
 
 
 def test_legacy_kwargs_override_never_observes_trusted_admission():
@@ -194,8 +220,10 @@ def test_strict_saved_bool_propagation():
 
 
 def test_job_qualifies_only_on_completed_with_saved_true():
-    # The producer schedules a job only on ("completed", True): every other lifecycle must
-    # deliver a pair that can never qualify — including completed-but-unproven saves.
+    # What the HOST delivers per lifecycle: the producer schedules a job only on
+    # ("completed", True); every other lifecycle must deliver a pair that can never qualify —
+    # including completed-but-unproven saves. (The job-count consequence is pinned by
+    # test_producer_job_scheduler_runs_only_on_completed_with_saved_true below.)
     lifecycles = [
         ({"completed": True, "saved": True}, ("completed", True)),
         ({"completed": True, "saved": None}, ("completed", False)),
@@ -209,9 +237,29 @@ def test_job_qualifies_only_on_completed_with_saved_true():
     for flags, expected in lifecycles:
         engine = _ProducerEngine()
         _notify(engine, _agent(engine), **flags)
-        delivered = (engine.outcome["turn_status"], engine.outcome["turn_saved"])
-        assert delivered == expected, flags
-        assert (delivered == ("completed", True)) is (expected == ("completed", True))
+        assert (engine.outcome["turn_status"], engine.outcome["turn_saved"]) == expected, flags
+
+
+def test_producer_job_scheduler_runs_only_on_completed_with_saved_true():
+    # Behavioral coverage: the job-gating producer double runs its scheduling predicate on
+    # what the host actually delivered — exactly ONE job on the clean durable lifecycle
+    # (positive control), ZERO jobs on every non-completed, unsaved or unproven-saved turn.
+    lifecycles = [
+        ({"completed": True, "saved": True}, 1),  # positive control: durable success → one job
+        ({"completed": True, "saved": None}, 0),  # unproven write → no job
+        ({"completed": True, "saved": False}, 0),
+        ({"completed": True, "saved": 1}, 0),  # strict bool: 1 is not True → no job
+        ({"completed": True, "failed": True, "saved": True}, 0),
+        ({"completed": True, "interrupted": True, "saved": True}, 0),
+        ({"completed": True, "vetoed": True, "saved": True}, 0),
+        ({"completed": True, "late_user_stop": True, "saved": True}, 0),
+        ({"interrupted": True}, 0),
+        ({}, 0),  # no outcome flag → no status, no job
+    ]
+    for flags, expected_jobs in lifecycles:
+        engine = _ProducerWithJobGate()
+        _notify(engine, _agent(engine), **flags)
+        assert len(engine.jobs) == expected_jobs, flags
 
 
 def test_declaring_engine_keeps_its_historical_kwargs():

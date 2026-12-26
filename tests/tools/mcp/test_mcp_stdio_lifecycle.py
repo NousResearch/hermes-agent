@@ -11,12 +11,14 @@ import sys
 import textwrap
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
 from tests.waiting import async_wait_until, wait_until
+from tools.mcp.connection import MCPServerTask
 from tools.mcp.manager import (
     discover_mcp_tools,
     get_mcp_status,
@@ -759,3 +761,35 @@ def test_a_stopping_gateway_with_no_turns_leaves_no_server_from_a_discovery_stil
     discovery.join(30)
     assert not discovery.is_alive()
     assert not boot_marker.exists() and get_runtime_store().servers == {}
+
+
+@pytest.mark.parametrize("first_refresh_fails", [False, True])
+def test_list_changed_burst_shares_one_refresh_and_one_follow_up(first_refresh_fails) -> None:
+    """Notifications landing while a refresh is mid-RPC cost one follow-up tools/list between them, even
+    when that refresh fails; one landing after it finished starts a fresh refresh."""
+    async def scenario() -> None:
+        server = MCPServerTask("storm")
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def list_tools():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                entered.set()
+                await release.wait()
+                if first_refresh_fails:
+                    raise RuntimeError("list failed")
+            return SimpleNamespace(tools=[])
+
+        server.session = SimpleNamespace(list_tools=list_tools)
+        first = server._schedule_tools_refresh()
+        await asyncio.wait_for(entered.wait(), 5)
+        assert all(server._schedule_tools_refresh() is first for _ in range(50))
+        release.set()
+        await asyncio.wait_for(first, 5)
+        assert calls == 2
+        await asyncio.wait_for(server._schedule_tools_refresh(), 5)
+        assert calls == 3
+
+    asyncio.run(scenario())

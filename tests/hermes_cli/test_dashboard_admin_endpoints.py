@@ -409,6 +409,29 @@ class TestWebhookEndpoints:
 
         assert _load_subscriptions()["gh"]["signature"] == pin
 
+    def test_re_post_keeps_the_route_secret_and_profile(self):
+        """Senders sign with the stored secret, and that secret authorizes one profile: a re-POST that
+        names neither must not lock senders out or hand the route to the default agent."""
+        from hermes_cli.config import load_config, save_config
+        from hermes_cli.webhook import _load_subscriptions, _mutate_subscriptions
+
+        cfg = load_config()
+        cfg.setdefault("platforms", {})["webhook"] = {"enabled": True, "extra": {"host": "0.0.0.0", "port": 8644}}
+        save_config(cfg)
+        _mutate_subscriptions(lambda subs: subs.update(gh={"secret": "sender-secret", "profile": "coder"}))
+
+        saved = self.client.post("/api/webhooks", json={"name": "gh", "description": "edited"})
+
+        assert saved.status_code == 200
+        route = _load_subscriptions()["gh"]
+        assert (route["description"], route["secret"], route["profile"]) == ("edited", "sender-secret", "coder")
+        assert saved.json()["secret"] == "sender-secret"
+        assert saved.json()["url"].endswith("/p/coder/webhooks/gh")
+
+        # An explicit secret still replaces the stored one.
+        assert self.client.post("/api/webhooks", json={"name": "gh", "secret": "chosen"}).json()["secret"] == "chosen"
+        assert _load_subscriptions()["gh"]["secret"] == "chosen"
+
     def test_enable_platform_starts_gateway_restart(self, monkeypatch):
         from hermes_cli.config import load_config
 

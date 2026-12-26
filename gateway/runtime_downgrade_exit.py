@@ -70,24 +70,31 @@ async def runtime_downgrade_watcher(runner, *, poll_s: float = POLL_S, skew_fn=N
 
     The probes are bound here, at gateway start: a lazy import after the tree moved would load the
     older release's module into this process."""
+    skew_is_noop = False
     if skew_fn is None:
-        from gateway.code_skew import detect_code_skew as skew_fn
+        from gateway import code_skew as _code_skew
+        skew_fn = _code_skew.detect_code_skew
+        # Non-git installs snapshot no boot fingerprint, so detect_code_skew can never report skew.
+        skew_is_noop = getattr(_code_skew, "_boot_fingerprint", None) is None
     if update_probe is None:
         from hermes_cli.update_lock import update_in_progress as update_probe
     observe_skew: Callable = skew_fn
     observe_update: Callable[[], bool] = update_probe
 
     def _read() -> Optional[str]:
+        skew = observe_skew()
+        if not skew:
+            return None  # downgrade_reason also returns None before probing the update lock
         try:
             busy = observe_update()
         except Exception:  # health: allow BLE001 -- an unreadable update lock cannot prove the swap is over
             busy = True
-        return downgrade_reason(observe_skew(), update_in_progress=busy, predates=predates)
+        return downgrade_reason(skew, update_in_progress=busy, predates=predates)
 
     seen = polls = 0
     while getattr(runner, "_running", False) and (max_polls is None or polls < max_polls):
         polls += 1
-        reason = await asyncio.to_thread(_read)
+        reason = None if skew_is_noop else await asyncio.to_thread(_read)
         seen = seen + 1 if reason else 0
         if seen >= _CONFIRMATIONS:
             logger.error("%s", reason)

@@ -563,6 +563,8 @@ def sweep_orphaned_completions(target_queue, *, now: Optional[float] = None) -> 
         # drops rows past the delivery budget or the replay age. The offers go out before that write commits,
         # so a crash between them leaves every candidate pending.
         candidates = store.coordination.list_orphan_completions(now=now)
+        if not candidates:
+            return 0
         dead = frozenset(item.owner for item in candidates if not alive(item.owner.pid, item.owner.started_at))
         lost = frozenset(item.delegation_id for item in candidates
                          if (item.owner not in dead or item.delegation_id in offered) and live is not None

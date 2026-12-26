@@ -35,6 +35,21 @@ logger = logging.getLogger(__name__)
 
 _PROFILE_RESCAN_INTERVAL_SECS = 30.0
 _PROFILE_SIGNATURE_FILES = (".env",)  # config.yaml: the config backend's version, below
+
+
+def _quick_file_sig(home: Path, names: tuple) -> tuple:
+    """Cheap stat-only change detector for watcher gates; content is hashed off-loop only on a change."""
+    sig = []
+    for name in names:
+        try:
+            st = (Path(home) / name).stat()
+        except OSError:
+            sig.append(None)
+        else:
+            sig.append((st.st_ino, st.st_mtime_ns, st.st_size))
+    return tuple(sig)
+
+
 # Bound for one own-gateway liveness probe (``live_gateway_pid_for_home``): the control-socket
 # read it can end in has no timeout of its own — on Windows the named pipe stalls there until
 # its peer answers — so the await needs one. A healthy identify answers in milliseconds.
@@ -95,10 +110,13 @@ def _added_profile_candidate() -> Optional[Path]:
         AUTO_MIGRATION_OPTED_OUT_REASON, SINGLE_PROFILE_REASON, recorded_standalone_reason)
     from hermes_cli.profiles import profiles_to_serve
     from hermes_constants import get_default_hermes_root, get_process_hermes_home
+    root = get_default_hermes_root()
+    if not (root / "profiles").is_dir():
+        return None  # no named profiles exist, so there is no second profile to serve
     if recorded_standalone_reason() not in (SINGLE_PROFILE_REASON, AUTO_MIGRATION_OPTED_OUT_REASON):
         return None
     launch = get_process_hermes_home().resolve()
-    if launch != get_default_hermes_root().resolve():
+    if launch != root.resolve():
         return None  # only the default home runs the multiplexer (``_launch_home_may_multiplex``)
     if len(profiles_to_serve(multiplex=True, include_parked=True, include_run_elsewhere=True)) < 2:
         return None
@@ -150,12 +168,28 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
 
     # ── watcher ───────────────────────────────────────────────────────────────────────────────────
 
+    def _hook_consent_homes(self) -> frozenset:
+        """Resolved launch + served profile homes, cached until the raw home set changes."""
+        from hermes_constants import get_process_hermes_home
+        raw = tuple(str(h) for h in (get_process_hermes_home(), *(self._served_profile_homes or {}).values()))
+        cached = getattr(self, "_hook_consent_homes_cache", None)
+        if cached is not None and cached[0] == raw:
+            return cached[1]
+        homes = frozenset(Path(h).resolve() for h in raw)
+        self._hook_consent_homes_cache = (raw, homes)
+        return homes
+
     async def _profile_reconcile_watcher(self, interval: float = _PROFILE_RESCAN_INTERVAL_SECS) -> None:
         """Supervised safety net, every ``interval`` seconds: re-sync shell hooks whose consent changed
         (every gateway), then rescan ``profiles/`` when multiplexing (creators signal the control
         socket for an immediate rescan); a gateway standalone only because the host had one profile
         starts multiplexing here once a second one exists."""
         await self._start_primary_platform_watch()
+        # Boot already registered this profile's hooks; seed the change detector so the first
+        # unchanged tick skips the full off-loop config/allowlist hash.
+        if self._primary_config_is_file_backed():
+            self._primary_platform_quick_sig = _quick_file_sig(
+                self._primary_platform_home(), ("config.yaml", ".env"))
         while self._running:
             await asyncio.sleep(interval)
             if not self._running:
@@ -168,7 +202,10 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # A standalone gateway never runs a profile reconcile from the watcher, unless it is the
                 # single-profile boot that starts multiplexing in place for a newly created profile.
                 if self._multiplex_on() or await self._multiplex_for_added_profile():
-                    await self.reconcile_served_profiles(reason="watcher")
+                    from hermes_constants import get_default_hermes_root
+                    if ((get_default_hermes_root() / "profiles").is_dir()
+                            or len(self._served_profile_homes or {}) > 1):
+                        await self.reconcile_served_profiles(reason="watcher")
             except asyncio.CancelledError:
                 raise
             except (Exception, ConfigBackendUnavailable):  # a config outage is a SystemExit by design
@@ -188,10 +225,17 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
         changed since the last tick, under that home's scope: hooks consented since start register, revoked ones stop
         firing. A home seen for the first time syncs once (consent may have landed after startup
         registered). Hook registration only: adapters and sessions are never touched."""
-        from hermes_constants import get_process_hermes_home
-        homes = {Path(h) for h in (get_process_hermes_home(), *(self._served_profile_homes or {}).values())}
-        self._hook_consent_signatures = await asyncio.to_thread(
+        from agent.shell_hooks import ALLOWLIST_FILENAME
+        homes = self._hook_consent_homes()
+        quick = tuple(sorted((str(h), _quick_file_sig(h, (ALLOWLIST_FILENAME, "config.yaml"))) for h in homes))
+        if quick == getattr(self, "_hook_consent_quick_sig", None):
+            return
+        result = await asyncio.to_thread(
             self._resync_changed_hook_consent, homes, self._hook_consent_signatures or {})
+        self._hook_consent_signatures = result
+        after = tuple(sorted((str(h), _quick_file_sig(h, (ALLOWLIST_FILENAME, "config.yaml"))) for h in homes))
+        if after == quick:
+            self._hook_consent_quick_sig = quick
 
     def _resync_changed_hook_consent(self, homes, seen: dict) -> dict:
         """Blocking half of ``_sync_hooks_on_consent_change``; returns the signatures it applied. The
@@ -445,6 +489,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             AUTO_MIGRATION_OPTED_OUT_REASON, MultiplexDecision, log_multiplex_decision, record_multiplex_decision)
         # Serialized with reconcile: a second rescan (watcher + creator) resuming mid-activation
         # reset the reservation the first one's reconcile had already grown.
+        from hermes_constants import get_default_hermes_root
+        if not (get_default_hermes_root() / "profiles").is_dir():
+            return False  # no named profiles exist; avoid the preflight worker hop
         async with self._reconcile_lock():
             if self._multiplex_on():
                 return True  # a concurrent rescan activated while this one waited

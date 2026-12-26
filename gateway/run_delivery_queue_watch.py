@@ -32,25 +32,32 @@ class DeliveryQueueWatch:
         self._homes = homes
         self.drain = drain
         self._served: list = list(homes())
+        self._candidates = self._resolve_candidates()
         self._seen = self._stamp()
 
     def refresh_homes(self) -> None:
         """Re-resolve the served profiles once per tick (a directory read under multiplex),
         not on every poll; a profile that appears mid-interval is drained by the tick itself."""
         self._served = list(self._homes())
+        self._candidates = self._resolve_candidates()
 
-    def _stamp(self) -> tuple:
+    def _resolve_candidates(self) -> tuple:
         from cron.delivery_queue import queue_path
 
-        stamps = []
+        candidates = []
         for home in self._served:
             path = queue_path(home)
-            for candidate in (path, path.with_name(path.name + "-wal")):
-                try:
-                    info = os.stat(candidate)
-                except OSError:
-                    continue
-                stamps.append((str(candidate), info.st_mtime_ns, info.st_size))
+            candidates.extend((path, path.with_name(path.name + "-wal")))
+        return tuple(candidates)
+
+    def _stamp(self) -> tuple:
+        stamps = []
+        for candidate in self._candidates:
+            try:
+                info = os.stat(candidate)
+            except OSError:
+                continue
+            stamps.append((str(candidate), info.st_mtime_ns, info.st_size))
         return tuple(stamps)
 
     def changed(self) -> bool:

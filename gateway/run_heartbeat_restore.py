@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 logger = logging.getLogger("gateway.run")
@@ -27,11 +28,17 @@ async def restore_heartbeat_watches(runner) -> None:
     Run all storage work off-loop so a cold profile DB cannot block adapters.
     """
     from gateway.run import _profile_runtime_scope
-    from gateway.run_idle_gates import profile_active_heartbeat_ids
+    from gateway.run_idle_gates import profile_active_heartbeat_ids, state_db_signature
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_constants import get_hermes_home
 
     store = runner.session_store
+    routing_home = getattr(store, "_routing_home", None) or get_hermes_home()
+    homes = _watched_homes(runner, routing_home)
+    sig = tuple(state_db_signature(h) for h in homes)
+    cached = getattr(runner, "_heartbeat_restore_empty_cache", None)
+    if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
+        return
 
     def scan():
         restored = []
@@ -42,6 +49,7 @@ async def restore_heartbeat_watches(runner) -> None:
         # restore — skip the per-origin profile-scope re-parse over every routed session.
         per_home = [profile_active_heartbeat_ids(h) for h in _watched_homes(runner, home)]
         if not any(ids is None or ids for ids in per_home):
+            runner._heartbeat_restore_empty_cache = (sig, time.monotonic())
             return restored
         # Only routes whose session holds an active row anywhere need a profile resolve; the
         # resolved profile still confirms below. An unprovable store keeps the full sweep.

@@ -527,11 +527,16 @@ class GatewayPlatformReconcileMixin:
         """Watcher tick: rebuild the launch profile's changed platforms when its config/.env changed."""
         if not self._primary_config_is_file_backed():
             return
-        from gateway.run_profile_reconcile import profile_serve_signature
-        signature = await asyncio.to_thread(profile_serve_signature, self._primary_platform_home())
+        from gateway.run_profile_reconcile import profile_serve_signature, _quick_file_sig
+        home = self._primary_platform_home()
+        quick = _quick_file_sig(home, ("config.yaml", ".env"))
+        if quick == getattr(self, "_primary_platform_quick_sig", None):
+            return
+        signature = await asyncio.to_thread(profile_serve_signature, home)
         primary = getattr(self, "_primary_profile_name", None) or "default"
         if signature not in (self._primary_platform_signature, self._unreadable_platform_configs.get(primary)):
             await self.reconcile_profile_platforms(None, reason=reason)
+        self._primary_platform_quick_sig = quick
 
     def _schedule_platform_reconcile(self, profile_name: Optional[str], reason: str) -> None:
         """Loop-thread entry for event triggers (a plugin registering a platform, a cancelled reconnect

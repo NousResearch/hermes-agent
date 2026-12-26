@@ -13,6 +13,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -159,6 +160,50 @@ def tick_profiles(runner: Any) -> list[str]:
     return resumed
 
 
+def tick_needed(runner: Any) -> bool:
+    """Whether the worker pass has any work beyond the cached disabled/absent probe."""
+    from agent.subagents import auto_resume
+    from agent.subagents.resumable import _PENDING_HAND_BACKS
+    if _PENDING_HAND_BACKS:
+        return True
+    from hermes_constants import get_process_hermes_home
+    from gateway.run_profile_reconcile import _quick_file_sig
+    from hermes_cli.config_backend import supports_file_tooling
+    home = get_process_hermes_home()
+    cache = getattr(runner, "_auto_resume_enabled_cache", None)
+    if supports_file_tooling():
+        sig = _quick_file_sig(home, ("config.yaml", ".env"))
+        if cache is None or cache[0] != (str(home), sig):
+            cache = runner._auto_resume_enabled_cache = ((str(home), sig), auto_resume.enabled())
+        enabled = cache[1]
+    else:
+        enabled = auto_resume.enabled()
+    if enabled:
+        return True
+    from persistence_assembly import profile_scope, store_exists
+    scopes = getattr(runner, "_auto_resume_scopes", None)
+    file_backed = supports_file_tooling()
+    for _, home in _profile_homes(runner):
+        key = (str(home), _quick_file_sig(home, ("config.yaml",)) if file_backed else None)
+        if scopes is not None and key in scopes:
+            scope = scopes[key]
+        else:
+            scope = profile_scope(home=home)
+            if file_backed:
+                if scopes is None:
+                    scopes = runner._auto_resume_scopes = {}
+                if len(scopes) < 64:
+                    scopes[key] = scope
+        if not store_exists(scope):
+            continue
+        key = str(scope.profile_dir)
+        sig = auto_resume._db_sig(scope.profile_dir)
+        cached = auto_resume._OWES_ABSENT.get(key)
+        if cached is None or cached[0] != sig or time.monotonic() - cached[1] >= 60.0:
+            return True
+    return False
+
+
 class GatewayAutoResumeMixin:
     """``_delegation_auto_resume_watcher``: resumes stopped subagents when ``delegation.auto_resume`` is on."""
 
@@ -166,7 +211,8 @@ class GatewayAutoResumeMixin:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
         while self._running:
             try:
-                await asyncio.to_thread(tick_profiles, self)
+                if tick_needed(self):
+                    await asyncio.to_thread(tick_profiles, self)
             except Exception as exc:  # health: allow BLE001 -- the watcher keeps its cadence
                 logger.debug("delegation auto-resume watcher error: %s", exc)
             await asyncio.sleep(interval)

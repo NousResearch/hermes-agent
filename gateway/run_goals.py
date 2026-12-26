@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
+from pathlib import Path
 import time
 import uuid
 from contextlib import nullcontext, suppress
@@ -849,9 +850,10 @@ class GatewayGoalsMixin:
         profile's store is scanned under its own runtime scope (same shape as ``_handoff_watcher``),
         and each hit is fired against that profile's adapters."""
         from gateway.run import _async_profile_runtime_scope, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import profile_has_active_loop
+        from gateway.run_idle_gates import profile_has_active_loop, state_db_signature
         await asyncio.sleep(5)  # let platforms finish connecting
         warned_no_route: set = set()
+        empty_cache: dict[str, tuple[tuple, float]] = {}
 
         def _scope(profile_home):
             # profile_home None = the launch profile's own store; once the process multiplexes it
@@ -863,12 +865,22 @@ class GatewayGoalsMixin:
 
         async def _scan_one_store(profile_name: Optional[str]) -> None:
             from hermes_cli.loops import list_active_loops
+            from hermes_constants import get_hermes_home
 
+            home = Path(get_hermes_home())
+            sig = state_db_signature(home)
+            key = str(home)
+            cached = empty_cache.get(key)
+            if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
+                return
             # Warm once per scan: the scan reads every persisted loop and a cold cache would
             # run the state.db init on the loop thread before the first read.
             await self._warm_goals_session_db("loop wakeup")
             # Off-loop too: the read is lock-free under WAL but convoys on the writer lock without it.
             active_loops = await self._run_in_executor_with_context(list_active_loops)
+            if not active_loops:
+                empty_cache[key] = (sig, time.monotonic())
+                return
             now = time.time()
             for sid, state in active_loops:
                 await self._loop_wakeup_fire_one(sid, state, now, warned_no_route, profile_name)

@@ -555,7 +555,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         → running), re-bind the home channel to the CLI session_id, dispatch a synthetic event, mark
         ``completed``/``failed``."""
         from gateway.run import _async_profile_runtime_scope, _reclaim_stale, _resolve_handoff_watch_scopes
-        from gateway.run_idle_gates import off_loop_gate, profile_has_pending_handoff
+        from gateway.run_idle_gates import off_loop_gate, profile_has_pending_handoff, state_db_signature
         await asyncio.sleep(5)  # let platforms connect before dispatching through them
         # Does _process_handoff accept the profile argument? Test stand-ins bind a one-arg callable.
         try:
@@ -565,6 +565,7 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             _process_takes_profile = False
         # In-flight dispatches by session id: a handoff is a FULL agent turn, so never process inline.
         inflight: dict[str, asyncio.Task] = {}
+        empty_cache: dict[str, tuple[tuple, float]] = {}
 
         async def _dispatch(row, session_id, store, profile_name) -> None:
             """Run one claimed handoff to a terminal state, off the poll path."""
@@ -588,7 +589,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             store = getattr(self, "persistence", None)
             if store is None:
                 return
+            db_path = getattr(store, "store_path", None)
+            key = str(db_path) if db_path is not None else ""
+            sig = state_db_signature(Path(db_path).parent) if db_path is not None else None
+            if sig is not None:
+                cached = empty_cache.get(key)
+                if cached is not None and cached[0] == sig and time.monotonic() - cached[1] < 60.0:
+                    return
             pending = await store.aio.coordination.list_pending_handoffs()
+            if not pending and sig is not None:
+                empty_cache[key] = (sig, time.monotonic())
             for handoff in pending:
                 session_id = handoff.session_id
                 if not session_id or session_id in inflight:

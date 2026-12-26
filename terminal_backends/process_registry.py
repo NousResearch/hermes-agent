@@ -20,7 +20,7 @@ from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
-from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
+from terminal_backends.local import _find_shell, _prepare_background_command, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -778,12 +778,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         persist_on_release: bool = False, restore_login_path: bool = False) -> ProcessSession:
         """Spawn a background process locally (TERMINAL_ENV=local; other backends: spawn_via_env()).
         ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``.
-        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634)."""
+        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: ``_prepare_background_command`` (#56634)."""
         # Bash runs ``A && B &`` as a subshell holding our stdout pipe open while a server B lives;
         # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
 
-        safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
+        safe_command = _prepare_background_command(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", ""), _find_shell()) if restore_login_path else _rewrite_bg(command)
         session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_safe_cwd(cwd or os.getcwd()),
                                     persist_on_release=persist_on_release)
         pty_scope_attempted = False
@@ -878,7 +878,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         temp_dir, q = self._env_temp_dir(env), shlex.quote
         log_path, pid_path, exit_path = (f"{temp_dir}/hermes_bg_{session.id}.{ext}" for ext in ("log", "pid", "exit"))
         bg_command = (
-            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(command)} > {q(log_path)} 2>&1; "  # own group
+            f"mkdir -p {q(temp_dir)} && {{ set -m; ( nohup bash -lc {q(_prepare_background_command(command, '', 'bash'))} > {q(log_path)} 2>&1; "  # own group
             f"rc=$?; printf '%s\\n' \"$rc\" > {q(exit_path)} ) </dev/null >/dev/null 2>&1 & "  # never holds exec's pipes
             f"echo $! > {q(pid_path)} && cat {q(pid_path)}; }}")
         result = env.execute(bg_command, cwd=cwd or "", timeout=timeout, rewrite_compound_background=False, allow_cwd_fallback=allow_cwd_fallback)

@@ -590,7 +590,14 @@ def _(rid, params: dict) -> dict:
         owned_by_caller = owns_listener(_caller_transport())
         listening = owned_by_caller and is_listening()
         silent = listening and audio_is_silent()
-        input_device = get_input_device_status(cfg)
+        # Effective capture: prefer the *armed* detector over config/auto, else with capture:auto
+        # a bare status probe reports "local" and the desktop never reattaches the PCM feeder.
+        frame = detector_frame_info()
+        if owned_by_caller and (frame.get("external_audio") or listening):
+            capture = "client" if frame.get("external_audio") else "local"
+        else:
+            capture = probe_capture or reqs.get("capture") or str(cfg.get("capture") or "auto")
+        input_device = get_input_device_status({**cfg, "capture": capture})
         hint = reqs.get("hint", "")
         if input_device.get("error") and not hint:
             hint = f"Wake-word input device could not be resolved: {input_device['error']}"
@@ -599,13 +606,6 @@ def _(rid, params: dict) -> dict:
         failing = engine_error() if listening else ""
         if failing and not hint:
             hint = f"The wake engine fails on every frame, so the phrase cannot be detected: {failing}"
-        # Effective capture: prefer the *armed* detector over config/auto, else with capture:auto
-        # a bare status probe reports "local" and the desktop never reattaches the PCM feeder.
-        frame = detector_frame_info()
-        if owned_by_caller and (frame.get("external_audio") or listening):
-            capture = "client" if frame.get("external_audio") else "local"
-        else:
-            capture = probe_capture or reqs.get("capture") or str(cfg.get("capture") or "auto")
         # `enabled` is config truth (clients re-arm after a voice turn from it); `audio_silent` =
         # armed but deaf despite an open stream (see the platform-specific hint).
         return _ok(rid, {

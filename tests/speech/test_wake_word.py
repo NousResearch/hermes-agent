@@ -956,20 +956,69 @@ def test_machine_lock_is_released_when_owner_process_exits(tmp_path):
 
 
 def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
-    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)
+    def resolve_with_probe(code, *, timeout=5.0):
+        monkeypatch.setattr(ww, "_LOCAL_INPUT_PROBE_CODE", code)
+        monkeypatch.setattr(ww, "_LOCAL_INPUT_PROBE_TIMEOUT_SECONDS", timeout)
+        monkeypatch.setattr(ww, "_local_input_probe_cache", None)
+        return ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True)
+
+    assert resolve_with_probe("import os; os._exit(7)") == "client"
+    assert resolve_with_probe("import threading; threading.Event().wait(5)", timeout=0.05) == "client"
+    assert resolve_with_probe("print('1')") == "local"
+    # Second call within the TTL reuses the cached verdict without re-running the probe.
+    monkeypatch.setattr(
+        ww,
+        "_run_local_input_device_probe",
+        lambda: pytest.fail("TTL cache must avoid re-spawning the probe"),
+    )
+    assert ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True) == "local"
+
+    monkeypatch.setattr(
+        ww,
+        "_local_input_device_ready_isolated",
+        lambda: pytest.fail("explicit capture must not run the automatic probe"),
+    )
     # auto without prefer_client stays local (CLI/TUI/status semantics)
     assert ww.resolve_capture_mode({"capture": "auto"}) == "local"
-    assert ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True) == "client"
     assert ww.resolve_capture_mode({"capture": "local"}, prefer_client=True) == "local"
     assert ww.resolve_capture_mode({"capture": "client"}) == "client"
-    assert ww.resolve_capture_mode({"capture": "auto"}, force_local=True) == "local"
-    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: True)
-    assert ww.resolve_capture_mode({"capture": "auto"}) == "local"
-    # A working backend mic wins under auto even for a preferring surface, so
-    # local desktops keep PortAudio + wake_word.input_device selection.
-    assert ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True) == "local"
-    # Explicit client still forces streaming (backend mic exists but is wrong).
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
+    assert ww.resolve_capture_mode({"capture": "auto"}, force_local=True) == "local"
+
+
+def test_local_input_probe_command_uses_venv_command_for_sealed_payload(monkeypatch, tmp_path):
+    from pm import environments, paths
+
+    venv = tmp_path / "venv"
+    monkeypatch.setattr(ww.sys, "prefix", ww.sys.base_prefix)
+    monkeypatch.setattr(paths, "repo_root", lambda: tmp_path)
+    monkeypatch.setattr(environments, "committed_venv", lambda _root: venv)
+    monkeypatch.setattr(environments, "selected_venv", lambda _root: venv)
+    monkeypatch.setattr(
+        environments,
+        "venv_command",
+        lambda root, env, options=(): ["store-python", *options, "_venv_entry.py", str(env)],
+    )
+
+    assert ww._local_input_probe_command() == [
+        "store-python",
+        "-I",
+        "_venv_entry.py",
+        str(venv),
+    ]
+
+
+def test_get_input_device_status_skips_portaudio_for_client_capture(monkeypatch):
+    monkeypatch.setattr(ww, "_current_detector", lambda: None)
+    monkeypatch.setattr(
+        ww,
+        "_import_audio",
+        lambda: pytest.fail("client capture must not import sounddevice"),
+    )
+
+    assert ww.get_input_device_status({"capture": "client", "input_device": "mic-1"}) == {
+        "selector": "mic-1"
+    }
 
 
 def test_client_capture_feed_fires(monkeypatch, tmp_path):

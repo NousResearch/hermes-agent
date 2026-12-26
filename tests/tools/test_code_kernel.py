@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 import unittest
 from contextlib import contextmanager
@@ -39,7 +40,8 @@ def _force_local_terminal(monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")
 
 
-from tools.code_execution_tool import execute_code
+from tools import code_kernel
+from tools.code_execution_tool import MAX_STDERR_BYTES, execute_code
 from tools.code_kernel import _KERNELS, shutdown_all_kernels
 
 
@@ -1100,6 +1102,28 @@ class TestCellStdoutSpill(unittest.TestCase):
             self.assertEqual(out["stdout_bytes_total"], 200_008)
             self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
                              "START" + "x" * 200_000 + "END")
+
+    def test_subprocess_stderr_read_after_the_reply_still_belongs_to_its_cell(self):
+        """The reply and raw stderr come through two pipes: on a busy host the reply is read first."""
+        append, await_cell, replied = code_kernel._BoundedBuffer.append, code_kernel._await_cell, threading.Event()
+
+        def slow_stderr(buffer, data, cap):
+            if cap == MAX_STDERR_BYTES:
+                replied.wait(5)
+                time.sleep(0.2)  # health: allow HX013 -- the late read is the behaviour under test
+            append(buffer, data, cap)
+
+        def awaited(*args):
+            try:
+                return await_cell(*args)
+            finally:
+                replied.set()
+        fail = "import subprocess, sys; _ = subprocess.run([sys.executable, '-c', \"import sys; sys.stderr.write('disk full')\"])"
+        with _kernel_config(), patch.object(code_kernel._BoundedBuffer, "append", slow_stderr), \
+                patch.object(code_kernel, "_await_cell", awaited):
+            failed, after = _run(fail), _run("print('next')")
+        self.assertEqual(failed["output"], "\n--- stderr ---\ndisk full")
+        self.assertEqual(after["output"], "next\n")
 
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a

@@ -442,7 +442,7 @@ class PromptCacheWarmer:
         consumes the spent budget (the stretch compacts once; an attempt that commits nothing is not
         retried; at a release the live run is cancelled, so no keep-alive goes out after it) and
         ``"offload"`` marks the stretch offloaded. The owner runs that action (compact through the
-        normal pipeline, offload through ``turn_proactive_prune.offload_cold_history``); nothing is
+        normal pipeline, offload through ``agent.compaction.stubs.offload_cold_history``); nothing is
         sent after either until the next user message."""
         with self._lock:
             action = self.edge_decision(releasing=releasing, now=now).action

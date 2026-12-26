@@ -55,7 +55,7 @@ from agent.turn_iteration_prep import announce_api_call, apply_retry_restarts, b
 from agent.turn_loop_errors import handle_outer_loop_error
 from agent.compaction.turn_preflight_gate import run_preflight_gate
 from agent.turn_preload import preload_turn_completion_modules
-from agent.compaction.turn_proactive_prune import route_change_offload
+from agent.compaction.stubs import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
 from agent.turn_response_check import check_api_response
 from agent.turn_response_intake import normalize_model_response

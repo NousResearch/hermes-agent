@@ -213,7 +213,7 @@ def without_skill_safety_rule(content: str) -> str:
 def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
     """``elide(content, limit)`` that keeps an attached rule: the head-only cut would drop it from a long handoff
     while marker rows beside it survive (anti-growth salvage)."""
-    from agent.compaction.compression_marker import elide
+    from agent.compaction.stubs import elide
     if SKILL_SAFETY_RULE not in content:
         return elide(content, limit)
     return elide(without_skill_safety_rule(content), limit - len(_SKILL_SAFETY_SUFFIX)) + _SKILL_SAFETY_SUFFIX

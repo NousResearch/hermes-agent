@@ -14,11 +14,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
-from agent.compaction.compression_marker import (
-    ELISION_MARKER_MAX_LEN,
-    _elision_marker,
-    elide,
-    elide_middle,
+from agent.compaction.stubs import (
+    ELISION_MARKER_MAX_LEN, _elision_marker, elide, elide_middle, SKILL_PRUNED_MARKER_PREFIX,
+    _MAX_PRUNED_SKILL_MARKERS, _PRUNED_TOOL_PLACEHOLDER, _PRUNE_MIN_CHARS, _SKILL_PRUNED_MARKER_RE,
+    _TOOL_RESULT_SUMMARIZERS, _extract_pruned_skill_names, _filter_legacy_clarify_answers,
+    _is_clarify_non_response, _is_demotable_text, _is_protected_skill_row, _is_summary_stub,
+    _skill_pruned_marker, _skill_view_failed, _str_arg, _sum_clarify, _summarize_refused_tool_result,
+    _summarize_tool_result, _summarize_tool_result_unguarded, _failure_suffix, _json_dict,
+    _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text, ProactivePruneMixin,
+    unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments,
+    terminal_stub, tool_output_text,
 )
 from agent.compaction.anchors import _LEAN_ANCHOR_HEADING, build_anchor_index
 from agent.auxiliary_client import (
@@ -49,26 +54,6 @@ from agent.compaction.media import (
     _tool_result_parts,
     evict_stale_outbound_tool_images,
 )
-from agent.compaction.context_compressor_tool_summaries import (
-    SKILL_PRUNED_MARKER_PREFIX,
-    _MAX_PRUNED_SKILL_MARKERS,
-    _PRUNED_TOOL_PLACEHOLDER,
-    _PRUNE_MIN_CHARS,
-    _SKILL_PRUNED_MARKER_RE,
-    _TOOL_RESULT_SUMMARIZERS,
-    _extract_pruned_skill_names,
-    _filter_legacy_clarify_answers,
-    _is_clarify_non_response,
-    _is_demotable_text,
-    _is_protected_skill_row,
-    _is_summary_stub,
-    _skill_pruned_marker,
-    _skill_view_failed,
-    _str_arg, _sum_clarify,
-    _summarize_refused_tool_result,
-    _summarize_tool_result,
-    _summarize_tool_result_unguarded,
-)
 from agent.compaction.context_compressor_budget import (
     _ALWAYS_REPLAYED_BUDGET_KEYS, _GATEWAY_REPLY_POINTER_RE, _MEDIA_DIRECTIVE_RE,
     _NEWEST_TURN_ONLY_BUDGET_KEYS, _PATH_MENTION_RE, _REPLAY_BUDGET_KEYS,
@@ -96,10 +81,6 @@ from agent.compaction.skills import (
 )
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
-from agent.compaction.context_compressor_prune import (
-    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
-    ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
-)
 from agent.compaction.summary import (
     _CONSECUTIVE_OVERLOAD_ABORT_ESCALATION, _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS,
     _SUMMARY_MISSING_CREDENTIAL_MARKERS, _SUMMARY_PERMANENT_QUOTA_MARKERS,

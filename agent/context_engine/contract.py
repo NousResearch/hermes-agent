@@ -17,7 +17,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Optional, TypeAlias
 
-from agent.compaction.compression_marker import elide_middle
+from agent.compaction.stubs import elide_middle
 from agent.redact import redact_sensitive_text
 
 

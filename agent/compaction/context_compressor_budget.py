@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens
-from agent.compaction.compression_marker import elide
+from agent.compaction.stubs import elide
 from agent.compaction.media import _is_image_part
 from agent.context_engine import sanitize_memory_context
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough

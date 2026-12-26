@@ -41,6 +41,17 @@ describe('providerWaitText accepts retry and auto-recovery frames', () => {
   })
 })
 
+describe('providerWaitText accepts the offline frame', () => {
+  // Minted by agent/turn_recovery_autorecover._announce_wait, with and without the stop hint. Rejecting
+  // it made an unreachable server read as a slow model for as long as the turn waited (hours).
+  it.each([
+    "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back (up to 360 min)",
+    "🌐 Waiting for network — can't reach localhost:11434. The turn continues by itself when it's back (up to 360 min); press Esc to stop"
+  ])('%s', frame => {
+    expect(providerWaitText(frame)).toBe(frame)
+  })
+})
+
 describe('parseModelLoadWait', () => {
   it('extracts model and percent from a load frame', () => {
     expect(

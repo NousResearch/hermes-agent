@@ -545,7 +545,7 @@ class ProactivePruneMixin:
     ) -> tuple[list[dict[str, Any]], int]:
         """Share the archive, held-row check and durable commit with provider overflow recovery."""
         from tools.results import archive_pruned_originals, discard_archives
-        from agent.context_compressor_tail import with_pruned_row_skill_safety_rule
+        from agent.compaction.context_compressor_tail import with_pruned_row_skill_safety_rule
 
         session_db, session_id = getattr(self, "_session_db", None), getattr(self, "_session_id", "")
         _estimate_msg_budget_tokens = _cc()._estimate_msg_budget_tokens

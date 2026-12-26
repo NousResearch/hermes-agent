@@ -539,7 +539,7 @@ def _adopt_provider_context_limit(st: _Recovery, error_msg: str, old_ctx: int) -
 def _shrink_context_request(st: _Recovery, retry: TurnRetryState) -> tuple[Optional[OverflowVerdict], bool, int]:
     """Try one archive-only recovery before paying for a summary (#170560)."""
     from agent.model_metadata import estimate_messages_tokens_rough
-    from agent.turn_proactive_prune import prune_for_overflow
+    from agent.compaction.turn_proactive_prune import prune_for_overflow
 
     tokens = st.request_tokens()
     if st.compression_attempts == 1 and st.max_compression_attempts > 1:

@@ -693,7 +693,7 @@ _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes 
 def _trailing_archive_path(content: str) -> str | None:
     if ARCHIVE_POINTER_SEP not in content:
         return None
-    from agent.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    from agent.compaction.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
     match = _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content))
     return match[0][len(ARCHIVE_POINTER_SEP):] if match else None
 
@@ -717,7 +717,7 @@ def _with_pointer(content: Any, display_path: str) -> Any:
     pointer = f"{ARCHIVE_POINTER_SEP}{display_path}"
     if isinstance(content, list):
         return [*content, {"type": "text", "text": pointer.strip(" —")}]
-    from agent.context_compressor_tail import _SKILL_SAFETY_SUFFIX
+    from agent.compaction.context_compressor_tail import _SKILL_SAFETY_SUFFIX
 
     head, sep, rule = str(content).partition(_SKILL_SAFETY_SUFFIX)
     return f"{head}{pointer}{sep}{rule}"

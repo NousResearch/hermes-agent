@@ -34,12 +34,12 @@ from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.compaction.context_compressor_durable import DurableStateMixin
 from agent.compaction.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.compaction.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
+from agent.compaction.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix, without_loop_text,
     ProactivePruneMixin, unfinished_outcome, is_outcome_stub, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.context_compressor_summary import (
+from agent.compaction.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
 )
 from agent.compaction.context_compressor_sampling import SummaryInputSamplingMixin
@@ -49,7 +49,7 @@ from agent.compaction.context_compressor_prompt_rules import (
 )
 from agent.compaction.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.compaction.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
-from agent.context_compressor_tail import (
+from agent.compaction.context_compressor_tail import (
     demote_stale_tail_tools, lean_tail_budget, lean_trigger_limit, is_demoted_stub, skill_view_names_by_call_id, tail_cut_pricer,
     elide_keeping_skill_safety_rule, with_skill_safety_rule, without_skill_safety_rule, tail_cut_progress_floor,
 )
@@ -4346,7 +4346,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def _native_anthropic_budget(self):
         """Tail prices on a preserved-thinking native Anthropic route, else None (``context_compressor_tail``)."""
-        from agent.context_compressor_tail import native_anthropic_tail_prices
+        from agent.compaction.context_compressor_tail import native_anthropic_tail_prices
         return native_anthropic_tail_prices(self)
 
     def _find_tail_cut_by_tokens(

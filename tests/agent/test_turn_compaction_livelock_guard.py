@@ -276,7 +276,7 @@ def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
     from agent.turn_tool_round import _maybe_prepare_tool_batch
 
     prepared: list[str] = []
-    monkeypatch.setattr("agent.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
+    monkeypatch.setattr("agent.compaction.prepared_compaction.maybe_prepare", lambda *_a, **k: prepared.append(k.get("origin", "")))
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], _paused_guard())
     assert prepared == []
     _maybe_prepare_tool_batch(SimpleNamespace(), [{"role": "user", "content": "hi"}], TurnCompactionGuard())

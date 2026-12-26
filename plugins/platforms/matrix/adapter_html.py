@@ -77,9 +77,63 @@ def _tokens_to_tex_source(text: str, store: list[tuple[str, str]]) -> str:
     return _TEX_TOKEN_RE.sub(_restore, text)
 
 
-def _sanitize_matrix_html(html: str, tex_store: list[tuple[str, str]] | None = None) -> str:
-    """Allowlist-sanitize ``html``; TeX tokens expand to ``data-mx-maths`` only in text nodes."""
-    sanitizer = _MatrixHtmlSanitizer(tex_store)
+# --- Spoilers (``||text||``) -> ``<span data-mx-spoiler>`` -------------------------
+# Matrix has no spec Markdown syntax for spoilers; the spec's representation is a span
+# with the ``data-mx-spoiler`` attribute (value = optional reason, absent for none).
+# Element Web renders it as a click-to-reveal spoiler. Like TeX, the text is swapped
+# for a sentinel token before Markdown conversion (code spans stay literal) and
+# expanded by the sanitizer in text nodes only, so the markup cannot be injected via
+# a link target and the content is HTML-escaped on expansion.
+_SPOILER_TOKEN_RE = re.compile(r"HERMESSPOILER(\d+)HERMESSPOILEREND")
+_SPOILER_TOKEN = "HERMESSPOILER%dHERMESSPOILEREND"
+_SPOILER_RE = re.compile(r"\|\|([^\n]+?)\|\|")
+_CODE_SPAN_SPLIT_RE = re.compile(r"(```.*?```|`[^`\n]*`)", re.DOTALL)
+
+
+def _spoilers_to_tokens(text: str) -> tuple[str, list[str]]:
+    """Replace ``||text||`` (outside code spans/fences) with sentinel tokens."""
+    if not text or "||" not in text:
+        return text, []
+    store: list[str] = []
+
+    def _sub(match: re.Match[str]) -> str:
+        store.append(match.group(1))
+        return _SPOILER_TOKEN % (len(store) - 1)
+
+    parts = _CODE_SPAN_SPLIT_RE.split(text)
+    for idx in range(0, len(parts), 2):
+        parts[idx] = _SPOILER_RE.sub(_sub, parts[idx])
+    return "".join(parts), store
+
+
+def _tokens_to_mx_spoiler(html: str, store: list[str]) -> str:
+    """Expand sentinel tokens into ``<span data-mx-spoiler>`` markup (content escaped)."""
+
+    def _expand(match: re.Match[str]) -> str:
+        idx = int(match.group(1))
+        if idx >= len(store):
+            return match.group(0)
+        return f"<span data-mx-spoiler>{_html_escape(store[idx], quote=False)}</span>"
+
+    return _SPOILER_TOKEN_RE.sub(_expand, html)
+
+
+def _tokens_to_spoiler_source(text: str, store: list[str]) -> str:
+    """Turn spoiler sentinel tokens back into their ``||text||`` source text."""
+
+    def _restore(match: re.Match[str]) -> str:
+        idx = int(match.group(1))
+        if idx >= len(store):
+            return match.group(0)
+        return f"||{store[idx]}||"
+
+    return _SPOILER_TOKEN_RE.sub(_restore, text)
+
+
+def _sanitize_matrix_html(
+        html: str, tex_store: list[tuple[str, str]] | None = None, spoiler_store: list[str] | None = None) -> str:
+    """Allowlist-sanitize ``html``; sentinel tokens expand only in text nodes."""
+    sanitizer = _MatrixHtmlSanitizer(tex_store, spoiler_store)
     try:
         sanitizer.feed(html or "")
         sanitizer.close()
@@ -96,11 +150,13 @@ class _MatrixHtmlSanitizer(HTMLParser):
         "p", "pre", "s", "strike", "strong", "table", "tbody", "td", "th", "thead", "tr", "ul"}
     _VOID_TAGS = {"br", "hr"}
 
-    def __init__(self, tex_store: list[tuple[str, str]] | None = None) -> None:
+    def __init__(self, tex_store: list[tuple[str, str]] | None = None,
+                 spoiler_store: list[str] | None = None) -> None:
         super().__init__(convert_charrefs=False)
         self._parts: list[str] = []
         self._skip_depth = 0
         self._tex_store = tex_store or []
+        self._spoiler_store = spoiler_store or []
 
     @staticmethod
     def _safe_url(value: str) -> str:
@@ -115,7 +171,8 @@ class _MatrixHtmlSanitizer(HTMLParser):
         safe: list[str] = []
         for key, value in attrs:
             attr = str(key or "").lower()
-            raw_value = _tokens_to_tex_source("" if value is None else str(value), self._tex_store)
+            raw_value = _tokens_to_spoiler_source(
+                _tokens_to_tex_source("" if value is None else str(value), self._tex_store), self._spoiler_store)
             if tag == "a" and attr == "href":
                 href = self._safe_url(raw_value)
                 if href:
@@ -145,7 +202,9 @@ class _MatrixHtmlSanitizer(HTMLParser):
             self._parts.append(text)
 
     def handle_data(self, data: str) -> None:
-        self._emit(_tokens_to_mx_maths(_html_escape(data), self._tex_store))
+        text = _html_escape(data)
+        text = _tokens_to_mx_spoiler(text, self._spoiler_store)
+        self._emit(_tokens_to_mx_maths(text, self._tex_store))
 
     def handle_entityref(self, name: str) -> None:
         self._emit(f"&{name};")

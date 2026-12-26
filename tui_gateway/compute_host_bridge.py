@@ -86,6 +86,7 @@ def _compute_host_turn_frame(
         # so the fail-open in-process path can still apply it if the host dispatch fails.
         "pending_model_switch": session.get("pending_model_switch"),
         "reasoning_config_override": session.get("create_reasoning_override"),
+        "reasoning_reset": session.get("reasoning_reset"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
         "attached_media": attached_media,
@@ -316,6 +317,8 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
     # (kept on error so the fail-open in-process path can still apply it).
     if frame.get("type") != "turn.error":
         session.pop("pending_model_switch", None)
+        if session.get("reasoning_reset") and session["reasoning_reset"] == frame.get("reasoning_reset_applied"):
+            session.pop("reasoning_reset", None)
     if frame.get("type") == "turn.error":
         message = str(frame.get("message") or "compute host turn failed")
         _emit("message.complete", sid, {"text": f"Error: {message}", "status": "error"})

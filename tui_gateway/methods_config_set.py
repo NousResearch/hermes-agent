@@ -401,6 +401,24 @@ def _set_reasoning(rid, params, key, value, session):
             if show is not None and session:
                 session["show_reasoning"] = show
             return _kv(rid, key, reported)
+    if arg == "auto":
+        if session is None or scope == "global":
+            return _err(rid, 4002, "auto requires a session-scoped reasoning change")
+        agent = session.get("agent")
+        inherited = _load_reasoning_config(agent.model) if agent is not None else None
+        session.pop("create_reasoning_override", None)
+        session["reasoning_inherit"] = True
+        if session.get("_compute_host_active"):
+            session["reasoning_reset"] = uuid.uuid4().hex
+        if isinstance(resume_overrides := session.get("resume_runtime_overrides"), dict):
+            session["resume_runtime_overrides"] = {
+                k: v for k, v in resume_overrides.items() if k != "reasoning_config_override"
+            }
+        if agent is not None:
+            agent.reasoning_config = inherited
+            _persist_live_session_runtime(session)
+            _emit_session_info(params.get("session_id", ""), session)
+        return _kv(rid, key, arg)
     parsed = parse_reasoning_effort(arg)
     from hermes_cli.reasoning_persistent import persistent_rejection
     refusal = persistent_rejection(arg, *_reasoning_route(session)) if arg == "persistent" else None
@@ -415,8 +433,12 @@ def _set_reasoning(rid, params, key, value, session):
             # can't resurrect them. (Global process state is still never touched — see the
             # cross-session-contamination note in _apply_model_switch.)
             session.pop("create_reasoning_override", None)
+            session["reasoning_inherit"] = False
+            session.pop("reasoning_reset", None)
     else:  # session-scoped like the gateway's `/reasoning <level>`; a menu pick must not rewrite the global
         session["create_reasoning_override"] = parsed
+        session["reasoning_inherit"] = False
+        session.pop("reasoning_reset", None)
     if session and session.get("agent") is not None:
         session["agent"].reasoning_config = parsed
         _persist_live_session_runtime(session)

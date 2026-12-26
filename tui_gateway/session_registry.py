@@ -114,6 +114,8 @@ def _deferred_build_agent_kwargs(current: dict, session_db) -> dict:
         kw.update({k: v for k, v in (("reasoning_config_override", current.get("create_reasoning_override")),
                                      ("service_tier_override", current.get("create_service_tier_override")))
                    if v is not None})
+    if (reasoning := current.get("create_reasoning_override")) is not None:
+        kw["reasoning_config_override"] = reasoning
     return kw
 
 

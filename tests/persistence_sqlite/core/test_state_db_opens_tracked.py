@@ -57,6 +57,18 @@ def test_readiness_probe_is_tracked(state_db, tracked):
     assert _key(state_db) in tracked
 
 
+def test_readiness_probe_caches_healthy_result_until_db_changes(state_db, tracked):
+    assert probe_state_db(state_db).status == "ok"
+    assert probe_state_db(state_db).status == "ok"  # first read-only open creates the WAL file
+    opens = tracked.count(_key(state_db))
+    assert probe_state_db(state_db).status == "ok"
+    assert tracked.count(_key(state_db)) == opens
+    with sqlite3.connect(state_db) as conn:
+        conn.execute("CREATE TABLE probe_change (id INTEGER)")
+    assert probe_state_db(state_db).status == "ok"
+    assert tracked.count(_key(state_db)) > opens
+
+
 def test_readiness_probe_opens_the_tracked_file_with_reserved_home_characters(
     state_db, tmp_path, monkeypatch, tracked,
 ):

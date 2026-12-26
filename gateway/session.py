@@ -498,6 +498,24 @@ def sanitize_model_override(override: Optional[dict[str, Any]]) -> Optional[dict
     return cleaned or None
 
 
+def sanitize_reasoning_override(override: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Copy of the /reasoning override with only persistable keys (``enabled``/``effort``), or None.
+
+    The override carries no credential today; restricting the persisted keys is the structural
+    guarantee that a future shape change cannot smuggle one into sessions.json. ``{"enabled": False}``
+    (reasoning explicitly disabled for the session) is a real override: presence decides, not truthiness.
+    """
+    if not isinstance(override, dict):
+        return None
+    cleaned: dict[str, Any] = {}
+    if "enabled" in override:
+        cleaned["enabled"] = bool(override["enabled"])
+    effort = override.get("effort")
+    if isinstance(effort, str) and effort.strip():
+        cleaned["effort"] = effort.strip()
+    return cleaned or None
+
+
 @dataclass
 class SessionEntry:
     """Routing-index entry: maps a session key to its current session ID and metadata."""
@@ -550,6 +568,10 @@ class SessionEntry:
     # Session-scoped /model override (model/provider/base_url ONLY — never credentials, see
     # sanitize_model_override). Persisted so a restart keeps the chosen model.
     model_override: Optional[dict[str, str]] = None
+    # Session-scoped /reasoning override ({"enabled": bool, "effort": str}; see
+    # sanitize_reasoning_override). Persisted so a restart keeps it, like model_override; it carries
+    # no credential, so rehydration restores it verbatim.
+    reasoning_override: Optional[dict[str, Any]] = None
     # Profile owning the bot that received this lane's traffic (``RoutingIdentity.transport_profile``,
     # "default" spelled out). The key namespace only says where the turn RUNS; after a restart this is
     # what says which bot may deliver to it. None = unknown (row predates the field, or standalone).
@@ -593,6 +615,9 @@ class SessionEntry:
         if self.model_override:
             # Defence-in-depth against an unsanitized dict stored directly.
             result["model_override"] = sanitize_model_override(self.model_override)
+        if self.reasoning_override:
+            # Same defence-in-depth: only the known-safe keys reach disk.
+            result["reasoning_override"] = sanitize_reasoning_override(self.reasoning_override)
         if self.prompt_pin:
             # Same defence-in-depth: routing JSON must never preserve malformed pin state.
             if pin := sanitize_prompt_pin(self.prompt_pin):
@@ -642,6 +667,7 @@ class SessionEntry:
             last_resume_marked_at=_parse_iso(data.get("last_resume_marked_at")),
             active_turn_token=token, active_turn_started_at=started_at,
             model_override=sanitize_model_override(data.get("model_override")),
+            reasoning_override=sanitize_reasoning_override(data.get("reasoning_override")),
             prompt_pin=sanitize_prompt_pin(data.get("prompt_pin")),
             transport_profile=transport_profile if isinstance(transport_profile, str) and transport_profile else None,
             **plain,
@@ -1379,6 +1405,35 @@ class SessionStore(
             entry = self._entries.get(session_key)
             return dict(entry.model_override) if entry and entry.model_override else None
 
+    def set_reasoning_override(self, session_key: str, override: Optional[dict[str, Any]]) -> bool:
+        """Persist (or clear, with ``None``) the /reasoning override; enabled/effort keys only.
+
+        True when the persisted copy now matches (written, or already so); False when the key
+        has no entry or the route moved under the write, so a clear caller can keep the clear
+        pending instead of letting the stale copy be rehydrated."""
+        from dataclasses import replace
+
+        cleaned = sanitize_reasoning_override(override)
+
+        def _prepare(entry):
+            if entry.reasoning_override == cleaned:
+                return "noop", None, None
+            return "write", replace(entry, reasoning_override=cleaned).to_dict(), None
+
+        def _publish(entry, _state):
+            entry.reasoning_override = cleaned
+            return True
+
+        # Published only after persistence, so a failed clear remains retryable.
+        return self._persist_entry_candidate(session_key, _prepare, _publish)
+
+    def get_reasoning_override(self, session_key: str) -> Optional[dict[str, Any]]:
+        """Return the persisted /reasoning override for *session_key*, if any."""
+        self._ensure_loaded()
+        with self._lock:
+            entry = self._entries.get(session_key)
+            return dict(entry.reasoning_override) if entry and entry.reasoning_override else None
+
     def reset_session(self, session_key: str, display_name: Optional[str] = None) -> Optional[SessionEntry]:
         """Force reset a session, creating a new session ID."""
         self._ensure_loaded()
@@ -1590,6 +1645,7 @@ class SessionStore(
                 new_entry, save = self._replace_route_locked(
                     session_key, old_entry, target_session_id, _now(),
                     display_name=old_entry.display_name, model_override=old_entry.model_override,
+                    reasoning_override=old_entry.reasoning_override,
                     yolo=old_entry.yolo,
                     prompt_pin=(
                         dict(old_entry.prompt_pin)

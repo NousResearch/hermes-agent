@@ -105,7 +105,8 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
     """No live swap while a turn streams (agent.switch_model() mutates fields the worker thread
     reads every iteration): stash the pick for the NEXT turn start. Selection guards run HERE (the
     only moment a confirm round-trip is possible; an unconfirmed stashed pick is dropped at turn
-    start) — on a warning nothing is stashed."""
+    start) — on a warning nothing is stashed. Returns ``(envelope, stashed)`` so the caller only
+    records a pick that was actually queued."""
     from hermes_cli.model_switch import resolve_persist_behavior
     # A persisting pick that writes a pinned key is refused NOW, not acked and dropped at turn start.
     # resolve_persist_behavior, not --global alone: persist_switch_by_default counts. Only the keys it
@@ -130,12 +131,12 @@ def _stash_pending_model_switch(rid, key, value, session, confirmed, parsed):
         guard_provider = pending_provider or (getattr(agent, "provider", "") or "").strip()
         pending_warning = _pending_switch_selection_warning(pending_model, guard_provider, agent)
         if pending_warning is not None:
-            return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False)
+            return _cfgset_model_ok(rid, key, pending_model, pending_warning, pending_warning, deferred=False), False
     # display_*: _session_info shows the user's pick while pending, not the live old model.
     session["pending_model_switch"] = {
         "raw": value, "confirm_expensive_model": confirmed,
         "display_model": pending_model, "display_provider": pending_provider}
-    return _cfgset_model_ok(rid, key, pending_model, deferred=True)
+    return _cfgset_model_ok(rid, key, pending_model, deferred=True), True
 
 
 def _cfgset_guarded(fn):
@@ -173,7 +174,19 @@ def _set_model(rid, params, key, value, session):
         # model. The stash crosses the boundary in the turn frame and the child's
         # turn thread applies it (_apply_pending_model_switch).
         if session.get("running") or session.get("_compute_host_active"):
-            return _stash_pending_model_switch(rid, key, value, session, confirmed, parsed_flags)
+            result, stashed = _stash_pending_model_switch(rid, key, value, session, confirmed, parsed_flags)
+            # Reap-safe: record only a pick that was actually queued. A guarded/unconfirmed
+            # pick is never queued; --once touches nothing; a queued global/reset clears the
+            # marker leg instead of leaving a stale pin for a reap before the turn starts.
+            if stashed and not parsed_flags.is_once:
+                from hermes_cli.model_switch import resolve_persist_behavior
+                persist_global = resolve_persist_behavior(
+                    parsed_flags.is_global, parsed_flags.is_session,
+                    is_once=parsed_flags.is_once, explicit_provider=parsed_flags.explicit_provider)
+                queued = {"value": getattr(parsed_flags, "model_input", "") or str(value).strip(),
+                          "scope": "global" if persist_global else "session"}
+                _record_model_pick_scope(session, queued, parsed_flags)
+            return result
         explicit_provider = parsed_flags.explicit_provider
         failed_agent_init = session.get("agent") is None and session.get("agent_error") is not None
         failed_ready = session.get("agent_ready") if failed_agent_init else None
@@ -198,6 +211,9 @@ def _set_model(rid, params, key, value, session):
                 return init_err
             with _session_profile_runtime_scope(session):
                 _persist_live_session_runtime(session)
+        # Reap-safe row marker, by scope: session stamps, global/reset clears, --once and
+        # an unconfirmed pick touch nothing.
+        _record_model_pick_scope(session, result, parsed_flags)
     else:
         # --once keeps its specific 5001; other sessionless model sets 4001 so
         # --global cannot persist profile defaults before session.create (#106397:
@@ -409,6 +425,7 @@ def _set_reasoning(rid, params, key, value, session):
     if scope == "global" or session is None:
         _write_config_key("agent.reasoning_effort", arg)
         if session is not None:
+            _clear_session_row_override(session, "reasoning")
             # /new is a full conversation boundary: session-scoped runtime overrides (/model, /reasoning,
             # /fast) do NOT carry forward — the fresh agent re-derives model/provider, reasoning, and
             # service tier from config.yaml (#48055, #23131). Session pins are cleared below so a rebuild
@@ -417,6 +434,7 @@ def _set_reasoning(rid, params, key, value, session):
             session.pop("create_reasoning_override", None)
     else:  # session-scoped like the gateway's `/reasoning <level>`; a menu pick must not rewrite the global
         session["create_reasoning_override"] = parsed
+        _persist_session_row_override(session, {"reasoning_config": parsed})
     if session and session.get("agent") is not None:
         session["agent"].reasoning_config = parsed
         _persist_live_session_runtime(session)

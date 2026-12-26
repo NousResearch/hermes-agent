@@ -138,7 +138,9 @@ describe('SettingsProfileScope', () => {
       )
     )
 
-    const { container } = render(<SettingsProfileScope badgeForProfile={name => (name === 'agent-4' ? '2 fb' : 'no fb')} />)
+    const { container } = render(
+      <SettingsProfileScope badgeForProfile={name => (name === 'agent-4' ? '2 fb' : 'no fb')} />
+    )
 
     expect(container.querySelector('[data-scope-mode="overflow"]')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Agent 1' })).toBeTruthy()

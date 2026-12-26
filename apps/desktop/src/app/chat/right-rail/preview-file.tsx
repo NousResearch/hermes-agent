@@ -87,8 +87,7 @@ const TONE_STYLES: Record<EmptyStateTone, { cube: string; primary: string }> = {
   },
   warning: {
     cube: 'text-ds-warning/70',
-    primary:
-      'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
+    primary: 'border-ds-warning/40 bg-ds-warning/10 text-ds-warning hover:bg-ds-warning/15'
   }
 }
 
@@ -812,8 +811,18 @@ async function runCoordinatedFileSave(options: {
   sessionId?: string
   source?: TextFileSource
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId, source } =
-    options
+  const {
+    baseline,
+    draftRef,
+    filePath,
+    filePathRef,
+    force,
+    saveScope,
+    saveScopeChangedMessage,
+    saveTarget,
+    sessionId,
+    source
+  } = options
   const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
   const startFileRenameSeq = getFileRenameSeq()
 
@@ -855,7 +864,10 @@ async function runCoordinatedFileSave(options: {
           return { kind: 'conflict' }
         }
       } catch (error) {
-        if (error instanceof FileRenamedDuringSaveError || (error instanceof Error && error.message === saveScopeChangedMessage)) {
+        if (
+          error instanceof FileRenamedDuringSaveError ||
+          (error instanceof Error && error.message === saveScopeChangedMessage)
+        ) {
           throw error
         }
         // Couldn't re-read for the check — fall through after re-checking owner and rename state.
@@ -910,7 +922,16 @@ function useInPlaceRenameReset(
   }, [filePath, reloadKey])
 }
 
-function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, sessionId, text, truncated }: {
+function PreviewTrailingActions({
+  canEdit,
+  filePath,
+  isMarkdown,
+  mode,
+  onEdit,
+  sessionId,
+  text,
+  truncated
+}: {
   canEdit: boolean
   filePath: string
   isMarkdown: boolean
@@ -947,7 +968,12 @@ function PreviewTrailingActions({ canEdit, filePath, isMarkdown, mode, onEdit, s
   )
 }
 
-function FilePreviewWarning({ target, state, onSelectRendered, showSource }: {
+function FilePreviewWarning({
+  target,
+  state,
+  onSelectRendered,
+  showSource
+}: {
   target: PreviewTarget
   state: LocalPreviewState
   onSelectRendered?: () => void
@@ -1001,7 +1027,12 @@ function PreviewNotice({ lossy, truncated }: Pick<LocalPreviewState, 'lossy' | '
 
 // Editing is only offered for whole, readable text within the save cap (8 MB) —
 // never images, binaries, files whose tail was truncated, or files that are not UTF-8.
-function canEditTextPreview(isText: boolean, isImage: boolean, blockedByTarget: boolean | undefined, state: LocalPreviewState) {
+function canEditTextPreview(
+  isText: boolean,
+  isImage: boolean,
+  blockedByTarget: boolean | undefined,
+  state: LocalPreviewState
+) {
   return (
     isText &&
     !isImage &&
@@ -1046,7 +1077,15 @@ async function loadOptionalFileDiff(filePath: string): Promise<string> {
   }
 }
 
-export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onClose, onSelectRendered, reloadKey, sessionId, target }: {
+export function LocalFilePreview({
+  autoReloadKey = 0,
+  initialSource = false,
+  onClose,
+  onSelectRendered,
+  reloadKey,
+  sessionId,
+  target
+}: {
   autoReloadKey?: number
   initialSource?: boolean
   onClose?: () => void
@@ -1095,7 +1134,16 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(
+    autoReloadKey,
+    filePath,
+    sessionId,
+    editingRef,
+    baselineRef,
+    setConflict,
+    setSelfReload,
+    readTextPreview
+  )
 
   useInPlaceRenameReset(
     filePath,

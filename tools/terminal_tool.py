@@ -43,6 +43,7 @@ from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
 from tools.context import acting_for_tid
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
@@ -1326,7 +1327,8 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
             "Use the approval prompt to allow it, or rephrase the command."
         )
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
-                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
+                                    **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {}),
+                                    **policy_stop_fields(approval)))
     desc = approval.get("description", "flagged as dangerous")
     if approval.get("user_approved"):
         return _ApprovalVerdict(

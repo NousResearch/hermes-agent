@@ -47,6 +47,7 @@ from approval.gate import check_execute_code_guard
 from browser.exec_workspace import UnshowableWorkspaceFile, WorkspaceSnapshot
 from tools.context import clear_current_thread_interrupt
 from tools.registry import tool_error
+from tools.results import policy_stop_fields
 
 logger = logging.getLogger(__name__)
 
@@ -1071,7 +1072,7 @@ def _exec_refusal(code: str, verdict: _CodeUrlVerdict,
                           "this call would run. Remove or fix that file and retry."), None
     if not guard.get("approved", False):
         return tool_error(guard.get("message") or "browser_exec blocked by approval guard.",
-                          user_summary=guard.get("user_summary")), None
+                          user_summary=guard.get("user_summary"), **policy_stop_fields(guard)), None
     if guard.get("user_approved"):  # a stale interrupt from the approval wait must not kill the approved run
         clear_current_thread_interrupt()
     # Configured decisions that review nothing (YOLO, mode off, cron/unattended policy, a session grant) stay as

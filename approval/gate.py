@@ -52,7 +52,7 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
 )
 from approval.gateway_wait import _await_gateway_decision
-from approval.policy_breaker import policy_denial_addendum
+from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -887,9 +887,9 @@ def _denied(message: str, *, pattern_key: str, description: str, outcome: str, n
             "user_summary": _user_summary(outcome, noun), **extra}
 
 
-def _blocked(message: str, *, pattern_key: str, description: str) -> dict:
+def _blocked(message: str, *, pattern_key: str, description: str, **extra) -> dict:
     """Non-interactive block (cron / -q / unattended / no-human): no consent keys."""
-    return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description}
+    return {"approved": False, "message": message, "pattern_key": pattern_key, "description": description, **extra}
 
 
 _FORK_DENIED = (
@@ -1128,8 +1128,7 @@ def _unattended_deny(command: str, ctx: _Unattended) -> dict | None:
 
     def block(subject: str, noun: str = "dangerous commands",
               advice: str = "Find an alternative approach that avoids this command.") -> dict:
-        return {"approved": False, "message": ctx.block_message(subject, noun=noun, advice=advice)
-                + policy_denial_addendum()}
+        return {"approved": False, **policy_denial(ctx.block_message(subject, noun=noun, advice=advice))}
 
     pending = _unapproved_findings(command, _is_permanently_approved)
     if pending is not None:
@@ -1658,7 +1657,7 @@ def _run_approval_gate(
                     advice="Find an alternative approach that avoids this action.")
             elif not message:
                 message = denial.block_message(subject, noun=noun, advice=advice)
-            return _blocked(message + policy_denial_addendum(), pattern_key=pattern_key, description=description)
+            return _blocked(**policy_denial(message), pattern_key=pattern_key, description=description)
         if any(ctx.name == "single_query" for ctx in contexts):
             # Keeps the single-query log line; the fail-closed branch below fires only
             # when no unattended context is active, and any deny already returned above.
@@ -1953,8 +1952,8 @@ def check_execute_code_guard(code: str | Callable[[], str], env_type: str, has_h
         [ctx for ctx in _unattended_contexts() if not (ctx.name == "unattended" and is_ask)])
     if denial is not None:
         return _denied(
-            f"BLOCKED: {tool} runs arbitrary local Python (including "
-            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail + policy_denial_addendum(),
+            **policy_denial(f"BLOCKED: {tool} runs arbitrary local Python (including "
+                            "subprocess calls that bypass shell-string approval checks). " + denial.exec_tail),
             pattern_key=pattern_key, description=description, outcome="blocked", noun="code",
         )
     if contexts:

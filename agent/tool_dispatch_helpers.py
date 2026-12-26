@@ -23,11 +23,11 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.compaction.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
@@ -125,7 +125,8 @@ def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
     paths = _context_pruned_argument_paths(tool_name, args)
     if not paths:
         return None
-    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths,
+            "executed": False}
 
 
 class _TerminalPostClaim:
@@ -176,7 +177,8 @@ def _worker_abandoned() -> bool:
 def _bound_post_claim(claim: _TerminalPostClaim):
     token = _worker_post_claim.set(claim)
     try:
-        yield
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
     finally:
         _worker_post_claim.reset(token)
 
@@ -209,6 +211,15 @@ def _release_post_claim() -> bool:
         return False
     _worker_post_claim.set(None)
     return True
+
+
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
 
 
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
@@ -571,24 +582,6 @@ def _extract_landed_file_mutation_paths(
     return landed or ([str(resolved)] if resolved else targets)
 
 
-def _extract_error_preview(result: Any, max_len: int = 180) -> str:
-    """One-line error summary of a tool result for footer display."""
-    text = _multimodal_text_summary(result) if result is not None else ""
-    # Handlers return {"success": false, "error": "..."}; the raw string wins if parse fails.
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                text = data["error"]
-        except Exception:
-            pass
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        text = text[: max_len - 1] + "…"
-    return text
-
-
 def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     """Shallow copy for trajectory saving: multimodal results become their text summary,
     image parts become ``[screenshot]``."""
@@ -680,7 +673,7 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
 def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
     """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
     output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
-    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
     if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None
@@ -803,7 +796,6 @@ __all__ = [
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
-    "_extract_error_preview",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
     "_extract_parallel_scope_path",

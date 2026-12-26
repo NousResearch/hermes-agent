@@ -70,7 +70,16 @@ export function useBusyInputMode({
         })
         .catch(() => {
           // A failed read must not strand busy Enter on an otherwise healthy socket.
-          if (!cancelled && attempts < 3) {retryTimer = setTimeout(load, 1000 * attempts)}
+          if (cancelled) {
+            return
+          }
+
+          if (attempts < 3) {
+            retryTimer = setTimeout(load, 1000 * attempts)
+          } else {
+            // Still unreadable: queue neither interrupts the turn nor drops the words.
+            setLoaded({ owner, connection, sessionId, mode: 'queue' })
+          }
         })
     }
 

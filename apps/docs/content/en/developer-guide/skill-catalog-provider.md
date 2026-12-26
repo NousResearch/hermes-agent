@@ -6,6 +6,10 @@ description: "Expose a plugin catalog in Skills with provider-owned consent and 
 
 # Plugin-served skill catalogs
 
+:::info[Outside the current Python SDK]
+`hermes_sdk` does not cover `ctx.register_skill_catalog`. A plugin that needs it stays on this native API, which is not deprecated. For other new Python plugins, use the [Python SDK](./plugins/sdk-guide.md).
+:::
+
 :::caution[Experimental]
 `ctx.register_skill_catalog` and `SkillCatalogProvider` are experimental, including their wire fields. Registration can return `None`. Both in-process plugins and `plugins.isolation: host` are supported.
 :::

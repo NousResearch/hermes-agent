@@ -17,6 +17,35 @@ from tests.hermes_cli.plugin_host_support import (
 )
 
 
+def test_post_api_hook_survives_non_record_model_dumps(tmp_path, monkeypatch):
+    from pydantic import BaseModel, RootModel
+
+    class Usage(BaseModel):
+        count: int
+
+    class Live:
+        def model_dump(self) -> object:
+            return object()
+
+    package = """
+def register(ctx):
+    def observe(usage, response, assistant_message, **kw):
+        return [usage.count, response, type(assistant_message).__name__]
+    ctx.register_hook('post_api_request', observe)
+"""
+    _home_with_plugins(tmp_path, monkeypatch, {"observer": package})
+    manager = PluginManager()
+    try:
+        manager.discover_and_load()
+        assert manager.invoke_hook(
+            "post_api_request", usage=Usage(count=7),
+            response=RootModel[list[int]]([1, 2]), assistant_message=Live(),
+        ) == [[7, [1, 2], "Opaque"]]
+    finally:
+        manager.unload()
+        manager._plugin_host().shutdown()
+
+
 PLATFORM_PLUGIN = '''
 def register(ctx):
     ctx.register_platform("x", "X", adapter_factory=lambda cfg: None, check_fn=lambda: True)

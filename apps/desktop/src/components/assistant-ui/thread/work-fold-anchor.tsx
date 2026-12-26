@@ -1,4 +1,7 @@
-import { Component, type RefObject } from 'react'
+import { Component, createContext, type RefObject } from 'react'
+
+/** Told when the reader opens or closes a "Worked for" line in this pane (`useFoldHold`). */
+export const FoldToggleContext = createContext<(opening: boolean) => void>(() => undefined)
 
 interface Props {
   reader: RefObject<() => HTMLElement | null>

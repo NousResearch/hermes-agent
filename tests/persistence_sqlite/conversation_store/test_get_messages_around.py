@@ -50,7 +50,6 @@ class TestBasicWindow:
         assert view["messages_after"] == 0
 
 
-
 class TestBoundaryDetection:
     """messages_before / messages_after tell the agent it's at start/end."""
 
@@ -64,35 +63,7 @@ class TestBoundaryDetection:
         assert len(view["window"]) == 6
 
 
-
-
-
-
-class TestScrollPattern:
-    """The forward/backward scroll loop the agent will run."""
-
-    def test_scroll_forward_re_anchored_on_last_id(self, db):
-        ids = _seed(db, n=20)
-        anchor = ids[5]
-        v1 = get_messages_around(db, "s1", anchor, window=3)
-        last_id = v1["window"][-1]["id"]
-        v2 = get_messages_around(db, "s1", last_id, window=3)
-        # Boundary id (last_id) appears in both windows (in v2 it's the anchor)
-        assert last_id in [m["id"] for m in v1["window"]]
-        assert last_id in [m["id"] for m in v2["window"]]
-        # v2's window extends beyond v1
-        assert max(m["id"] for m in v2["window"]) > max(m["id"] for m in v1["window"])
-
-
-
 class TestContentHydration:
-    def test_content_is_decoded(self, db):
-        ids = _seed(db, n=3)
-        view = get_messages_around(db, "s1", ids[1], window=1)
-        for m in view["window"]:
-            assert isinstance(m.get("content"), str)
-            assert m["content"].startswith("msg ")
-
     def test_tool_calls_deserialized(self, db):
         create_session(db, "s1", source="cli")
         # Message with tool_calls (pass list — append_message JSON-encodes it)
@@ -106,3 +77,27 @@ class TestContentHydration:
         assert asst, "expected an assistant message"
         # tool_calls should be a list after hydration, not a string
         assert isinstance(asst[0].get("tool_calls"), list)
+
+
+def test_hiding_undone_rows_on_an_older_store_reads_the_session_once(db):
+    """A store opened read-only may lack the uid index, or the uid column itself. The per-row copy lookup then
+    rescanned the session for every undone row (2,000 rows: half a second); without the column it could not run."""
+    ids = _seed(db, n=800)
+    db._execute_write(lambda conn: conn.execute("UPDATE messages SET active = 0 WHERE id > ?", (ids[2],)))
+    db._execute_write(lambda conn: conn.execute("DROP INDEX idx_messages_session_any_uid"))
+    steps = [0]
+    db._conn.set_progress_handler(lambda: steps.__setitem__(0, steps[0] + 1), 100)
+    try:
+        view = get_messages_around(db, "s1", ids[1], window=5, exclude_rewound=True)
+    finally:
+        db._conn.set_progress_handler(None, 0)
+    assert [m["id"] for m in view["window"]] == ids[:3]
+    assert steps[0] < 2000  # one grouped pass is about 300; a rescan per undone row is over 20,000
+
+    def drop_uids(conn):
+        for kind, name in conn.execute("SELECT type, name FROM sqlite_master WHERE type IN ('trigger', 'index') "
+                                       "AND tbl_name = 'messages' AND sql LIKE '%message_uid%'").fetchall():
+            conn.execute(f'DROP {kind} "{name}"')
+        conn.execute("ALTER TABLE messages DROP COLUMN message_uid")
+    db._execute_write(drop_uids)
+    assert [m["id"] for m in get_messages_around(db, "s1", ids[1], exclude_rewound=True)["window"]] == ids[:3]

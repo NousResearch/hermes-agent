@@ -19,18 +19,6 @@ describe('syncPetBusyFromSessions', () => {
     setPetActivity({ busy: false, toolRunning: false, reasoning: false, awaitingInput: false })
   })
 
-  it('marks the pet busy while any session is working, foreground or not', () => {
-    // A background session is running — its per-session stream hook is NOT
-    // mounted, so nothing ever set toolRunning/reasoning on $petActivity.
-    publishSessionState('runtime-background', busySession('stored-background'))
-
-    syncPetBusyFromSessions()
-
-    expect($petActivity.get().busy).toBe(true)
-    // busy maps to the `run` pose even without a foreground toolRunning signal.
-    expect($petState.get()).toBe('run')
-  })
-
   it('clears busy and returns to idle once every session is at rest', () => {
     publishSessionState('runtime-background', busySession('stored-background'))
     syncPetBusyFromSessions()

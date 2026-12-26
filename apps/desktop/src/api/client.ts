@@ -106,7 +106,19 @@ const ATTACH_REQUIRED = new Set([
 // A branch is a CAS mutation on the PARENT: an un-attached parent (right-click on a sidebar row
 // that was never opened) has no cached revision, so attach it first to learn one. Move to project
 // (`session_key`) is the same CAS mutation on a sidebar row.
-const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
+const PARENT_ATTACH_REQUIRED = new Set([
+  'session.branch',
+  'session.branch_stored',
+  'session.branch_whole',
+  'session.workspace.move'
+])
+
+// Distinguishes an omitted (launch-profile) route from an explicit `'default'` profile:
+// `canonicalSessionKey` folds both into `'default'`, which would collide when the same
+// segment id exists in both a named launch profile and the explicit `'default'` profile.
+function resumedOwnerKey(sessionId: string, profile: unknown): string {
+  return JSON.stringify([typeof profile === 'string' && profile ? profile : '', sessionId])
+}
 
 // Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
 // (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
@@ -259,10 +271,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the
         // authority records as skipped; `clarify.respond` refuses a missing field.
+        // A batched schedule card's allow carries the jobs it kept (`include`); without it the
+        // gateway saves every job on the card. preparePromptResponse drops it for any other prompt.
         const answer =
           kind === 'clarify'
             ? { answer: typeof result.answer === 'string' ? result.answer : '' }
-            : { choice: result.choice }
+            : { choice: result.choice, ...(Array.isArray(result.include) ? { include: result.include } : {}) }
 
         void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
           this.recoverCanonicalPrompt(id, sid, profile, generation)
@@ -473,7 +487,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const profile =
       typeof named === 'string' && named ? named : replayOwner?.sessionId === sid ? replayOwner.profile : previous
 
-    this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    if (typeof params.profile === 'string' && params.profile) {
+      this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
+    }
 
     if (typeof snapshot.info?.profile_id === 'string') {
       this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
@@ -945,7 +961,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
 
       if (method === 'session.resume') {
-        this.rememberResumedOwner(params, settled as { session_id?: unknown })
+        this.rememberResumedOwner(params, prepared.profile, settled as { session_id?: unknown })
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
@@ -1053,10 +1069,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
   ): Record<string, unknown> {
     const key = canonicalSessionKey(stop.sessionId, stop.profile)
     const sessionId = routed.session_id
-
+    const resumedOwner =
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, stop.params.profile)) ??
+      this.resumedAs.get(resumedOwnerKey(stop.sessionId, routed.profile))
     if (
       canonicalProfile(routed.profile) !== stop.profile ||
-      (sessionId !== stop.sessionId && sessionId !== this.resumedAs.get(key))
+      (sessionId !== stop.sessionId && sessionId !== resumedOwner)
     ) {
       throw new Error('The Stop target changed during the reconnect; press Stop again')
     }
@@ -1149,26 +1167,75 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  private rememberResumedOwner(params: Record<string, unknown>, settled: { session_id?: unknown }): void {
+  private rememberResumedOwner(
+    params: Record<string, unknown>,
+    resolvedProfile: unknown,
+    settled: { session_id?: unknown }
+  ): void {
     const requested = params.session_id
     const owner = settled.session_id
 
-    if (typeof requested === 'string' && typeof owner === 'string' && owner && owner !== requested) {
-      this.resumedAs.set(canonicalSessionKey(requested, params.profile), owner)
+    if (typeof requested !== 'string' || typeof owner !== 'string' || !owner || owner === requested) {
+      return
+    }
+
+    const requestedKey = resumedOwnerKey(requested, params.profile)
+    this.resumedAs.set(requestedKey, owner)
+
+    if (typeof resolvedProfile === 'string' && resolvedProfile) {
+      const resolvedKey = resumedOwnerKey(requested, resolvedProfile)
+      const explicitRequest = typeof params.profile === 'string' && params.profile !== ''
+
+      // Never let an implicit (no-profile) resume overwrite a mapping learned for an explicit profile.
+      if (resolvedKey !== requestedKey && (explicitRequest || !this.resumedAs.has(resolvedKey))) {
+        this.resumedAs.set(resolvedKey, owner)
+      }
     }
   }
 
   private isAttached(sessionId: string, profile: unknown): boolean {
-    const key = canonicalSessionKey(sessionId, profile)
+    const key = resumedOwnerKey(sessionId, profile)
 
     return this.attached.has(key) || this.resumedAs.has(key)
+  }
+
+  // The gateway stops counting this socket as watching an archived chat: using it again has to resume it first.
+  private forgetAttachment(sessionId: string, profile: unknown): void {
+    this.attached.delete(resumedOwnerKey(sessionId, profile))
+
+    if (canonicalProfile(profile) === 'default') {
+      this.attached.delete(resumedOwnerKey(sessionId, undefined))
+    }
+
+    for (const [segment, owner] of this.resumedAs) {
+      if (owner === sessionId) { this.resumedAs.delete(segment) }
+    }
   }
 
   // Resume the session (and, for branch-like methods, its parent) on THIS socket before a
   // method that needs an authority subscription here. Returns the params to send: a session
   // named by a transcript segment is addressed by the owner id its resume returned.
-  private attachParent(method: string, params: Record<string, unknown>): unknown {
-    return PARENT_ATTACH_REQUIRED.has(method) ? (params.parent_session_id ?? params.session_id ?? params.session_key) : null
+  private attachParentKey(
+    method: string,
+    params: Record<string, unknown>
+  ): 'parent_session_id' | 'session_id' | 'session_key' | null {
+    if (!PARENT_ATTACH_REQUIRED.has(method)) {
+      return null
+    }
+
+    for (const key of ['parent_session_id', 'session_id', 'session_key'] as const) {
+      if (typeof params[key] === 'string' && params[key]) {
+        return key
+      }
+    }
+
+    return null
+  }
+
+  private attachParent(method: string, params: Record<string, unknown>): string | null {
+    const key = this.attachParentKey(method, params)
+
+    return key ? (params[key] as string) : null
   }
 
   private needsAttach(method: string, params: Record<string, unknown>): boolean {
@@ -1177,18 +1244,35 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     return Boolean(
       (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
-        (typeof parent === 'string' && parent && !this.isAttached(parent, params.profile))
+        (parent && !this.isAttached(parent, params.profile))
     )
   }
 
   // A session named by a transcript segment is addressed by the owner id its resume returned.
   private attachedParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    const owner =
-      sid && ATTACH_REQUIRED.has(method) ? this.resumedAs.get(canonicalSessionKey(sid, params.profile)) : undefined
+    if (sid && ATTACH_REQUIRED.has(method)) {
+      const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
-    return owner ? { ...params, session_id: owner } : params
+      if (owner) {
+        next = { ...next, session_id: owner }
+      }
+    }
+
+    const parentKey = this.attachParentKey(method, next)
+
+    if (parentKey) {
+      const parent = next[parentKey] as string
+      const owner = this.resumedAs.get(resumedOwnerKey(parent, params.profile))
+
+      if (owner) {
+        next = { ...next, [parentKey]: owner }
+      }
+    }
+
+    return next
   }
 
   private async attachForRequest(
@@ -1238,7 +1322,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const sid = settled.session_id
 
     if (sid) {
-      this.attached.add(canonicalSessionKey(sid, profile))
+      this.attached.add(resumedOwnerKey(sid, profile))
+
+      if (profile === undefined) {
+        this.attached.add(resumedOwnerKey(sid, 'default'))
+      }
       this.rememberSessionProfile(sid, profile)
       this.runningAtAttach.set(
         canonicalSessionKey(sid, profile),
@@ -1344,6 +1432,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
         if (typeof id === 'string') {
           this.deliveredPrompts.delete(id)
         }
+      } else if ((event.type as string) === 'session.updated' && event.session_id &&
+          (event.payload as { archived?: unknown } | undefined)?.archived === true) {
+        this.forgetAttachment(event.session_id, this.eventRoutes.get(event))
       }
     })
   }

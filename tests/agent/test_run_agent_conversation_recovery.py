@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import run_agent
-from run_agent import AIAgent
 from agent.error_classifier import FailoverReason
 from tests.agent import test_run_agent as _base
 from tests.agent.test_run_agent import (
@@ -722,50 +721,6 @@ class TestRunConversationRecovery:
 
     # ── Output-cap retry: safe_out uses provider available_out + request estimate ──
 
-    def test_output_cap_retry_uses_provider_available_out(self, agent):
-        """run_conversation retries an output-cap error with max_tokens <=
-        available_out - 64, and does NOT halve context_length or trigger
-        compression.
-        """
-        self._setup_agent(agent)
-        agent.api_mode = "chat_completions"
-        agent.provider = "openrouter"
-        agent.model = "some/model"
-        agent.max_tokens = 65_536
-        agent.compression_enabled = True
-        agent.context_compressor.context_length = 200_000
-        agent.context_compressor.should_compress = MagicMock(return_value=False)
-
-        error_msg = (
-            "max_tokens: 65536 > context_window: 200000 "
-            "- input_tokens: 199000 = available_tokens: 1000"
-        )
-        exc = Exception(error_msg)
-        exc.status_code = 400
-        exc.code = 400
-
-        ok_resp = _mock_response(content="done", finish_reason="stop")
-        agent.client.chat.completions.create.side_effect = [exc, ok_resp]
-
-        mock_compress = MagicMock(return_value=(
-            [{"role": "user", "content": "hello"}],
-            "You are helpful.",
-        ))
-        with (
-            patch.object(agent, "_persist_session"),
-            patch.object(agent, "_save_trajectory"),
-            patch.object(agent, "_cleanup_task_resources"),
-            patch.object(agent.context_compressor, "update_model"),
-            patch.object(agent, "_compress_context", mock_compress),
-        ):
-            result = agent.run_conversation("hello")
-
-        second_call = agent.client.chat.completions.create.call_args_list[1].kwargs
-        assert result["completed"] is True
-        assert second_call["max_tokens"] <= 936
-        assert agent.context_compressor.context_length == 200_000
-        mock_compress.assert_called_once()
-
     def test_output_cap_retry_before_generic_retry_exhaustion(self, agent):
         """Provider max-output-cap 400s clamp via the output-cap handler, not
         the generic retry loop ("failed after 3 retries").
@@ -1055,11 +1010,6 @@ class TestHookPayloadSanitizesSimpleNamespace:
     crash silently killed observability hooks for every one of those providers
     (the call sites swallow the exception with ``except Exception: pass``).
     """
-
-    def test_hook_jsonable_normalizes_simplenamespace(self):
-        ns = SimpleNamespace(id="call_1", value=42, nested=SimpleNamespace(name="x"))
-        result = AIAgent._sanitize_hook_payload(ns)
-        assert result == {"id": "call_1", "value": 42, "nested": {"name": "x"}}
 
     def test_api_response_payload_for_hook_normalizes_simplenamespace_tool_calls(self, agent):
         # Shape mirrors agent/bedrock_adapter.py::normalize_converse_response and

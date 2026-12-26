@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.auxiliary_client import AuxiliaryExplicitCancellation
+from agent.context_compressor_prune import unfinished_outcome
 from session_rules.turns import tool_call_id_variants, tool_result_id_variants
 
 if TYPE_CHECKING:
@@ -16,13 +17,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
-    """Return whether an inspectable callable accepts ``name`` as a keyword."""
+def accepts_keyword_argument(callable_obj: Any, name: str, *, explicit: bool = False, positional: int = 0) -> bool:
+    """Return whether an inspectable callable accepts ``name`` as a keyword beside ``positional`` leading arguments."""
     try:
-        parameters = inspect.signature(callable_obj).parameters
+        signature = inspect.signature(callable_obj)
+        taken = signature.bind_partial(*[None] * positional).arguments
     except (TypeError, ValueError):
         return False
-    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+    parameters = signature.parameters
+    if name in taken:
+        return False
+    if not explicit and any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
         return True
     parameter = parameters.get(name)
     return parameter is not None and parameter.kind in (
@@ -159,15 +164,20 @@ def render_tool_call_for_summary(tc: Any, render_args: Callable[[Any], str], ind
 def format_tool_result_for_summary(
     msg: dict[str, Any], call_index: dict[str, tuple[int, str]], content: str,
 ) -> str:
-    """Format a tool result record using ``#N <name>`` when its call ID pairs with an indexed call."""
+    """Format a tool result record using ``#N <name>`` when its call ID pairs with an indexed call. The row's
+    ``effect_disposition`` never reaches the summarizer, so an unfinished call states it in words."""
     call_id = str(msg.get("tool_call_id") or "")
     name = str(msg.get("name") or msg.get("tool_name") or "")
     matched = next((call_index[v] for v in tool_result_id_variants(call_id) if v in call_index), None)
+    call_name = ""
     if matched is not None:
         num, call_name = matched
         label = f"#{num} {name or call_name}".rstrip()
     else:
         label = f"{call_id} {name}".strip()
+    disposition = msg.get("effect_disposition")
+    if disposition and (outcome := unfinished_outcome(name or call_name, content, disposition)) and outcome not in content:
+        content += f"\n[{outcome}]"
     return f"[TOOL RESULT {label}]: {content}"
 
 

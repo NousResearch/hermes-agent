@@ -815,8 +815,9 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     staged = stamp_message_timestamp({"role": "user", "content": text})
     if display_kind:
         staged["display_kind"] = display_kind
-    if accept_metadata or display_metadata:
-        staged["display_metadata"] = {**(accept_metadata or {}), **(display_metadata or {})}
+    from session_rules.display_kinds import declare_user_presentation
+    if metadata := declare_user_presentation(display_kind, {**(accept_metadata or {}), **(display_metadata or {})}):
+        staged["display_metadata"] = metadata
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return None
@@ -958,6 +959,9 @@ def _rewind_active_session_history(
     session["history"] = installed
     session["history_version"] = int(session.get("history_version", 0)) + 1
     agent = session.get("agent")
+    if session_key:  # the removed turn may hold the result an "unchanged" stub points at
+        from agent.tool_guardrails import _reset_read_dedup_caches
+        _reset_read_dedup_caches(session_key, session_id=getattr(agent, "session_id", None) or session_key)
     if agent is not None:
         agent._session_messages = installed
         if hasattr(agent, "_last_flushed_db_idx"):

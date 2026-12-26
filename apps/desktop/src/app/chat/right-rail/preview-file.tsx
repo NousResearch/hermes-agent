@@ -1118,8 +1118,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // never re-renders this (large) component — `dirty` is the only render-worthy
   // signal and it flips just once when crossing the clean↔dirty boundary.
   // `selfReload` re-runs the load after a save without the parent.
-  // A draft parked in the store (this body unmounted while dirty: session
-  // switch, tab eviction) comes back on mount instead of being lost.
+  // A draft parked when this body unmounted dirty (session switch, tab eviction) comes back on mount.
   const [restored] = useState(() => restoredDraft(tabId))
   const [editing, setEditing] = useState(restored.editing)
   const editingRef = useRef(editing)
@@ -1318,16 +1317,20 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
   // triggers a single re-render at most.
   // Mirrored into the store (a Map write, no render) so an unmount at any
   // moment keeps the latest text and the disk text it is compared against.
+  // While a save is writing, the old baseline is about to leave the disk, so
+  // text undone back to it is still an edit to keep.
+  const savingRef = useRef(false)
+
   const parkDraft = useCallback(() => {
     const { current: draft } = draftRef
     const { current: baseline } = baselineRef
-    setPreviewDraft(tabId, draft === baseline ? null : { baseline, draft, scope: editorScopeRef.current })
+    setPreviewDraft(tabId, draft === baseline && !savingRef.current ? null : { baseline, draft, scope: editorScopeRef.current })
   }, [tabId])
 
   const handleEditorChange = useCallback(
     (value: string) => {
       draftRef.current = value
-      const next = value !== baselineRef.current
+      const next = savingRef.current || value !== baselineRef.current
       setDirty(prev => (prev === next ? prev : next))
       parkDraft()
     },
@@ -1427,6 +1430,7 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
     }
 
     setSaving(true)
+    savingRef.current = true
     renameAbortErrorRef.current = false
     setSaveError(null)
 
@@ -1462,24 +1466,12 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
       }
 
       baselineRef.current = outcome.writtenDraft
-
-      // This body may have unmounted while the write ran: settle the stored draft
-      // as it is now, and leave one the user has since discarded gone.
-      const parked = previewDraft(tabId)
-
-      if (parked) {
-        const saved = parked.draft === outcome.writtenDraft
-        setPreviewDraft(tabId, saved ? null : { ...parked, baseline: outcome.writtenDraft })
-      }
-
       setConflict(false)
       notifyWorkspaceChanged()
 
       // Keep the editor open and dirty if the user typed additional edits while
       // the write request was in flight, so those keystrokes are never dropped.
-      if (draftRef.current !== outcome.writtenDraft) {
-        setDirty(true)
-      } else {
+      if (draftRef.current === outcome.writtenDraft) {
         // At once: a key pressed before a scheduled close would still reach the editor and go down with it.
         closedByThisSave = true
         flushSync(() => {
@@ -1494,8 +1486,19 @@ export function LocalFilePreview({ autoReloadKey = 0, initialSource = false, onC
 
       setSaveError(error instanceof Error ? error.message : String(error))
     } finally {
+      savingRef.current = false
       setSaving(false)
       setWritingPath(path => (path === savePath ? null : path))
+      setDirty(draftRef.current !== baselineRef.current)
+
+      // This body may have unmounted while the write ran: settle the stored draft
+      // as it is now, and leave one the user has since discarded gone.
+      const parked = previewDraft(tabId)
+
+      if (parked) {
+        const baseline = baselineRef.current
+        setPreviewDraft(tabId, parked.draft === baseline ? null : { ...parked, baseline })
+      }
 
       // Cancel came first: what is on disk now is only known from a new read.
       if (!closedByThisSave && closedMeanwhile()) {

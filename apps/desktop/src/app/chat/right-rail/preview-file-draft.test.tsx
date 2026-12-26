@@ -197,3 +197,31 @@ it('checks a remote file before saving a draft restored while it was unreadable'
   fireEvent.click(screen.getByRole('button', { name: /Save/ }))
   await waitFor(() => expect(writes).toEqual([expect.objectContaining({ content: 'b\r\n', exact: true })]))
 })
+
+it.each(['saved', 'failed'])('keeps text undone to the original while a save is running (write %s)', async result => {
+  let finish = () => undefined as void
+  const write = new Promise<void>((resolve, reject) => {
+    finish = () => (result === 'saved' ? resolve() : reject(new Error('disk full')))
+  })
+  Object.assign(window.hermesDesktop, { writeTextFile: () => write.then(() => ({ path: target.path })) })
+  openPreview(target)
+  const view = render(<LocalFilePreview reloadKey={0} tabId={TAB} target={target} />)
+  await typeDraft(view.container, 'new text')
+  fireEvent.click(screen.getByRole('button', { name: /Save/ }))
+  await act(async () => undefined)
+
+  const editor = EditorView.findFromDOM(view.container.querySelector('.cm-content')!)!
+  act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: 'on disk' } }))
+
+  // Closing the tab mid-save asks; a chat switch mid-save keeps the text.
+  closeRightRailTab(TAB)
+  expect($pendingPreviewDiscards.get()).toEqual([TAB])
+  view.unmount()
+  await act(async () => finish())
+
+  // Saved: the disk holds 'new text', so the undone text is an unsaved edit.
+  // Failed: the disk still holds that text, so nothing is left to save.
+  expect(previewDraft(TAB)).toEqual(
+    result === 'saved' ? expect.objectContaining({ baseline: 'new text', draft: 'on disk' }) : undefined
+  )
+})

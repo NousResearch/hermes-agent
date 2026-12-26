@@ -150,13 +150,17 @@ def scoped_turn_actor(event: Any, turn: Any) -> Iterator[None]:
 
 
 @contextmanager
-def scoped_session_key(session_key: str) -> Iterator[None]:
+def scoped_session_key(session_key: str, *, profile: str | None = None) -> Iterator[None]:
     """Bind only the route key of the session a call works for (a hook fired for it outside its
-    turn) and restore the prior value on exit; never touches ``os.environ``."""
+    turn), and its *profile* when given, and restore the prior values on exit; never touches
+    ``os.environ``."""
     token = _SESSION_KEY.set(session_key)
+    profile_token = None if profile is None else _SESSION_PROFILE.set(profile)
     try:
         yield
     finally:
+        if profile_token is not None:
+            _SESSION_PROFILE.reset(profile_token)
         _SESSION_KEY.reset(token)
 
 

@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
 from hermes_cli.goals import rotation
+from hermes_cli.goals.gate_backend import GateNotRun, GateSandbox, freeze_workspace, gate_target
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
@@ -447,28 +448,6 @@ def freeze_digest(path: str, cwd: Optional[str], *, adding: bool = False) -> str
     return h.hexdigest()
 
 
-def _gate_workspace() -> tuple[Optional[str], Optional[str]]:
-    """``(cwd, refusal)`` for this check's gates. A multi-session backend's process directory is not
-    the session's project, so gates run in the scoped session workspace (#125369). A declared
-    workspace that is not a directory on this host (deleted, remote, container) is a refusal: a
-    relative gate run anywhere else would check a different project and could pass a failing goal,
-    and no agent turn can fix it, so the caller pauses instead of retrying.
-    No declared workspace keeps the classic resolution (TERMINAL_CWD, else the launch directory)."""
-    from agent.runtime_cwd import resolve_agent_cwd, scoped_session_cwd
-
-    declared = scoped_session_cwd()
-    if declared:
-        path = Path(declared).expanduser()
-        if path.is_dir():
-            return str(path), None
-        return None, (f"the session workspace {declared} is not a directory on this host, "
-                      "and running gates anywhere else would check a different project")
-    try:
-        return str(resolve_agent_cwd()), None
-    except OSError:
-        return None, None  # deleted launch directory: subprocess reports it per gate
-
-
 @contextlib.contextmanager
 def _gate_env(gate: GoalGate):
     """``None`` (inherit) for a plain gate. A frozen gate gets a fresh private
@@ -487,9 +466,14 @@ def _gate_env(gate: GoalGate):
                                    extra={"PYTHONPYCACHEPREFIX": cache})
 
 
-def run_gate(gate: GoalGate, *, cwd: Optional[str] = None) -> tuple[bool, int, str]:
-    """Run one gate through the shell. Returns ``(passed, exit_code, output_tail)``; a timeout kills
-    the process and counts as exit code -1."""
+def run_gate(gate: GoalGate, *, cwd: Optional[str] = None,
+             sandbox: Optional[GateSandbox] = None) -> tuple[bool, int, str]:
+    """Run one gate through the shell, in ``sandbox`` when given. Returns ``(passed, exit_code,
+    output_tail)``; a timeout kills the process and counts as exit code -1."""
+    if sandbox is not None:
+        passed, code, output = sandbox.run(
+            gate.command, timeout=max(1, int(gate.timeout_seconds)), private_pycache=bool(gate.frozen))
+        return passed, code, output[-_GATE_OUTPUT_TAIL_CHARS:]
     try:
         # Inside the try: a cache dir that cannot be made or removed (full disk, unwritable scratch)
         # is a failed gate the loop reports, not an exception that ends the goal check.
@@ -1491,7 +1475,7 @@ class GoalManager:
             raise ValueError("gate command is empty")
         frozen: dict[str, str] = {}
         if freeze:
-            cwd, refusal = _gate_workspace()
+            cwd, refusal, _ = freeze_workspace(self.session_id, freeze)
             if refusal:
                 raise ValueError(f"cannot freeze: {refusal}")
             for path in freeze:
@@ -1534,6 +1518,13 @@ class GoalManager:
             lines.append(f"- {i}. $ {g.command}{lock}{status}")
         return "\n".join(lines)
 
+    def _pause_gates_not_run(self, why: str) -> dict[str, Any]:
+        return self._pause_decision(
+            f"quality gates not run: {why}", "gate_failed", f"gates not run: {why}",
+            f"⏸ Goal paused — quality gates not run: {why}. Fix the workspace or "
+            f"/goal gate remove the gates, then /goal resume.",
+        )
+
     def _check_gates(self) -> Optional[dict[str, Any]]:
         """Run quality gates in order; return a decision dict on failure.
 
@@ -1547,13 +1538,9 @@ class GoalManager:
         if state is None or not state.gates:
             return None
 
-        gate_cwd, refusal = _gate_workspace()
+        gate_cwd, refusal, sandbox = gate_target(self.session_id, frozen=[p for g in state.gates for p in g.frozen])
         if refusal:
-            return self._pause_decision(
-                f"quality gates not run: {refusal}", "gate_failed", f"gates not run: {refusal}",
-                f"⏸ Goal paused — quality gates not run: {refusal}. Fix the workspace or "
-                f"/goal gate remove the gates, then /goal resume.",
-            )
+            return self._pause_gates_not_run(refusal)
         for gate in state.gates:
             changed = gate.changed_frozen_paths(gate_cwd)
             if changed:
@@ -1563,7 +1550,10 @@ class GoalManager:
                     "Restore them exactly (for example `git checkout -- <path>`); this gate cannot pass "
                     "while a file it freezes differs. Fix the code under test, not the check.]")
             else:
-                passed, exit_code, tail = run_gate(gate, cwd=gate_cwd)
+                try:
+                    passed, exit_code, tail = run_gate(gate, cwd=gate_cwd, sandbox=sandbox)
+                except GateNotRun as exc:  # no verdict on the work: no retry used, no agent turn asked for
+                    return self._pause_gates_not_run(str(exc))
                 # Re-check after the run: catches a frozen file left changed by the time the
                 # command exits. A swap restored before exit is not caught (that needs a snapshot).
                 changed = gate.changed_frozen_paths(gate_cwd) if passed else []

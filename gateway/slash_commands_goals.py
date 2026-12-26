@@ -55,12 +55,14 @@ class GatewayGoalCommandsMixin:
                 return t("gateway.goal.gate_add_admin_only")
             return None
 
-        def dispatch():
-            return dispatch_goal_command(
-                mgr, event.get_command_args() or "", authorize_gate=authorize_gate,
-                render=lambda key, default, **values: t(key, **values),
-                last_user_message=last_user_message_from_db(getattr(mgr, "session_id", None)),
-            )
+        def dispatch():  # bound as the post-turn check is: ``--freeze`` reads the folder the gate will run in
+            from gateway.session_commands import goal_workspace
+            with goal_workspace(self, event.source, mgr.session_id):
+                return dispatch_goal_command(
+                    mgr, event.get_command_args() or "", authorize_gate=authorize_gate,
+                    render=lambda key, default, **values: t(key, **values),
+                    last_user_message=last_user_message_from_db(getattr(mgr, "session_id", None)),
+                )
 
         # Drafting resolves profile-scoped credentials. Keep ContextVars across the
         # executor hop; manager I/O must also stay off the messaging event loop.

@@ -969,4 +969,12 @@ export interface Translations {
     installed: (title: string) => string;
     installFailed: (title: string) => string;
   };
+
+  // ── Chat page: mobile input overlay ──
+  chatPage: {
+    mobileOverlay: {
+      placeholder: string;
+      ariaLabel: string;
+    };
+  };
 }

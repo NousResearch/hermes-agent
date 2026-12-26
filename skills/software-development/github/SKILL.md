@@ -46,8 +46,16 @@ Supporting assets: `scripts/gh-env.sh` + `scripts/git-credential-token.py`
   claim merged without verifying `state,mergedAt`.
 - Read full context before writing: `gh issue view --comments` /
   `gh pr view --comments` — decisions live in threads, not titles.
-- Sweep for duplicates before creating anything:
-  `gh pr list --search` / `gh issue list --search`.
+- Before opening an issue or PR, search the target repository for related work
+  using two or three short queries: an exact error, command, or config key; the
+  behavior or component name; and a synonym if needed. Search issues and PRs
+  separately, including closed issues and merged PRs:
+  `gh search issues --repo OWNER/REPO 'QUERY' --limit 8` and
+  `gh search prs --repo OWNER/REPO 'QUERY' --limit 8` (omit `--state`).
+  Use `in:title` if results are noisy; broaden the query if it comes back empty.
+  Read the strongest matches and check the current default branch before
+  deciding a change is missing. If existing work covers the request, use that
+  thread instead of opening a duplicate.
 
 ## Verification
 

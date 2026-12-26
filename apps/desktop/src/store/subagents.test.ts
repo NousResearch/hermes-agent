@@ -479,9 +479,7 @@ describe('subagent store', () => {
 
         done('d2', 'failed', { summary: 'Done 2' })
         pruneFinishedSessionSubagents('owner')
-        expect(
-          ($settledSubagentsBySession.get().owner ?? []).map(o => [o.delegationId, o.status])
-        ).toEqual([
+        expect(($settledSubagentsBySession.get().owner ?? []).map(o => [o.delegationId, o.status])).toEqual([
           ['d1', 'completed'],
           ['d2', 'failed']
         ])

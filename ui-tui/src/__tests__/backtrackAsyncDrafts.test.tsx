@@ -87,9 +87,12 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
     } as any)
 
     useInputHandlers({
-      actions: { sys }, composer, gateway: { gw },
+      actions: { sys },
+      composer,
+      gateway: { gw },
       terminal: { hasSelection: false, scrollRef: { current: null }, scrollWithSelection, stdout },
-      voice: { recordKey: 'ctrl+b' }, wheelStep: 3
+      voice: { recordKey: 'ctrl+b' },
+      wheelStep: 3
     } as any)
 
     return <Text>composer</Text>
@@ -103,7 +106,14 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
   const slash = createSlashHandler({
     slashFlightRef: { current: 0 },
     gateway: { gw, rpc: gw.request },
-    transcript: { page: vi.fn(), panel: vi.fn(), send, sys, setHistoryItems: vi.fn(), trimLastExchange: (i: unknown[]) => i },
+    transcript: {
+      page: vi.fn(),
+      panel: vi.fn(),
+      send,
+      sys,
+      setHistoryItems: vi.fn(),
+      trimLastExchange: (i: unknown[]) => i
+    },
     local: { getHistoryItems: () => [], getLastUserMsg: () => '', maybeWarn: vi.fn() },
     session: { newSession: vi.fn(), resumeById: vi.fn() },
     composer: {
@@ -129,7 +139,10 @@ describe('a browse paste still resolving belongs to the draft it was typed into'
     const releases: Array<() => void> = []
 
     vi.mocked(stageImagePath).mockImplementation(
-      () => new Promise(done => releases.push(() => done({ mime: 'image/png', name: 'shot.png', path: '/cache/shot.png' }) as any))
+      () =>
+        new Promise(done =>
+          releases.push(() => done({ mime: 'image/png', name: 'shot.png', path: '/cache/shot.png' }) as any)
+        )
     )
 
     return releases
@@ -293,64 +306,76 @@ describe('an armed edit through the real submit path', () => {
     expect(composer().refs.inputGeneration.current).toBeGreaterThan(generation)
   })
 
-  it.each(['send', 'images only', 'cancel', 'continue', 'scroll'])('Enter during restore respects the draft action: %s', async mode => {
-    const releases: Array<() => void> = []
-    const shouldSend = mode === 'send' || mode === 'images only' || mode === 'scroll'
-    const caption = mode === 'images only' ? 'What do you see in this image?' : 'question'
-    const content = `${caption}\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
+  it.each(['send', 'images only', 'cancel', 'continue', 'scroll'])(
+    'Enter during restore respects the draft action: %s',
+    async mode => {
+      const releases: Array<() => void> = []
+      const shouldSend = mode === 'send' || mode === 'images only' || mode === 'scroll'
+      const caption = mode === 'images only' ? 'What do you see in this image?' : 'question'
+      const content = `${caption}\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
 
-    vi.mocked(stageImagePath).mockImplementation(path => new Promise(done => releases.push(() => done(staged(path) as any))))
-    const { composer, gw, scrollWithSelection, send, slash, stdin, submit } = mount(async method => method === 'session.resume'
-      ? { ...resume, messages: [{ role: 'user', content, row_id: 11 }] }
-      : { session_id: 'A', operation: 'rewind', revision: 8, execution_generation: 4, rewound_count: 2 })
+      vi.mocked(stageImagePath).mockImplementation(
+        path => new Promise(done => releases.push(() => done(staged(path) as any)))
+      )
+      const { composer, gw, scrollWithSelection, send, slash, stdin, submit } = mount(async method =>
+        method === 'session.resume'
+          ? { ...resume, messages: [{ role: 'user', content, row_id: 11 }] }
+          : { session_id: 'A', operation: 'rewind', revision: 8, execution_generation: 4, rewound_count: 2 }
+      )
 
-    slash('/rewind')
-    await settle()
-    const browse = $overlayState.get().rewind!
-
-    resetOverlayState()
-    browse.onEdit(browse.targets[0]!)
-    await settle()
-    expect(composer().state.input).toBe(mode === 'images only' ? '' : 'question')
-    if (mode === 'continue') {
-      composer().actions.setInput('question\\')
+      slash('/rewind')
       await settle()
-      await submit().submit(composer().state.input)
+      const browse = $overlayState.get().rewind!
+
+      resetOverlayState()
+      browse.onEdit(browse.targets[0]!)
       await settle()
-      expect(composer().state.inputBuf).toEqual(['question'])
-    } else {
-      await submit().submit(composer().state.input)
-    }
+      expect(composer().state.input).toBe(mode === 'images only' ? '' : 'question')
+      if (mode === 'continue') {
+        composer().actions.setInput('question\\')
+        await settle()
+        await submit().submit(composer().state.input)
+        await settle()
+        expect(composer().state.inputBuf).toEqual(['question'])
+      } else {
+        await submit().submit(composer().state.input)
+      }
 
-    releases[0]!()
-    await settle()
-    expect(gw.request.mock.calls.map(([method]: string[]) => method)).not.toContain('session.mutate')
-    expect(send).not.toHaveBeenCalled()
-    if (mode === 'scroll') {
-      stdin.write('\x1b[5~')
+      releases[0]!()
       await settle()
-      expect(scrollWithSelection).toHaveBeenCalledOnce()
-    }
-    if (mode === 'cancel') {
-      expect(cancelPendingRewind()).toBe(true)
-    }
-
-    releases[1]!()
-    await settle()
-    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(shouldSend ? 1 : 0)
-    if (mode === 'continue' || mode === 'cancel') {
-      expect(composer().refs.tokensRef.current.map(token => token.kind)).toEqual(['image', 'image'])
-    }
-
-    if (!shouldSend) {
+      expect(gw.request.mock.calls.map(([method]: string[]) => method)).not.toContain('session.mutate')
       expect(send).not.toHaveBeenCalled()
+      if (mode === 'scroll') {
+        stdin.write('\x1b[5~')
+        await settle()
+        expect(scrollWithSelection).toHaveBeenCalledOnce()
+      }
+      if (mode === 'cancel') {
+        expect(cancelPendingRewind()).toBe(true)
+      }
 
-      return
+      releases[1]!()
+      await settle()
+      expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(
+        shouldSend ? 1 : 0
+      )
+      if (mode === 'continue' || mode === 'cancel') {
+        expect(composer().refs.tokensRef.current.map(token => token.kind)).toEqual(['image', 'image'])
+      }
+
+      if (!shouldSend) {
+        expect(send).not.toHaveBeenCalled()
+
+        return
+      }
+
+      expect(send).toHaveBeenCalledOnce()
+      expect(send.mock.calls[0]![4].attachments.map((a: { path: string }) => a.path)).toEqual([
+        '/cache/a.png',
+        '/cache/b.png'
+      ])
     }
-
-    expect(send).toHaveBeenCalledOnce()
-    expect(send.mock.calls[0]![4].attachments.map((a: { path: string }) => a.path)).toEqual(['/cache/a.png', '/cache/b.png'])
-  })
+  )
 
   it('a refused rewind puts the whole draft back: text with chips, both images and the paste body, still armed', async () => {
     const { composer, send, submit } = await armWithChips(1)
@@ -438,7 +463,10 @@ describe('an armed edit through the real submit path', () => {
 
   it('Esc Esc while the edit is still sending: its refusal brings the draft back but never re-arms it', async () => {
     let refuse!: () => void
-    const { composer, submit } = await armWithChips(1, () => new Promise((_, reject) => (refuse = () => reject(busy()))))
+    const { composer, submit } = await armWithChips(
+      1,
+      () => new Promise((_, reject) => (refuse = () => reject(busy())))
+    )
     const display = composer().state.input
 
     submit().dispatchSubmission(display)
@@ -457,7 +485,10 @@ describe('an armed edit through the real submit path', () => {
 
   it('a transport error after a switch away never claims nothing was removed', async () => {
     let fail!: () => void
-    const { submit, sys } = await armWithChips(1, () => new Promise((_, reject) => (fail = () => reject(new Error('socket closed')))))
+    const { submit, sys } = await armWithChips(
+      1,
+      () => new Promise((_, reject) => (fail = () => reject(new Error('socket closed'))))
+    )
 
     submit().dispatchSubmission('edited')
     await flush()

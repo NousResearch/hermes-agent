@@ -320,7 +320,9 @@ export function SimplifiedNewSession({
                 >
                   <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
                   <span className="new-session-option-name">{agent.label}</span>
-                  {agent.label === agent.gateway ? null : <span className="new-session-option-meta">{agent.gateway}</span>}
+                  {agent.label === agent.gateway ? null : (
+                    <span className="new-session-option-meta">{agent.gateway}</span>
+                  )}
                 </SelectItem>
               ))}
               <SelectSeparator />

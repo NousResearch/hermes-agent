@@ -10,9 +10,17 @@ function GatewayRooms({ onOpen }: { onOpen: (key: string, origin: CanonicalGroup
   return (
     <>
       {/* What the read could not reach, from the same query result as the rows. */}
-      <output aria-label="unread profiles" data-unread={unreadProfiles === null ? 'one profile' : unreadProfiles.join(',')} />
+      <output
+        aria-label="unread profiles"
+        data-unread={unreadProfiles === null ? 'one profile' : unreadProfiles.join(',')}
+      />
       {rooms.map(room => (
-        <CanonicalGroupRow active={false} key={room.key} onOpen={() => onOpen(bindGatewayGroupRoom(room), 'key')} room={room} />
+        <CanonicalGroupRow
+          active={false}
+          key={room.key}
+          onOpen={() => onOpen(bindGatewayGroupRoom(room), 'key')}
+          room={room}
+        />
       ))}
     </>
   )

@@ -113,7 +113,10 @@ describe('matchActiveFolderPortalProject', () => {
   })
 
   it('follows a replaced project list (folder edit, archive, delete)', () => {
-    const list = [{ folders: ['/a'], id: 'a' }, { folders: ['/a/b'], id: 'b' }]
+    const list = [
+      { folders: ['/a'], id: 'a' },
+      { folders: ['/a/b'], id: 'b' }
+    ]
     expect(matchActiveFolderPortalProject(list, ['/a/b/c'])).toBe('b')
     expect(matchActiveFolderPortalProject([list[0], { ...list[1], archived: true }], ['/a/b/c'])).toBe('a')
     expect(matchActiveFolderPortalProject([{ ...list[0], folders: ['/z'] }], ['/a/b/c'])).toBeNull()

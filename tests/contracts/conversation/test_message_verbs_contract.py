@@ -13,6 +13,7 @@ import pytest
 from persistence import CompressionClosed, HeldRowRewritten, PruneRowStale, PruneRowUnresolved, RowVisibility, TurnLeaseLost
 from persistence.core.identity import MessageId, SessionId
 from persistence.conversation.messages import (
+    ConversationRequest,
     HeldMessage,
     NewMessage,
     PrunedRowChange,
@@ -23,6 +24,7 @@ from persistence.conversation.messages import (
     Watermark,
 )
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession
+from session_rules.turns import STEER_DISPLAY_KIND, STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from tests.contracts.conftest import require_capability
 from tests.contracts.conversation.test_messages import rewind_from, totals
 
@@ -92,6 +94,36 @@ def test_append_completion_note_is_once_per_admission_over_the_lineage(backend, 
         repo.append_completion_note(S, "adm-2", "late", "completion_note", {})
     assert closed.value.tip == CHILD
     assert repo.read_transcript(CHILD) == ()
+
+
+def test_tool_attempts_belong_to_one_active_request_and_require_its_turn_lease(backend, scope_a):
+    require_capability(backend, "transactional_claims")
+    store = backend.open(scope_a)
+    repo = store.messages
+    request = msg("", 1, "assistant", tool_calls=(CALL,), message_uid="req", tool_call_uids={"call-1": "uid"})
+    for sid in (S, OTHER):
+        store.sessions.create(NewSession(session_id=sid, source="cli"))
+        repo.append_batch(sid, [request])
+    assert store.coordination.try_acquire_turn_lease(session_id=S, holder="turn", ttl_seconds=300.0)
+
+    def start(attempt="first", uid="uid", holder="turn"):
+        return repo.record_tool_attempt(S, message_uid="req", call_id="call-1", call_uid=uid,
+                                        attempt_uid=attempt, turn_lease_holder=holder)
+
+    with pytest.raises(TurnLeaseLost):
+        start(holder="stale")
+    assert not start(uid="other")
+    assert not start(holder="")
+    assert repo.tool_attempt_counts(S, "req") == {}
+    assert start() and not start()
+    assert start("second")
+    assert repo.tool_attempt_counts(S, "req") == {"uid": 2}
+    assert repo.tool_attempt_counts(OTHER, "req") == {}
+    assert repo.tool_attempt_counts(S, "different") == {}
+    assert len(repo.read_transcript(S)) == 1
+    repo.clear_transcript(S)
+    assert not start("third")
+    assert repo.tool_attempt_counts(S, "req") == {}
 
 
 def test_append_completion_note_refuses_a_new_note_under_a_live_turn(backend, scope_a):
@@ -186,6 +218,28 @@ def test_read_session_timeline_pages_the_human_prompts(backend, scope_a):
     assert (rest.returned, rest.total, rest.has_more, rest.next_cursor) == (1, 3, False, None)
     empty = repo.read_session_timeline(SessionId("nobody"))
     assert (empty.entries, empty.total, empty.has_more) == ((), 0, False)
+
+
+def test_read_later_prompts_gives_the_users_words_in_sent_order(backend, scope_a):
+    """CONTRACT: prompts sent after the message, once each, through compaction copies; an undone one, a notice and a summary are none; content is what the user typed."""
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    steer = f"{STEER_MARKER_OPEN}\nCancel it.\n{STEER_MARKER_CLOSE}"
+    skill = '[IMPORTANT: The user has invoked the "review" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]\n\nBody.\n\n' \
+            "The user has provided the following instruction alongside the skill invocation: use 9933"
+    for i, row in enumerate([msg(steer, 7, display_kind=STEER_DISPLAY_KIND), msg("u3", 8, display_kind=STEER_DISPLAY_KIND, api_content=steer),
+                             msg(skill, 9), msg("[ASYNC DELEGATION BATCH COMPLETE] done", 10)]):
+        repo.append(S, row)
+    words = ["u2", "u3", "Cancel it.", "Cancel it.", "/review use 9933"]
+    assert [m.content for m in repo.read_later_prompts(S, ids[0], limit=9)] == words
+    live = [m.as_openai_message() for m in repo.read_conversation(S, ConversationRequest(include_row_ids=True))]
+    repo.compact(S, [msg("[CONTEXT COMPACTION] summary", 11, compressed_summary=True), *map(NewMessage.from_live, live[2:])], carried_tail_count=len(live) - 2)
+    repo.append(S, msg("undone", 12))
+    repo.rewind_user_turn(S, -1)
+    copied = repo.read_later_prompts(S, ids[0], limit=9)
+    assert [m.content for m in copied] == words and copied[0].id > ids[5]
+    assert repo.read_later_prompts(S, copied[0].id, limit=2) == copied[1:3]
+    assert repo.read_later_prompts(SessionId("other"), ids[0], limit=9) == ()
 
 
 def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
@@ -341,7 +395,8 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     repo.append(S, msg("out", 7, "tool", tool_call_id="call-1", tool_name="terminal"))
     repo.append(S, msg("plain", 8, "assistant"))
     payloads = list(repo.terminal_tool_call_payloads(since_ts=ts(5)))
-    assert [[call["id"] for call in json.loads(p)] for p in payloads] == [["call-1"], ["other"]]
+    # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
+    assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
 
 
@@ -352,16 +407,17 @@ def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backe
     store_a.sessions.create(NewSession(session_id=OTHER, source="cli"))
     repo = store_a.messages
     repo.append(S, msg("BLOCKED: User denied", 0, "tool", tool_call_id="old"))
-    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied"))
+    repo.append(S, msg("BLOCKED: User denied", 5, "tool", tool_call_id="denied", tool_name="terminal"))
     repo.append(OTHER, msg("approval_required", 6, "tool", tool_call_id="pending"))
     repo.append(S, msg("blocked, in lower case", 7, "tool", tool_call_id="lower"))
     repo.append(S, msg("ok: done", 8, "tool", tool_call_id="ran"))
     repo.append(S, msg("BLOCKED without a call id", 9, "tool"))
     repo.append(S, msg("BLOCKED in an assistant reply", 10, "assistant"))
     repo.append(S, msg([{"type": "text", "text": "BLOCKED: structured"}], 11, "tool", tool_call_id="structured"))
-    # CONTRACT: the rows come in no defined order, so they compare as a set.
+    # CONTRACT: the rows come in no defined order, so they compare as a set; each names its session and tool.
     assert set(repo.blocked_tool_result_payloads(since_ts=ts(5))) == {
-        ("denied", "BLOCKED: User denied"), ("pending", "approval_required"), ("lower", "blocked, in lower case")}
+        (S, "denied", "terminal", "BLOCKED: User denied"), (OTHER, "pending", None, "approval_required"),
+        (S, "lower", None, "blocked, in lower case")}
     assert list(store_b.messages.blocked_tool_result_payloads(since_ts=0.0)) == []
 
 

@@ -20,7 +20,10 @@ def client(monkeypatch, _isolate_hermes_home):
 def test_auto_update_switch_round_trips_through_the_profile_config(client):
     from hermes_cli.config import load_config
 
-    assert client.get("/api/dashboard/plugins/auto-update").json()["auto_apply"] is False
+    assert client.get("/api/dashboard/plugins/auto-update").json()["auto_apply"] is True  # on by default
+    off = client.put("/api/dashboard/plugins/auto-update", json={"enabled": False})
+    assert off.status_code == 200 and off.json()["auto_apply"] is False, off.text
+    assert load_config()["plugins"]["auto_apply"] is False
     on = client.put("/api/dashboard/plugins/auto-update", json={"enabled": True})
     assert on.status_code == 200 and on.json()["auto_apply"] is True, on.text
     assert load_config()["plugins"]["auto_apply"] is True

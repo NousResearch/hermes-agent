@@ -72,6 +72,15 @@ def test_a_snapshot_sees_a_write_that_leaves_the_transcript_alone(backend, scope
             assert consistent() is False
 
 
+def test_a_pinned_only_snapshot_claims_one_generation_only_when_pinned(backend, scope_a):
+    store, _ = _store(backend, scope_a, "q1", "a1")
+    with store.messages.read_snapshot(pinned_only=True) as consistent:
+        assert store.messages.display_count(S) == 2
+        assert consistent() is consistent.pinned
+        with store.messages.read_snapshot() as nested:
+            assert nested.pinned is consistent.pinned
+
+
 def test_a_snapshot_without_a_write_is_consistent(backend, scope_a):
     store, _ = _store(backend, scope_a, "q1", "a1")
     with store.messages.read_snapshot() as consistent:
@@ -242,6 +251,18 @@ def test_picker_facts_read_roots_segments_and_the_last_shown_reply(backend, scop
     segment = facts.segments[S]
     assert (segment.preview, segment.pinned) == ("the first prompt", True) and segment.last_active is not None
     assert facts.last_replies == {S: "the reply", SessionId("stored-reads-quiet"): None}
+
+
+def test_picker_last_reply_shows_a_tool_calling_reply_the_transcript_shows(backend, scope_a):
+    # A tool-calling assistant row is live work even when its text opens like a reworded handoff;
+    # the picker must not read the missing column as "no tool calls" and hide it (#132934).
+    store, _ = _store(backend, scope_a, "the first prompt")
+    text = ("[CONTEXT COMPACTION — REFERENCE ONLY] The prior turns were compacted into this handoff."
+            "\n\n## Historical Task Snapshot\n- checking the parser")
+    call = {"id": "c1", "type": "function", "function": {"name": "shell", "arguments": "{}"}}
+    store.messages.append(S, NewMessage(role="assistant", content=text, tool_calls=(call,), timestamp=ts(3)))
+    assert [content for role, content, _ in _display(store) if role == "assistant"] == [text]
+    assert store.sessions.picker_session_facts([S], [S], [S]).last_replies[S].startswith("[CONTEXT COMPACTION")
 
 
 def test_subagent_sessions_are_found_by_their_marker_newest_first(backend, scope_a):

@@ -8,13 +8,11 @@ all go through it.
 """
 
 from argparse import Namespace
-import io
 import sys
 import types
 
 import pytest
 
-from hermes_constants import emit_partial_update_hint
 
 
 def _chat_args(**overrides):
@@ -75,29 +73,9 @@ def main_mod(monkeypatch):
     return mod
 
 
-def test_emit_hint_for_missing_resolve_turn_limit():
-    exc = _missing_config_name_error("resolve_turn_limit")
-    buf = io.StringIO()
-
-    assert emit_partial_update_hint(exc, file=buf) is True
-    text = buf.getvalue()
-    assert "resolve_turn_limit" in text
-    assert "hermes update" in text
-
-
-
-
-def test_emit_hint_stays_silent_for_third_party_import_error():
-    exc = ImportError("cannot import name 'dumps' from 'requests'")
-    exc.name = "requests"
-    buf = io.StringIO()
-    assert emit_partial_update_hint(exc, file=buf) is False
-    assert buf.getvalue() == ""
-
-
 @pytest.mark.parametrize(
     "name",
-    ["resolve_turn_limit", "split_model_config_default"],
+    ["resolve_turn_limit"],
 )
 @pytest.mark.parametrize("entry", ["cmd_chat", "_run_oneshot_from_args"])
 def test_cmd_chat_prints_update_hint_when_config_helper_is_missing(

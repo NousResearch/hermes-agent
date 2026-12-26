@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 from datetime import UTC
 
 from hermes_cli import gateway_service_owner
+from hermes_cli.gateway_launcher_viability import definition_launcher_failure
 
 from agent.deadline import poll_until
 
@@ -294,21 +295,20 @@ def _spawn_detached_gateway() -> bool:
     gateway.log, stderr is timestamped into gateway.error.log, and the PID is tracked via the gateway.pid
     file that `run_gateway` writes, so stop/status/restart keep working.
     """
-    from hermes_cli._subprocess_compat import windows_detach_popen_kwargs
+    from hermes_cli._subprocess_compat import popen_detached
     from hermes_constants import get_hermes_home
-    from tools.environments.local import gateway_child_env
+    from terminal_backends.local import gateway_child_env
     log_dir = _gw().get_hermes_home() / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     child_env = gateway_child_env(get_hermes_home())
     child_env.pop("_HERMES_GATEWAY", None)
     try:
         with open(log_dir / "gateway.log", "ab") as out:
-            subprocess.Popen(
+            # detached-spawn: ok — foreground-less gateway launch, a service meant to outlive the CLI
+            popen_detached(
                 _timestamped_stderr_gateway_command(log_dir / "gateway.error.log"),
                 stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL,
                 env=child_env,
-                # detached-spawn: ok — foreground-less gateway launch, a service meant to outlive the CLI
-                **windows_detach_popen_kwargs(),
             )
     except OSError:
         return False
@@ -622,7 +622,7 @@ def _rewrite_stale_launchd_plist() -> bool:
         return False
 
     new_plist = _gw().generate_launchd_plist()
-    if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
+    if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
         return False
 
     _gw()._prepare_service_launcher()
@@ -691,7 +691,8 @@ def refresh_launchd_plist_if_needed() -> bool:
     return True
 
 
-def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_path: bool = False):
+def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_path: bool = False,
+                    enable_on_startup: bool = False):
     plist_path = _gw().get_launchd_plist_path()
     label = _gw().get_launchd_label()
     # A plist pinning another home is another install's gateway, --force included; --force-unit-path repoints.
@@ -699,13 +700,23 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
     if not force_unit_path and not definition_belongs_to_home(plist_path, _gw().get_hermes_home(), "overwrite"):
         sys.exit(1)
     # Loading the plist starts the gateway (RunAtLoad), so a no-start install writes it without
-    # loading it. A gateway that launchd already runs is still reloaded; this install did not start it.
+    # loading it. If launchd already runs the gateway, a plain no-start install without --force or
+    # --force-unit-path leaves that job running without reloading it (and avoids bootout below).
     load = start_now or _gw()._launchctl_label_supervising_process(label)
     # A forced reinstall over a live job must remember the incumbent before bootstrap starts.
     # _launchctl_bootstrap() handles EIO by booting the stale label out and retrying once, but
     # that immediate retry races the old gateway's drain (#120629). The install path can wait
     # because it runs outside the supervised gateway process.
     force_old_pid = _gw()._launchctl_supervised_pid(label) if force and load else None
+    if enable_on_startup:
+        # Only the explicit login-start opt-in (`install --start-on-login`) clears a `launchctl
+        # disable`; a plain reinstall or repair keeps a label disabled outside Hermes disabled.
+        # Runs after the ownership guard above; same domain as the `print-disabled` probe.
+        enable = f"gui/{os.getuid()}/{label}"  # windows-footgun: ok — launchd only, never reached on Windows
+        try:
+            subprocess.run(["launchctl", "enable", enable], check=False, timeout=30, **_gw()._CAPTURE_TEXT)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     if plist_path.exists() and not (force or force_unit_path):
         if _gw().launchd_plist_is_current():
@@ -729,8 +740,8 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
 
     plist_path.parent.mkdir(parents=True, exist_ok=True)
     new_plist = _gw().generate_launchd_plist()
-    if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
-        return
+    if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
+        sys.exit(1)
     print(f"Installing launchd service to: {plist_path}")
     _gw()._prepare_service_launcher()
     plist_path.write_text(new_plist, encoding="utf-8")
@@ -747,6 +758,13 @@ def launchd_install(force: bool = False, *, start_now: bool = True, force_unit_p
         print("Next steps:")
         print("  hermes gateway start              # Start it now")
         print("  hermes gateway status             # Check status")
+        return
+    if not start_now and not (force or force_unit_path):
+        # A no-start install over a job launchd still runs (start at login was turned off by
+        # dropping the plist) leaves it running: bootstrapping a loaded label fails EIO and its
+        # recovery would boot the live gateway out. The new plist loads at the next login.
+        print()
+        print("✓ Service installed; the running gateway keeps running (launchd starts it at your next login)")
         return
 
     if force_old_pid is not None:
@@ -801,7 +819,7 @@ def launchd_start():
     # Self-heal if the plist is missing entirely (e.g., manual cleanup, failed upgrade)
     if not plist_path.exists():
         new_plist = _gw().generate_launchd_plist()
-        if gateway_service_owner.refuse_temp_home_service_write(new_plist, "launchd plist"):
+        if gateway_service_owner.refuse_service_write(new_plist, "launchd plist"):
             sys.exit(1)
         print("↻ launchd plist missing; regenerating service definition")
         plist_path.parent.mkdir(parents=True, exist_ok=True)
@@ -933,7 +951,9 @@ def launchd_restart() -> int | None:
                 if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):
                     return pid  # the budget bounds the wait, never the work: KeepAlive relaunches it once idle
                 print(f"⚠ Gateway drain timed out after {wait_budget:.0f}s — forcing launchd restart")
-        if not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current():
+        # A refresh that refused an unbootable definition kept a registered job: the kickstart below runs it.
+        if (not refresh_ok and _gw().get_launchd_plist_path().exists() and not _gw().launchd_plist_is_current()
+                and definition_launcher_failure(_gw().generate_launchd_plist()) is None):
             # The refresh attempted a reload and launchd never re-registered
             # the (rewritten) job: kickstart would hang on the same wall. The
             # bootout already happened inside the refresh — bootstrap is the

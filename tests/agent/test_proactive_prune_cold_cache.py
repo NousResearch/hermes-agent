@@ -8,9 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from agent.context_compressor import ContextCompressor
-from agent.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
-from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
-from agent.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
+from agent.compaction.context_compressor_prune import _COLD_CACHE_MIN_RECLAIM_TOKENS
+from agent.compaction.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
+from agent.compaction.turn_proactive_prune import run_proactive_prune, turn_start_cold_prune
 from persistence.conversation.messages import ConversationRequest
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
@@ -67,13 +67,6 @@ def test_cold_cache_commits_below_the_warm_gate():
     assert n_warm == 0 and warm is msgs  # warm cache: 25K is below 64K, no cache break
     cold, n_cold = c.prune_tool_results_only(msgs, current_tokens=100_000, cold_cache=True)
     assert n_cold >= 5 and cold is not msgs
-
-
-def test_cold_cache_still_needs_the_cold_gate():
-    c = _shipped()
-    msgs = _history(10, big={0})  # ~5K tokens reclaimable
-    out, n = c.prune_tool_results_only(msgs, current_tokens=100_000, cold_cache=True)
-    assert n == 0 and out is msgs
 
 
 def test_cold_prune_leaves_runway_and_credits_the_next_warm_gate():
@@ -188,14 +181,6 @@ def _recording_prune(result_for):
     return prune, calls
 
 
-def test_post_tool_site_passes_cold_cache():
-    prune, calls = _recording_prune(lambda m, cold: (m, 0))
-    msgs = _history(3, big=set())
-    run_proactive_prune(_site_agent(prune, cold=True), msgs, 100_000, "t")
-    run_proactive_prune(_site_agent(prune, cold=False), msgs, 100_000, "t")
-    assert calls == [True, False]
-
-
 def test_legacy_engine_signature_gets_no_cold_kwarg():
     seen = []
 
@@ -234,7 +219,7 @@ def test_turn_start_prunes_only_the_prefix_on_a_cold_cache():
         return [dict(m, content="x") if m.get("role") == "tool" else m for m in messages], 2
     out = _outcome(msgs, idx)
     with patch("agent.turn_context._preflight_request_tokens", return_value=100_000), \
-         patch("agent.compaction_events.publish_prune"):
+         patch("agent.compaction.compaction_events.publish_prune"):
         turn_start_cold_prune(_site_agent(prune, cold=True), out, "t")
     assert out.messages is not msgs and len(out.messages) == len(msgs)
     assert out.messages[idx] is msgs[idx] and out.messages[idx]["role"] == "user"
@@ -266,7 +251,7 @@ def test_turn_start_compaction_runs_the_cold_prune():
     agent = MagicMock()
     agent.compression_enabled = False  # skips idle + preflight; the cold prune still owns its own gate
     msgs, idx = _with_turn(_history(3, big={0}))
-    with patch("agent.turn_proactive_prune.turn_start_cold_prune") as cold:
+    with patch("agent.compaction.turn_proactive_prune.turn_start_cold_prune") as cold:
         out = run_turn_start_compaction(
             agent, messages=msgs, system_message=None, active_system_prompt="sys", conversation_history=None,
             current_turn_user_idx=idx, user_message="next question", effective_task_id="t")

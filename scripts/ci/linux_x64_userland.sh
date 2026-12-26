@@ -20,9 +20,22 @@ case "$phase" in
     args=(--user "$(id -u):$(id -g)" --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE"
           --env HOME=/build-home --env GITHUB_WORKSPACE --env HERMES_PAYLOAD_TAG --env HERMES_PAYLOAD_VERSION
           --env HERMES_RELEASE_COMMIT --env RELEASE_CLAIM_TAG --env RELEASE_CLAIM_OBJECT --env HERMES_DESKTOP_VARIANT
-          --env HERMES_PYTHON --env HERMES_NODE --env HERMES_RUNTIME_DIR --env HERMES_HOME --env PYTHONUTF8)
+          --env CLOUDFLARE_R2_PUBLIC_URL --env HERMES_PYTHON --env HERMES_NODE --env HERMES_RUNTIME_DIR
+          --env HERMES_HOME --env PYTHONUTF8)
     for key in GITHUB_ENV GITHUB_PATH; do
       args+=(--volume "${!key}:/commands/$key" --env "$key=/commands/$key")
+    done
+    # The checkout is a blob:none clone that borrows objects from a host mirror
+    # (objects/info/alternates). Unmounted, every blob read in the container became
+    # a lazy fetch from GitHub: 13.5 of the job's 19 minutes, and a network dependency.
+    stores=("$GITHUB_WORKSPACE/.git/objects")
+    for ((i = 0; i < ${#stores[@]} && i < 8; i++)); do
+      [[ -f ${stores[i]}/info/alternates ]] || continue
+      while IFS= read -r store || [[ -n $store ]]; do
+        [[ $store == /* && -d $store ]] || continue
+        args+=(--volume "$store:$store:ro")
+        stores+=("$store")
+      done < "${stores[i]}/info/alternates"
     done
     # desktop_commands exports the job-local PM commands after preparation.
     prepared="$GITHUB_WORKSPACE/.build/desktop-job/commands"
@@ -35,7 +48,7 @@ case "$phase" in
     docker run --rm -i "${args[@]}" "$X64_BUILDER_IMAGE" bash -eo pipefail -s < "$1" ;;
   stage-gpu)
     docker run --rm --user "$(id -u):$(id -g)" --env HOME=/build-home --env PYTHONDONTWRITEBYTECODE=1 \
-      --env HERMES_HOME=/build-home/state --env HERMES_RUNTIME_DIR=/build-home/tools \
+      --env HERMES_HOME=/build-home/state --env HERMES_RUNTIME_DIR=/build-home/tools --env HERMES_DESKTOP_VARIANT \
       --volume "$GITHUB_ENV:/commands/GITHUB_ENV" --env GITHUB_ENV=/commands/GITHUB_ENV \
       --volume "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" --workdir "$GITHUB_WORKSPACE" \
       "$X64_GPU_IMAGE" python3 -B -m scripts.bundles.stage_x64_gpu ;;

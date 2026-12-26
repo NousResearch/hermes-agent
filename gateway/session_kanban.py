@@ -278,31 +278,82 @@ def _worker_workspace(frame):
         clear_session_vars(tokens)
 
 
+def _credential_failure_meta(exc):
+    """Structured ``(failure_reason, failure_resets_at)`` for a rate-limited credential ``AuthError``."""
+    import math
+    import time
+    from hermes_cli.auth import AuthError, is_rate_limited_auth_error
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, AuthError) and is_rate_limited_auth_error(exc):
+            retry_after = getattr(exc, 'retry_after', None)
+            resets_at = (
+                time.time() + float(retry_after)
+                if isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool)
+                and math.isfinite(retry_after) and retry_after > 0 else None
+            )
+            return 'rate_limit', resets_at
+        exc = exc.__cause__ or exc.__context__
+    return None, None
+
+
 def _run_worker_turns(agent, frame, history):
     context = json.loads(frame['policy'].get('kanban_json') or 'null')
     if context is None:
+        from agent.reply_quote import with_reply_context
+        from gateway.reply_delivery import managed_reply_kwargs
         from gateway.session_display import worker_display_kwargs
+        display = {**worker_display_kwargs(), **managed_reply_kwargs(frame)}
         author = frame.get('turn_author')
+        # HADESK-838: frame the quote for the model only; the managed worker's row keeps frame['text'].
+        model_text = with_reply_context(
+            frame['text'], (display.get('persist_user_display_metadata') or {}).get('reply_to'))
+        # Only a model input the quote actually framed needs the clean persist twin: a plain worker
+        # call keeps exactly the kwargs it had before the quote support existed.
+        persist = {'persist_user_message': frame['text']} if model_text != frame['text'] else {}
         with _worker_workspace(frame) as task_id:
-            return agent.run_conversation(frame['text'], conversation_history=history, **worker_display_kwargs(),
+            return agent.run_conversation(model_text, conversation_history=history,
+                                          **persist, **display,
                                           **({'task_id': task_id} if task_id else {}),
                                           **({'turn_author': author} if author is not None else {}))
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    code, last_output = 1, ''
+    code, last_output, steer = 1, '', None
+    failure_reason, failure_resets_at = None, None
+    provider = getattr(agent, 'provider', None)
+    model = getattr(agent, 'model', None)
     try:
         result = _run_task_turns(agent, frame, history, context)
         code = turn_exit_code(result, kanban_worker=True)
+        provider = getattr(agent, 'provider', None) or provider
+        model = getattr(agent, 'model', None) or model
         if isinstance(result, dict):
             # Redact before the tail cut: a cut through a PEM header or a token prefix
             # leaves a body the redactor no longer recognises.
             from hermes_cli import kanban_db as kb
             last_output = kb.redact_review_value(str(result.get('final_response') or ''))[-500:]
+            # A steer the closed claim kept from running (``_run_card_turn``) is named on the attempt's
+            # own record as well as returned on the result; nothing runs it.
+            steer = kb.redact_review_value(str(result.get('pending_steer') or '').strip()) or None
+            raw_reason = result.get('failure_reason')
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                failure_reason = raw_reason.strip()
+            raw_resets = result.get('failure_resets_at')
+            if isinstance(raw_resets, (int, float)) and not isinstance(raw_resets, bool):
+                failure_resets_at = float(raw_resets)
         return result
     except Exception as exc:
-        code = turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc))
+        flags = credential_failure_flags(exc)
+        code = turn_exit_code(None, kanban_worker=True, **flags)
+        if flags.get('credentials_rate_limited'):
+            failure_reason, failure_resets_at = _credential_failure_meta(exc)
         raise
     finally:
-        _record_worker_result(context, code, last_output)
+        _record_worker_result(
+            context, code, last_output, steer,
+            failure_reason=failure_reason, failure_resets_at=failure_resets_at,
+            provider=provider, model=model,
+        )
 
 
 def record_start_failure(frame, exc):
@@ -312,21 +363,49 @@ def record_start_failure(frame, exc):
     if context is None:
         return
     from hermes_cli.turn_exit import credential_failure_flags, turn_exit_code
-    _record_worker_result(context, turn_exit_code(None, kanban_worker=True, **credential_failure_flags(exc)), '')
+    flags = credential_failure_flags(exc)
+    failure_reason, failure_resets_at = (
+        _credential_failure_meta(exc) if flags.get('credentials_rate_limited') else (None, None)
+    )
+    policy = frame.get('policy') or {}
+    _record_worker_result(
+        context, turn_exit_code(None, kanban_worker=True, **flags), '',
+        failure_reason=failure_reason, failure_resets_at=failure_resets_at,
+        provider=policy.get('provider'), model=policy.get('model'),
+    )
 
 
-def _record_worker_result(context, code, last_output):
+def _record_worker_result(
+    context, code, last_output, pending_steer=None, *,
+    failure_reason=None, failure_resets_at=None, provider=None, model=None,
+):
     _TURNS_DONE.set()
+    import math
     import os
     from hermes_cli.kanban_db_connect import connect_closing
     from hermes_cli import kanban_db as kb
+    payload = {
+        'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
+        'last_output': last_output,
+    }
+    if pending_steer:
+        payload['pending_steer'] = pending_steer
+    if isinstance(failure_reason, str) and failure_reason:
+        payload['failure_reason'] = failure_reason
+    if (isinstance(failure_resets_at, (int, float)) and not isinstance(failure_resets_at, bool)
+            and math.isfinite(failure_resets_at) and failure_resets_at > 0):
+        payload['failure_resets_at'] = float(failure_resets_at)
+    if isinstance(provider, str) and provider:
+        payload['provider'] = provider
+    if isinstance(model, str) and model:
+        payload['model'] = model
+    if isinstance(context.get('profile'), str) and context['profile']:
+        payload['agent'] = context['profile']
     with connect_closing(Path(context['db'])) as conn, kb.write_txn(conn):
         if _bound_worker_matches(conn, context):
             # Closing a run clears its claim/PID and replaces metadata; keep the
             # result in the immutable attempt event stream instead.
-            kb._append_event(conn, context['task_id'], 'worker_result',
-                {'pid': os.getpid(), 'claim_lock': context['claim_lock'], 'exit_code': code,
-                 'last_output': last_output}, run_id=context['run_id'])
+            kb._append_event(conn, context['task_id'], 'worker_result', payload, run_id=context['run_id'])
 
 
 def record_worker_loss(policy, reason, *, pid=None, bound=False):
@@ -404,8 +483,29 @@ def _stored_conversation(agent):
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     if store is None:
-        return agent._session_db.get_messages_as_conversation(agent.session_id)
-    return [message.as_openai_message() for message in store.messages.read_conversation(agent.session_id)]
+        return agent._session_db.get_messages_as_conversation(agent.session_id, repair_alternation=True)
+    from persistence.conversation.messages import ConversationRequest
+    return [message.as_openai_message() for message in store.messages.read_conversation(
+        agent.session_id, ConversationRequest(repair_alternation=True))]
+
+
+def _holds_steer(result):
+    """True when *result* hands back a /steer; after ``_run_card_turn`` the claim closed under it."""
+    return isinstance(result, dict) and bool(str(result.get('pending_steer') or '').strip())
+
+
+def _run_card_turn(agent, context, prompt, history, **author):
+    """One card turn, then each /steer it handed back (``pending_steer``) as the next turn on this
+    task, as the person's literal text, while this frame's bound claim is live. Taken off the result
+    before its turn runs, so a turn that raises never delivers it twice. With the claim gone the
+    steer stays on the returned result: never run under an unprovable claim, never overwritten."""
+    result = agent.run_conversation(prompt, conversation_history=history, **author)
+    while _holds_steer(result):
+        if not _bound_claim_is_live(context):
+            return result
+        steer = str(result.pop('pending_steer')).strip()
+        result = agent.run_conversation(steer, conversation_history=result.get('messages') or _stored_conversation(agent))
+    return result
 
 
 def _run_task_turns(agent, frame, history, context):
@@ -414,27 +514,31 @@ def _run_task_turns(agent, frame, history, context):
     if missing and not loaded:
         raise ValueError('kanban_skills_unavailable')
     prompt = '\n\n'.join(p for p in (skills, context['context'], frame['text']) if p)
-    result = agent.run_conversation(prompt, conversation_history=history, turn_author=KANBAN_TURN_AUTHOR)
+    result = _run_card_turn(agent, context, prompt, history, turn_author=KANBAN_TURN_AUTHOR)
 
     def recover(nudge):
         nonlocal result
         prior = result.get('messages') if isinstance(result, dict) else None
-        result = agent.run_conversation(nudge, conversation_history=prior or _stored_conversation(agent),
-                                        turn_author=KANBAN_TURN_AUTHOR)
+        result = _run_card_turn(agent, context, nudge, prior or _stored_conversation(agent),
+                                turn_author=KANBAN_TURN_AUTHOR)
     # Same in-place retry as the one-shot CLI worker (agent/kanban_turn_recovery.py), but the
     # carrier is this frame's bound claim, never the owner process's environment.
     from agent.kanban_turn_recovery import recover_failed_kanban_turns
-    recover_failed_kanban_turns(recover, lambda: result, task_id=context['task_id'],
-                                claim_check=lambda: _bound_claim_is_live(context))
+    # A held steer means the claim was not live: no recovery or goal turn may run under it, and
+    # none may replace the result that carries the steer to the receipt and the worker record.
+    recover_failed_kanban_turns(recover, lambda: None if _holds_steer(result) else result,
+                                task_id=context['task_id'], claim_check=lambda: _bound_claim_is_live(context))
     from hermes_cli.turn_exit import turn_exit_code
     # Only a settled turn may continue the goal loop: an exhausted or denied recovery reaches
     # the honest exit path without re-entering the model under an unprovable claim.
-    if not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
+    if _holds_steer(result) or not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
         return result
-    from hermes_cli.goals import run_kanban_goal_loop, DEFAULT_MAX_TURNS
+    from hermes_cli.goals import DEFAULT_MAX_TURNS, run_kanban_goal_loop
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
     def status():
+        if _holds_steer(result):  # a goal turn's claim closed under its steer: stop before another turn
+            return 'claim_closed'
         with connect_closing() as conn:
             return kb.goal_run_status(conn, context['task_id'], context['run_id'])
     def block(reason):
@@ -442,8 +546,7 @@ def _run_task_turns(agent, frame, history, context):
             kb.block_task(conn, context['task_id'], reason=reason, expected_run_id=context['run_id'])
     def turn(prompt):
         nonlocal result
-        result = agent.run_conversation(prompt, conversation_history=_stored_conversation(agent),
-                                        turn_author=KANBAN_TURN_AUTHOR)
+        result = _run_card_turn(agent, context, prompt, _stored_conversation(agent), turn_author=KANBAN_TURN_AUTHOR)
         return result.get('final_response', '')
     run_kanban_goal_loop(task_id=context['task_id'], goal_text=context['goal_text'], run_turn=turn,
         task_status_fn=status, block_fn=block, max_turns=context['goal_max_turns'] or DEFAULT_MAX_TURNS,

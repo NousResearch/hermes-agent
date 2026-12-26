@@ -97,13 +97,15 @@ def test_tui_start_user_prompt_payload_handles_images_and_hidden_turns():
     assert tui_start_user_prompt_payload("hidden prompt", [], "hidden", {"submission_id": "s2"}) == {}
 
 
-def test_start_user_prompt_payload_defers_compiled_queue_batches_without_leaking_scaffolding():
+def test_a_queue_batch_starts_with_the_words_people_sent_and_no_scaffolding():
     batched_row = {
+        "goal_reply": ((3, "hello from mobile"), (4, "and one more thing")),
         "request_id": "auto-req-1",
         "batch_ids": ("adm-human-2",),
         "submission_ids": ["sub-human-2"],
         "payload": {
-            "text": "[Internal notification, not user input]\njob done\n\n[User message]\nhello from mobile",
+            "text": "[Internal notification, not user input]\njob done\n\n[User message]\nhello from mobile\n\n"
+                    "[User message]\nand one more thing",
         },
     }
     fields = start_user_prompt_payload(batched_row)
@@ -111,6 +113,7 @@ def test_start_user_prompt_payload_defers_compiled_queue_batches_without_leaking
         "user_submission_id": "sub-human-2",
         "user_prompt_deferred": True,
         "user_prompt_batch": True,
+        "user_text": "hello from mobile\n\nand one more thing",
     }
     assert "Internal notification" not in str(fields)
     parsed = MessageStartPayload.model_validate(fields)
@@ -130,6 +133,7 @@ def test_start_user_prompt_payload_defers_quoted_sends_so_hydration_paints_the_q
     assert start_user_prompt_payload(quoted) == {
         "user_submission_id": "sub-quote-1",
         "user_prompt_deferred": True,
+        "user_text": "Yes, ship it",
     }
 
 
@@ -159,7 +163,7 @@ def test_tui_start_user_prompt_payload_defers_quoted_sends():
             "submission_id": "s-quote",
             "reply_to": {"author": "user", "excerpt": "Ship it?", "message_id": "m7"},
         },
-    ) == {"user_submission_id": "s-quote", "user_prompt_deferred": True}
+    ) == {"user_submission_id": "s-quote", "user_prompt_deferred": True, "user_text": "Agreed"}
 
 
 def test_start_user_prompt_payload_projects_expanded_skill_invocations(tmp_path, monkeypatch):

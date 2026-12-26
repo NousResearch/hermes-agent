@@ -1,17 +1,17 @@
 name: world-clock
 repo: https://github.com/cygnostik/hermes-world-clock
-sha: 84b9579ce6790383227aa1b51c5476ccb54ca8f5
+sha: f033e93540e95e1136dbd68d0531aee0c9874934
 title: World Clock
-description: 'One time zone in your Hermes Desktop status bar, every other zone you work with a click away. Click the time for a drop-up of your enabled zones; Edit zones lists standard IANA zones with live UTC offsets. Desktop-only (desktop/plugin.js inside the plugin SDK surface); no network, agent tools, hooks, middleware or env vars.'
+description: "Too early to call Tokyo? Check your team’s local times in one click."
 maintainer: cygnostik
 tier: community
 category: desktop
 docs_url: https://github.com/cygnostik/hermes-world-clock#readme
-version: "1.0.0"
-image: https://raw.githubusercontent.com/cygnostik/hermes-world-clock/84b9579ce6790383227aa1b51c5476ccb54ca8f5/docs/media/catalog-banner.png
+version: "1.0.1"
+image: https://github.com/cygnostik/hermes-world-clock/releases/download/v1.0.1/catalog-banner.webp
 screenshots:
-- https://raw.githubusercontent.com/cygnostik/hermes-world-clock/84b9579ce6790383227aa1b51c5476ccb54ca8f5/docs/media/menu.png
-- https://raw.githubusercontent.com/cygnostik/hermes-world-clock/84b9579ce6790383227aa1b51c5476ccb54ca8f5/docs/media/readme-hero.png
+- https://github.com/cygnostik/hermes-world-clock/releases/download/v1.0.1/menu.png
+- https://github.com/cygnostik/hermes-world-clock/releases/download/v1.0.1/readme-hero.png
 platforms: []
 capabilities:
   provides_tools: []

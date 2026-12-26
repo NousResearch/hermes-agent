@@ -1054,6 +1054,22 @@ export function setPinnedSessionOrder(ids: string[]) {
   setOrderIds($pinnedSessionIds, next)
 }
 
+// A pinned chat that just got a reply moves to the top of Pinned. `ids` are
+// every identity the chat is known by (live id, lineage root), since a pin is
+// stored under whichever one it was pinned as. No-op when none is pinned or the
+// pin is already first, so an unpinned chat's reply never touches the list.
+export function bumpPinnedSessionToTop(ids: readonly (null | string | undefined)[]) {
+  const prev = $pinnedSessionIds.get()
+  const wanted = new Set(ids.filter((id): id is string => Boolean(id)))
+  const hit = prev.findIndex(id => wanted.has(id))
+
+  if (hit <= 0) {
+    return
+  }
+
+  setOrderIds($pinnedSessionIds, [prev[hit], ...prev.slice(0, hit), ...prev.slice(hit + 1)])
+}
+
 export function bumpSessionsLimit(step: number = SIDEBAR_SESSIONS_PAGE_SIZE) {
   const safeStep = Math.max(1, Math.floor(step))
   $sessionsLimit.set($sessionsLimit.get() + safeStep)

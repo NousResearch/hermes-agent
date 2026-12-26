@@ -488,6 +488,29 @@ export const api = {
     mutateSessionHttp<{ ok: boolean; title: string }>(id, "PATCH", { title }, profile),
   getSessionStats: (profile = getManagementProfile()) =>
     fetchJSON<SessionStoreStats>(appendProfileParam("/api/sessions/stats", profile)),
+  /** Queued and stuck turns per active session (the maintenance panel reads this). */
+  getSessionMaintenance: (profile = getManagementProfile()) =>
+    fetchJSON<SessionMaintenanceResponse>(
+      appendProfileParam("/api/sessions/maintenance", profile),
+    ),
+  /** Acknowledge one lost (unknown) turn; the lost input is NOT replayed and the
+   *  queued followers run in order. Same fenced path as `hermes sessions discard`. */
+  discardStuckTurn: (
+    sessionId: string,
+    admissionId: string,
+    profile = getManagementProfile(),
+  ) =>
+    fetchJSON<{ ok: boolean; admission: Record<string, unknown> }>(
+      appendProfileParam(
+        `/api/sessions/${encodeURIComponent(sessionId)}/admissions/${encodeURIComponent(admissionId)}/discard`,
+        profile,
+      ),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      },
+    ),
   exportSessionUrl: (id: string, profile = getManagementProfile()) =>
     appendProfileParam(`/api/sessions/${encodeURIComponent(id)}/export`, profile),
   importSessions: (
@@ -1899,6 +1922,29 @@ export interface PaginatedSessions {
   total: number;
   limit: number;
   offset: number;
+}
+
+/** One lost (``unknown``) admission listed by the turn-queue maintenance view. */
+export interface SessionMaintenanceAdmission {
+  admission_id: string;
+  short_id: string;
+  seq: number;
+  text: string;
+  execution_generation: number | null;
+}
+
+/** Queued and stuck turns held by one active session. */
+export interface SessionMaintenanceEntry {
+  session_id: string;
+  title: string | null;
+  source: string | null;
+  queued: number;
+  stuck: number;
+  admissions: SessionMaintenanceAdmission[];
+}
+
+export interface SessionMaintenanceResponse {
+  sessions: SessionMaintenanceEntry[];
 }
 
 export interface EnvVarInfo {

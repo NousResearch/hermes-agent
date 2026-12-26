@@ -898,15 +898,21 @@ export function useComposerActions({
     async (kind: 'file' | 'folder', options?: { attachImages?: boolean }) => {
       let paths: string[]
 
+      // A folder pick browses the machine of the chat this composer sends to.
+      const storedId = storedSessionId === undefined ? $selectedStoredSessionId.get() : storedSessionId
+
       try {
-        paths = await selectDesktopPaths({
-          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
-          defaultPath: currentCwd || undefined,
-          // Multi-select in one dialog (HADESK-593); the browser input honors
-          // this flag, native maps it to multiSelections.
-          multiple: true,
-          directories: kind === 'folder'
-        })
+        paths = await selectDesktopPaths(
+          {
+            title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
+            defaultPath: currentCwd || undefined,
+            // Multi-select in one dialog (HADESK-593); the browser input honors
+            // this flag, native maps it to multiSelections.
+            multiple: true,
+            directories: kind === 'folder'
+          },
+          { sessionId: storedId }
+        )
       } catch (err) {
         // As in pickImages: the browser stages a pick before returning its path, and a refused
         // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
@@ -945,7 +951,15 @@ export function useComposerActions({
         await Promise.all(pendingPreviews)
       }
     },
-    [attachContextFilePath, attachContextFolderPath, attachImagePath, attachMediaPath, copy.attachFailed, currentCwd]
+    [
+      attachContextFilePath,
+      attachContextFolderPath,
+      attachImagePath,
+      attachMediaPath,
+      copy.attachFailed,
+      currentCwd,
+      storedSessionId
+    ]
   )
 
   /** One path-only entry (an in-app drag from the file tree, etc.); null when it attached. */

@@ -145,12 +145,11 @@ export function ComposerProjectPill({
       return
     }
 
-    const [dir] = await selectDesktopPaths({
-      defaultPath: effectiveCwd || undefined,
-      directories: true,
-      multiple: false,
-      title: t.rightSidebar.changeCwdTitle
-    })
+    // Browse the folders of this composer's chat owner, which may be another machine.
+    const [dir] = await selectDesktopPaths(
+      { defaultPath: effectiveCwd || undefined, directories: true, multiple: false, title: t.rightSidebar.changeCwdTitle },
+      { sessionId: view.$storedId.get() }
+    )
 
     if (dir) {
       await onChangeCwd(dir, sessionId ?? undefined)

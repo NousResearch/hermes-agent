@@ -2,8 +2,8 @@ import { fileUrlToNativePath, pathToFileUrl } from '@hermes/shared'
 import DOMPurify from 'dompurify'
 
 import {
+  desktopFsReadsThisMachine,
   type DesktopFsSessionScope,
-  isDesktopFsRemoteMode,
   readDesktopFileDataUrl,
   readDesktopFileText
 } from '@/lib/desktop-fs'
@@ -906,7 +906,7 @@ export async function prepareRemoteHtmlTarget(
 
 async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
   if (
-    !isDesktopFsRemoteMode() ||
+    desktopFsReadsThisMachine(scope) ||
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
@@ -948,15 +948,15 @@ export async function normalizeOrLocalPreviewTarget(
       // Directories and dead links arrive as typed non-previewable results
       // (#101683). Locally they must not fall through to the renderer's blind
       // classification below, which would fabricate a text tab for a path
-      // that cannot be previewed. A remote backend's paths are not on this
-      // machine, so remote mode keeps the fabricated fallback the gateway
-      // read resolves later.
-      if (options?.includeLocalDirectory && normalized.previewKind === 'directory' && !isDesktopFsRemoteMode()) {
+      // that cannot be previewed. A remote backend's paths (the window's, or
+      // `scope`'s owner's) are not on this machine, so they keep the fabricated
+      // fallback the gateway read resolves later.
+      if (options?.includeLocalDirectory && normalized.previewKind === 'directory' && desktopFsReadsThisMachine(scope)) {
         return normalized
       }
 
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        return desktopFsReadsThisMachine(scope) ? null : enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
       }
 
       return enrichPreviewTarget(normalized, scope)
@@ -968,7 +968,7 @@ export async function normalizeOrLocalPreviewTarget(
     // is authoritative — the fallback below can only fabricate a broken
     // preview tab (#101683). Remote-backend paths, and a dev server without
     // the bridge, keep it.
-    if (!isDesktopFsRemoteMode() && normalized === null) {
+    if (desktopFsReadsThisMachine(scope) && normalized === null) {
       return null
     }
   } catch {

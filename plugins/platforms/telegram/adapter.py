@@ -5481,7 +5481,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         for raw_text, entities in cls._entity_sources(message):
             if not raw_text or entities:
                 continue
-            for match in re.finditer(r"(?i)(?<![A-Za-z0-9_`/])@([A-Za-z0-9_]{2,31})\b", raw_text):
+            for match in re.finditer(r"(?i)(?<![A-Za-z0-9_`/])@([A-Za-z0-9_]{2,32})\b", raw_text):
                 handle = match.group(1).lower()
                 if _is_bot_handle(handle):
                     mentioned_bot_usernames.add(handle)

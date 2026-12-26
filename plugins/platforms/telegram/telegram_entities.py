@@ -95,7 +95,7 @@ def rich_message_text(message: Any, skip_code: bool = False, urls: bool | None =
 
 
 # What Telegram itself marks as a mention / bot command in plain text; a rich-only message carries no entities.
-_RICH_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_`/])@[A-Za-z0-9_]{2,31}\b")
+_RICH_MENTION_RE = re.compile(r"(?<![A-Za-z0-9_`/])@[A-Za-z0-9_]{2,32}\b")
 _RICH_COMMAND_RE = re.compile(r"(?<!\S)/[A-Za-z0-9_]{1,64}(?:@[A-Za-z0-9_]{2,32})?(?![A-Za-z0-9_@/\\])")
 
 

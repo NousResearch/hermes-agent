@@ -463,7 +463,10 @@ _BACKGROUND_NOTES = {
 }
 
 def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
-    goals = [t["goal"] for t in batch.task_list]
+    from agent.subagents.config import _get_max_task_echo_chars
+    from agent.completion_notices.rendering import _task_echo
+    echo = _get_max_task_echo_chars()
+    goals = [_task_echo(t["goal"], echo) for t in batch.task_list]
     dispatched_indexes = {i for unit, _ in units for (i, _, _) in unit.children}
     running = [entry for entry in batch.children if entry[0] in dispatched_indexes]
     n = len(running)

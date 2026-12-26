@@ -34,15 +34,16 @@ def _wal_path(file_ops: ShellFileOperations, path: str) -> str:
     return f"{_strip_terminal_fence_leaks(link.stdout).strip() or path}-wal"
 
 
-def _in_wal_mode(database: ReadResult) -> bool:
+def _in_wal_mode(file_ops: ShellFileOperations, path: str) -> bool:
     """Byte 18 of the header, the file format write version, is 2 for WAL and 1 for a rollback journal."""
-    return base64.b64decode((database.base64_content or "")[:28])[18:19] == b"\x02"
+    return (file_ops._sample_file_bytes(path, 19) or b"")[18:] == b"\x02"
 
 
 def _fingerprint(file_ops: ShellFileOperations, path: str, wal_path: str) -> str:
-    """Changes when a checkpoint writes the main file, or the log starts over (its header gets new salts)."""
+    """Changes when a checkpoint writes the main file, or the log starts over (its header gets new salts).
+    Empty when the backend has no ``cksum``."""
     main, wal = file_ops._escape_shell_arg(path), file_ops._escape_shell_arg(wal_path)
-    result = file_ops._exec(f"cksum < {main} 2>/dev/null; head -c 32 {wal} 2>/dev/null | cksum")
+    result = file_ops._exec(f"{{ cksum < {main}; head -c 32 {wal} | cksum; }} 2>/dev/null")
     return _strip_terminal_fence_leaks(result.stdout).strip()
 
 
@@ -53,13 +54,17 @@ def read_sqlite_snapshot(file_ops: ShellFileOperations, path: str, max_bytes: in
     A checkpoint in between is not: it can leave an old main copy beside a log that already dropped the
     commits that copy lacks. So a pair counts only if neither happened while it was read."""
     path = file_ops._expand_path(path)
+    if not _in_wal_mode(file_ops, path):
+        return SqliteSnapshot(file_ops.read_file_bytes(path, max_bytes=max_bytes))
     wal_path = _wal_path(file_ops, path)
     if get_read_block_error(wal_path):
         return SqliteSnapshot(file_ops.read_file_bytes(path, max_bytes=max_bytes), missing="reading it is not allowed")
     for _ in range(_ATTEMPTS):
         before = _fingerprint(file_ops, path, wal_path)
         database = file_ops.read_file_bytes(path, max_bytes=max_bytes)
-        if database.error or not _in_wal_mode(database):
+        if not before:
+            return SqliteSnapshot(database, missing="cksum is not available to check the copy")
+        if database.error:
             return SqliteSnapshot(database)
         wal = file_ops.read_file_bytes(wal_path, max_bytes=max_bytes)
         if wal.error and not wal.not_found:

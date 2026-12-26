@@ -332,7 +332,7 @@ def test_sqlite_overview_survives_a_checkpoint_between_the_two_copies(wal_db, mo
 
 
 @pytest.mark.parametrize("cause", [
-    "unreadable", pytest.param("protected", marks=pytest.mark.platforms("posix"))])
+    "unreadable", "no_cksum", pytest.param("protected", marks=pytest.mark.platforms("posix"))])
 def test_sqlite_overview_says_when_wal_commits_are_missing(wal_db, monkeypatch, cause):
     """Without the WAL the overview is behind, so it must say so instead of reading as complete."""
     path, conn = wal_db
@@ -346,6 +346,10 @@ def test_sqlite_overview_says_when_wal_commits_are_missing(wal_db, monkeypatch, 
         return real(self, target, max_bytes=max_bytes)
 
     monkeypatch.setattr(ShellFileOperations, "read_file_bytes", read)
+    if cause == "no_cksum":  # nothing can show that the two copies belong together
+        run = ShellFileOperations._exec
+        monkeypatch.setattr(ShellFileOperations, "_exec", lambda self, command, *args, **kwargs: run(
+            self, command.replace("cksum", "no-such-cksum"), *args, **kwargs))
     if cause == "protected":
         # A sidecar that points into a protected store must not be read through the database beside it.
         protected = Path(os.environ["HERMES_HOME"]) / "browser-profile" / "Cookies-wal"

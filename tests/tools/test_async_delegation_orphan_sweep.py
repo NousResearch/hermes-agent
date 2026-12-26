@@ -477,6 +477,98 @@ def test_the_idle_answer_is_per_profile_and_expires(tmp_path, opens, monkeypatch
     assert opens.count("reader") == 3
 
 
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+
+def _linked_home(tmp_path) -> tuple[Path, Path]:
+    """An idle home whose ``state.db`` is the operator's link to a store kept elsewhere under another name."""
+    home, target = _idle_home(tmp_path), tmp_path / "disk" / "ledger.db"
+    target.parent.mkdir()
+    (home / "state.db").rename(target)
+    _link(home / "state.db", target)
+    return home, target
+
+
+# Opens the store, then commits one finished row whose owner is dead, and keeps the store open until told to exit.
+_OPEN_WRITER = r'''
+import json, sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+assert c.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("SELECT count(*) FROM async_delegations").fetchone()
+print("open", flush=True)
+sys.stdin.readline()
+event = json.dumps({"type": "async_delegation", "delegation_id": "d-linked"})
+c.execute("INSERT INTO async_delegations (delegation_id, origin_session, state, dispatched_at, completed_at, updated_at,"
+          " delivery_state, owner_pid, owner_started_at, event_json) VALUES ('d-linked', 's', 'error', 1, ?, ?,"
+          " 'pending', ?, 1, ?)", (float(sys.argv[2]), float(sys.argv[2]), 2 ** 22 + 7, event))
+c.commit()
+print("committed", flush=True)
+sys.stdin.readline()
+'''
+
+
+@pytest.mark.platforms("posix")  # SQLite itself follows a linked database only there
+def test_a_row_an_open_writer_commits_to_a_linked_store_is_offered(tmp_path, opens):
+    """The commit reaches only the WAL, which SQLite keeps beside the file the link leads to."""
+    (home, target), q = _linked_home(tmp_path), queue.Queue()
+    wal = target.with_name("ledger.db-wal")
+    writer = subprocess.Popen([sys.executable, "-c", _OPEN_WRITER, str(home / "state.db"), str(time.time())],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert writer.stdout.readline() == "open\n"
+        with _Home(home):
+            assert ad.sweep_orphaned_completions(q) == ad.sweep_orphaned_completions(q) == 0
+            assert opens.count("reader") == 1 and ad._nothing_owed_at  # the idle answer is in use
+            before = target.stat()
+            writer.stdin.write("\n")
+            writer.stdin.flush()
+            assert writer.stdout.readline() == "committed\n"
+            after = target.stat()
+            assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns, before.st_size)
+            assert wal.stat().st_size and not (home / "state.db-wal").exists()
+            assert ad.sweep_orphaned_completions(q, now=time.time() + ad._ORPHAN_STALE_S + 1) == 1
+        assert [evt["delegation_id"] for evt in _drain(q)] == ["d-linked"]
+    finally:
+        writer.communicate("\n", timeout=60)
+
+
+def test_a_linked_store_is_known_by_the_files_it_leads_to(tmp_path):
+    home, target = _linked_home(tmp_path)
+    link, old = home / "state.db", time.time() - 60
+
+    def put(path: Path, data: bytes) -> None:
+        path.write_bytes(data)
+        os.utime(path, (old, old))
+
+    idle = ad._ledger_signature(link)
+    assert idle is not None and idle == ad._ledger_signature(target)
+    put(home / "state.db-wal", b"not this store's")
+    assert ad._ledger_signature(link) == idle
+    put(target.with_name("ledger.db-wal"), b"frames")
+    assert ad._ledger_signature(link) not in (None, idle)
+    other = tmp_path / "other.db"
+    put(other, b"another store")
+    link.unlink()
+    _link(link, other)
+    assert ad._ledger_signature(link) == ad._ledger_signature(other) != idle
+
+
+@pytest.mark.parametrize("target", ["gone.db", "state.db"], ids=["broken", "loop"])
+def test_a_link_that_leads_nowhere_sweeps_nothing(tmp_path, target):
+    home = tmp_path / "home"
+    home.mkdir()
+    _link(home / "state.db", home / target)
+    assert not any(ad._ledger_signature(home / "state.db") or ())
+    with _Home(home):
+        assert ad.sweep_orphaned_completions(queue.Queue()) == 0
+    assert not ad._nothing_owed_at and not (home / "gone.db").exists()
+
+
 def test_throttle_runs_at_most_one_sweep_per_home_per_interval(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(ad, "sweep_orphaned_completions", lambda q, **kw: calls.append(str(get_hermes_home())) or 0)

@@ -533,14 +533,17 @@ def _note_reoffers(home: str, lost: list, now: float) -> None:
 
 def _ledger_signature(location: Path) -> Optional[tuple]:
     """The store's file and WAL signatures, or None while either is too fresh to rule out a write in the same
-    timestamp tick (``utils.mtime_is_racy``). An empty WAL reads as none: it holds no commit, and a read-only open
-    of a closed store leaves one behind."""
+    timestamp tick (``utils.mtime_is_racy``) or cannot be read. An empty WAL reads as none: it holds no commit, and a
+    read-only open of a closed store leaves one behind."""
+    location = Path(os.path.realpath(location))  # SQLite keeps a linked store's WAL beside the file the link leads to
     signature = []
     for path in (location, location.with_name(f"{location.name}-wal")):
         try:
             st = path.stat()
         except FileNotFoundError:
             st = None
+        except OSError:
+            return None
         if st is None or not st.st_size:
             signature.append(None)
         elif mtime_is_racy(st.st_mtime_ns):

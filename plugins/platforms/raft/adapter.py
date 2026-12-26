@@ -573,6 +573,7 @@ def register(ctx) -> None:
         setup_fn=interactive_setup,
         env_enablement_fn=_env_enablement,
         emoji="🔔",
+        display_tier="low",
         # Scope-aware: register() runs inside _profile_runtime_scope for a secondary multiplex
         # profile, so this resolves that profile's own RAFT_PROFILE (see _resolve_raft_profile).
         platform_hint=(

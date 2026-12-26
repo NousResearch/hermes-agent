@@ -1107,7 +1107,7 @@ def register(ctx) -> None:
         standalone_sender_fn=_standalone_send,  # out-of-process cron delivery via Bot Framework REST
         allowed_users_env="TEAMS_ALLOWED_USERS", allow_all_env="TEAMS_ALLOW_ALL_USERS",
         max_message_length=28000,  # Teams supports up to ~28 KB per message
-        emoji="💼", allow_update_command=True,
+        emoji="💼", allow_update_command=True, display_tier="low",
         platform_hint=(
             "You are chatting via Microsoft Teams. Teams renders a subset of "
             "markdown — bold (**text**), italic (*text*), and inline code "

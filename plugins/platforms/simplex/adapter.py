@@ -950,6 +950,7 @@ def register(ctx) -> None:
         allow_all_env="SIMPLEX_ALLOW_ALL_USERS", max_message_length=MAX_MESSAGE_LENGTH, emoji="🔒",
         pii_safe=True,  # SimpleX uses opaque contact IDs only — nothing to redact
         allow_update_command=True,
+        display_tier="low",
         platform_hint=(
             "You are chatting via SimpleX Chat, a private decentralised "
             "messenger. Contacts are identified by opaque internal IDs, "

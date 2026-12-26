@@ -1100,15 +1100,16 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        # Titles compare casefolded in any script (``search_needle`` arrives casefolded); ids stay ASCII.
+        # Titles compare casefolded in any script; ids stay on LOWER(), which folds ASCII only.
         title_sql = casefold_sql("COALESCE(cs.title, '')")
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
+        # Stripped before folding: casefold() can split a letter into marks the strip would drop.
+        compact_needle = re.sub(r"[\W_]+", "", search_needle).casefold()
         search_clause = (
             "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
             f" WHERE cq.root_id = s.id AND ({title_sql} LIKE ? ESCAPE '\\'"
             " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
         )
-        params.extend([like(search_needle)] * 2)
+        params.extend([like(search_needle.casefold()), like(search_needle.lower())])
         if compact_needle:
             search_clause += (
                 f" OR REPLACE(REPLACE(REPLACE(REPLACE({title_sql},"
@@ -1372,7 +1373,7 @@ def list_sessions_rich(
         # every page: ~12s of a 13s list on a 25k-session store where 1 row had
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().casefold()
+        search_needle = (search_query or "").strip()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)

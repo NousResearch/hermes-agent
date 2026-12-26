@@ -526,6 +526,7 @@ class StoreHolder:
             check_same_thread=False, timeout=1.0, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        register_sql_functions(conn)
         if _stat_db_file_identity(self.db_path) != identity:
             raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
         if _meta_row(conn, FTS_STALE_KEY) is not None:

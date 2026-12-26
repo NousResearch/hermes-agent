@@ -1848,7 +1848,8 @@ def _credential_fingerprint(provider: str) -> str:
     parts: list[str] = []
     try:
         from hermes_cli.auth import PROVIDER_REGISTRY
-        pcfg = PROVIDER_REGISTRY.get(provider)
+        # The legacy OpenAI picker uses the same API key as openai-api, but has no registry row.
+        pcfg = PROVIDER_REGISTRY.get("openai-api" if provider == "openai" else provider)
         if pcfg is not None:
             for ev in getattr(pcfg, "api_key_env_vars", ()) or ():
                 parts.append(f"{ev}={_provider_env(ev)}")

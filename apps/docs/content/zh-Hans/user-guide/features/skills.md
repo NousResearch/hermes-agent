@@ -243,7 +243,7 @@ skills:
 ### 工作原理
 
 - **本地创建，就地更新**：新的 agent 创建的 skills 写入 `~/.hermes/skills/`。现有 skills 在找到的位置被修改，包括 `external_dirs` 下的 skills，当 agent 使用 `skill_manage` 操作（如 `patch`、`edit`、`write_file`、`remove_file` 或 `delete`）时。
-- **外部目录不是写保护边界**：如果外部 skill 目录对 Hermes 进程可写，agent 管理的 skill 更新可以修改该目录中的文件。如果共享的外部 skills 必须保持只读，请使用文件系统权限或单独的智能体/toolset 设置。
+- **外部目录不是写保护边界**：如果外部 skill 目录对 Hermes 进程可写，agent 管理的 skill 更新可以修改该目录中的文件。Hermes 可以修改什么以及如何阻止，参见[与其他工具共享文件夹](#sharing-a-folder-with-other-tools)。
 - **本地优先**：如果同一 skill 名称同时存在于本地目录和外部目录中，本地版本优先。
 - **完整集成**：外部 skills 出现在系统提示词索引、`skills_list`、`skill_view` 以及 `/skill-name` 斜杠命令中——与本地 skills 无异。
 - **不存在的路径会被静默跳过**：如果配置的目录不存在，Hermes 会忽略它而不报错。适用于可能不在每台机器上都存在的可选共享目录。
@@ -265,6 +265,27 @@ skills:
 ```
 
 所有四个 skills 都出现在你的 skill 索引中。如果你在本地创建一个名为 `my-custom-workflow` 的新 skill，它会遮蔽外部版本。
+
+### 与其他工具共享文件夹 [#sharing-a-folder-with-other-tools]
+
+读取共享文件夹的每个工具都会得到 Hermes 最后写入的版本。默认情况下，Hermes 可以通过两种途径修改其中的 skill：
+
+- **轮次进行中**，agent 可以用 `skill_manage` 编辑 skill、添加文件或删除 skill，也可以用 `write_file`、`patch`、`terminal` 或 `execute_code` 修改其文件。
+- **轮次结束后**，后台审查可以通过 `skill_manage` 编辑 skill、添加文件或移除文件（包括 `SKILL.md`）。对于外部文件夹中的 skill，只有移除整个 skill 的 `delete` 操作会被拒绝。
+
+[Curator](./curator.md) 从不归档外部文件夹中的 skill。新 skill 会写入 `~/.hermes/skills/`（或 `skills.create_dir`），而不是共享文件夹。
+
+| 阻止方式 | 轮次中的 `skill_manage` | 后台审查 | `write_file`、`patch`、`terminal` | `execute_code` |
+|---|---|---|---|---|
+| 只读文件夹 | 阻止 | 阻止 | 阻止 | 阻止 |
+| `hermes curator lock <skill>` | 阻止 | 阻止 | 阻止 | **不阻止** |
+| `skills.write_approval: true` | 等待你批准 | 等待你批准 | **不阻止** | **不阻止** |
+| `auxiliary.background_review.enabled: false` | **不阻止** | 阻止 | **不阻止** | **不阻止** |
+
+- **只读文件夹**是唯一的硬性限制。请移除文件夹的写权限，而不只是 `SKILL.md` 的：Hermes 会替换整个文件，因此可写文件夹中的只读文件仍会被修改。在 Linux 和 macOS 上，对于普通文件夹，`chmod -R a-w ~/.agents/skills` 会同时处理两者。它不会跟随该文件夹内的符号链接：如果某个 skill 的文件夹是符号链接，请对它指向的文件夹也运行该命令。如果 Hermes 以文件夹所有者的身份运行，它执行的命令可以恢复写权限；如果这一点很重要，请让另一个用户拥有该文件夹。
+- **锁定**只针对一个 skill 和一个智能体。`terminal` 检查读取的是命令本身，因此通过自身代码写入 skill 的脚本不会被发现。如果 skill 的文件夹是符号链接，则只有 `skill_manage` 会拒绝，`write_file`、`patch` 和 `terminal` 仍可修改它。
+- **写入审批**适用于所有 skill，而不只是共享的 skill。用 `/skills pending` 查看等待批准的修改。
+- **关闭后台审查**也会停止它自动更新记忆。你主动运行 `/refine` 时仍会进行审查。
 
 ## Skill 捆绑包
 

@@ -1227,9 +1227,14 @@ skills:
 
   # External skill directories — share skills across tools/agents without
   # copying them into ~/.hermes/skills/.  Each path is expanded (~ and ${VAR})
-  # and resolved to an absolute path.  External dirs are read-only: skill
-  # creation always writes to ~/.hermes/skills/.  Local skills take precedence
-  # when names collide.
+  # and resolved to an absolute path.  New skills are created in
+  # ~/.hermes/skills/ (or skills.create_dir), but external dirs are NOT
+  # read-only: the agent edits existing skills in place, so other tools that
+  # share the directory see the change.  To prevent that, make the skill
+  # folders read-only for Hermes (a read-only SKILL.md alone is replaced), lock
+  # a skill with `hermes curator lock <skill>`, or set write_approval: true to
+  # review skill_manage edits first.
+  # Local skills take precedence when names collide.
   # external_dirs:
   #   - ~/.agents/skills
   #   - /home/shared/team-skills

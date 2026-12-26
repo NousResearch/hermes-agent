@@ -824,8 +824,9 @@ def _resolve_for_skill_ownership(path) -> Path:
 
 def is_external_skill_path(path) -> bool:
     """True when ``path`` lives under an external or trusted project skills dir.
-    Those are externally owned: autonomous lifecycle maintenance treats them as
-    read-only (user-directed tool calls may still edit them)."""
+    Those are externally owned: the curator never archives them and a background review may not
+    delete them. Under ``external_dirs`` content edits still land in place, the background
+    review's included; ``skill_manage`` does not reach project skills."""
     candidate = _resolve_for_skill_ownership(path)
     roots: list[Path] = list(get_external_skills_dirs())
     try:

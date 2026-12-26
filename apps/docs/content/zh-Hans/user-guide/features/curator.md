@@ -142,7 +142,8 @@ curator:
 
 - agent 在对话中通过 `skill_manage(action="create")` 保存的技能。
 - 你手动编写 `SKILL.md` 创建的技能。
-- 通过你指向 Hermes 的外部技能目录添加的技能。
+
+通过 `skills.external_dirs` 添加的外部技能不在 curator 的处理范围内，但 agent 和后台审查仍可就地编辑它们。参见[与其他工具共享文件夹](./skills.md#sharing-a-folder-with-other-tools)。
 
 :::warning[你手写的技能与 agent 保存的技能看起来完全相同]
 此处的来源判断是**二元的**（捆绑/hub 与其他所有内容）。Curator 无法区分你依赖于私有工作流的手写技能与自我改进循环在会话中途保存的技能。两者都落入"agent 创建"的桶中。

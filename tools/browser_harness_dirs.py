@@ -12,6 +12,7 @@ dir under ``$XDG_RUNTIME_DIR`` or the socket temp root.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import socket
@@ -41,6 +42,27 @@ def sidecar_daemon_name(name: str) -> str:
     # Truncation would share a daemon (and its protected tabs) across sessions. The extra
     # underscore keeps this 64-character form disjoint from every short sidecar name.
     return "_local__" + hashlib.sha224(name.encode()).hexdigest()
+
+
+# Session browsers belong to this process. Never put a provider URL (possibly a credential)
+# in a socket name, or let a model-supplied session name select one of these daemons.
+_BROWSER_KEY = os.urandom(32)
+
+
+def backend_daemon_name(info: dict) -> Optional[str]:
+    """An unnamed session follows the resolved browser, not the turn. A sandbox profile is
+    shared *within its container*, not across containers. Connected browsers and the profile's
+    own persistent browser keep the shared default driver and its per-conversation tabs."""
+    features = info.get("features") or {}
+    if features.get("cdp_override") or features.get("real_profile"):
+        return None
+    if info.get("shared_profile") and not features.get("sandbox"):
+        return None
+    endpoint = info.get("cdp_url")
+    if not endpoint:
+        return None
+    digest = hmac.digest(_BROWSER_KEY, str(endpoint).encode(), "sha256").hex()[:20]
+    return f"_b-{digest}"
 
 
 def daemon_identity(env: dict) -> tuple[str, ...]:

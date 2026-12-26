@@ -50,6 +50,77 @@ class TestPrivateSessionDaemonTeardown:
         stop_browser.assert_called_once_with("bu-named-priv")
 
 
+def test_turn_cleanup_keeps_the_same_task_in_another_profile(isolated_sessions, monkeypatch, tmp_path):
+    import json
+    import subprocess
+    from browser import session_cloud
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: None)
+    monkeypatch.setattr(bs, "_create_engine_session", lambda key: {
+        "cdp_url": "ws://127.0.0.1:47001/devtools/browser/test", "features": {"local": True}})
+    monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda *args: None)
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["stand-in"])
+    monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+    stops = []
+
+    def run(cmd, code, env, timeout):
+        if "--reload" in cmd:
+            stops.append(env["BH_RUNTIME_DIR"])
+        return subprocess.CompletedProcess([], 0, env["BH_RUNTIME_DIR"], "")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", run)
+
+    def in_profile(profile, cleanup=False):
+        home = tmp_path / profile
+        home.mkdir(exist_ok=True)
+        token = set_hermes_home_override(str(home))
+        try:
+            if cleanup:
+                return lifecycle.cleanup_browser("same")
+            return json.loads(bu_cli.browser_exec("print(1)", task_id="same"))["output"]
+        finally:
+            reset_hermes_home_override(token)
+
+    a, b = in_profile("one"), in_profile("two")
+    assert a != b
+    in_profile("one", cleanup=True)
+    assert stops == [a] and len(isolated_sessions) == 1
+    in_profile("two", cleanup=True)
+    assert stops == [a, b] and not isolated_sessions
+
+
+def test_task_session_survives_cleanup_during_a_call(isolated_sessions, monkeypatch):
+    """Neither an idle sweep nor a concurrent turn cleanup should interrupt a running call."""
+    import json
+    import subprocess
+    from browser import session_cloud
+
+    monkeypatch.setattr(session_cloud, "get_cloud_provider", lambda: None)
+    monkeypatch.setattr(bs, "_create_engine_session", lambda key: {
+        "cdp_url": "ws://127.0.0.1:47001/devtools/browser/test", "features": {"local": True}})
+    monkeypatch.setattr(bu_cli, "_find_cli", lambda: ["stand-in"])
+    monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda *args: None)
+    monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+    stopped = []
+    monkeypatch.setattr(bu_cli, "_reload_daemons", stopped.extend)
+
+    def during_call(*args):
+        bs._session_last_activity["task"] = 0
+        lifecycle.cleanup_inactive_sessions()
+        lifecycle.cleanup_browser("task")
+        assert not stopped and "task" in isolated_sessions
+        return subprocess.CompletedProcess([], 0, "ok", "")
+
+    monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", during_call)
+    assert json.loads(bu_cli.browser_exec("print(1)", task_id="task"))["success"]
+    lifecycle.cleanup_inactive_sessions()  # idle time starts when the long call finishes
+    assert not stopped and "task" in isolated_sessions
+    bs._session_last_activity["task"] = 0
+    lifecycle.cleanup_inactive_sessions()
+    assert len(stopped) == 1 and not isolated_sessions
+
+
 def test_a_call_reusing_the_daemon_during_teardown_keeps_it(isolated_sessions, monkeypatch, tmp_path):
     """browser_exec registers the daemon it drives; teardown untracks it, then stops it outside
     ``_cleanup_lock``. A browser_exec call on that session in that gap keeps it running."""

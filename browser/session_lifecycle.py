@@ -24,7 +24,7 @@ from agent.proxy_bypass import loopback_connect_kwargs
 from browser import session_cdp as _session_cdp
 from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_cli.config_backend import ConfigBackendUnavailable
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home, hermes_home_key, reset_hermes_home_override, set_hermes_home_override
 from tools import browser_harness_dirs
 
 logger = logging.getLogger(__name__)
@@ -180,16 +180,14 @@ def _close_cloud_session(session_info: dict[str, Any]) -> None:
         logger.warning("Could not close cloud browser session: %s", e)
 
 
-def _named_daemon_name(cache_key: str) -> Optional[str]:
-    """``BU_NAME`` of a named ``browser_exec`` session key (``bu-named-<name>[@<home>][::local]``), else None."""
+def _session_daemon_name(cache_key: str, info: dict) -> Optional[str]:
+    """BU_NAME tied to a session record, never the profile's shared default driver."""
     bs = _bs()
     sidecar = bs.is_local_sidecar_key(cache_key)
-    base = cache_key[:-len(bs.LOCAL_SUFFIX)] if sidecar else cache_key.removesuffix(bs.REAL_PROFILE_SUFFIX)
-    stem = base.rsplit("@", 1)[0] if "@" in base else base
-    if not stem.startswith("bu-named-"):
-        return None
-    raw = stem[len("bu-named-"):]
-    return browser_harness_dirs.sidecar_daemon_name(raw) if sidecar else raw
+    stem = bs.owner_task_id(cache_key)
+    name = (stem.removeprefix("bu-named-") if stem.startswith("bu-named-")
+            else browser_harness_dirs.backend_daemon_name(info))
+    return browser_harness_dirs.sidecar_daemon_name(name) if name and sidecar else name
 
 
 def _bu_cli():
@@ -199,9 +197,9 @@ def _bu_cli():
 
 def _daemons_for_session(cache_key: str, session_info: dict[str, Any], *,
                          exclusive: bool = False) -> list[tuple[str, ...]]:
-    """Harness daemons of named session ``cache_key`` (empty for unnamed sessions). ``exclusive`` also
+    """Harness daemons tied to ``cache_key`` (never the shared default). ``exclusive`` also
     returns none while another live record (e.g. the cloud route beside its ``::rp`` one) drives that BU_NAME."""
-    name = _named_daemon_name(cache_key)
+    name = _session_daemon_name(cache_key, session_info)
     if not name:
         return []
     if exclusive:
@@ -213,8 +211,8 @@ def _daemons_for_session(cache_key: str, session_info: dict[str, Any], *,
 
 def _daemon_name_shared(cache_key: str, session_info: dict[str, Any]) -> bool:
     """Whether another live record maps to ``cache_key``'s daemon name and home; hold ``_cleanup_lock``."""
-    name, home = _named_daemon_name(cache_key), session_info.get("home_key")
-    return any(k != cache_key and _named_daemon_name(k) == name and info.get("home_key") in (None, "", home)
+    name, home = _session_daemon_name(cache_key, session_info), session_info.get("home_key")
+    return any(k != cache_key and _session_daemon_name(k, info) == name and info.get("home_key") in (None, "", home)
                for k, info in _bs()._active_sessions.items())
 
 
@@ -529,7 +527,7 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
     if launcher_key and (_launcher_key_in_use(launcher_key, session_info) or features.get("real_profile")):
         _release_shared_session_tabs(cache_key, session_info)
         return  # shared browser stays up: close this session's tabs (and daemon) and enforce tab cap
-    # The browser goes away with this record; a named session's harness daemon detaches with no idle
+    # The browser goes away with this record; its harness daemon detaches with no idle
     # exit and would outlive it in a long-lived owner (#121095).
     _stop_session_daemons(cache_key, session_info, _daemons_for_session(cache_key, session_info, exclusive=True))
     if not launcher_key:
@@ -559,11 +557,34 @@ def cleanup_single_session(cache_key: str) -> None:
         logger.debug("Closed browser session %s", cache_key)
 
 
+# Calls can outlast the inactivity timeout. Pin the exact record key, not the whole
+# driver: another conversation on the same sandbox can still release its session.
+_driving: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def driving_session(key: str):
+    bs = _bs()
+    with bs._cleanup_lock:
+        record = bs._active_sessions.get(key)
+        _driving[key] = _driving.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with bs._cleanup_lock:
+            _driving[key] -= 1
+            if not _driving[key]:
+                del _driving[key]
+                if record is not None and bs._active_sessions.get(key) is record:
+                    bs._session_last_activity[key] = time.time()
+
+
 def cleanup_browser(task_id: Optional[str] = None) -> None:
     """Close the sessions serving ``task_id``: its exact key, its hybrid ``::local`` sidecar, and the
     served-profile-tagged keys browser_exec builds for it (``<task>@<home>``). Per-turn cleanup calls this
     with the bare task id."""
     task = task_id or "default"
+    home = hermes_home_key()
     bs = _bs()
     with bs._cleanup_lock:
         if bs.is_local_sidecar_key(task):
@@ -571,6 +592,10 @@ def cleanup_browser(task_id: Optional[str] = None) -> None:
         else:
             keys = [key for key in bs._active_sessions if key == task or bs.owner_task_id(key) == task]
     for key in keys:
+        with bs._cleanup_lock:
+            info = bs._active_sessions.get(key)
+            if info is None or key in _driving or info.get("home_key") not in (None, "", home):
+                continue
         cleanup_single_session(key)
     if not keys:
         _forget_session_tracking(task)
@@ -729,14 +754,18 @@ def cleanup_inactive_sessions() -> None:
     bs = _bs()
     now = time.time()
     with bs._cleanup_lock:
-        idle = [(key, int(now - last)) for key, last in bs._session_last_activity.items()
+        idle = [(key, last) for key, last in bs._session_last_activity.items()
                 if now - last > bs.BROWSER_SESSION_INACTIVITY_TIMEOUT]
-    for key, elapsed in idle:
+    for key, last in idle:
         with _session_owner_scope(key):
             if _human_holds_shared_browser(key):
                 update_session_activity(key)
                 continue
-        _cleanup_one_inactive(key, elapsed)
+        # A call may have started or finished while earlier sessions were closing.
+        with bs._cleanup_lock:
+            if key in _driving or bs._session_last_activity.get(key) != last:
+                continue
+        _cleanup_one_inactive(key, int(now - last))
     _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
     _best_effort("Idle harness daemon stop", _stop_idle_named_daemons)
 
@@ -749,7 +778,7 @@ def _stop_idle_named_daemons() -> None:
     bs = _bs()
     with bs._cleanup_lock:
         recorded = frozenset((info.get("home_key") or None, name) for key, info in bs._active_sessions.items()
-                             if (name := _named_daemon_name(key)))
+                             if (name := _session_daemon_name(key, info)))
     timeouts: dict = {}
     for daemon, home, idle_s in _bu_cli().idle_named_daemon_candidates(keep=recorded):
         # Nothing is untracked before its stop, so a profile that cannot be entered now (its config backend

@@ -7,6 +7,10 @@ the gateway's stop raising before or after it ended the child. Afterwards nothin
 (no live process in the child's group, no listener on the provider's port) while a foreign provider and a foreign
 child, started first, are untouched; the failure itself still surfaces; a root holding a previous run is refused
 before anything is acquired and its files are left as they were. Observations print as ``BENCH32 {...}``.
+
+Linux only: the leak witness reads process groups from /proc and the cleanup under test signals them (os.killpg).
+Readiness failures are deterministic: the test holds the readiness wait at the point after the real spawn, confirms
+the child's group is alive, and only then fails the wait, whatever the runner's speed.
 """
 from __future__ import annotations
 
@@ -17,7 +21,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +29,9 @@ from tests.e2e.core.delivery import _fake_platform, _progress_timeline
 from tests.e2e.core.delivery._progress_timeline import ReplayBench
 from tests.fakes import fake_llm_provider
 from tests.fakes.fake_llm_provider import FakeLLMServer
+from tests.waiting import wait_until
+
+pytestmark = pytest.mark.platforms("linux")
 
 
 def _group_members(pgid: int) -> list[int]:
@@ -100,7 +106,8 @@ def _observe(case: str, bench: ReplayBench, port: int | None, foreign: dict, err
     pids = list(gw.pids) if gw is not None else []
     obs = {
         "case": case,
-        "error": None if error is None else f"{type(error).__name__}: {str(error)[:160]}",
+        # whole message: a cut would make the asserted text depend on how long the runner's tmp path is
+        "error": None if error is None else f"{type(error).__name__}: {error}",
         "child_pgids": pids,
         "child_group_alive": [p for p in pids if _group_members(p)],
         "provider_port": port,
@@ -135,30 +142,37 @@ def _assert_released(obs: dict, *, raised: str) -> None:
     assert obs["foreign_provider_listening"] and obs["foreign_child_alive"], obs
 
 
-def test_a_readiness_timeout_with_the_child_alive_releases_child_and_provider(tmp_path, monkeypatch, foreign, reap):
+def _hold_readiness(monkeypatch) -> dict:
+    """The test owns the moment readiness fails. Every other wait runs the real helper; the child's readiness wait is
+    held after the real spawn until the child's own process group is seen alive (the live resource the cleanup must
+    end), recorded in ``held``, and only then fails as a readiness timeout would. No runner can win this race."""
     real = _fake_platform.wait_until
+    held: dict = {"reached": threading.Event(), "group": [], "pid": None}
 
-    def short(pred, what, *a, **kw):
-        if what == "gateway child ready":
-            kw["timeout"] = 0.3  # the child is spawned and still importing: a real readiness timeout
-        return real(pred, what, *a, **kw)
+    def held_wait(predicate, what, *args, proc=None, **kwargs):
+        if what != "gateway child ready":
+            return real(predicate, what, *args, proc=proc, **kwargs)
+        assert proc is not None, "the readiness wait is reached only after the child is spawned"
+        held["pid"] = proc.pid
+        held["group"] = wait_until(lambda: _group_members(proc.pid), timeout=30, what="the spawned gateway child's group")
+        held["reached"].set()
+        raise AssertionError("probe: readiness held by the test, then timed out waiting for gateway child ready")
 
-    monkeypatch.setattr(_fake_platform, "wait_until", short)
+    monkeypatch.setattr(_fake_platform, "wait_until", held_wait)
+    return held
+
+
+def test_a_readiness_timeout_with_the_child_alive_releases_child_and_provider(tmp_path, monkeypatch, foreign, reap):
+    held = _hold_readiness(monkeypatch)
     obs = _enter_failing(tmp_path, "ready-timeout", foreign, reap)
-    assert obs["child_pgids"], "the child was spawned before the readiness wait"
+    assert held["reached"].is_set() and held["pid"] in held["group"], held
+    assert obs["child_pgids"] == [held["pid"]], (obs, held)
     _assert_released(obs, raised="gateway child ready")
 
 
 def test_a_gateway_process_whose_start_fails_ends_its_own_child_without_a_bench(tmp_path, monkeypatch, foreign):
     """GatewayProcess is also used directly (test_messaging_exactly_once): its own start unwinds its child."""
-    real = _fake_platform.wait_until
-
-    def short(pred, what, *a, **kw):
-        if what == "gateway child ready":
-            kw["timeout"] = 0.3
-        return real(pred, what, *a, **kw)
-
-    monkeypatch.setattr(_fake_platform, "wait_until", short)
+    held = _hold_readiness(monkeypatch)
     llm = FakeLLMServer()
     llm.start()
     gw = _fake_platform.GatewayProcess(tmp_path / "direct", platforms=_progress_timeline.PLATFORMS, llm_base_url=llm.base_url)
@@ -167,8 +181,9 @@ def test_a_gateway_process_whose_start_fails_ends_its_own_child_without_a_bench(
             gw.start()
         pgid = gw.pids[-1]
         alive = _group_members(pgid)
-        print("BENCH32 " + json.dumps({"case": "direct-start", "child_pgids": [pgid], "child_group_alive": alive,
-                                       "proc_released": gw.proc is None}), flush=True)
+        print("BENCH32 " + json.dumps({"case": "direct-start", "child_pgids": [pgid], "held_group": held["group"],
+                                       "child_group_alive": alive, "proc_released": gw.proc is None}), flush=True)
+        assert held["reached"].is_set() and pgid == held["pid"] in held["group"], held
         assert alive == [] and gw.proc is None and gw.sock is None
         assert foreign["child"].poll() is None and _listening(foreign["port"])
     finally:
@@ -277,9 +292,7 @@ def test_a_normal_bench_releases_everything_on_exit_and_leaves_foreign_resources
         assert bench.gw is not None
         pgid = bench.gw.pids[-1]
         assert _listening(port) and _group_members(pgid)
-    deadline = time.monotonic() + 10
-    while _group_members(pgid) and time.monotonic() < deadline:
-        time.sleep(0.1)
+    wait_until(lambda: not _group_members(pgid), timeout=10, what="the gateway child's group to end after a clean exit")
     obs = _observe("normal", bench, port, foreign, None)
     assert obs["child_group_alive"] == [] and obs["provider_listening"] is False, obs
     assert obs["foreign_provider_listening"] and obs["foreign_child_alive"], obs

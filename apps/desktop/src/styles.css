@@ -76,6 +76,17 @@
   }
 }
 
+/* Drop compositor backdrop-filter re-sampling while the window is hidden or
+   while a markdown reply is actively streaming behind frosted composer chrome
+   (#173870). Every frosted surface already carries an opaque/alpha-mixed fill
+   (--composer-fill), so legibility is unchanged. */
+[data-window-hidden='true'] *,
+[data-perf-flatten-blur='true'] [class*='backdrop-blur'],
+[data-perf-flatten-blur='true'] [class*='backdrop-filter'] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 /* Pause continuous animations only when the window is hidden/minimized, not
    merely unfocused. main.tsx owns this attribute for the primary window;
    wake/pet overlays retain their purpose-built visibility behavior. */

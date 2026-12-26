@@ -18,7 +18,45 @@ import { createPluginContext, declaredCapabilities, type HermesPlugin } from './
 import { pluginActive, publishPlugin } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
-const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
+const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}')
+
+interface BundledPluginManifest {
+  defaultEnabled: boolean
+  description: string
+  id: string
+  name: string
+}
+
+// Lightweight inventory metadata so disabled bundled plugins (`kanban`, `radio`)
+// stay off the cold-start bundle and enabled ones (`hermes-bots`) split into
+// their own async chunk (#174029).
+const BUNDLED_PLUGIN_MANIFESTS: Record<string, BundledPluginManifest> = {
+  'hermes-bots': {
+    id: 'hermes-bots',
+    name: 'Bots',
+    description:
+      'Bot Mode — a one-chat-per-agent roster with avatars, routines, group chats, and bot-to-bot messaging. Ships with the app; disable here if unwanted.',
+    defaultEnabled: true
+  },
+  kanban: {
+    id: 'kanban',
+    name: 'Kanban',
+    description: 'Multi-agent task board — board page, sidebar entry, and a live in-flight count in the status bar.',
+    defaultEnabled: false
+  },
+  radio: {
+    id: 'radio',
+    name: 'Radio',
+    description: 'Free live radio with pinned stations, search, and an audio-reactive waveform.',
+    defaultEnabled: false
+  }
+}
+
+function pluginIdFromPath(path: string): string | null {
+  const match = path.match(/\.\.\/plugins\/([^/]+)\/plugin\.(?:js|ts|tsx)$/)
+
+  return match ? match[1] : null
+}
 
 // One-shot init guard. Contributions themselves register by id (re-registering
 // is idempotent), but the disk-door watcher setup below (watchRuntimePlugins)
@@ -33,55 +71,103 @@ export function discoverBundledPlugins(): void {
 
   loaded = true
 
-  for (const [path, mod] of Object.entries(modules)) {
-    const plugin = mod.default
+  for (const [path, loadModule] of Object.entries(modules)) {
+    const dirId = pluginIdFromPath(path)
 
-    if (!plugin?.id || typeof plugin.register !== 'function') {
-      console.warn(`[plugins] ${path} has no valid default HermesPlugin export — skipped`)
-
+    if (!dirId) {
       continue
     }
 
-    // Same inventory + live-toggle contract as runtime plugins: each bundled
-    // plugin publishes a record with activate/deactivate handles, and a
-    // persisted disable survives boots by skipping registration here.
-    const capabilities = declaredCapabilities(plugin)
+    const manifest = BUNDLED_PLUGIN_MANIFESTS[dirId] ?? {
+      id: dirId,
+      name: dirId,
+      defaultEnabled: true,
+      description: ''
+    }
+
+    let cachedPlugin: HermesPlugin | null = null
+    let disposers: (() => void)[] = []
+    let generation = 0
 
     const record = {
-      id: plugin.id,
-      name: plugin.name ?? plugin.id,
-      description: plugin.description,
-      capabilities,
+      id: manifest.id,
+      name: manifest.name,
+      description: manifest.description || undefined,
       kind: 'bundled' as const
     }
 
-    let disposers: (() => void)[] = []
+    const activate = async (): Promise<void> => {
+      const currentGen = ++generation
 
-    const activate = () => {
       disposers.forEach(dispose => dispose())
       disposers = []
+
+      let plugin = cachedPlugin
+
+      if (!plugin) {
+        try {
+          const mod = await loadModule()
+          const candidate = mod.default
+
+          if (!candidate?.id || typeof candidate.register !== 'function') {
+            console.warn(`[plugins] ${path} has no valid default HermesPlugin export — skipped`)
+
+            return
+          }
+
+          cachedPlugin = candidate
+          plugin = candidate
+        } catch (error) {
+          if (currentGen !== generation) {
+            return
+          }
+
+          console.error(`[plugins] ${manifest.id} failed to load`, error)
+          publishPlugin({ ...record, status: 'error', error: error instanceof Error ? error.message : String(error) })
+
+          return
+        }
+      }
+
+      if (currentGen !== generation) {
+        return
+      }
+
+      const capabilities = declaredCapabilities(plugin)
+      const resolvedRecord = {
+        id: plugin.id,
+        name: plugin.name ?? plugin.id,
+        description: plugin.description,
+        capabilities,
+        kind: 'bundled' as const
+      }
 
       try {
         trackGatewayEventDisposers(
           dispose => disposers.push(dispose),
           () => plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose), capabilities))
         )
-        publishPlugin({ ...record, status: 'loaded' })
+        publishPlugin({ ...resolvedRecord, status: 'loaded' })
       } catch (error) {
         console.error(`[plugins] ${plugin.id} failed to register`, error)
-        publishPlugin({ ...record, status: 'error', error: error instanceof Error ? error.message : String(error) })
+        publishPlugin({
+          ...resolvedRecord,
+          status: 'error',
+          error: error instanceof Error ? error.message : String(error)
+        })
       }
     }
 
     const deactivate = () => {
+      generation++
       disposers.forEach(dispose => dispose())
       disposers = []
     }
 
     publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate })
 
-    if (pluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
-      activate()
+    if (pluginActive(manifest.id, manifest.defaultEnabled)) {
+      void activate()
     }
   }
 

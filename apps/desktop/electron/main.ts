@@ -1,4 +1,7 @@
-import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
+import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
@@ -396,7 +399,7 @@ import { localProfileIsLive } from './local-profile-liveness'
 import { resolveIpcFileReadPath, resolveMediaStreamFile, resolvePreviewTargetPath } from './local-read-path'
 import { resolveDesktopClientVersion } from './local-runtime-version'
 import { localSkinProfileKey, registerLocalSkinIpc } from './local-skin'
-import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversized } from './log-rotation'
+import { ACTIVE_LOG_POLL_MS, planLogRotation, reclaimActiveLogIfOversizedAsync } from './log-rotation'
 import type { MacApplicationsGuardResult } from './mac-applications-guard'
 import { resolveMacAppBundle } from './mac-bundle-location'
 import { resolvePosixGitBinary, runOptionalGit } from './mac-clt-git'
@@ -789,7 +792,12 @@ import {
 } from './windows-stack-cookie-fallback'
 import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './workspace-cwd'
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
-import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
+import {
+  resolvePickerDefaultPath,
+  setActiveGatewayProfile,
+  setWslBridgeProfileState,
+  warmWslBridgeCache
+} from './wsl-path-bridge'
 
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app, PRODUCT_IDENTITY, process.env)
 
@@ -2026,24 +2034,36 @@ let bootProgressState = {
 // renamed inode. Unref'd so it never holds the process open.
 function startChromiumLogWatcher(file) {
   const io = {
-    size: f => {
+    size: async f => {
       try {
-        return fs.statSync(f).size
+        return (await fs.promises.stat(f)).size
       } catch {
         return null // Not created yet — nothing has been logged.
       }
     },
-    truncate: f => fs.truncateSync(f, 0)
+    truncate: f => fs.promises.truncate(f, 0)
   }
 
+  let inFlight = false
+
   const timer = setInterval(() => {
-    try {
-      if (reclaimActiveLogIfOversized(file, io)) {
-        rememberLog(`[diagnostics] truncated oversized Chromium log ${file}`)
-      }
-    } catch {
-      // Best-effort — an unbounded log beats a crashed shell.
+    if (inFlight) {
+      return
     }
+
+    inFlight = true
+    void reclaimActiveLogIfOversizedAsync(file, io)
+      .then(truncated => {
+        if (truncated) {
+          rememberLog(`[diagnostics] truncated oversized Chromium log ${file}`)
+        }
+      })
+      .catch(() => {
+        // Best-effort — an unbounded log beats a crashed shell.
+      })
+      .finally(() => {
+        inFlight = false
+      })
   }, ACTIVE_LOG_POLL_MS)
 
   timer.unref?.()
@@ -3608,33 +3628,37 @@ function isShimLocked(shimPath) {
 // held installation. Selection lives in the pure
 // venv-holder-select module (ordinal path-prefix, no PowerShell -like
 // wildcard hazards) so it's testable without Electron.
-function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> {
-  const out = execFileSync(
+async function scanWindowsProcessesAsync(): Promise<
+  Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }>
+> {
+  const { stdout } = await execFileAsync(
     'powershell',
     [
       '-NoProfile',
       '-Command',
       'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.CommandLine } | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress'
     ],
-    hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 })
+    hiddenWindowsChildOptions({ encoding: 'utf8', timeout: 15_000 })
   )
 
-  const parsed = JSON.parse(String(out || '[]'))
+  const parsed = JSON.parse(String(stdout || '[]'))
 
   return Array.isArray(parsed) ? parsed : [parsed]
 }
 
-function killHermesOwnedVenvDaemons(updateRoot) {
+async function killHermesOwnedVenvDaemonsAsync(updateRoot): Promise<void> {
   if (!IS_WINDOWS) {
     return
   }
 
   const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
 
-  let holders: ReturnType<typeof scanWindowsProcesses> = []
+  let holders: Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> = []
 
   try {
-    holders = scanWindowsProcesses().filter(p => isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir))
+    holders = (await scanWindowsProcessesAsync()).filter(p =>
+      isHermesOwnedVenvDaemon(p?.ExecutablePath, p?.CommandLine, scriptsDir)
+    )
   } catch {
     // Best-effort: the uninstall lock probe remains the backstop.
     return
@@ -3649,12 +3673,61 @@ function killHermesOwnedVenvDaemons(updateRoot) {
       try {
         forceKillProcessTree(pid)
       } catch (error) {
-        // Update hand-off only. Close/stop must not swallow this; see
-        // windowsCloseStopOwnedBackends.
         rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
   }
+}
+
+async function killExternalVenvHoldersAsync(updateRoot): Promise<void> {
+  if (!IS_WINDOWS) {
+    return
+  }
+
+  const scriptsDir = path.join(resolveVenvDir(updateRoot), 'Scripts')
+
+  let holders: Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> = []
+
+  try {
+    holders = (await scanWindowsProcessesAsync()).filter(p =>
+      isExternalVenvHolder(p?.ExecutablePath, p?.CommandLine, scriptsDir)
+    )
+  } catch {
+    // Best-effort: the shim-lock probe remains the backstop.
+    return
+  }
+
+  for (const holder of holders) {
+    const pid = Number(holder?.ProcessId)
+
+    if (Number.isInteger(pid) && pid > 0) {
+      rememberLog(
+        `[updates] stopping external Hermes venv holder (autostart gateway/dashboard) PID ${pid} before hand-off`
+      )
+
+      try {
+        forceKillProcessTree(pid)
+      } catch (error) {
+        rememberLog(`[updates] taskkill PID ${pid} failed: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+  }
+}
+
+function scanWindowsProcesses(): Array<{ ProcessId?: unknown; ExecutablePath?: string; CommandLine?: string }> {
+  const out = execFileSync(
+    'powershell',
+    [
+      '-NoProfile',
+      '-Command',
+      'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.CommandLine } | Select-Object ProcessId, ExecutablePath, CommandLine | ConvertTo-Json -Compress'
+    ],
+    hiddenWindowsChildOptions({ encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 })
+  )
+
+  const parsed = JSON.parse(String(out || '[]'))
+
+  return Array.isArray(parsed) ? parsed : [parsed]
 }
 
 // Kill EXTERNAL Hermes processes that hold this install's venv shim (#62311):
@@ -4082,13 +4155,13 @@ async function releaseBackendLock(updateRoot: string, tag: string): Promise<{ un
   // backend) yet runs off venv\Scripts\pythonw.exe, keeping venv files
   // mapped past the backend teardown (#75477/#75478). Narrowly scoped
   // (venv-holder-select) — external holders are never killed here.
-  killHermesOwnedVenvDaemons(updateRoot)
+  await killHermesOwnedVenvDaemonsAsync(updateRoot)
 
   // External autostart Hermes processes (gateway Startup item, dashboard
   // Scheduled Task) also hold the venv shim and are invisible to the backend
   // teardown (#62311). Kill them before the gate AND re-scan inside each gate
   // pass, so a respawning holder loses the race instead of the update.
-  killExternalVenvHolders(updateRoot)
+  await killExternalVenvHoldersAsync(updateRoot)
 
   const shim = venvHermesShimPath(updateRoot)
 
@@ -16146,11 +16219,11 @@ ipcMain.handle('hermes:app:relaunch', async () => {
  *  lives at <HERMES_HOME>/logs/update_receipts/latest.json — written by
  *  pm syncs (bisect disables, failed rebuilds), plugin update checks,
  *  and (embedded) updates. */
-function readLatestSyncReceipt(): Record<string, unknown> | null {
+async function readLatestSyncReceiptAsync(): Promise<Record<string, unknown> | null> {
   const receiptPath = path.join(HERMES_HOME, 'logs', 'update_receipts', 'latest.json')
 
   try {
-    const text = fs.readFileSync(receiptPath, 'utf8')
+    const text = await fs.promises.readFile(receiptPath, 'utf8')
     // tolerate a BOM (hermes writes plain, but editors touch configs)
     const stripped = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 
@@ -16160,7 +16233,7 @@ function readLatestSyncReceipt(): Record<string, unknown> | null {
   }
 }
 
-ipcMain.handle('hermes:sync-status', () => readLatestSyncReceipt())
+ipcMain.handle('hermes:sync-status', () => readLatestSyncReceiptAsync())
 
 // Python's Path.resolve() equivalent for install-id derivation: realpath when
 // the path exists, plain resolve otherwise. Must stay byte-compatible with
@@ -16712,6 +16785,10 @@ app.whenReady().then(async () => {
   // Warm the login-shell PATH resolution immediately so it usually completes
   // before the backend start path awaits the same single-flight promise.
   void ensureLoginShellPath()
+
+  if (IS_WINDOWS) {
+    void warmWslBridgeCache()
+  }
 
   if (CRASH_DIAGNOSTICS) {
     startChromiumLogWatcher(CHROMIUM_LOG_PATH)

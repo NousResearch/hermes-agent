@@ -63,15 +63,16 @@ function untranslatedSlice(overlay: unknown, english: unknown, base: unknown): u
   return Object.keys(slice).length ? slice : undefined
 }
 
-const resolved = new Map<Locale, Translations>()
+const resolved = new Map<Locale, { base: Translations; value: Translations }>()
 
 /** `base` (the bundled catalog for `locale`, or English) in the redesign's wording. Memoized per
- *  locale: both inputs are compiled in. */
+ *  `(locale, base)` so a lazy locale chunk arriving after an initial English fallback replaces
+ *  the cached entry cleanly (#174028). */
 export function redesignCatalog(locale: Locale, base: Translations): Translations {
   const cached = resolved.get(locale)
 
-  if (cached) {
-    return cached
+  if (cached && cached.base === base) {
+    return cached.value
   }
 
   const english = locale === 'en' ? enRedesign : untranslatedSlice(enRedesign, TRANSLATIONS.en, base)
@@ -82,7 +83,7 @@ export function redesignCatalog(locale: Locale, base: Translations): Translation
     own
   )
 
-  resolved.set(locale, value)
+  resolved.set(locale, { base, value })
 
   return value
 }

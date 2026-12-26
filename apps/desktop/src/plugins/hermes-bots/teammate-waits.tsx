@@ -220,7 +220,7 @@ export function TeammateWaits() {
     queryKey: ['hermes-bots', 'teammate-waits', sender ? botRosterKey(sender) : ''],
     queryFn: () => (sender ? listDeliveries(sender) : Promise.resolve([])),
     enabled: Boolean(sender) && typeof host.requestProfile === 'function',
-    refetchInterval: 5000,
+    refetchInterval: () => (typeof document === 'undefined' || document.visibilityState !== 'hidden' ? 5000 : false),
     staleTime: 5000
   })
 

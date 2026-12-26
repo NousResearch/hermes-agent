@@ -32,6 +32,12 @@ export interface ActiveLogIo {
   truncate(file: string): void
 }
 
+export interface ActiveLogAsyncIo {
+  /** Live size, or null when the file does not exist yet. */
+  size(file: string): Promise<number | null>
+  truncate(file: string): Promise<void>
+}
+
 export function reclaimActiveLogIfOversized(file: string, io: ActiveLogIo): boolean {
   const size = io.size(file)
 
@@ -40,6 +46,18 @@ export function reclaimActiveLogIfOversized(file: string, io: ActiveLogIo): bool
   }
 
   io.truncate(file)
+
+  return true
+}
+
+export async function reclaimActiveLogIfOversizedAsync(file: string, io: ActiveLogAsyncIo): Promise<boolean> {
+  const size = await io.size(file)
+
+  if (size === null || size < LOG_MAX_BYTES) {
+    return false
+  }
+
+  await io.truncate(file)
 
   return true
 }

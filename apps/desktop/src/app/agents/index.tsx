@@ -5,6 +5,7 @@ import { Fragment, type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useDocumentVisible } from '@/hooks/use-document-visible'
 import { Codicon } from '@/components/ui/codicon'
 import { FadeText } from '@/components/ui/fade-text'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
@@ -230,16 +231,17 @@ function SubagentTree({ tree }: { tree: SubagentNode[] }) {
   const cost = flat.reduce((sum, n) => sum + (n.costUsd ?? 0), 0)
 
   const visible = usePaneVisible()
+  const docVisible = useDocumentVisible()
 
   useEffect(() => {
-    if (active <= 0 || !visible || typeof window === 'undefined') {
+    if (active <= 0 || !visible || !docVisible || typeof window === 'undefined') {
       return
     }
 
-    const id = window.setInterval(() => setNowMs(Date.now()), 500)
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000)
 
     return () => window.clearInterval(id)
-  }, [active, visible])
+  }, [active, visible, docVisible])
 
   if (tree.length === 0) {
     return (

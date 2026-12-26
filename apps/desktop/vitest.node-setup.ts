@@ -26,6 +26,11 @@ if (!hasCapturedBaselineNodeState()) {
 
 cleanHolder[CLEAN_FOR_NEXT_FILE_SYMBOL] = false
 
+// Preload lazily-imported non-English locale catalogs in node unit tests so
+// synchronous reads of `TRANSLATIONS.<locale>` keep passing (#174028).
+const { loadAllBundledLocales } = await import('./src/i18n/catalog')
+await loadAllBundledLocales()
+
 afterEach(() => activeReset.resetDesktopNodeTestState())
 
 afterAll(async () => {

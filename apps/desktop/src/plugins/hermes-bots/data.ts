@@ -1143,7 +1143,7 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval: 5000,
+    refetchInterval: () => (typeof document === 'undefined' || document.visibilityState !== 'hidden' ? 5000 : false),
     staleTime: 5000,
     retry: ROSTER_QUERY_RETRY,
     retryDelay: (attempt: number) => Math.min(15000, 1000 * 2 ** attempt)

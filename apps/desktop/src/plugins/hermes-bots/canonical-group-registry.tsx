@@ -301,7 +301,7 @@ export function useGatewayGroupRoomRead(): GatewayGroupRoomRead {
     queryKey: [...ROOMS_KEY, connectionId, profile, hostWide],
     enabled: Boolean(connectionId && profile) && gateway === 'open',
     queryFn: () => listGatewayGroupRooms({ connectionId: connectionId!, profile }, hostWide),
-    refetchInterval: 10_000,
+    refetchInterval: () => (typeof document === 'undefined' || document.visibilityState !== 'hidden' ? 10_000 : false),
     retry: false,
     // Always stale, so the socket reopening (boot, reconnect, wake) re-reads at once.
     staleTime: 0

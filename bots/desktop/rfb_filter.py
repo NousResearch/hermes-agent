@@ -50,6 +50,13 @@ class RfbClientFilter:
         self._allow_input = allow_input
         self._buf = bytearray()
         self._handshake_left = 12 + 1 + 1  # version + security type + ClientInit(shared flag)
+        self._resizes: list[tuple[int, int]] = []
+
+    def take_resizes(self) -> list[tuple[int, int]]:
+        """The ``(width, height)`` of each SetDesktopSize the last :meth:`feed` calls let through, oldest first, and
+        forget them. The bridge prepares the display for them before it forwards the bytes."""
+        resizes, self._resizes = self._resizes, []
+        return resizes
 
     def feed(self, chunk: bytes) -> bytes:
         self._buf += chunk
@@ -75,6 +82,8 @@ class RfbClientFilter:
             del self._buf[:length]
             if msg[0] in _INPUT_TYPES and not self._allow_input():
                 continue
+            if msg[0] == _SET_DESKTOP_SIZE:
+                self._resizes.append((int.from_bytes(msg[2:4], "big"), int.from_bytes(msg[4:6], "big")))
             out += msg
         return bytes(out)
 

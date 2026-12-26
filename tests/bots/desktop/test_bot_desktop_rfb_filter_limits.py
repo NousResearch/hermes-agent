@@ -53,3 +53,20 @@ def test_truncated_set_desktop_size_waits_for_the_rest():
     for byte in msg[:-1]:
         assert parser.feed(bytes([byte])) == b""
     assert parser.feed(msg[-1:]) == msg
+
+
+def test_the_resizes_let_through_are_reported_for_the_bridge_to_prepare():
+    """The bridge readies the display for each SetDesktopSize it forwards (a mirror needs the RandR mode first), so
+    the filter reports what it let through, in order, once; a watcher's dropped resize is not reported."""
+    holder = {"on": True}
+    parser = RfbClientFilter(lambda: holder["on"])
+    parser.feed(_HANDSHAKE)
+    assert parser.take_resizes() == []
+    parser.feed(set_desktop_size(412, 846) + set_desktop_size(915, 412)[:5])
+    assert parser.take_resizes() == [(412, 846)]
+    parser.feed(set_desktop_size(915, 412)[5:])
+    assert parser.take_resizes() == [(915, 412)]
+    assert parser.take_resizes() == []
+    holder["on"] = False
+    parser.feed(set_desktop_size(1280, 800))
+    assert parser.take_resizes() == []

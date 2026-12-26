@@ -184,6 +184,40 @@ waiting for you.
 Two viewers on one screen: the most recent **Take over** wins; the previous
 controller drops back to watching.
 
+### On a phone or tablet
+
+While you hold control on a touch device, the Screen's header adds two buttons:
+
+- **Keyboard** opens the device's keyboard; what you type goes to the agent's
+  screen, Enter, Backspace, the arrow keys and accented letters included.
+- **Touchpad** makes the screen work like a laptop touchpad rather than a touch
+  screen: one finger moves the pointer, a tap clicks, a two-finger tap
+  right-clicks, two fingers drag to scroll, and tap-then-drag drags. It is on by
+  default where touch is the primary pointer (phones and tablets); the choice is
+  remembered on each device.
+
+Holding a finger still on the screen right-clicks the agent's desktop, in either
+mode, instead of opening a Hermes menu; with a mouse, a right-click does the same.
+**Full screen** (on any device) covers the window with the desktop and a small bar
+for the keyboard, the touchpad, Fit resolution, Take over / Hand back and the way
+out.
+
+While you hold control, the pointer you see is the agent's desktop's own cursor.
+Where that cursor is invisible (an app hid it, or none has arrived yet), a small
+dot shows where the pointer is. While you only watch, your own pointer stays as it
+is over the screen, and the agent's cursor shows in the picture.
+
+**Fit resolution** (the ↔ button, while you hold control) gives the agent's
+desktop the shape of your view instead of scaling its own shape down to it, as
+Selkies does: the view's shape at the screen's own size (`geometry`), so a phone
+gets a tall desktop as high as the screen, and windows and text keep the size
+they have on a desktop. While the phone keyboard is up, the desktop gets shorter
+and keeps that size. It is on by default on phones and tablets and remembered on
+each device. When control returns to the agent, the desktop gets
+its size from before the takeover back, so the agent never resumes on a
+phone-sized desktop. A size the screen cannot take is refused, and the view
+scales the desktop as before.
+
 ## Browser sessions that survive the handoff
 
 While the screen runs, the agent's browser tool and the dock's **Browser** icon are
@@ -343,7 +377,7 @@ forwarded over the same `docker exec` / `ssh` channel.
 
 ```yaml
 bot_desktop:
-  geometry: "1440x900"      # screen size; the viewer scales to fit the pane
+  geometry: "1440x900"      # screen size; the viewer scales to fit the pane (or, with Fit resolution, resizes it while you hold control)
   auto_start: false         # set true to start on the first computer_use call or headed browser use
   min_free_memory_mb: 1536  # refuse to start below this much free memory (0 = never check)
   idle_stop_minutes: 30     # stop a screen nobody used for this long, and close an unused computer_use driver (0 = keep both)
@@ -383,6 +417,14 @@ Xauthority, launcher log, per-agent xfconf).
   next successful hand-off rewrites it. Xvnc never pushes the screen's clipboard
   to viewers (`-SendCutText=0`), so watchers do not receive what the person in
   control copies; pasting into the screen still works.
+- **Fit resolution.** While you hold control, noVNC asks for the view's shape
+  scaled until one side reaches the screen's own size, and never for more pixels
+  than the device shows (RFB `SetDesktopSize`); the gateway passes it from the
+  lease holder only.
+  Before the first resize of a takeover it records the screen's size
+  (`<HERMES_HOME>/bot-desktop/restore-size.json`), and when the lease returns
+  to the agent it sets that size back with `xrandr` on the agent's own display,
+  after a gateway restart too.
 - **Display binding.** The launcher publishes `DISPLAY`, `XAUTHORITY` and the
   D-Bus address; every cua-driver and headed-browser spawn for that agent
   inherits them, so the agent never acts on a display a human is sitting at.

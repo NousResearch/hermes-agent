@@ -31,7 +31,7 @@ from typing import Callable, Dict, Optional
 
 from agent.deadline import poll_until
 from hermes_constants import get_hermes_home
-from bots.desktop import placement
+from bots.desktop import placement, screen_size
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -795,6 +795,8 @@ def _spawn_and_wait(sd: Path, wait_seconds: float) -> DesktopStatus:
         (sd / "display").write_text(str(num), encoding="utf-8")
         env_file = sd / "env"
         env_file.unlink(missing_ok=True)
+        # A size recorded for a screen that ended without giving it back (a crash) names a display that is gone.
+        (sd / screen_size.RESTORE_FILE).unlink(missing_ok=True)
 
         # The agent drives this desktop and its dock opens a terminal, so it starts from the
         # scrubbed child env like any other agent child, keeping the user's HOME.
@@ -938,8 +940,9 @@ def _stop_locked(sd: Path) -> bool:
         reaped = _reap_orphaned_server(sd)
         (sd / "env").unlink(missing_ok=True)
         return reaped
-    # The launcher runs in its own session; killing the group takes Xvnc, dbus and Xfce with it.
+    # The launcher runs in its own session; killing the group takes Xvnc, dbus and Xfce with it, and the size a
+    # holder's view gave that display (screen_size) goes with it.
     _kill_group_then_wait(pid, pid, grace=5.0)
-    for name in ("launcher.pid", "env", "activity", "idle-watch.out"):
+    for name in ("launcher.pid", "env", "activity", "idle-watch.out", screen_size.RESTORE_FILE):
         (sd / name).unlink(missing_ok=True)
     return True

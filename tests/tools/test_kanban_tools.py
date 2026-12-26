@@ -85,6 +85,23 @@ def test_show_defaults_to_env_task_id(worker_env):
     assert "runs" in d
 
 
+@pytest.mark.parametrize(("kind", "status"), [(None, "running"), ("needs_input", "blocked")])
+def test_read_tools_return_stored_block_kind(monkeypatch, worker_env, kind, status):
+    from tools import kanban_tools as kt
+
+    if kind is not None:
+        blocked = json.loads(kt._handle_block({"reason": "waiting for a decision", "kind": kind}))
+        assert blocked["ok"] is True
+
+    shown = json.loads(kt._handle_show({"task_id": worker_env}))["task"]
+    monkeypatch.delenv("HERMES_KANBAN_TASK")
+    listed = json.loads(kt._handle_list({"status": status}))["tasks"]
+    summary = next(task for task in listed if task["id"] == worker_env)
+    assert [(task["status"], task["block_kind"]) for task in (shown, summary)] == [
+        (status, kind), (status, kind),
+    ]
+
+
 def test_show_bare_call_outside_worker_returns_orientation_not_error(monkeypatch, worker_env):
     """#91431: chat profiles with the kanban toolset call kanban_show bare to orient
     themselves; with no dispatcher task in scope there is nothing to show, so the

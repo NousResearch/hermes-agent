@@ -122,7 +122,8 @@ def _is_webhook_enabled() -> bool:
     return bool(_get_webhook_config().get("enabled"))
 
 
-def _get_webhook_base_url() -> str:
+def _get_webhook_local_base_url() -> str:
+    """Loopback/bind-address base URL for same-machine CLI calls (``webhook test``, ``batch``)."""
     wh = _get_webhook_config().get("extra", {})
     host = wh.get("host")
     display_host = "localhost" if not host or host in {"0.0.0.0", "::"} else host
@@ -131,10 +132,36 @@ def _get_webhook_base_url() -> str:
     return f"http://{display_host}:{wh.get('port', 8644)}"
 
 
-def _route_url(name: str, route: dict) -> str:
+def _resolve_webhook_public_url() -> str:
+    """Externally reachable webhook base URL, or ``""`` when none is declared.
+
+    Precedence:
+      1. Explicit webhook config: ``platforms.webhook.extra.public_url`` (or ``public_base_url`` /
+         ``platforms.webhook.public_url``).
+      2. Operator-declared dashboard public URL: ``HERMES_DASHBOARD_PUBLIC_URL`` env var, then
+         ``dashboard.public_url`` in ``config.yaml`` (used by Hermes Cloud and reverse-proxied installs
+         where ``/webhooks/*`` and ``/p/<profile>/webhooks/*`` share the public HTTPS origin).
+    """
+    from hermes_cli.dashboard_auth.prefix import _normalise_public_url, resolve_public_url  # health: allow PLC0415 -- avoid importing dashboard_auth at CLI module load
+
+    cfg = _get_webhook_config()
+    raw_extra = cfg.get("extra")
+    extra: dict = raw_extra if isinstance(raw_extra, dict) else {}
+    for candidate in (extra.get("public_url"), extra.get("public_base_url"), cfg.get("public_url")):
+        if isinstance(candidate, str) and (clean := _normalise_public_url(candidate)):
+            return clean
+    return resolve_public_url()
+
+
+def _get_webhook_base_url() -> str:
+    return _resolve_webhook_public_url() or _get_webhook_local_base_url()
+
+
+def _route_url(name: str, route: dict, *, local: bool = False) -> str:
     profile = route.get("profile", "default")
     prefix = f"/p/{profile}" if profile != "default" else ""
-    return f"{_get_webhook_base_url()}{prefix}/webhooks/{name}"
+    base = _get_webhook_local_base_url() if local else _get_webhook_base_url()
+    return f"{base}{prefix}/webhooks/{name}"
 
 
 def _setup_hint() -> str:
@@ -437,7 +464,7 @@ def _cmd_test(args):
         print(f"  No subscription named '{name}'.")
         return
     secret = subs[name].get("secret", "")
-    url = _route_url(name, subs[name])
+    url = _route_url(name, subs[name], local=True)
     payload = args.payload or json.dumps({
         "test": True, "event_type": "test", "message": "Hello from hermes webhook test",
         "id": secrets.token_hex(8),
@@ -469,7 +496,7 @@ def _cmd_batch(args, action: str):
     headers = {"Content-Type": "application/json",
                **_test_signature_headers(route.get("signature"), route.get("secret", ""), body)}
     try:
-        req = urllib.request.Request(_route_url(name, route) + "/batch", data=body, headers=headers, method="POST")
+        req = urllib.request.Request(_route_url(name, route, local=True) + "/batch", data=body, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=10) as resp:
             state = json.loads(resp.read().decode())
     except (OSError, ValueError) as e:  # URLError/HTTPError/timeouts are OSError; a bad body is ValueError

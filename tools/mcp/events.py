@@ -57,12 +57,11 @@ def _new_secret() -> str:
 
 
 def _callback_base() -> Optional[str]:
-    """The HTTPS origin servers POST to: ``platforms.webhook.extra.public_url`` (servers reject
-    non-https callbacks, and the listener itself is plain HTTP on port 8644 behind it)."""
-    from hermes_cli.webhook import _get_webhook_config
-    webhook = _get_webhook_config()
-    url = (webhook.get("extra") or {}).get("public_url") or webhook.get("public_url") or ""
-    url = url.strip().rstrip("/") if isinstance(url, str) else ""
+    """The HTTPS origin servers POST to: explicit ``platforms.webhook.extra.public_url`` first, then
+    ``HERMES_DASHBOARD_PUBLIC_URL`` / ``dashboard.public_url`` (servers reject non-https callbacks, and
+    the listener itself is plain HTTP on port 8644 behind it)."""
+    from hermes_cli.webhook import _resolve_webhook_public_url  # health: allow PLC0415 -- avoid importing hermes_cli at MCP module load
+    url = _resolve_webhook_public_url()
     return url if url.startswith("https://") else None
 
 

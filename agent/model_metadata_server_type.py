@@ -7,7 +7,8 @@ from typing import Optional
 
 # Which software answers a URL only changes on a server swap, so a positive verdict lasts a day from
 # the waterfall that found it. Past 300 s a disk hit is revalidated with the one leg that certified
-# it: a swap self-heals at one request per cold window instead of the whole waterfall.
+# it (one request, two for llama.cpp), and only a mismatch re-runs the waterfall. Runtime-window
+# values (ollama_num_ctx) keep 300 s: a restart with a new --max-model-len must show fast.
 SERVER_TYPE_DISK_TTL_SECONDS = 86400.0
 
 
@@ -59,7 +60,7 @@ def _revalidate(name, server_url, lmstudio_url, base_url, api_key) -> str:
         return "unreachable"
     try:
         return "match" if check(r) else "mismatch"
-    except (ValueError, TypeError):  # a 200 that is not the certified body (bad JSON, a JSON scalar): another server answers
+    except ValueError:  # a 200 that is not JSON: another server answers
         return "mismatch"
 
 

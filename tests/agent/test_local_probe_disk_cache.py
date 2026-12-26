@@ -64,18 +64,15 @@ class TestDiskHelpers:
         assert MM._local_probe_disk_get("server_type", "k") == "vllm"
 
 
+
 class TestDetectLocalServerTypeDiskL2:
-    def test_recent_disk_hit_needs_no_request(self):
-        """A verdict written in the last 5 minutes serves a new process with zero requests."""
+    def test_disk_hit_skips_http_entirely(self):
         _clear_in_proc()
-        MM._local_probe_disk_put("server_type", "http://127.0.0.1:9998", "ollama")
-        client = MagicMock()
-        client.__enter__ = lambda s: client
-        client.__exit__ = lambda s, *a: False
-        with patch("httpx.Client", return_value=client):
-            result = MM.detect_local_server_type("http://127.0.0.1:9998/v1")
+        MM._local_probe_disk_put("server_type", "http://127.0.0.1:9999", "ollama")
+        with patch("httpx.Client") as mock_client:
+            result = MM.detect_local_server_type("http://127.0.0.1:9999/v1")
         assert result == "ollama"
-        assert client.get.call_count == 0
+        mock_client.assert_not_called()
 
     def test_successful_probe_persists_to_disk(self):
         _clear_in_proc()
@@ -187,15 +184,18 @@ class TestServerTypeRevalidation:
         assert client.get.call_count == 3  # /version, then the waterfall's lm-studio and ollama legs
         assert _verdict_on_disk() == "ollama"
 
-    def test_match_is_one_request_and_does_not_extend_the_day(self):
-        _stale_verdict("vllm")
+    @pytest.mark.parametrize(
+        ("kind", "leg", "body"), [("vllm", "/version", {"version": "0.1"}), ("ollama", "/api/tags", {"models": []})]
+    )
+    def test_match_is_one_request_and_does_not_extend_the_day(self, kind, leg, body):
+        _stale_verdict(kind)
         stale_ts = json.loads(_cache_file().read_text(encoding="utf-8"))[f"server_type:{URL}"]["ts"]
-        client = _client(lambda url: _resp(200, {"version": "0.1"}) if url.endswith("/version") else _resp(404))
-        assert _detect(client) == "vllm"
+        client = _client(lambda url: _resp(200, body) if url.endswith(leg) else _resp(404))
+        assert _detect(client) == kind
         assert client.get.call_count == 1  # no waterfall
         # A new process within 5 minutes trusts the confirmation without a request.
         _clear_in_proc()
-        assert _detect(client) == "vllm"
+        assert _detect(client) == kind
         assert client.get.call_count == 1
         verdict_ts = json.loads(_cache_file().read_text(encoding="utf-8"))[f"server_type:{URL}"]["ts"]
         assert verdict_ts == stale_ts  # the day still counts from the waterfall
@@ -221,6 +221,13 @@ class TestServerTypeRevalidation:
             assert _detect(client) == ("vllm" if day_quarter < 3 else "ollama")
         assert MM._local_probe_disk_get("server_type", URL) == "ollama"
 
+    def test_expired_verdict_is_not_served_when_the_server_is_down(self):
+        _stale_verdict("vllm")
+        _age(f"server_type:{URL}", SERVER_TYPE_DISK_TTL_SECONDS + 60)
+        client = _client(_raise(httpx.ConnectError("refused")))
+        assert _detect(client) is None
+        assert client.get.called
+
     @pytest.mark.parametrize(
         ("kind", "get", "requests", "blackholed"),
         [
@@ -234,8 +241,8 @@ class TestServerTypeRevalidation:
         ids=["401", "429", "503", "llamacpp-503-then-404", "refused", "connect-timeout"],
     )
     def test_unreachable_keeps_the_verdict_briefly(self, kind, get, requests, blackholed):
-        """Any status but 404, or an error, is not another server: the verdict stays and nothing
-        is re-probed, but it is cached in memory only for the failure TTL, so a swap behind a
+        """A transport error, or no 200 and some status other than 404, is not another server: the
+        verdict stays and nothing is re-probed, but it is cached in memory only for the failure TTL, so a swap behind a
         restart shows within minutes. A connect timeout blackholes the host, as the waterfall does."""
         _stale_verdict(kind)
         client = _client(get)
@@ -287,17 +294,10 @@ class TestOllamaNumCtxDiskL2:
         MM._local_probe_disk_put(
             "ollama_num_ctx", "http://127.0.0.1:11434|llama3", 131072
         )
-        ok = MagicMock(status_code=200)
-        ok.json.return_value = {"models": []}
-        client = MagicMock()
-        client.__enter__ = lambda s: client
-        client.__exit__ = lambda s, *a: False
-        client.get.return_value = ok
-        with patch("httpx.Client", return_value=client):
+        with patch("httpx.Client") as mock_client:
             ctx = MM.query_ollama_num_ctx("llama3", "http://127.0.0.1:11434/v1")
         assert ctx == 131072
-        client.post.assert_not_called()  # num_ctx disk hit still skips /api/show
-        assert client.get.call_count == 0  # both entries are recent: no request at all
+        mock_client.assert_not_called()
 
     def test_successful_show_persists(self):
         _clear_in_proc()
@@ -307,11 +307,8 @@ class TestOllamaNumCtxDiskL2:
             "parameters": "",
             "model_info": {"llama.context_length": 8192},
         }
-        ok = MagicMock(status_code=200)
-        ok.json.return_value = {"models": []}
         client = MagicMock()
         client.post.return_value = resp
-        client.get.return_value = ok
         client.__enter__ = lambda s: client
         client.__exit__ = lambda s, *a: False
         with patch("httpx.Client", return_value=client):

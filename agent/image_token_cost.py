@@ -120,6 +120,10 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
     n_images = count_images(delta)
     if n_images <= 0:
         return None
+    from agent.media_input import audio_context_tokens
+    from agent.model_metadata_token_memo import estimate_non_image_media_tokens
+    if any(audio_context_tokens(m) > 0 or estimate_non_image_media_tokens(m) > 0 for m in delta if isinstance(m, dict)):
+        return None
     with image_cost_context(0):
         text_only = anchored_context_tokens(messages, anchor)
     if text_only is None:

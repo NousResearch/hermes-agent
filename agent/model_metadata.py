@@ -34,10 +34,10 @@ from hermes_constants import OPENROUTER_MODELS_URL, openrouter_variant_base
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, unpriced_replay_fields, without_persistence_fields
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.model_metadata_token_memo import (  # _MSG_TOKENS_CACHE: tests and benches read it here
-    _MSG_TOKENS_CACHE, MemoPins, lookup_message_tokens, message_fingerprint, remember_message_tokens,
+    _MSG_TOKENS_CACHE, MemoPins, estimate_non_image_media_tokens, lookup_message_tokens, message_fingerprint, remember_message_tokens,
 )
 from agent.media_input import AUDIO_PART_TYPES, audio_context_tokens
-from session_rules.turns import _IMAGE_PART_TYPES
+from session_rules.turns import _ALL_MEDIA_PART_TYPES, _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
 
@@ -2362,7 +2362,7 @@ def _estimate_message_tokens_cached(msg: Any, image_cost: int, scope: tuple[str,
     return text + images * image_cost + replay
 
 
-def _count_parts(parts: Any, types: set) -> int:
+def _count_parts(parts: Any, types: set[str] | frozenset[str]) -> int:
     return sum(1 for part in parts if isinstance(part, dict) and part.get("type") in types) if isinstance(parts, list) else 0
 
 
@@ -2375,7 +2375,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
     count += _count_parts(msg.get("_anthropic_content_blocks"), {"image"})
     # Multimodal tool results that haven't been converted yet.
     if isinstance(content, dict) and content.get("_multimodal"):
-        count += _count_parts(content.get("content"), {"image", "image_url"})
+        count += _count_parts(content.get("content"), _IMAGE_PART_TYPES)
     # Responses ``function_call_output`` items carry converted tool-result
     # parts under ``output`` (the converter moves chat ``content`` there).
     count += _count_parts(msg.get("output"), _IMAGE_PART_TYPES)
@@ -2423,17 +2423,16 @@ def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _strip_media_payloads(parts: list) -> list:
-    """Image/audio payloads become placeholders: encoded bytes are priced by the flat per-image model
-    and the clip's duration (``media_input.audio_context_tokens``), never as text."""
-    def strip(part: Any) -> Any:
-        ptype = part.get("type") if isinstance(part, dict) else None
-        return {"type": ptype, "image": "[stripped]"} if ptype in _IMAGE_PART_TYPES else {"type": ptype, "audio": "[stripped]"} if ptype in AUDIO_PART_TYPES else part
-    return [strip(part) for part in parts]
+    """Replace media payloads with placeholders so encoded bytes are priced by media estimators, never as text."""
+    return [
+        ({"type": p, "image": "[stripped]"} if p in _IMAGE_PART_TYPES else {"type": p, "audio": "[stripped]"} if (p in AUDIO_PART_TYPES or p == "audio_url") else {"type": p, "media": "[stripped]"} if p in _ALL_MEDIA_PART_TYPES else part)
+        if isinstance(part, dict) and (p := part.get("type")) else part for part in parts
+    ]
 
 
 def _estimate_message_tokens_without_images(msg: dict[str, Any]) -> int:
-    """Token estimate for a message shadow with image payloads stripped; audio priced by duration."""
-    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + audio_context_tokens(msg)
+    """Token estimate for a message shadow with media payloads stripped (audio by duration, plus non-image media)."""
+    return estimate_tokens_rough(str(_wire_message_shadow(msg) if isinstance(msg, dict) else msg)) + (audio := audio_context_tokens(msg)) + estimate_non_image_media_tokens(msg, include_audio=(audio == 0))
 
 
 def estimate_request_tokens_rough(

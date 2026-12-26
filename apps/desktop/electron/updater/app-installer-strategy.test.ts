@@ -537,3 +537,56 @@ it('falls back to the already-staged MSIX when offline during apply and serializ
     fallbackInstallerFile: 'C:\\temp\\canary-26.1201.2.4413.appinstaller'
   })
 })
+
+it('replays and forwards live staging progress when apply() joins an in-flight prepare()', async (): Promise<void> => {
+  let releaseStage!: () => void
+  let emitStageProgress!: (progress: { stage: 'fetch' | 'prepare'; message: string; percent: number | null }) => void
+  let markStageStarted!: () => void
+  const stageStarted = new Promise<void>(resolve => {
+    markStageStarted = resolve
+  })
+  const progressEvents: Array<{ stage: string; message: string; percent: number | null }> = []
+
+  const { deps } = makeDeps({
+    appVersion: '26.1130.23.2922',
+    checkPackage: async () => ({ available: true }),
+    installer: {
+      prepare: async () => 'C:\\temp\\canary.appinstaller',
+      open: async () => ''
+    },
+    emitUpdateProgress: payload => progressEvents.push(payload),
+    stagePackage: async (_file, _uri, onProgress) => {
+      emitStageProgress = onProgress
+      onProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent: 28 })
+      markStageStarted()
+      await new Promise<void>(resolve => {
+        releaseStage = resolve
+      })
+
+      return {
+        stagedFullName: 'NousResearch.HermesBundledCanary_26.1201.2.4413_x64__e60prshbsznhj',
+        version: '26.1201.2.4413'
+      }
+    }
+  })
+
+  const strategy = new AppInstallerStrategy(deps)
+  const preparing = strategy.prepare()
+  await stageStarted
+
+  expect(progressEvents).toEqual([])
+
+  const applying = strategy.apply()
+  await Promise.resolve()
+
+  expect(progressEvents).toEqual([{ stage: 'fetch', message: 'Downloading the Hermes update.', percent: 28 }])
+
+  emitStageProgress({ stage: 'fetch', message: 'Downloading the Hermes update.', percent: 74 })
+  expect(progressEvents).toContainEqual({ stage: 'fetch', message: 'Downloading the Hermes update.', percent: 74 })
+
+  releaseStage()
+  await preparing
+  const result = await applying
+
+  expect(result.handedOff).toBe(true)
+})

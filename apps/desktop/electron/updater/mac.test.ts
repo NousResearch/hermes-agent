@@ -316,4 +316,55 @@ describe('native signature verification', () => {
     expect(events).toEqual(['check', 'stop', 'install'])
     expect(deps.prepareInstall).toHaveBeenCalledTimes(1)
   })
+
+  it('replays and forwards live download progress when apply() joins an in-flight prepare()', async () => {
+    const { deps, emitter, strategy } = fixture()
+    let releaseDownload!: () => void
+    let markDownloadStarted!: () => void
+    const downloadStarted = new Promise<void>(resolve => {
+      markDownloadStarted = resolve
+    })
+    let listenerCountAtStart = 0
+
+    vi.mocked(deps.updater.downloadUpdate).mockImplementationOnce(async () => {
+      listenerCountAtStart = emitter.listenerCount('download-progress')
+      markDownloadStarted()
+      await new Promise<void>(resolve => {
+        releaseDownload = resolve
+      })
+
+      return ['/cache/Hermes-0.29.0.zip']
+    })
+
+    const preparing = strategy.prepare()
+    await downloadStarted
+
+    expect(listenerCountAtStart).toBe(1)
+
+    emitter.emit('download-progress', { percent: 37 })
+    expect(deps.emitProgress).not.toHaveBeenCalled()
+
+    const applying = strategy.apply()
+    await Promise.resolve()
+
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'fetch',
+      message: 'Downloading the Hermes update.',
+      percent: 37
+    })
+
+    emitter.emit('download-progress', { percent: 81 })
+    expect(deps.emitProgress).toHaveBeenCalledWith({
+      stage: 'fetch',
+      message: 'Downloading the Hermes update.',
+      percent: 81
+    })
+
+    releaseDownload()
+    await preparing
+    const result = await applying
+
+    expect(result).toMatchObject({ ok: true, handedOff: true })
+    expect(emitter.listenerCount('download-progress')).toBe(0)
+  })
 })

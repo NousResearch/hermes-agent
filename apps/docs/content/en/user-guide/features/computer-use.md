@@ -223,6 +223,18 @@ They cannot change after the runtime starts:
 | `computer_use.permission_mode: bounded` + reviewed manifest | private `bounded` daemon | You review and approve the capability manifest once, at launch |
 | `--yolo`, `/yolo`, or `approvals.mode: off` | private `unrestricted` daemon | One explicit Hermes risk acceptance; no runtime Cua prompts |
 
+The permission mode never changes which machine the driver runs on. A private
+daemon is a process on the gateway host, so it is only used for a screen that
+lives there. When the screen is placed inside the terminal sandbox (see
+[Which machine it drives](#which-machine-it-drives)), the driver in the sandbox
+keeps running in `standard` mode while `--yolo`, `/yolo` or
+`approvals.mode: off` is active (Hermes still skips its own approval prompts).
+A capability manifest that would apply there (`bounded` mode, or a version 3
+manifest on an approval-bypassed session) fails at session start instead of
+moving the driver to the host: the manifest is a host file the sandbox cannot
+read. Set `bot_desktop.placement: gateway` to run the driver on the gateway
+host.
+
 Browser work — including pages in a signed-in profile — goes through the
 `browser` toolset (`browser_exec`), not `computer_use`. The former
 `computer_use.grant_existing_profile` opt-in was removed along with the typed

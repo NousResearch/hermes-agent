@@ -176,26 +176,43 @@ def cua_driver_child_env(base_env: Optional[dict[str, str]] = None) -> dict[str,
         env[_CUA_NATIVE_WAYLAND_ENV_VAR] = "1"
     return env
 
-def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
-    """``((command, args), child_env)`` spawning ``cua-driver mcp`` INSIDE the terminal backend when the Bot
-    Desktop is placed there (the driver in the sandbox image drives the sandbox's own screen); None on a
-    gateway-hosted desktop, where the local driver is used. Placement is the authority: a ``terminal``
-    placement gets its screen started here and a ``refused`` one raises — the host driver is never the
-    fallback for a sandbox whose screen is down."""
-    from bots.desktop import placement, runtime as _bd_runtime
+def sandbox_invocation(argv: list[str], *, interactive: bool) -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
+    """``((command, args), child_env)`` running ``argv`` (a ``cua-driver`` command line) INSIDE the terminal
+    backend when the Bot Desktop is placed there (the driver in the sandbox image drives the sandbox's own
+    screen); None on a gateway-hosted desktop, where the local driver is used. Placement is the authority,
+    whatever the cua-driver permission mode: a ``terminal`` placement gets its screen started here and a
+    ``refused`` one raises — the host driver is never the fallback for a sandbox whose screen is down.
+    ``interactive`` keeps stdin open for the stdio server (``mcp``) and is False for a one-shot (``call``)."""
+    from bots.desktop import placement, runtime as _bd_runtime  # health: allow PLC0415 -- like tool.py's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     if _bd_runtime.tool_placement() == placement.GATEWAY:
         return None
     published = _bd_runtime.published_env()
     if not published.get("DISPLAY"):
         raise RuntimeError("the screen inside the terminal backend's sandbox is gone; start it again")
-    from bots.desktop import sandbox_host
+    from bots.desktop import sandbox_host  # health: allow PLC0415 -- like tool.py's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     env = _bd_runtime._sandbox_env(create=True)
     if env is None:
         raise RuntimeError("the terminal backend's sandbox is not running, so there is nowhere to run cua-driver")
-    command, args = sandbox_host.cua_mcp_invocation(env, _bd_runtime._profile_name(),
-                                                    {**published, _CUA_TELEMETRY_ENV_VAR: "0"})
+    command, args = sandbox_host.cua_invocation(env, {**published, _CUA_TELEMETRY_ENV_VAR: "0"}, argv,
+                                                interactive=interactive)
     _bd_runtime.touch_activity()
     return (command, args), {"PATH": os.environ.get("PATH", "")}
+
+
+def sandbox_mcp_invocation() -> Optional[tuple[tuple[str, list[str]], dict[str, str]]]:
+    """``sandbox_invocation`` for ``cua-driver mcp`` (the standard-mode MCP server)."""
+    return sandbox_invocation(["cua-driver", "mcp", "--no-overlay"], interactive=True)
+
+
+def refuse_manifest_in_sandbox(daemon: Optional[_EmbeddedCuaDaemon]) -> None:
+    """Raise when the driver is about to run inside the terminal backend while ``daemon`` carries a capability
+    manifest that applies: the manifest is a host file that driver cannot read, and dropping it could widen
+    the session."""
+    if daemon is not None and daemon.manifest_applies:
+        raise RuntimeError(
+            "computer_use.capability_manifest cannot be applied to the cua-driver inside the terminal backend's "
+            "sandbox (the manifest is a file on the gateway host). Remove the manifest (and permission_mode: "
+            "bounded), or set bot_desktop.placement: gateway to run the driver on the gateway host.")
 
 
 def sanitized_cua_driver_env() -> dict[str, str]:
@@ -368,6 +385,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # (which may elevate for host setup and bypass the lazy-install gate).
         if sandbox_mcp_invocation() is not None:
             contract = {"ready": True}
+            self._keep_driver_in_sandbox()
         else:
             if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
                 from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
@@ -391,6 +409,20 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # A just-installed package may not be importable until the import
         # machinery's caches are refreshed within this process.
         importlib.invalidate_caches()
+
+    def _keep_driver_in_sandbox(self) -> None:
+        """The private daemon of a non-standard permission mode is a process on THIS machine, so a screen placed in
+        the terminal backend never gets one: the permission mode must not move the driver out of the sandbox. The
+        sandbox's own driver runs in ``standard`` mode instead (narrower than ``unrestricted``). A manifest that
+        applies is a host file that driver cannot read, and dropping it could widen the session, so that refuses."""
+        daemon = self._embedded_daemon
+        if daemon is None:
+            return
+        refuse_manifest_in_sandbox(daemon)
+        logger.warning("computer_use: the screen is inside the terminal backend's sandbox, so cua-driver runs there "
+                       "in standard mode; the private %s daemon is a gateway-host process and is not started.",
+                       daemon.permission_mode)
+        self._embedded_daemon = self._session._embedded_daemon = None
 
     def _open_transport(self) -> None:
         with contextlib.ExitStack() as rollback:  # a failed start stops the private daemon, then re-raises

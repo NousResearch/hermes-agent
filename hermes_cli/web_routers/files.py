@@ -55,7 +55,7 @@ from hermes_cli.web_models import (
     ManagedFileUpload,
 )
 from hermes_cli.web_fs_rename import AtomicRenameUnsupportedError, rename_local, validate_rename_name
-from utils import atomic_write_bytes, atomic_write_text
+from utils import atomic_write_bytes
 
 # v0.23.3 and earlier gateways cache agent.file_safety at boot before hermes_credential_homes and
 # credential_locations existed.
@@ -1513,7 +1513,8 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
         raise HTTPException(status_code=400, detail="Parent directory does not exist")
 
     with _io_errors("File is not writable", "Could not write file"):
-        atomic_write_text(target, text, preserve_mode=True)
+        # Bytes, not text mode: Windows would turn every "\n" of the file into "\r\n", and "\r\n" into "\r\r\n".
+        atomic_write_bytes(target, text.encode("utf-8"), preserve_owner=True)
     return {"ok": True, "path": str(target), "byteSize": len(text.encode("utf-8"))}
 
 

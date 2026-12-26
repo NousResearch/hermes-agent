@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { createRef } from 'react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
@@ -225,6 +225,23 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('saves an edit made right before the page closes, and reports it when that save fails', async () => {
+    getHermesConfigRecord.mockResolvedValue({ command_allowlist: ['podman *'] })
+    getHermesConfigSchema.mockResolvedValue({ fields: { command_allowlist: { type: 'list' } } })
+    const failure = new Error('Gateway unavailable')
+    saveHermesConfig.mockRejectedValueOnce(failure)
+
+    renderConfigSettings('safety', undefined, '/?page=approvals')
+    const field = await screen.findByDisplayValue('podman *')
+    // Leaving by keyboard: the field still has focus, so nothing has blurred it.
+    act(() => field.focus())
+    fireEvent.change(field, { target: { value: '' } })
+    cleanup()
+
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ command_allowlist: [] }, 'default'))
+    await waitFor(() => expect(notifyError).toHaveBeenCalledWith(failure, expect.any(String)))
   })
 
   it('sends a later revert instead of diffing it away against the stale page-load baseline', async () => {

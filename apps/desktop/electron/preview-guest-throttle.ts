@@ -94,6 +94,39 @@ export function applyPreviewGuestAttachPrefs(
     const session = resolveSession(partition)
     installPreviewGuestPermissionPolicy(session)
     previewGuestSessions.add(session)
+    applyPreviewGuestUserAgent(session, partition)
+  }
+}
+
+/**
+ * Present external browser checks with the preview's actual Chromium engine
+ * and unchanged platform version, rather than Electron/application wrappers.
+ *
+ * Electron builds its default UA as Chrome's plus `<app name>/<version>` before
+ * `Chrome/` and `Electron/<version>` after it. Drop every product token between
+ * the engine and `Chrome/` (whatever the app is named: packaged, dev, nightly or
+ * a renamed build) and the `Electron/` token; leave everything else as-is.
+ */
+export function applyPreviewGuestUserAgent(
+  previewSession: Pick<Session, 'getUserAgent' | 'setUserAgent'>,
+  partition: string | undefined
+): void {
+  if (!isPreviewPartition(partition)) {
+    return
+  }
+
+  const current = previewSession.getUserAgent()
+
+  if (!/\sChrome\/\d+(?:\.\d+)+\s/.test(current)) {
+    return
+  }
+
+  const normalized = current
+    .replace(/(\(KHTML, like Gecko\))(?:\s+(?!Chrome\/)\S+)+(?=\s+Chrome\/)/, '$1')
+    .replace(/\s+Electron\/\S+/g, '')
+
+  if (normalized !== current) {
+    previewSession.setUserAgent(normalized)
   }
 }
 

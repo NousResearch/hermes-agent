@@ -1388,3 +1388,48 @@ class TestSkillHubUpdatesEndpoint:
         assert r.status_code == 200
         assert r.json() == {"updates": [
             {"name": "gif-search", "identifier": "official/gifs/gif-search", "source": "official"}]}
+
+
+class TestSkillHubUpdateEndpoint:
+    @pytest.fixture(autouse=True)
+    def _setup(self, _isolate_hermes_home, monkeypatch):
+        import hermes_cli.web_server_gateway as gw
+
+        self.client, _ = _client()
+        self.calls = []
+
+        class _Proc:
+            pid = 4242
+
+        def fake_spawn(argv, name):
+            self.calls.append((list(argv), name))
+            return _Proc()
+
+        monkeypatch.setattr(gw, "_spawn_hermes_action", fake_spawn)
+
+    def test_named_update_targets_one_skill(self):
+        r = self.client.post("/api/skills/hub/update", json={"name": "anatomy"})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", "anatomy"]
+        assert name == r.json()["name"] and name.startswith("skills-update-anatomy-")
+
+    @pytest.mark.parametrize("valid", ["数据分析", "café", "a b", "a..b"])
+    def test_hub_supported_unicode_and_spaced_names_succeed(self, valid):
+        r = self.client.post("/api/skills/hub/update", json={"name": valid})
+        assert r.status_code == 200
+        argv, _ = self.calls[-1]
+        assert argv[-4:] == ["skills", "update", "--", valid]
+
+    def test_unnamed_update_still_updates_everything(self):
+        r = self.client.post("/api/skills/hub/update", json={})
+        assert r.status_code == 200
+        argv, name = self.calls[-1]
+        assert argv[-2:] == ["skills", "update"]
+        assert name == "skills-update"
+
+    @pytest.mark.parametrize("bad", ["--force", "-f", "   ", "", "../bad", "a/b", "a:b", "--profile=researcher", "a\nb"])
+    def test_invalid_name_is_rejected_without_spawning(self, bad):
+        r = self.client.post("/api/skills/hub/update", json={"name": bad})
+        assert r.status_code == 400
+        assert self.calls == []

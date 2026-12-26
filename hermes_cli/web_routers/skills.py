@@ -117,8 +117,26 @@ async def uninstall_skill_hub(body: SkillUninstallRequest, profile: Optional[str
 @hub_router.post("/api/skills/hub/update")
 async def update_skills_hub(
     body: Optional[SkillsUpdateRequest] = None, profile: Optional[str] = None):
+    from tools.skills_hub_models import _validate_skill_name
+
+    raw_name = body.name if body else None
+    target_profile = (body.profile if body else None) or profile
+    if raw_name is not None:
+        # Omitted name = update everything; a supplied name must match Hub's own skill-name contract
+        # without ever reaching argv as a CLI flag (e.g. ``--force``, ``--profile=...``).
+        try:
+            name = _validate_skill_name(raw_name)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="invalid skill name") from None
+        if name.startswith("-") or len(name) > 128 or any(ord(ch) < 32 for ch in name):
+            raise HTTPException(status_code=400, detail="invalid skill name")
+        # One skill: ``--`` bounds the operand and a per-skill action name keeps logs separate.
+        return spawn_profile_action(
+            target_profile, ["skills", "update", "--", name],
+            _hub_action_name("update", name, target_profile),
+            log_msg="Failed to spawn skills update", prefix="Failed to update skill")
     return spawn_profile_action(
-        (body.profile if body else None) or profile, ["skills", "update"], "skills-update",
+        target_profile, ["skills", "update"], "skills-update",
         log_msg="Failed to spawn skills update", prefix="Failed to update skills")
 
 

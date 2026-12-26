@@ -527,6 +527,7 @@ class SkillUninstallRequest(BaseModel):
     profile: Optional[str] = None
 
 class SkillsUpdateRequest(BaseModel):
+    name: Optional[str] = None  # one hub skill; omitted = every installed hub skill
     profile: Optional[str] = None
 
 class ProfileCreate(BaseModel):

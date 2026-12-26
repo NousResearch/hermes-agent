@@ -5,18 +5,92 @@ import { CompactMarkdown } from '@/components/chat/compact-markdown'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { getSkillContent, type ProfileScope, profileScopeKey, setSkillLocked } from '@/hermes'
+import { getSkillContent, getSkillHubUpdates, type ProfileScope, profileScopeKey, setSkillLocked } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Lock, LockOpen } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { notifyError } from '@/store/notifications'
+import { confirm } from '@/store/confirm'
+import {
+  $hubActions,
+  HUB_SOURCES_KEY,
+  notifyHubActionFailed,
+  uninstallHubSkill,
+  updateHubSkill
+} from '@/store/hub-actions'
+import { notify, notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { parseFrontmatter } from './frontmatter'
-import { isEditableProvenance } from './skill-provenance'
+import { isEditableProvenance, isHubProvenance } from './skill-provenance'
 import { skillsQueryKey } from './skills-data'
+
+function useHubSkillControls(
+  skill: SkillInfo,
+  profile: ProfileScope | undefined,
+  catalogUpdateAvailable: boolean | undefined,
+  h: ReturnType<typeof useI18n>['t']['skills']['hub']
+) {
+  // Hub skills carry their own lifecycle: Update when upstream moved, Remove (uninstall) always.
+  // Inside SkillCatalog, `catalogUpdateAvailable` comes straight from `useProviderUpdates` (zero
+  // extra fetch, never clobbers `CheckedUpdates.inventory`); standalone callers fall back to a
+  // scoped 4-tuple query matching `provider-catalog.ts`. Revoked skills cannot be updated.
+  const hub = isHubProvenance(skill.provenance)
+  const revoked = Boolean(skill.revoked)
+
+  const { data: updatesData } = useQuery({
+    queryKey: [...HUB_SOURCES_KEY, 'updates', profileScopeKey(profile), []],
+    queryFn: () => getSkillHubUpdates(profile),
+    enabled: hub && !revoked && catalogUpdateAvailable === undefined,
+    staleTime: 15 * 60_000,
+    retry: false
+  })
+
+  const updateAvailable =
+    hub && !revoked && (catalogUpdateAvailable ?? Boolean(updatesData?.updates.some(row => row.name === skill.name)))
+
+  const hubBusy = useStoreSelector(
+    $hubActions,
+    actions => Boolean(actions[`update:${skill.name}`]?.running || actions[`uninstall:${skill.name}`]?.running)
+  )
+
+  const updateSkill = () => {
+    notify({ kind: 'success', title: h.updateSkillStarted(skill.name), message: h.actionLog })
+    void updateHubSkill(skill.name, profile).catch(err => notifyHubActionFailed(err, h.actionFailed, skill.name))
+  }
+
+  const removeSkill = async () => {
+    const ok = await confirm({
+      confirmLabel: h.uninstall,
+      description: h.uninstallConfirmBody(skill.name),
+      destructive: true,
+      title: h.uninstallConfirmTitle(skill.name)
+    })
+
+    if (!ok) {
+      return
+    }
+
+    notify({ kind: 'success', title: h.uninstallStarted(skill.name), message: h.actionLog })
+
+    void uninstallHubSkill(`uninstall:${skill.name}`, skill.name, profile)
+      .then(() => {
+        // Converge now rather than waiting on the refetch: drop the row so a removed skill never
+        // lingers with a re-enabled Remove button (mirrors Archive's optimistic removal).
+        const { name } = skill
+
+        void queryClient.cancelQueries({ queryKey: skillsQueryKey(profile), exact: true })
+        queryClient.setQueryData<SkillInfo[]>(skillsQueryKey(profile), current =>
+          current?.filter(row => row.name !== name || Boolean(row.revoked) !== revoked)
+        )
+      })
+      .catch(err => notifyError(err, h.actionFailed))
+  }
+
+  return { hub, hubBusy, removeSkill, updateAvailable, updateSkill }
+}
 
 export function SkillDetail({
   editing = false,
@@ -25,7 +99,8 @@ export function SkillDetail({
   onArchive,
   onEdit,
   profile,
-  skill
+  skill,
+  updateAvailable: catalogUpdateAvailable
 }: {
   editing?: boolean
   editLoading?: boolean
@@ -35,6 +110,8 @@ export function SkillDetail({
   onEdit: () => void
   profile?: ProfileScope
   skill: SkillInfo
+  /** Passed by `SkillCatalog` from `useProviderUpdates` so opening a detail never refetches `/hub/updates`. */
+  updateAvailable?: boolean
 }) {
   const { t } = useI18n()
   const redesign = usePortalShell()
@@ -83,6 +160,13 @@ export function SkillDetail({
     }
   }
 
+  const { hub, hubBusy, removeSkill, updateAvailable, updateSkill } = useHubSkillControls(
+    skill,
+    profile,
+    catalogUpdateAvailable,
+    t.skills.hub
+  )
+
   const parsed = useMemo(
     () => (contentQuery.data ? parseFrontmatter(contentQuery.data.content) : null),
     [contentQuery.data]
@@ -108,6 +192,31 @@ export function SkillDetail({
                 {t.skills.archive}
               </Button>
             </>
+          )}
+          {updateAvailable && (
+            <Button
+              aria-label={`${t.common.update}: ${skill.name}`}
+              data-slot="skill-update"
+              disabled={hubBusy}
+              onClick={updateSkill}
+              size="xs"
+              variant="textStrong"
+            >
+              {t.common.update}
+            </Button>
+          )}
+          {hub && (
+            <Button
+              aria-label={`${t.common.remove}: ${skill.name}`}
+              className="text-destructive hover:text-destructive"
+              data-slot="skill-remove"
+              disabled={hubBusy}
+              onClick={() => void removeSkill()}
+              size="xs"
+              variant="text"
+            >
+              {t.common.remove}
+            </Button>
           )}
           <Button
             aria-pressed={locked}

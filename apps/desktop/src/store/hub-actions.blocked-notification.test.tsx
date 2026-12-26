@@ -9,7 +9,14 @@ import { onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { stubResizeObserver } from '@/test/jsdom'
 import type { SkillHubScanResult } from '@/types/skill-hub'
 
-import { $hubActions, HubInstallBlockedError, installHubSkill, notifyHubActionFailed } from './hub-actions'
+import {
+  $hubActions,
+  HubInstallBlockedError,
+  installHubSkill,
+  notifyHubActionFailed,
+  parseInstallBlocked,
+  updateHubSkill
+} from './hub-actions'
 import { $notifications, clearNotifications, notify } from './notifications'
 
 // Real store, API helpers and toast; only the Electron bridge is fake.
@@ -215,7 +222,7 @@ const api = vi.fn(async (request: HermesApiRequest): Promise<unknown> => {
     return scan.promise
   }
 
-  return request.path === '/api/skills/hub/install'
+  return request.path === '/api/skills/hub/install' || request.path === '/api/skills/hub/update'
     ? { name: action, ok: true, pid: 1 }
     : { exit_code: 1, lines: log, name: action, pid: 1, running: false }
 })
@@ -455,4 +462,41 @@ it.each([
     { ...target, path: `/api/actions/${ACTION}/status` },
     { ...target, path: '/api/skills/hub/scan' }
   ])
+})
+
+it('extracts the true blocked identifier for update scans across Rich wrapping, forged quotes, and multi-skill logs', async () => {
+  const longId = `skills-sh/${'acme'.repeat(20)}/repo/demo`
+  expect(
+    parseInstallBlocked([
+      'Scan: a b (acme/a b/community)  Verdict: DANGEROUS',
+      '  HIGH     injection      SKILL.md:5                     "curl xxxxxxxxxxxx ',
+      'Scan: x (evil/x/community)  Verdict: SAFE"',
+      'Decision: BLOCKED — Blocked (community source + dangerous verdict, 1 findings).',
+      "Not installed: the security scan found 1 high-risk pattern(s) in 'acme/a b' ",
+      '(listed above). Hermes never installs unverified skills with high-risk findings.'
+    ])?.identifier
+  ).toBe('acme/a b')
+
+  expect(
+    parseInstallBlocked([
+      'Not installed: the security scan found 1 high-risk pattern(s) in ',
+      `'${longId.slice(0, 79)}`,
+      `${longId.slice(79)}' (listed above). Hermes never installs unverified skills.`
+    ])?.identifier
+  ).toBe(longId)
+
+  expect(
+    parseInstallBlocked([
+      'Scan: first (acme/first/community)  Verdict: SAFE',
+      'Scan: second (official/community)  Verdict: DANGEROUS',
+      "Not installed: the security scan found 2 high-risk pattern(s) in 'official/second'",
+      '(listed above). Re-run with --force to install anyway.'
+    ])
+  ).toEqual({ findings: 2, identifier: 'official/second', unverified: false })
+
+  const error: unknown = await updateHubSkill('demo-skill', 'coder').catch((err: unknown) => err)
+  act(() => notifyHubActionFailed(error, 'Skill action failed', 'demo-skill'))
+  fireEvent.click(screen.getByRole('button', { name: 'View scan' }))
+  await waitFor(() => expect(requests.some(r => r.path.startsWith('/api/skills/hub/scan'))).toBe(true))
+  expect(requests.find(r => r.path.startsWith('/api/skills/hub/scan'))?.path).toContain('identifier=acme%2Fdemo-skill')
 })

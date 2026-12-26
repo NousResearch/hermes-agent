@@ -7,8 +7,8 @@ import contextlib
 import hashlib
 import os
 import re
+import secrets
 import shutil
-import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -29,6 +29,13 @@ from tools.connectors.gateway.file_storage import require_storage
 DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 _MAX_TOTAL = 200 * 1024 * 1024
 _MAX_FILES = 20
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# Search access is all a folder on the way needs, as when it is named in a path (O_PATH is Linux's spelling).
+_FOLDER = getattr(os, "O_PATH", getattr(os, "O_SEARCH", os.O_RDONLY)) | getattr(os, "O_DIRECTORY", 0) | _NOFOLLOW
+# A terminal sandbox can rename and relink the entries of a folder it shares while files are saved there, so the
+# folder is opened once and its entries are named relative to that descriptor: no path is looked up twice.
+# Windows has no descriptor-relative calls; there an open folder is its path and entries keep their full paths.
+_PINNED = os.name != "nt"
 
 
 @dataclass(frozen=True)
@@ -68,12 +75,57 @@ class _DownloadBudget:
                 raise ToolGatewayError(f"file is larger than {self._limit // (1024 * 1024)} MiB", code="TOO_LARGE")
 
 
+def _open_folder(parts, start=None, *, create: bool = False):
+    """A folder reached one component at a time with no link followed. With *create* a missing one is made:
+    the last private, those above it at the default mode, as ``Path.mkdir(0o700, parents=True)`` makes them."""
+    if not _PINNED:
+        path = Path(start or "", *parts)
+        if create:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return str(path)
+    parts = list(parts)
+    fd = os.open(parts.pop(0), _FOLDER) if start is None else os.open(".", _FOLDER, dir_fd=start)
+    try:
+        for index, part in enumerate(parts):
+            try:
+                child = os.open(part, _FOLDER, dir_fd=fd)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                with contextlib.suppress(FileExistsError):  # another pull made it in the meantime
+                    os.mkdir(part, 0o700 if index == len(parts) - 1 else 0o777, dir_fd=fd)
+                child = os.open(part, _FOLDER, dir_fd=fd)
+            os.close(fd)
+            fd = child
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def _in(folder, name: str):
+    """*name* inside an open folder, as the ``(path, dir_fd)`` pair the ``os`` calls take."""
+    return (name, folder) if _PINNED else (os.path.join(folder, name), None)
+
+
+def _close(folder) -> None:
+    if _PINNED:
+        os.close(folder)
+
+
 def _fetch(
-    client: ConnectorClient, item: wire.DeliveredFile, path: Path, max_bytes: int, deadline: float, *,
+    client: ConnectorClient, item: wire.DeliveredFile, staging, name: str, max_bytes: int, deadline: float, *,
     storage_client=None, budget: _DownloadBudget | None = None, cancel: threading.Event | None = None,
 ) -> int:
     digest = hashlib.sha256()
-    with open(path, 'xb', opener=_private_open) as output:
+    *folders, last = name.split("/")
+    inner = _open_folder(folders, staging)
+    try:
+        path, fd = _in(inner, last)
+        output = open(path, 'xb', opener=lambda p, flags: os.open(p, flags | _NOFOLLOW, 0o600, dir_fd=fd))
+    finally:
+        _close(inner)
+    with output:
         def write(chunk: bytes) -> None:
             if budget is not None:
                 budget.consume(len(chunk))
@@ -85,10 +137,6 @@ def _fetch(
     if (item.size is not None and item.size != size) or (item.sha256 and digest.hexdigest() != item.sha256):
         raise ToolGatewayError("Downloaded file did not match its manifest.", code="FILE_CHECKSUM_MISMATCH")
     return size
-
-
-def _private_open(path, flags):
-    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0), 0o600)
 
 
 def _names(items: list[wire.DeliveredFile], directory: bool, automatic: bool) -> list[str]:
@@ -131,34 +179,36 @@ def _summary(paths: list[str]) -> str:
     return "\n".join(lines).encode()[:2048].decode(errors="ignore")
 
 
-def _publish_file(source: Path, dest: Path, automatic: bool) -> Path:
+def _publish_file(staging, folder, name: str, automatic: bool) -> str:
+    source, source_fd = _in(staging, name)
     for i in range(1000 if automatic else 1):
-        target = dest if not i else dest.with_name(f"{dest.stem}-{i}{dest.suffix}")
+        target = name if not i else f"{Path(name).stem}-{i}{Path(name).suffix}"
+        path, fd = _in(folder, target)
         try:
-            os.link(source, target, follow_symlinks=False)
+            os.link(source, path, src_dir_fd=source_fd, dst_dir_fd=fd, follow_symlinks=False)
             return target
         except FileExistsError:
             continue
     raise ToolGatewayError("Destination file already exists.", code="PULL_TARGET_NOT_EMPTY")
 
 
-def _publish_attachments(source: Path, folder: Path, names: list[str], automatic: bool) -> list[str]:
-    published: dict[Path, os.stat_result] = {}
+def _publish_attachments(staging, folder, names: list[str], automatic: bool) -> list[str]:
+    published: dict[str, os.stat_result] = {}
     try:
         for name in names:
-            original = source / name
-            snapshot = original.stat()
-            target = _publish_file(original, folder / name, automatic)
-            published[target] = snapshot
+            original, fd = _in(staging, name)
+            snapshot = os.stat(original, dir_fd=fd, follow_symlinks=False)
+            published[_publish_file(staging, folder, name, automatic)] = snapshot
     except (OSError, ToolGatewayError):
         for target, snapshot in published.items():
             with contextlib.suppress(OSError):
-                current = target.lstat()
+                path, fd = _in(folder, target)
+                current = os.stat(path, dir_fd=fd, follow_symlinks=False)
                 if (os.path.samestat(snapshot, current) and current.st_size == snapshot.st_size
                         and current.st_mtime_ns == snapshot.st_mtime_ns):
-                    target.unlink()
+                    os.unlink(path, dir_fd=fd)
         raise
-    return [target.name for target in published]
+    return list(published)
 
 
 def _preflight(folder: Path, names: list[str], items: list[wire.DeliveredFile], automatic: bool) -> None:
@@ -184,31 +234,42 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
     if dest:
         require_target(dest.folder, directory=directory)
     parent = folder.parent if directory else folder
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # A chosen folder was just checked to hold no link; the automatic one may sit behind the user's own.
+    opened = _open_folder((parent if dest else parent.resolve()).parts, create=True)
+    try:
+        return _pull_into(client, items, dest, folder, opened, names, directory)
+    finally:
+        _close(opened)
+
+
+def _pull_into(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destination | None, folder: Path,
+               opened, names: list[str], directory: bool) -> dict:
     _preflight(folder, names, items, dest is None)
     total = 0
     deadline = time.monotonic() + (3600 if directory else 180)
     limit = wire.TREE_MAX_BYTES if directory else _MAX_TOTAL
     single = wire.CONNECTOR_FILE_MAX_BYTES if dest else DOWNLOAD_MAX_BYTES
-    with tempfile.TemporaryDirectory(dir=parent, prefix=".partial-") as tmp:
-        targets = []
-        for name, item in zip(names, items, strict=True):
-            path = Path(tmp) / name
-            path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-            targets.append((item, path))
+    tmp, tmp_fd = _in(opened, f".partial-{secrets.token_hex(4)}")
+    os.mkdir(tmp, 0o700, dir_fd=tmp_fd)
+    staging = None
+    try:
+        staging = _open_folder([os.path.basename(tmp)], opened)
+        targets = list(zip(items, names, strict=True))
+        for name in names:  # in manifest order, before the downloads start: folder modes do not depend on timing
+            _close(_open_folder(name.split("/")[:-1], staging, create=True))
         budget = _DownloadBudget(limit)
         with client.storage_session() as storage_client:
             if len(targets) == 1:
-                item, path = targets[0]
-                total += _fetch(client, item, path, min(single, limit), deadline,
+                item, name = targets[0]
+                total += _fetch(client, item, staging, name, min(single, limit), deadline,
                                 storage_client=storage_client, budget=budget)
             else:
                 cancel = threading.Event()
                 with ThreadPoolExecutor(max_workers=min(8, len(targets)), thread_name_prefix="connector-download") as pool:
                     pending = [
-                        pool.submit(ctx_bound(_fetch), client, item, path, min(single, limit), deadline,
+                        pool.submit(ctx_bound(_fetch), client, item, staging, name, min(single, limit), deadline,
                                     storage_client=storage_client, budget=budget, cancel=cancel)
-                        for item, path in targets
+                        for item, name in targets
                     ]
                     try:
                         for future in as_completed(pending):
@@ -221,9 +282,17 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
         if dest:
             require_target(dest.folder, directory=directory)
         if directory:
-            os.replace(tmp, folder)
+            target = _in(opened, folder.name)[0]
+            os.replace(tmp, target, src_dir_fd=tmp_fd, dst_dir_fd=tmp_fd)
+            # A rename takes the staging folder by name, so it moves whatever holds that name by then.
+            if _PINNED and not os.path.samestat(os.stat(target, dir_fd=opened, follow_symlinks=False), os.fstat(staging)):
+                raise ToolGatewayError("The downloaded folder was replaced before it was saved.", code="DOWNLOAD_FAILED")
         else:
-            names = _publish_attachments(Path(tmp), folder, names, dest is None)
+            names = _publish_attachments(staging, opened, names, dest is None)
+    finally:
+        if staging is not None:
+            _close(staging)
+        shutil.rmtree(tmp, ignore_errors=True, dir_fd=tmp_fd)
     visible = dest.folder.visible if dest else str(folder)
     return {"pulled_to": visible, "files": len(names), "bytes": total, "tree": _summary(names),
             "paths": [] if directory else [str(Path(visible) / name) for name in names]}

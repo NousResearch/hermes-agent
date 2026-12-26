@@ -1,10 +1,12 @@
 """Connector file inputs and outputs: the model passes local paths, the agent stages them through the
 tool gateway and storage, and files a tool returns are saved under the profile's downloads folder."""
 
+import contextlib
 import hashlib
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -503,9 +505,9 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     link = os.link
 
     def publish(source, target, **options):
-        if target == folder / "c.txt":
+        if os.path.basename(target) == "c.txt":  # named inside the open destination folder
             (folder / "b.txt").write_bytes(b"my edit")
-            target.write_bytes(b"existing")
+            (folder / "c.txt").write_bytes(b"existing")
         return link(source, target, **options)
 
     monkeypatch.setattr(os, "link", publish)
@@ -514,6 +516,145 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     result = _execute(gateway, Storage(), {"dest": str(folder)})
     assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
+
+
+class RelinkingStorage(httpx.MockTransport):
+    """Storage whose download coincides with the staging folder being moved aside and replaced by a
+    link to ``elsewhere`` (or by what *put* leaves there): a container that shares the destination can
+    do that at any moment."""
+
+    def __init__(self, folder, elsewhere, content=b"%PDF-1.4 attachment", put=os.symlink):
+        once = threading.Lock()  # the first of the downloads that start together relinks it
+
+        def receive(request):
+            with once:
+                for entry in list(os.scandir(folder)):
+                    if entry.name.startswith(".partial-") and not entry.is_symlink():
+                        os.rename(entry.path, folder / ".aside")
+                        put(elsewhere, entry.path)
+            return httpx.Response(200, content=content)
+
+        super().__init__(receive)
+
+
+def _pull_attachments(folder, storage, names):
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}},
+                      data=[{"hermes_file": i} for i in range(len(names))],
+                      delivered=[{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in names])
+    return _execute(gateway, storage, {"dest": str(folder)})
+
+
+@pytest.mark.platforms("posix")
+def test_an_attachment_is_published_from_its_own_staging_folder_even_when_that_is_relinked(tmp_path):
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    (elsewhere / "notes.txt").write_text("kept elsewhere")
+
+    result = _pull_attachments(folder, RelinkingStorage(folder, elsewhere), ["notes.txt"])
+
+    assert result["response"][0]["path"] == str(folder / "notes.txt")
+    assert (folder / "notes.txt").read_bytes() == b"%PDF-1.4 attachment"
+    assert ((elsewhere / "notes.txt").read_text(), os.stat(elsewhere / "notes.txt").st_nlink) == ("kept elsewhere", 1)
+
+
+@pytest.mark.platforms("posix")
+def test_attachments_are_downloaded_into_their_own_staging_folder_even_when_that_is_relinked(tmp_path):
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    names = [f"page{i}.txt" for i in range(12)]  # more than the downloads that start together
+
+    result = _pull_attachments(folder, RelinkingStorage(folder, elsewhere), names)
+
+    assert [saved["path"] for saved in result["response"]] == [str(folder / name) for name in names]
+    assert all((folder / name).read_bytes() == b"%PDF-1.4 attachment" for name in names)
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_no_folder_is_made_behind_a_link_placed_after_the_destination_was_checked(tmp_path, monkeypatch):
+    from tools.connectors.gateway import downloads
+
+    folder, elsewhere = tmp_path / "out", tmp_path / "elsewhere"
+    folder.mkdir()
+    elsewhere.mkdir()
+    check = downloads.require_target
+
+    def checked_then_relinked(*args, **kwargs):
+        check(*args, **kwargs)
+        if not folder.is_symlink():
+            folder.rename(tmp_path / "aside")
+            folder.symlink_to(elsewhere, target_is_directory=True)
+
+    monkeypatch.setattr(downloads, "require_target", checked_then_relinked)
+    result = _pull_attachments(folder / "inbox" / "today", Storage(), ["notes.txt"])
+
+    assert "response" not in result and result["error"]["code"]
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_missing_destination_folders_are_made_as_before_and_existing_ones_are_only_opened(tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    mask = os.umask(0o022)
+    try:
+        first = _pull_attachments(project / "reports" / "inbox", Storage(), ["a.txt"])
+    finally:
+        os.umask(mask)
+    mkdir = os.mkdir
+
+    def refuses_existing(path, *args, **kwargs):
+        # Some file systems report a read-only or protected parent before they report "exists".
+        with contextlib.suppress(FileNotFoundError):
+            os.stat(path, dir_fd=kwargs.get("dir_fd"), follow_symlinks=False)
+            raise PermissionError(13, "Permission denied", str(path))
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", refuses_existing)
+    second = _pull_attachments(project / "reports" / "inbox", Storage(), ["b.txt"])
+
+    assert [first["response"][0]["path"], second["response"][0]["path"]] == [
+        str(project / "reports" / "inbox" / name) for name in ("a.txt", "b.txt")]
+    modes = [(project / folder).stat().st_mode & 0o777 for folder in ("reports", "reports/inbox")]
+    assert modes == [0o755, 0o700]  # the folder above keeps the default mode, the destination is private
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(("paths", "modes"), [
+    (["a/one.txt", "a/b/two.txt"], {"a": 0o700, "a/b": 0o700}),
+    (["a/b/two.txt", "a/one.txt"], {"a": 0o755, "a/b": 0o700}),
+], ids=["shallow-first", "deep-first"])
+def test_the_folders_of_a_pulled_tree_get_their_modes_in_manifest_order(tmp_path, paths, modes):
+    body = b"<h1>hi</h1>"
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": "directory"}}}, data={}, delivered=[
+        {"name": path.rsplit("/", 1)[-1], "path": path, "mimetype": "text/html", "url": DOWNLOAD_URL,
+         "size": len(body), "sha256": hashlib.sha256(body).hexdigest()} for path in paths])
+    mask = os.umask(0o022)
+    try:
+        result = _execute(gateway, Storage(body), {"dest": str(tmp_path / "site")})
+    finally:
+        os.umask(mask)
+
+    assert result["response"]["files"] == 2
+    assert {name: (tmp_path / "site" / name).stat().st_mode & 0o777 for name in modes} == modes
+
+
+@pytest.mark.platforms("posix")
+def test_a_pulled_tree_is_not_reported_saved_when_another_folder_took_its_staging_name(tmp_path):
+    body = b"<h1>hi</h1>"
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "index.html").write_bytes(b"not the download")
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": "directory"}}}, data={}, delivered=[
+        {"name": "index.html", "path": "index.html", "mimetype": "text/html", "url": DOWNLOAD_URL,
+         "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}])
+
+    result = _execute(gateway, RelinkingStorage(tmp_path, other, body, put=os.rename), {"dest": str(tmp_path / "site")})
+
+    assert "response" not in result and result["error"]["code"] == "DOWNLOAD_FAILED"
+    assert (tmp_path / ".aside" / "index.html").read_bytes() == body  # the download went to the folder it opened
 
 
 @pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],

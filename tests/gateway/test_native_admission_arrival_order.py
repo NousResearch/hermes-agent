@@ -49,7 +49,8 @@ def _video(source, mid, clip):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('busy', [False, True], ids=['idle', 'busy'])
-async def test_media_then_quick_text_keep_arrival_order(tmp_path, monkeypatch, busy):
+@pytest.mark.parametrize('wait_for_admission', [False, True])
+async def test_media_then_quick_text_keep_arrival_order(tmp_path, monkeypatch, busy, wait_for_admission):
     """The adapter path: an idle video then a busy text, or both while a turn runs."""
     import gateway.session_finite as finite
     monkeypatch.setenv('TELEGRAM_ALLOWED_USERS', 'fixture-user')
@@ -62,6 +63,7 @@ async def test_media_then_quick_text_keep_arrival_order(tmp_path, monkeypatch, b
     entered, release = _hold_capture(monkeypatch)
     runner = GatewayRunner(GatewayConfig())
     adapter = Adapter()
+    adapter.wait_for_gateway_admission = wait_for_admission
     runner.adapters = {Platform.TELEGRAM: adapter}
     authority = await initialize_session_authority(runner, profile_id='default', instance_id='order')
     runner._wire_adapter_handlers(adapter)
@@ -81,10 +83,16 @@ async def test_media_then_quick_text_keep_arrival_order(tmp_path, monkeypatch, b
         second = asyncio.create_task(adapter.handle_message(text))
         # A serial reader (Signal, IRC) awaits this: it returns once the text queues behind the
         # video, without acknowledging it (main commits the text here, ahead of the video).
-        assert second in (await asyncio.wait({second}, timeout=2.0))[0], 'the reader waited for the capture'
+        if not wait_for_admission:
+            assert second in (await asyncio.wait({second}, timeout=2.0))[0], 'the reader waited for the capture'
+        else:
+            await async_wait_until(lambda: getattr(text, '_busy_observed', False), what='busy input observed')
+            assert not second.done()
         assert 't1' not in _order(authority) and text._gateway_accepted is False
         release.set()
         await asyncio.gather(first, second)
+        if wait_for_admission:
+            assert text.gateway_status == 'ACK' and 't1' in _order(authority)
         await async_wait_until(lambda: len(_order(authority)) == len(expected), what='both admitted')
         assert _order(authority) == expected
     finally:

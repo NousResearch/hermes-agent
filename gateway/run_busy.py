@@ -1027,8 +1027,7 @@ class GatewayBusySessionMixin:
             )
         return self._BusySteerOutcome(
             effective_mode=effective_mode, demoted_for_subagents=demoted_for_subagents,
-            demoted_for_compression=compression is True, steered=steered, redirected=redirected,
-        )
+            demoted_for_compression=compression is True, steered=steered, redirected=redirected)
 
     @staticmethod
     def _demote_interrupt(session_key: str, why: str) -> str:
@@ -1077,6 +1076,7 @@ class GatewayBusySessionMixin:
         it the turn has no single actor (approvals raised after it fail closed). Returns the turn,
         or None when a newer turn already owns the slot. A plugin turn waiting for the session's
         background work stops waiting, as for a person's queued input."""
+        event._gateway_accept()  # steer/redirect accepted it; a later turn-owner change cannot revoke that
         from gateway.run_plugin_injection import person_input_joined_turn
         person_input_joined_turn(self, session_key)
         turn = self._session_state(session_key).turn
@@ -1217,18 +1217,17 @@ class GatewayBusySessionMixin:
         # See #17775. A primary transport can route a turn into a secondary
         # profile, so authorize in the stamped transport scope.
         if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            logger.warning(
-                "Dropping message from unauthorized user in active session: "
-                "user=%s, platform=%s, session=%s", event.source.user_id,
-                event.source.platform.value if event.source.platform else "unknown", session_key,
-            )
-            return True  # handled (silently dropped); do not fall through
+            logger.warning("Dropping message from unauthorized user in active session: "
+                           "user=%s, platform=%s, session=%s", event.source.user_id,
+                           event.source.platform.value if event.source.platform else "unknown", session_key)
+            return event._gateway_refuse("unauthorized")  # handled (silently dropped); do not fall through
         # A steered or queued follow-up never reaches _hm_admit_event, so the budget is charged here.
         if not (self._admit_bot_message_for_source(event.source) and self._admit_bot_chain(event)):
-            return True
+            return event._gateway_refuse("bot_policy")
         event._bot_loop_admitted = True
         if self._mute_drops(event):  # never steers, interrupts or queues; a bare yes/no still answers
-            await self._route_plaintext_approval_while_busy(event, session_key)
+            event._gateway_accept_or_drop(
+                await self._route_plaintext_approval_while_busy(event, session_key), "muted")
             return True
 
         effective_mode = self._effective_busy_input_mode(event.source)
@@ -1236,7 +1235,7 @@ class GatewayBusySessionMixin:
             await self._send_busy_drain_notice(event, session_key, effective_mode)
             return True
         if await self._route_plaintext_approval_while_busy(event, session_key):
-            return True
+            return event._gateway_accept(True)
         adapter = self._delivery_adapter_for(event.source)
         if not adapter:
             return False  # let default path handle it

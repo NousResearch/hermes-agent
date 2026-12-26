@@ -46,7 +46,9 @@ async def test_messaging_overflow_wakes_idle_full_fifo_and_drains(tmp_path, monk
         assert authority.sessions['s'].task is None
 
         with caplog.at_level(logging.WARNING, logger='hermes_state'):
-            reply = await admit_message(authority, MessageEvent(text='overflow', source=authority.sessions['s'].source))
+            event = MessageEvent(text='overflow', source=authority.sessions['s'].source)
+            reply = await admit_message(authority, event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
         assert reply is not None and 'Too many messages' in reply
         assert authority.sessions['s'].task is not None
         assert any('queue_full' in rec.message and 's' in rec.message for rec in caplog.records)

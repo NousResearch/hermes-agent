@@ -222,6 +222,13 @@ async def test_muted_chat_text_never_reaches_a_running_turn_but_answers_its_appr
     set_chat_mute("telegram:c1")
     key = build_session_key(_source())
 
-    assert await runner._handle_active_session_busy_message(_event("stop talking"), key) is True
+    event = _event("stop talking")
+    assert await runner._handle_active_session_busy_message(event, key) is True
+    assert (event.gateway_status, event.gateway_drop_reason) == ("DROP", "muted")
+    assert not event._gateway_accepted
     runner._queue_or_replace_pending_event.assert_not_called()
     runner._route_plaintext_approval_while_busy.assert_awaited_once()
+    runner._route_plaintext_approval_while_busy.return_value = True
+    approval = _event("yes")
+    assert await runner._handle_active_session_busy_message(approval, key)
+    assert (approval.gateway_status, approval.gateway_drop_reason) == ("ACK", None)

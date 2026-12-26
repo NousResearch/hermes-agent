@@ -220,3 +220,30 @@ def test_path_tree_skips_samefile_for_exact_and_missing_entries(tmp_path, monkey
     alias = plugins_dir / "alias-to-a"
     alias.symlink_to(loaded_a)
     assert plugin_identity.path_tree(plugins_dir, "alias-to-a", trees) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "extra_toml"),
+    [
+        ("dev-dependencies", '\n[tool.uv]\ndev-dependencies = ["pytest>=8.0"]\n'),
+        ("default-groups", '\n[dependency-groups]\ndev = ["pytest>=8.0"]\n\n[tool.uv]\ndefault-groups = ["dev"]\n'),
+        (
+            "self-named-extra",
+            '\n[project.optional-dependencies]\nfast = ["httpx>=0.27"]\nall = ["myplugin[fast]"]\n',
+        ),
+    ],
+)
+def test_workspace_member_does_not_mutate_cached_shared_inputs(tmp_path, label, extra_toml):
+    core = tmp_path / "core"
+    _write_core_repo(core)
+    plugin = tmp_path / f"plugin-{label}"
+    _write_pyproject_plugin(plugin, "myplugin", [f"dep-{label}-{tmp_path.name}>=1.0"], extra_toml=extra_toml)
+
+    members_before = workspace.members_stamp([plugin])
+    expected_before = Venv(core).expected_stamp([], plugin_dirs=[plugin])
+
+    member_root = tmp_path / f"ws-{label}"
+    workspace._workspace_member(plugin, member_root, identity=plugin)
+
+    assert workspace.members_stamp([plugin]) == members_before
+    assert Venv(core).expected_stamp([], plugin_dirs=[plugin]) == expected_before

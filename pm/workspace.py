@@ -6,6 +6,7 @@ failure propagates without changing plugin configuration or the live venv.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -920,7 +921,9 @@ def _workspace_member(plugin_dir: Path, root: Path, *, identity: Path, extras: I
     shared = _shared_member_inputs(declaration)
     if pyproject is not None and shared is not None:
         # Only the declared metadata, never the plugin's files: uv does not build a virtual member.
-        document = {key: value for key, value in shared.items() if key != "requirements"}
+        # Deep-copy because _shared_member_inputs reads the shared _PARSED_TOML cache and
+        # _project_member_metadata / _default_member_version mutate nested tables in place.
+        document = copy.deepcopy({key: value for key, value in shared.items() if key != "requirements"})
         key = _shared_member_key(identity, shared)
         member = root / "plugin-sources" / key
         _project_member_metadata(document, declaration, f"hermes-plugin-{key}", extras, target)

@@ -10,6 +10,7 @@ import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { PortalAgentAccessBridge } from '../electron/portal-agent-access-types'
+import type { PortalConnectorRulesBridge } from '../electron/portal-connector-rules-types'
 import type {
   PortalGrantApproval,
   PortalGrantPage,
@@ -352,6 +353,8 @@ declare global {
       }
       /** What each of the person's agents may use, over the same login. Absent in the Webapp and older shells. */
       portalAgentAccess?: PortalAgentAccessBridge
+      /** Saves the person's own connector rules, over the same login. Absent in the Webapp and older shells. */
+      portalConnectorRules?: PortalConnectorRulesBridge
       profile: {
         getDefault: () => Promise<DesktopProfileRoute | null>
         setDefault: (route: DesktopProfileRoute) => Promise<DesktopProfileRoute>

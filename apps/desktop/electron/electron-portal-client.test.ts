@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { JsonCacheValue } from './api-transport'
+import { httpStatusError, type JsonCacheValue } from './api-transport'
 import { createElectronPortalClient, PortalRateLimitError } from './electron-portal-client'
 
 const REQUEST = {
@@ -29,15 +29,17 @@ const OVERVIEW = {
 function portal({
   answered = false,
   error,
+  policyBody = { disabledConnectors: ['gmail', 'slack'], mode: 'deny' },
   refreshed,
   token = 'person'
 }: {
   answered?: boolean
   error?: Error
+  policyBody?: Record<string, JsonCacheValue>
   refreshed?: null | string
   token?: null | string
 } = {}) {
-  const calls: string[] = []
+  const calls: Array<{ bearer: string; body: unknown; method: string; path: string }> = []
   const opened: string[] = []
   let activeToken = token
 
@@ -55,7 +57,7 @@ function portal({
     portalBaseUrl: () => 'https://portal.test',
     request: async (url, { bearer, body, method }): Promise<JsonCacheValue> => {
       const path = url.replace('https://portal.test', '')
-      calls.push(`${method} ${path} ${JSON.stringify(body)}`)
+      calls.push({ bearer, body, method, path })
 
       if (error) {
         throw error
@@ -77,6 +79,22 @@ function portal({
         return { applied: 'now' }
       }
 
+      if (path === '/api/v1/connectors/policy') {
+        return method === 'GET'
+          ? { layers: [{ body: policyBody, kind: 'member', revision: 'r1' }] }
+          : { revision: 'r2' }
+      }
+
+      if (path.startsWith('/api/v1/connectors/accounts/')) {
+        if (method === 'DELETE') {
+          return { status: 'removed' }
+        }
+
+        if (method === 'PATCH') {
+          return { alias: (body as { alias: string }).alias, connectionId: path.split('/').at(-1) ?? '' }
+        }
+      }
+
       if (method === 'POST' && answered) {
         throw Object.assign(new Error('409'), { statusCode: 409 })
       }
@@ -87,7 +105,14 @@ function portal({
     }
   })
 
-  return { agentAccess: client.agentAccess, calls, client, grants: client.grants, opened }
+  return {
+    agentAccess: client.agentAccess,
+    calls,
+    client,
+    connectorRules: client.connectorRules,
+    grants: client.grants,
+    opened
+  }
 }
 
 const approval = { accountId: 'acct_1', permissions: REQUEST.permissions, requestId: 'gr_1' }
@@ -100,9 +125,11 @@ describe('ElectronPortalClient', () => {
       request: { accounts: [{ id: 'acct_1' }], agentName: 'soc2-violator', connector: 'gmail' }
     })
     expect(await grants.approve(approval)).toBe('approved')
-    expect(calls.at(-1)).toBe(
-      `POST /api/v1/grants/requests/gr_1/approve ${JSON.stringify({ account_id: 'acct_1', permissions: REQUEST.permissions })}`
-    )
+    expect(calls.at(-1)).toMatchObject({
+      body: { account_id: 'acct_1', permissions: REQUEST.permissions },
+      method: 'POST',
+      path: '/api/v1/grants/requests/gr_1/approve'
+    })
   })
 
   it('refreshes once on 401 and succeeds with the renewed login', async () => {
@@ -154,7 +181,7 @@ describe('ElectronPortalClient', () => {
     expect(await agentAccess.followDefault('inst_1', 'work')).toBe('now')
     expect(await agentAccess.revokeAgent!('inst_1')).toBe('now')
     expect(client.hasCachedOwnedAgent('person', 'inst_1')).toBe(false)
-    expect(calls.at(-1)).toBe('DELETE /api/v1/grants/agents/inst_1 undefined')
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/v1/grants/agents/inst_1' })
 
     await expect(agentAccess.followDefault('inst_1', 'default')).rejects.toThrow('Invalid agent access')
     await expect(agentAccess.revokeAgent!('../other')).rejects.toThrow('Invalid agent access')
@@ -166,6 +193,141 @@ describe('ElectronPortalClient', () => {
     expect(await answering(404)).toEqual({ kind: 'off' })
     // The Portal could not tell whether limits are on. Saved as 'off', the controls would be hidden.
     await expect(answering(503)).rejects.toThrow("Can't reach Nous Portal")
+  })
+
+  it('saves tools and lifts apps in 1 RTT when owned-agent & memberLayer are cached, and handles all 4 policy modes', async () => {
+    const { agentAccess, calls, connectorRules } = portal()
+
+    await agentAccess.read()
+    calls.length = 0
+
+    expect(
+      await connectorRules.saveTools({
+        agentId: 'inst_1',
+        connector: 'gmail',
+        disabledTools: ['GMAIL_DELETE'],
+        expectedRevision: 'r1'
+      })
+    ).toEqual({ kind: 'saved', revision: 'r2' })
+    expect(calls).toHaveLength(1)
+    expect(calls[0]).toMatchObject({
+      body: { expectedRevision: 'r1', scope: 'member', tools: { gmail: ['GMAIL_DELETE'] } },
+      method: 'PUT',
+      path: '/api/v1/connectors/policy'
+    })
+
+    for (const [memberLayer, expected] of [
+      [{ connectors: ['slack'], mode: 'allow' as const, revision: 'r1' }, { connectors: ['slack', 'gmail'] }],
+      [{ disabledConnectors: ['gmail', 'slack'], mode: 'deny' as const, revision: 'r1' }, { disabledConnectors: ['slack'] }],
+      [{ mode: 'deny-all' as const, revision: 'r1' }, { connectors: ['gmail'] }],
+      [{ mode: 'unrestricted' as const, revision: 'r1' }, { disabledConnectors: [] }]
+    ] as const) {
+      calls.length = 0
+      expect(await connectorRules.turnAppOn({ agentId: 'inst_1', connector: 'gmail', memberLayer })).toEqual({
+        kind: 'saved',
+        revision: 'r2'
+      })
+      expect(calls).toHaveLength(1)
+      expect(calls[0].body).toEqual({ ...expected, expectedRevision: 'r1', scope: 'member' })
+    }
+  })
+
+  it('pins one login across ownership check and write, refuses unowned agents, and separates 409 conflict vs org_required', async () => {
+    const bearers: string[] = []
+    let token = 'person-a'
+    const client = createElectronPortalClient({
+      accessToken: async () => {
+        const current = token
+        token = 'person-b'
+        return current
+      },
+      openExternal: async () => undefined,
+      portalBaseUrl: () => 'https://portal.test',
+      request: async (url, { bearer }) => {
+        bearers.push(bearer)
+        if (url.endsWith('/api/v1/grants')) {
+          return OVERVIEW
+        }
+        return { revision: 'r2' }
+      }
+    })
+
+    expect(
+      await client.connectorRules.saveTools({
+        agentId: 'inst_1',
+        connector: 'gmail',
+        disabledTools: [],
+        expectedRevision: 'r1'
+      })
+    ).toEqual({ kind: 'saved', revision: 'r2' })
+    expect(bearers).toEqual(['person-a', 'person-a'])
+
+    expect(
+      await portal().connectorRules.saveTools({
+        agentId: 'someone_elses',
+        connector: 'gmail',
+        disabledTools: [],
+        expectedRevision: 'r1'
+      })
+    ).toEqual({ kind: 'not-yours' })
+
+    const conflict = httpStatusError(409, JSON.stringify({ error: 'policy_changed' }))
+    const orgRequired = httpStatusError(409, JSON.stringify({ error: 'org_required', mailbox: 'sid@secret.test' }))
+    const p1 = portal()
+    p1.client.rememberOwnedAgents('person', ['inst_1'])
+    const conflictClient = portal({ error: conflict })
+    conflictClient.client.rememberOwnedAgents('person', ['inst_1'])
+    expect(
+      await conflictClient.connectorRules.saveTools({
+        agentId: 'inst_1',
+        connector: 'gmail',
+        disabledTools: [],
+        expectedRevision: 'r1'
+      })
+    ).toEqual({ kind: 'conflict' })
+
+    const orgClient = portal({ error: orgRequired })
+    orgClient.client.rememberOwnedAgents('person', ['inst_1'])
+    const err = await orgClient.connectorRules
+      .saveTools({ agentId: 'inst_1', connector: 'gmail', disabledTools: [], expectedRevision: 'r1' })
+      .catch(e => e)
+    expect(err.message).not.toContain('sid@secret.test')
+  })
+
+  it('removes and renames accounts on the human login, mapping 409 alias_taken / 404 not-found and blocking traversal', async () => {
+    const { calls, client, connectorRules } = portal()
+    client.rememberOwnedAgents('person', ['inst_1'])
+
+    expect(await connectorRules.removeAccount!({ agentId: 'inst_1', connectionId: 'conn_1' })).toEqual({
+      kind: 'removed'
+    })
+    expect(calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/api/v1/connectors/accounts/conn_1' })
+
+    expect(await connectorRules.renameAccount!({ agentId: 'inst_1', alias: 'work', connectionId: 'conn_1' })).toEqual({
+      alias: 'work',
+      kind: 'renamed'
+    })
+    expect(calls.at(-1)).toMatchObject({
+      body: { alias: 'work' },
+      method: 'PATCH',
+      path: '/api/v1/connectors/accounts/conn_1'
+    })
+
+    await expect(connectorRules.removeAccount!({ agentId: 'inst_1', connectionId: '../other' })).rejects.toThrow(
+      "Couldn't update the account"
+    )
+
+    const taken = portal({ error: httpStatusError(409, JSON.stringify({ error: 'alias_taken' })) })
+    taken.client.rememberOwnedAgents('person', ['inst_1'])
+    expect(
+      await taken.connectorRules.renameAccount!({ agentId: 'inst_1', alias: 'dup', connectionId: 'conn_1' })
+    ).toEqual({ kind: 'alias-taken' })
+
+    const gone = portal({ error: httpStatusError(404, JSON.stringify({ error: 'connection_not_found' })) })
+    gone.client.rememberOwnedAgents('person', ['inst_1'])
+    expect(await gone.connectorRules.removeAccount!({ agentId: 'inst_1', connectionId: 'conn_1' })).toEqual({
+      kind: 'not-found'
+    })
   })
 
   it('reports the answer that stands when someone else answered first', async () => {

@@ -17,8 +17,9 @@ import {
   clearAccountOperation,
   startAccountOperation
 } from './account-operations'
-import { accountsFor, memberDisabledTools, memberRevision, readPolicy } from './join'
+import { accountsFor, memberDisabledTools, memberEnables, memberRevision, readPolicy } from './join'
 import { connectorsAccountsQueryKey, connectorsPolicyQueryKey, invalidateConnectors } from './keys'
+import { removeAccount, renameAccount, saveRules } from './own-rules'
 import {
   asConnectorError,
   connectAccountConnectors,
@@ -28,7 +29,6 @@ import {
   type ConnectorRpcError,
   isConnectorReason,
   removeConnectorAccount,
-  renameConnectorAccount,
   respondToAccountOperation,
   setConnectorPolicy
 } from './rpc'
@@ -94,7 +94,11 @@ export function useConnectorToolsSave(
       }
 
       try {
-        const result = await setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected)
+        const result = await saveRules(scope, owner, {
+          gateway: () => setConnectorPolicy(owner, { connector, disabled_tools: disabled, type: 'tools' }, expected),
+          person: (rules, agentId) =>
+            rules.saveTools({ agentId, connector, disabledTools: disabled, expectedRevision: expected })
+        })
 
         written.current = remember(seenRevision, result.revision)
       } catch (error) {
@@ -143,17 +147,54 @@ export function useConnectorSwitch(scope: ProfileScope): ConnectorSwitch {
       try {
         return await attempt(async () => {
           const cached = queryClient.getQueryData<ConnectorPolicyGetResult>(connectorsPolicyQueryKey(scope))
-          const seen = memberRevision(readPolicy(cached ?? (await connectorPolicy(owner))))
+          const rawPolicy = cached ?? (await connectorPolicy(owner))
+          const policy = readPolicy(rawPolicy)
+          const seen = memberRevision(policy)
           const expected = tokenFor(written.current, seen)
 
           if (expected === undefined) {
             throw new Error(translateNow('connectorsPage.dialog.rulesReadOnly'))
           }
 
-          const result = await setConnectorPolicy(owner, { connector, enabled, type: 'connector' }, expected)
+          const change = (revision: string) =>
+            setConnectorPolicy(owner, { connector, enabled, type: 'connector' }, revision)
 
-          written.current = remember(seen, result.revision)
-          invalidateConnectors(scope, 'policy', 'list')
+          const saved = (revision: string) => {
+            written.current = remember(seen, revision)
+            invalidateConnectors(scope, 'policy', 'list')
+          }
+
+          if (enabled && !memberEnables(policy, connector)) {
+            const rawMember = rawPolicy.layers.find(layer => layer.kind === 'member')
+            const memberLayer =
+              rawMember && rawMember.revision === expected
+                ? {
+                    ...(rawMember.body.mode === 'allow' ? { connectors: rawMember.body.connectors } : {}),
+                    ...(rawMember.body.mode === 'deny'
+                      ? { disabledConnectors: rawMember.body.disabled_connectors }
+                      : {}),
+                    mode: rawMember.body.mode,
+                    revision: rawMember.revision
+                  }
+                : undefined
+
+            // Off for every agent, by a rule from before each agent had its own switch. The gateway lifts that with
+            // the same change; the person's login lifts only that, and the agent's own switch still follows.
+            const lifted = await saveRules(scope, owner, {
+              gateway: () => change(expected),
+              person: (rules, agentId) => rules.turnAppOn({ agentId, connector, ...(memberLayer ? { memberLayer } : {}) })
+            })
+
+            saved(lifted.revision)
+
+            if (lifted.by === 'gateway') {
+              return
+            }
+
+            saved((await change(lifted.revision)).revision)
+          } else {
+            saved((await change(expected)).revision)
+          }
         })
       } finally {
         setPending(null)
@@ -230,7 +271,7 @@ export function useDisconnectAccount(scope: ProfileScope): AccountDisconnect {
 
       try {
         return await attempt(async () => {
-          await removeConnectorAccount(owner, connectionId)
+          await removeAccount(scope, owner, connectionId)
           invalidateConnectors(scope, 'list', 'accounts')
         })
       } finally {
@@ -282,7 +323,7 @@ export function useRenameAccount(scope: ProfileScope): AccountRename {
       writeAlias(scope, connectionId, alias)
 
       try {
-        const row = await renameConnectorAccount(scope, connectionId, alias)
+        const row = await renameAccount(scope, connectorOwner(scope), connectionId, alias)
 
         if (current()) {
           writeAlias(scope, connectionId, row.alias)

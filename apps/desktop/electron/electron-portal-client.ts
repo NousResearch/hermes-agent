@@ -12,7 +12,7 @@ import type { IpcMain } from 'electron'
 
 import { PROFILE_ID_ARG_RE } from '../../shared/src/profile-id'
 
-import { type JsonCacheValue, readStatusCode } from './api-transport'
+import { type JsonCacheValue, readJsonErrorBody, readStatusCode } from './api-transport'
 import type { NativeAccessTokenOptions } from './native-access-token'
 import type {
   PortalAccessAccount,
@@ -21,6 +21,13 @@ import type {
   PortalAccessProfile,
   PortalAgentAccessBridge
 } from './portal-agent-access-types'
+import type {
+  PortalAccountRemoved,
+  PortalAccountRenamed,
+  PortalConnectorRulesBridge,
+  PortalMemberPolicySnapshot,
+  PortalRulesSaved
+} from './portal-connector-rules-types'
 import type {
   PortalGrantAccount,
   PortalGrantPage,
@@ -60,6 +67,8 @@ export class PortalRateLimitError extends Error {
 export const PORTAL_ID_RE = /^[\w-]{1,128}$/
 
 const GRANTS_PATH = '/api/v1/grants'
+const POLICY_PATH = '/api/v1/connectors/policy'
+const ACCOUNTS_PATH = '/api/v1/connectors/accounts'
 const GRANT_STATUSES: readonly PortalGrantStatus[] = ['approved', 'denied', 'expired', 'pending']
 const OWNED_AGENTS_TTL_MS = 60_000
 
@@ -67,6 +76,9 @@ const BAD_GRANT = 'Nous Portal sent an access request this app cannot read.'
 const GRANT_UNREACHABLE = "Can't reach Nous Portal. Try again."
 const BAD_ACCESS = 'Invalid agent access data for Nous Portal.'
 const ACCESS_UNREACHABLE = "Can't reach Nous Portal. Try again."
+const BAD_RULES = 'Invalid connector rules for Nous Portal.'
+const RULES_FAILED = "Couldn't save the tool rules. Try again."
+const ACCOUNT_FAILED = "Couldn't update the account. Try again."
 
 export function failPortal(message: string): never {
   throw new Error(message)
@@ -170,6 +182,15 @@ export function createPersonRequest(deps: Pick<ElectronPortalClientDeps, 'access
   }
 }
 
+type PersonSend = ReturnType<typeof createPersonRequest>
+type PinnedAsk = (path: string, options: PortalRequestOptions) => Promise<Record<string, JsonCacheValue>>
+
+interface OwnedAgentsStore {
+  clear: () => void
+  has: (bearer: string, agentId: string) => boolean
+  remember: (bearer: string, ids: Iterable<string>) => void
+}
+
 function statusOf(value: unknown): PortalGrantStatus {
   const status = GRANT_STATUSES.find(candidate => candidate === jsonRecord(value, BAD_GRANT).status)
 
@@ -245,24 +266,29 @@ function accessAccountOf(value: JsonCacheValue): PortalAccessAccount {
   }
 }
 
-export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
-  const now = () => deps.now?.() ?? Date.now()
-  const send = createPersonRequest(deps)
+function appOnBody(body: Record<string, JsonCacheValue> | PortalMemberPolicySnapshot, connector: string) {
+  switch (body.mode) {
+    case 'allow':
+      return { connectors: [...new Set([...textList(body.connectors, BAD_RULES), connector])] }
+    case 'deny':
+      return { disabledConnectors: textList(body.disabledConnectors, BAD_RULES).filter(slug => slug !== connector) }
+    case 'deny-all':
+      return { connectors: [connector] }
+    case 'unrestricted':
+      return { disabledConnectors: [] }
+    default:
+      return failPortal(BAD_RULES)
+  }
+}
+
+/** The one 409 that means rules changed; Portal also answers 409 when no organization is chosen. */
+const isPolicyConflict = (error: unknown) =>
+  readStatusCode(error) === 409 && readJsonErrorBody(error)?.error === 'policy_changed'
+
+function createGrantsApi(deps: ElectronPortalClientDeps, send: PersonSend, now: () => number) {
   const grantPath = (requestId: string, action = '') => `${GRANTS_PATH}/requests/${requestId}${action}`
-  const profilePath = (agentId: string, profile: string) =>
-    `${GRANTS_PATH}/agents/${portalId(agentId, BAD_ACCESS)}/profiles/${profileName(profile, BAD_ACCESS)}`
 
-  let ownedAgentsCache: { expiresAt: number; hash: string; ids: Set<string> } | null = null
-
-  function rememberOwnedAgents(bearer: string, ids: Iterable<string>) {
-    ownedAgentsCache = { expiresAt: now() + OWNED_AGENTS_TTL_MS, hash: tokenHash(bearer), ids: new Set(ids) }
-  }
-
-  function clearOwnedAgentsCache() {
-    ownedAgentsCache = null
-  }
-
-  async function decideGrant(requestId: string, action: '/approve' | '/deny', body: unknown): Promise<PortalGrantStatus> {
+  async function decide(requestId: string, action: '/approve' | '/deny', body: unknown): Promise<PortalGrantStatus> {
     try {
       const sent = await send(grantPath(requestId, action), { body, method: 'POST' })
 
@@ -295,19 +321,7 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
     }
   }
 
-  async function writeAccess(path: string, options: PortalRequestOptions): Promise<PortalAccessApplied> {
-    const sent = await send(path, options).catch(error => scrubPortalError(ACCESS_UNREACHABLE, error, now()))
-
-    if (!sent) {
-      throw new Error('Sign in to Nous Portal to change agent access.')
-    }
-
-    const { applied } = jsonRecord(sent.answer, BAD_ACCESS)
-
-    return applied === 'now' || applied === 'applying' ? applied : failPortal(BAD_ACCESS)
-  }
-
-  const grants = {
+  return {
     async read(requestId: unknown): Promise<PortalGrantRead> {
       const id = portalId(requestId, 'Not an access request id.')
 
@@ -332,14 +346,14 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
     async approve(approval: unknown): Promise<PortalGrantStatus> {
       const { accountId, permissions, requestId } = jsonRecord(approval, BAD_GRANT)
 
-      return decideGrant(portalId(requestId, 'Not an access request id.'), '/approve', {
+      return decide(portalId(requestId, 'Not an access request id.'), '/approve', {
         account_id: nonEmptyText(accountId, BAD_GRANT),
         permissions: parsePermissions(permissions, BAD_GRANT)
       })
     },
 
     deny: async (requestId: unknown): Promise<PortalGrantStatus> =>
-      decideGrant(portalId(requestId, 'Not an access request id.'), '/deny', {}),
+      decide(portalId(requestId, 'Not an access request id.'), '/deny', {}),
 
     // SAFETY: portalId parses the renderer's value; agentAddress is only origin-compared against portalBaseUrl.
     async openPage(requestId: unknown, agentAddress?: unknown): Promise<PortalGrantPage> {
@@ -357,8 +371,30 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
       return 'opened'
     }
   }
+}
 
-  const agentAccess: PortalAgentAccessBridge = {
+function createAgentAccessApi(
+  deps: ElectronPortalClientDeps,
+  send: PersonSend,
+  owned: OwnedAgentsStore,
+  now: () => number
+): PortalAgentAccessBridge {
+  const profilePath = (agentId: string, profile: string) =>
+    `${GRANTS_PATH}/agents/${portalId(agentId, BAD_ACCESS)}/profiles/${profileName(profile, BAD_ACCESS)}`
+
+  async function writeAccess(path: string, options: PortalRequestOptions): Promise<PortalAccessApplied> {
+    const sent = await send(path, options).catch(error => scrubPortalError(ACCESS_UNREACHABLE, error, now()))
+
+    if (!sent) {
+      throw new Error('Sign in to Nous Portal to change agent access.')
+    }
+
+    const { applied } = jsonRecord(sent.answer, BAD_ACCESS)
+
+    return applied === 'now' || applied === 'applying' ? applied : failPortal(BAD_ACCESS)
+  }
+
+  return {
     async read() {
       try {
         const sent = await send(GRANTS_PATH, { method: 'GET' })
@@ -374,7 +410,7 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
         }
 
         const parsedAgents = agents.map(accessAgentOf)
-        rememberOwnedAgents(
+        owned.remember(
           sent.bearer,
           parsedAgents.filter(agent => !agent.revoked).map(agent => agent.id)
         )
@@ -412,7 +448,7 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
       const applied = await writeAccess(`${GRANTS_PATH}/agents/${portalId(agentId, BAD_ACCESS)}`, {
         method: 'DELETE'
       })
-      clearOwnedAgentsCache()
+      owned.clear()
 
       return applied
     },
@@ -421,19 +457,212 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
       return urls.map(url => deps.agentIdFor?.(String(url)) ?? null)
     }
   }
+}
+
+function createConnectorRulesApi(
+  deps: ElectronPortalClientDeps,
+  owned: OwnedAgentsStore,
+  now: () => number
+): PortalConnectorRulesBridge {
+  /** Pins one login across ownership check and write so signing in as someone else mid-flight cannot mix principals. */
+  async function withOwnedAgent<T>(
+    agentId: string,
+    work: (ask: PinnedAsk) => Promise<T>,
+    onNotYours: () => T
+  ): Promise<T> {
+    let login: null | string | undefined
+
+    const pinned = createPersonRequest({
+      ...deps,
+      accessToken: async options => (login = login && !options?.forceRefresh ? login : await deps.accessToken(options))
+    })
+
+    const ask: PinnedAsk = async (path, options) => {
+      const sent = await pinned(path, options)
+
+      if (!sent) {
+        failPortal(BAD_RULES)
+      }
+
+      login = sent.bearer
+
+      return jsonRecord(sent.answer, BAD_RULES)
+    }
+
+    const initialBearer = (login = await deps.accessToken())
+
+    if (!initialBearer) {
+      failPortal(BAD_RULES)
+    }
+
+    if (!owned.has(initialBearer, agentId)) {
+      const { agents } = await ask(GRANTS_PATH, { method: 'GET' })
+
+      if (!Array.isArray(agents)) {
+        failPortal(BAD_RULES)
+      }
+
+      const ids = agents
+        .map(agent => jsonRecord(agent, BAD_RULES))
+        .filter(agent => agent.revoked !== true && typeof agent.id === 'string')
+        .map(agent => String(agent.id))
+
+      if (login) {
+        owned.remember(login, ids)
+      }
+
+      if (!ids.includes(agentId)) {
+        return onNotYours()
+      }
+    }
+
+    return work(ask)
+  }
+
+  async function savePolicy(
+    agentId: string,
+    write: (ask: PinnedAsk) => Promise<Record<string, JsonCacheValue>>
+  ): Promise<PortalRulesSaved> {
+    try {
+      return await withOwnedAgent<PortalRulesSaved>(
+        portalId(agentId, BAD_RULES),
+        async ask => ({ kind: 'saved', revision: nonEmptyText((await write(ask)).revision, BAD_RULES) }),
+        () => ({ kind: 'not-yours' })
+      )
+    } catch (error) {
+      if (isPolicyConflict(error)) {
+        return { kind: 'conflict' }
+      }
+
+      scrubPortalError(RULES_FAILED, error, now())
+    }
+  }
 
   return {
-    agentAccess,
-    grants,
-    hasCachedOwnedAgent(bearer: string, agentId: string): boolean {
-      return Boolean(
-        ownedAgentsCache &&
-          ownedAgentsCache.expiresAt > now() &&
-          ownedAgentsCache.hash === tokenHash(bearer) &&
-          ownedAgentsCache.ids.has(agentId)
-      )
+    saveTools: ({ agentId, connector, disabledTools, expectedRevision }) =>
+      savePolicy(agentId, ask =>
+        ask(POLICY_PATH, {
+          body: {
+            expectedRevision: nonEmptyText(expectedRevision, BAD_RULES),
+            scope: 'member',
+            tools: { [nonEmptyText(connector, BAD_RULES)]: textList(disabledTools, BAD_RULES) }
+          },
+          method: 'PUT'
+        })
+      ),
+
+    turnAppOn: ({ agentId, connector, memberLayer }) =>
+      savePolicy(agentId, async ask => {
+        const slug = nonEmptyText(connector, BAD_RULES)
+
+        if (memberLayer) {
+          return ask(POLICY_PATH, {
+            body: {
+              ...appOnBody(memberLayer, slug),
+              expectedRevision: nonEmptyText(memberLayer.revision, BAD_RULES),
+              scope: 'member'
+            },
+            method: 'PUT'
+          })
+        }
+
+        const { layers } = await ask(POLICY_PATH, { method: 'GET' })
+        const own = Array.isArray(layers)
+          ? layers.map(l => jsonRecord(l, BAD_RULES)).find(l => l.kind === 'member')
+          : undefined
+
+        return own
+          ? ask(POLICY_PATH, {
+              body: {
+                ...appOnBody(jsonRecord(own.body, BAD_RULES), slug),
+                expectedRevision: nonEmptyText(own.revision, BAD_RULES),
+                scope: 'member'
+              },
+              method: 'PUT'
+            })
+          : failPortal(BAD_RULES)
+      }),
+
+    async removeAccount({ agentId, connectionId }): Promise<PortalAccountRemoved> {
+      const id = portalId(connectionId, ACCOUNT_FAILED)
+
+      try {
+        return await withOwnedAgent<PortalAccountRemoved>(
+          portalId(agentId, ACCOUNT_FAILED),
+          async ask => {
+            await ask(`${ACCOUNTS_PATH}/${id}`, { method: 'DELETE' })
+
+            return { kind: 'removed' }
+          },
+          () => ({ kind: 'not-yours' })
+        )
+      } catch (error) {
+        if (readStatusCode(error) === 404 && readJsonErrorBody(error)?.error === 'connection_not_found') {
+          return { kind: 'not-found' }
+        }
+
+        scrubPortalError(ACCOUNT_FAILED, error, now())
+      }
     },
-    rememberOwnedAgents
+
+    async renameAccount({ agentId, alias, connectionId }): Promise<PortalAccountRenamed> {
+      const id = portalId(connectionId, ACCOUNT_FAILED)
+      const nextAlias = nonEmptyText(alias, ACCOUNT_FAILED)
+
+      try {
+        return await withOwnedAgent<PortalAccountRenamed>(
+          portalId(agentId, ACCOUNT_FAILED),
+          async ask => {
+            const answer = await ask(`${ACCOUNTS_PATH}/${id}`, { body: { alias: nextAlias }, method: 'PATCH' })
+
+            return { alias: typeof answer.alias === 'string' ? answer.alias : nextAlias, kind: 'renamed' }
+          },
+          () => ({ kind: 'not-yours' })
+        )
+      } catch (error) {
+        const status = readStatusCode(error)
+        const code = readJsonErrorBody(error)?.error
+
+        if (status === 409 && code === 'alias_taken') {
+          return { kind: 'alias-taken' }
+        }
+
+        if (status === 404 && code === 'connection_not_found') {
+          return { kind: 'not-found' }
+        }
+
+        if (status === 400 && code === 'invalid_alias') {
+          return { kind: 'invalid-alias' }
+        }
+
+        scrubPortalError(ACCOUNT_FAILED, error, now())
+      }
+    }
+  }
+}
+
+export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
+  const now = () => deps.now?.() ?? Date.now()
+  const send = createPersonRequest(deps)
+  let cache: { expiresAt: number; hash: string; ids: Set<string> } | null = null
+
+  const owned: OwnedAgentsStore = {
+    clear: () => {
+      cache = null
+    },
+    has: (bearer, agentId) =>
+      Boolean(cache && cache.expiresAt > now() && cache.hash === tokenHash(bearer) && cache.ids.has(agentId)),
+    remember: (bearer, ids) => {
+      cache = { expiresAt: now() + OWNED_AGENTS_TTL_MS, hash: tokenHash(bearer), ids: new Set(ids) }
+    }
+  }
+
+  return {
+    agentAccess: createAgentAccessApi(deps, send, owned, now),
+    connectorRules: createConnectorRulesApi(deps, owned, now),
+    grants: createGrantsApi(deps, send, now),
+    hasCachedOwnedAgent: owned.has,
+    rememberOwnedAgents: owned.remember
   }
 }
 
@@ -455,4 +684,12 @@ export function registerElectronPortalIpc(ipcMain: Pick<IpcMain, 'handle'>, clie
     client.agentAccess.revokeAgent!(agentId)
   )
   ipcMain.handle('hermes:portal-agent-access:agents-at', (_event, urls) => client.agentAccess.agentsAt(urls))
+  ipcMain.handle('hermes:portal-connector-rules:save-tools', (_event, change) => client.connectorRules.saveTools(change))
+  ipcMain.handle('hermes:portal-connector-rules:turn-app-on', (_event, change) => client.connectorRules.turnAppOn(change))
+  ipcMain.handle('hermes:portal-connector-rules:remove-account', (_event, change) =>
+    client.connectorRules.removeAccount!(change)
+  )
+  ipcMain.handle('hermes:portal-connector-rules:rename-account', (_event, change) =>
+    client.connectorRules.renameAccount!(change)
+  )
 }

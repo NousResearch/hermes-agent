@@ -7,7 +7,7 @@ import pytest
 from hermes_cli import gateway_agent
 
 PARAMS = {"rev": 3, "view": {
-    "title": "Let this agent use your Gmail?",
+    "title": "Gmail access",
     "actions": [{"id": "allow", "label": "Allow", "role": "primary"}, {"id": "not_now", "label": "Not now", "role": "decline"}],
     "link": {"label": "Review in Nous Portal", "url": "https://portal.test/grants/gr_1"}}}
 

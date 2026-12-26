@@ -1880,7 +1880,7 @@ def card_reply(callback, params, say) -> dict:
                for action in view.actions}
     # The gateway ends the card at its deadline; the panel outlasts it so that end is the one that counts.
     timeout = max(0, int(params["deadline_at"] - time.time())) + _CARD_PANEL_GRACE_SECONDS
-    reply = callback([{"qid": "card", "question": card_text(view) or view.title, "choices": list(actions),
+    reply = callback([{"qid": "card", "question": card_text(view), "choices": list(actions),
                        "multi_select": False}], timeout=timeout) if callback is not None else {}
     answer = (reply.get("answers") or {}).get("card")
     if reply.get("outcome") != "submitted" or not answer:

@@ -24,7 +24,7 @@ class Note(CardModel):
 
 
 NOTE = CardDefinition("note", Note, lambda data: CardView(
-    title="Let this agent use your Gmail?", detail="To find the invoice",
+    title="Gmail access", detail="To find the invoice",
     actions=[CardAction(id="allow", label="Allow", role="primary"), CardAction(id="no", label="Not now", role="decline")],
     link=CardLink(label="Review", url=data.url) if data.url else None))
 
@@ -197,7 +197,7 @@ def test_a_window_that_reconnects_is_handed_the_open_card_again(session):
             session.client.presses(waiting[0], "no")
 
     assert _run(viewer_channel(session.turn), observe=reconnect).state == "declined"
-    assert replayed[0]["params"]["view"]["title"] == "Let this agent use your Gmail?"
+    assert replayed[0]["params"]["view"]["title"] == "Gmail access"
 
 
 @pytest.fixture
@@ -229,9 +229,8 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
     looks = iter([CardState.open, CardState.working, CardState.done])
     assert _run(chat.channel, LINK, observe=lambda card: card.change(state=next(looks))).state == "done"
     ((text, metadata),) = chat.messages
-    assert "Gmail" in text and LINK.url in text
+    assert text == "**Gmail access**\n> To find the invoice", "the address is on the button"
     assert metadata["is_approval_prompt"] is True, "a muted chat must still ring for a question"
-    assert "reply here does not allow it" in text, "the natural answer to the question is a yes"
     assert chat.steps == [("make way", 0), ("resume", 1)], "Slack locks its typing box while the agent types"
 
 

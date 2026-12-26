@@ -22,6 +22,25 @@
   border-block-start: 1px solid var(--portal-raw-ink-5);
 }
 
+/* Access and Watch cards: the same surface with its own padding, and a press the finger can see. */
+:root[data-shell='portal'] .chat-card {
+  border-radius: var(--portal-radius-connector-card);
+  background: var(--portal-surface-card-inline);
+  font-family: var(--portal-font-body);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-card button[data-size][data-variant] {
+    transition:
+      transform 150ms cubic-bezier(0.23, 1, 0.32, 1),
+      background-color 100ms ease;
+  }
+
+  .chat-card button[data-size][data-variant]:active {
+    transform: scale(0.97);
+  }
+}
+
 /* Classic keeps its own card chrome; multi-item catalog cards still need row rhythm and dividers. */
 :root:not([data-shell='portal']) [data-catalog-install-card] .connector-card [data-connector-row] {
   padding-block: 10px;

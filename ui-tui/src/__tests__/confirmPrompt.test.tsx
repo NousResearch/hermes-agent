@@ -16,8 +16,6 @@ class FakeInput extends PassThrough {
   unref = vi.fn()
 }
 
-const LINK = `https://portal.nousresearch.com/grants/${'0123456789'.repeat(9)}`
-
 afterEach(() => {
   vi.useRealTimers()
 })
@@ -74,7 +72,7 @@ async function mount(req: Partial<ConfirmReq>) {
 describe('ConfirmPrompt', () => {
   it('defaults to safe/link action and separates decline (n) from dismiss (Ctrl+C / Esc)', async () => {
     vi.useFakeTimers()
-    const ui = await mount({ link: LINK })
+    const ui = await mount({ opensPage: true })
     await ui.send('\r')
     await ui.send('n')
     await ui.send('\x03')
@@ -85,10 +83,28 @@ describe('ConfirmPrompt', () => {
     ui.cleanup()
   })
 
-  it('shows a link longer than the terminal whole, to copy it over SSH', async () => {
+  it('draws an access request as one compact box with the whole reason and its page first', async () => {
     vi.useFakeTimers()
-    const ui = await mount({ detail: 'Access: Read', link: LINK })
-    expect(ui.text().replace(/[\s║]/g, '')).toContain(LINK)
+
+    const ui = await mount({
+      cancelLabel: 'Not now',
+      confirmLabel: 'Review in Nous Portal',
+      detail: '“To find the invoice from Acme that you asked about yesterday”',
+      opensPage: true,
+      title: 'Gmail access · Read'
+    })
+
+    expect(ui.text().trimEnd().split(/\r?\n/).map(line => line.trimEnd())).toEqual([
+      '╭──────────────────────────────────────────────────────╮',
+      '│ Gmail access · Read                                  │',
+      '│ “To find the invoice from Acme that you asked about  │',
+      '│ yesterday”                                           │',
+      '│                                                      │',
+      '│ ▸ Review in Nous Portal                              │',
+      '│   Not now                                            │',
+      '│ ↑↓ select · Enter · Esc close                        │',
+      '╰──────────────────────────────────────────────────────╯'
+    ])
     ui.cleanup()
   })
 })

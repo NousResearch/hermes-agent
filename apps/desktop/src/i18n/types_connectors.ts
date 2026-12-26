@@ -42,12 +42,8 @@ export interface GrantCardTranslations {
   allow: string
   /** Opens the Portal page, when this app is not signed in to answer here. */
   review: string
-  connectFirst: (app: string) => string
-  asks: (agent: string, access: string) => string
   /** The request was already answered in another window or on the web. */
   answered: string
-  /** After the Portal page was opened from the card. */
-  waiting: string
   /** The request is on a Portal this app does not use, so it opened nothing. */
   otherPortal: (address: string) => string
   failed: string

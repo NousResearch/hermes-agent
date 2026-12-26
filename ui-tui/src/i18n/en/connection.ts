@@ -31,7 +31,7 @@ export const connectionEn = {
       scrollHint: (start: number, end: number, total: number) => `(${start}-${end}/${total} · PgUp/PgDn)`
     },
     // {0} app, {1} account name the agent chose
-    namedAccount: (app: string, alias: string) => `Hermes named this ${app} account ${alias}. Rename it anytime.`,
+    namedAccount: (_app: string, alias: string) => `Saved as ${alias}`,
     header: {
       // {0} title, {1} account name
       account: (title: string, alias: string) => `${title} · ${alias}`,
@@ -60,14 +60,14 @@ export const connectionEn = {
       hint: 'Enter or Esc continue'
     },
     hint: {
-      finishing: 'Esc close · Ctrl+C stop the turn',
-      browser: 'Enter open in browser · Esc skip · Ctrl+C stop the turn',
-      working: 'Esc skip · Ctrl+C stop the turn',
-      retry: '←/→ select · Enter confirm · Esc skip · Ctrl+C stop the turn',
-      form: '↑/↓ or Tab move · ←/→ select · Enter confirm · Esc skip · Ctrl+C stop the turn'
+      finishing: 'Esc close',
+      browser: 'Enter open · Esc skip',
+      working: 'Esc skip',
+      retry: '←→ select · Enter · Esc skip',
+      form: '↑↓ move · ←→ select · Enter · Esc skip'
     },
     notice: {
-      browserDidNotOpen: 'The browser did not open. Copy the link above.'
+      browserDidNotOpen: 'Copy the link above.'
     }
   },
   journey: {

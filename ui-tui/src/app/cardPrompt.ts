@@ -7,7 +7,7 @@ import { openConnectCard, updateConnectCard } from './connectCard.js'
 import { patchOverlayState } from './overlayStore.js'
 import { respondToServerRequest } from './serverRequestStore.js'
 
-// The card on screen. Asked again at a later revision it only reopens: its words are already in the transcript.
+// The card on screen. Asked again at a later revision it only reopens: its address is already in the transcript.
 let shown = { cardId: '', requestId: '', rev: 0 }
 
 /** `card.update`: closes the prompt of a card that settled anywhere, and writes the line that says how. */
@@ -55,13 +55,9 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
     return true
   }
 
-  const details = [
-    view.detail ? `“${view.detail}”` : '',
-    ...(view.facts ?? []).map(fact => `${fact.label}: ${fact.value}`)
-  ].filter(Boolean)
-
-  if (shown.cardId !== cardId) {
-    sys?.([view.title, ...details, ...(link ? [`${link.label}: ${link.url}`] : [])].join('\n'))
+  // Outside the prompt's border, so a terminal copies the address whole over SSH.
+  if (link && shown.cardId !== cardId) {
+    sys?.(link.url)
   }
 
   shown = { cardId, requestId: request.id, rev }
@@ -72,8 +68,7 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
     confirm: {
       cancelLabel: decline.label,
       confirmLabel: link?.label ?? primary.label,
-      detail: details.join(' · '),
-      link: link?.url,
+      detail: view.detail ? `“${view.detail}”` : undefined,
       onCancel: () => answer(decline.id),
       onConfirm: () => {
         if (link) {
@@ -83,8 +78,9 @@ export function openCard(request: ServerRequest, sys?: (text: string) => void): 
         answer(primary.id)
       },
       onDismiss: () => answer(null),
+      opensPage: Boolean(link),
       requestId: request.id,
-      title: view.title
+      title: [view.title, ...(view.facts ?? []).map(fact => fact.value)].join(' · ')
     }
   })
 

@@ -264,7 +264,7 @@ describe('useComposerSubmit external request routing', () => {
         rev: 1,
         session_id: sessionId,
         state: 'open' as const,
-        view: { title: 'Let this agent use your Gmail?' }
+        view: { title: 'Gmail access' }
       }
       $cards.set({})
       rememberServerRequest({ fail: vi.fn(), id: 'srq-card', method: 'card', params, respond })

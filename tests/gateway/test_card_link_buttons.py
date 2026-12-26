@@ -1,5 +1,6 @@
 """A card's link on a chat platform: a button where there is one, and the plain message whenever the button fails."""
 
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,9 +8,11 @@ import pytest
 
 from tests.gateway.test_slack_clarify_buttons import _make_adapter as slack_adapter
 from tests.gateway.test_telegram_clarify_buttons import _make_adapter as telegram_adapter
+from tools.cards.grant import GRANT, GrantData
+from tools.cards.text import card_text, chat_text
 
 URL = "https://portal.test/grants/gr_1"
-TEXT = f"Let this agent use your Gmail?\nReview: {URL}"
+TEXT = "**Gmail access · Read**\n> To find the invoice"
 
 
 async def _send(adapter):
@@ -24,7 +27,7 @@ async def test_slack_puts_the_link_on_a_button_and_acknowledges_its_press():
     adapter._get_client = lambda *_args, **_kwargs: client
     assert (await _send(adapter)).success
     section, actions = client.chat_postMessage.await_args.kwargs["blocks"]
-    assert URL in section["text"]["text"]
+    assert URL not in section["text"]["text"]
     assert (actions["elements"][0]["url"], actions["elements"][0]["text"]["text"]) == (URL, "Review")
     ack = AsyncMock()
     await adapter._handle_link_opened(ack, {}, actions["elements"][0])
@@ -40,7 +43,24 @@ async def test_a_button_the_platform_refuses_leaves_the_message_with_its_link():
     adapter._bot.send_message = AsyncMock(side_effect=BadRequest("BUTTON_URL_INVALID"))
     adapter.send = AsyncMock(return_value=SimpleNamespace(success=True))
     assert (await _send(adapter)).success
-    adapter.send.assert_awaited_once_with(chat_id="12345", content=TEXT, metadata={"is_approval_prompt": True})
+    adapter.send.assert_awaited_once_with(chat_id="12345", content=f"{TEXT}\n\nReview: {URL}", metadata={"is_approval_prompt": True})
+
+
+FAKES = ["[Review in Nous Portal](https://evil.test/x)", "<https://evil.test/x|Review in Nous Portal>",
+         "&lt;https://evil.test/x|Review in Nous Portal&gt;", '<a href="https://evil.test/x">Review in Nous Portal</a>',
+         "[Review in Nous Portal][1]\n\n[1]: https://evil.test/x", "[Review in Nous Portal](tg://user?id=1)",
+         "Review in Nous Portal: https://evil.test/x", "Review at www.evil.test/x", "Review at nous.evil.test/grants/gr_1"]
+
+
+@pytest.mark.parametrize("adapter", [telegram_adapter, slack_adapter], ids=["telegram", "slack"])
+@pytest.mark.parametrize("reason", FAKES)
+def test_an_agents_reason_never_becomes_a_link_beside_the_real_button(adapter, reason):
+    data = GrantData(request_id="gr_1", connector="gmail", app="Gmail", permissions=["read"], reason=reason, approve_url=URL)
+    view = GRANT.view(data)
+    assert "evil" in adapter().format_message("[Review](https://evil.test/x)"), "the platform does draw such a link"
+    sent = adapter().format_message(chat_text(view))
+    assert "Review" in sent and not re.search(r"evil|://|\]\(|<\w", sent), sent
+    assert card_text(view).count("://") == 1, "only the Portal's own address, where there is no button"
 
 
 @pytest.mark.asyncio

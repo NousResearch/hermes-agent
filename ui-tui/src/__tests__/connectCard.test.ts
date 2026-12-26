@@ -75,7 +75,7 @@ describe('the Connect card in the terminal', () => {
     expect(lines).toEqual([
       'linear: skipped',
       'gmail (work): connected',
-      'Hermes named this gmail account work. Rename it anytime.'
+      'Saved as work'
     ])
     ask(card(2, [linear, gmail]), 'srq-late')
     expect(getOverlayState().connection).toBeNull()

@@ -136,9 +136,9 @@ class _AskedOnPortal:
         self.status = status
         match status:
             case "approved":
-                card.change(state=CardState.done, outcome=f"{card.data.app}: access allowed")
+                card.change(state=CardState.done, outcome=f"{card.data.app} allowed")
             case "denied":
-                card.change(state=CardState.declined, outcome=f"{card.data.app}: access not allowed")
+                card.change(state=CardState.declined, outcome=f"{card.data.app} not allowed")
             case "expired":
                 card.change(state=CardState.expired)
 

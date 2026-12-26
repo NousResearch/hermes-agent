@@ -42,7 +42,7 @@ function ViewBody({ card }: { card: ChatCard }) {
   const waiting = card.requestId === null
 
   return (
-    <CardShell card={card}>
+    <CardShell card={card} detail={card.view.detail}>
       {facts.length > 0 ? (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 text-sm">
           {facts.map(fact => (

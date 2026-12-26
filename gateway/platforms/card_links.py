@@ -30,12 +30,12 @@ class CardLinksMixin:
 
     async def send_card_link(self, chat_id: str, text: str, *, label: str, url: str,
                              metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        """Send ``text``, which already carries ``url``, with a button that opens it where the platform has one. Only a
-        button the platform refused is followed by the plain message: after a timeout both could arrive."""
+        """Send ``text`` with a button that opens ``url``, or with the address written out where the platform has no
+        button or refused it. After a timeout nothing more is sent: both could arrive."""
         sent = await self._send_card_link_button(chat_id, text, label, url, metadata)
         if sent is not None and sent.error_kind != "bad_format":
             return sent
-        return await self.send(chat_id=chat_id, content=text, metadata=metadata)  # ty: ignore[unresolved-attribute]  # BasePlatformAdapter
+        return await self.send(chat_id=chat_id, content=f"{text}\n\n{label}: {url}", metadata=metadata)  # ty: ignore[unresolved-attribute]  # BasePlatformAdapter
 
     async def _send_card_link_button(self, chat_id: str, text: str, label: str, url: str,
                                      metadata: Optional[dict[str, Any]]) -> Optional[SendResult]:

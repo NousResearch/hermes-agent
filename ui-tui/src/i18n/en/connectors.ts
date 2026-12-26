@@ -57,7 +57,7 @@ export const connectorsEn = {
       nameInvalid: 'Use 1-32 lowercase letters, digits or -, starting with a letter or digit.',
       nameTaken: 'That name is already used.',
       retiredNoReconnect: 'A retired account cannot be reconnected. Add another account instead.',
-      browserDidNotOpen: 'The browser did not open. Copy the link above.'
+      browserDidNotOpen: 'Copy the link above.'
     },
     hint: 'r rename · a add · c reconnect · x remove · Tab retired · Esc/q close',
     // The selected account works, so the repair key is not offered.

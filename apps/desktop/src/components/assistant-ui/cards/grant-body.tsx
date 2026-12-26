@@ -2,6 +2,7 @@ import type { GrantData } from '@hermes/shared'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { answerCard, type ChatCard } from '@/store/cards'
@@ -34,8 +35,16 @@ export function GrantBody({ card, data }: { card: ChatCard; data: GrantData }) {
   // A card that names another app than its request does is not one to approve from.
   const request = read?.kind === 'request' && read.request.connector === data.connector ? read.request : null
 
+  const access = request ? accessLabel(request.permissions) : card.view.facts?.map(fact => fact.value).join(' · ')
+
   return (
-    <CardShell card={card}>
+    <CardShell
+      aside={access ? <Badge variant="muted">{access}</Badge> : null}
+      card={card}
+      connector={data.connector}
+      detail={card.view.detail}
+      meta={request?.agentName}
+    >
       {request ? (
         <GrantChoice card={card} data={data} request={request} />
       ) : (
@@ -60,14 +69,9 @@ function AnswerOnPortal({ card, data, disabled }: { card: ChatCard; data: GrantD
 
   return (
     <>
-      {card.view.facts?.map(fact => (
-        <p className="text-sm text-(--ui-text-secondary)" key={fact.label}>
-          {fact.label}: {fact.value}
-        </p>
-      ))}
       {page ? (
         <p className="text-sm break-words text-(--ui-text-secondary)" role="status">
-          {page === 'opened' ? copy.waiting : copy.otherPortal(data.approve_url)}
+          {page === 'opened' ? t.connectors.waiting : copy.otherPortal(data.approve_url)}
         </p>
       ) : null}
       <div className="flex gap-2">
@@ -125,14 +129,11 @@ function GrantChoice({ card, data, request }: GrantChoiceProps) {
 
   if (request.accounts.length === 0) {
     return (
-      <div className="grid gap-2">
-        <p className="text-sm text-(--ui-text-secondary)">{copy.connectFirst(data.app)}</p>
-        <div className="flex gap-2">
-          <Button onClick={() => void window.hermesDesktop?.portalGrants?.openPage(data.request_id)} size="sm">
-            {t.connectors.connect}
-          </Button>
-          <NotNow card={card} onPress={() => void refuse()} saving={saving} />
-        </div>
+      <div className="flex gap-2">
+        <Button onClick={() => void window.hermesDesktop?.portalGrants?.openPage(data.request_id)} size="sm">
+          {t.connectors.connect}
+        </Button>
+        <NotNow card={card} onPress={() => void refuse()} saving={saving} />
       </div>
     )
   }
@@ -142,7 +143,7 @@ function GrantChoice({ card, data, request }: GrantChoiceProps) {
       <fieldset className="grid gap-1 text-sm">
         <legend className="sr-only">{copy.account}</legend>
         {request.accounts.map(account => (
-          <label className="flex items-center gap-2" key={account.id}>
+          <label className="flex min-h-6 min-w-0 items-center gap-2" key={account.id}>
             {request.accounts.length > 1 ? (
               <input
                 checked={account.id === accountId}
@@ -151,14 +152,11 @@ function GrantChoice({ card, data, request }: GrantChoiceProps) {
                 type="radio"
               />
             ) : null}
-            <span>{account.label}</span>
-            {account.mailbox ? <span className="text-(--ui-text-tertiary)">{account.mailbox}</span> : null}
+            <span className="shrink-0">{account.label}</span>
+            {account.mailbox ? <span className="truncate text-(--ui-text-tertiary)">{account.mailbox}</span> : null}
           </label>
         ))}
       </fieldset>
-      <p className="text-sm text-(--ui-text-secondary)">
-        {copy.asks(request.agentName, accessLabel(request.permissions))}
-      </p>
       <div className="flex gap-2">
         <Button disabled={saving || card.requestId === null} loading={saving} onClick={() => void allow()} size="sm">
           {copy.allow}

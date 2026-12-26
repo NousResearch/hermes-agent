@@ -34,7 +34,7 @@ const base: CardRequestParams = {
       { id: 'allow', label: 'Allow', role: 'primary' },
       { id: 'not_now', label: 'Not now', role: 'decline' }
     ],
-    title: 'Let this agent use your Gmail?'
+    title: 'Gmail access'
   }
 }
 
@@ -185,8 +185,8 @@ describe('CardHost', () => {
     )
     fireEvent.click(screen.getByRole('button', { name: 'Review in Nous Portal' }))
     expect(bridge.openExternal).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
-    expect(screen.getByText('Access: Read + Write')).toBeTruthy()
-    expect((await screen.findByRole('status')).textContent).toContain('Answer on the page that opened')
+    expect(screen.getByText('Read + Write')).toBeTruthy()
+    expect((await screen.findByRole('status')).textContent).toBe('Waiting for your browser…')
     expect(respond).not.toHaveBeenCalled()
   })
 })

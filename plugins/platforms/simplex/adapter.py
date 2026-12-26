@@ -719,7 +719,7 @@ class SimplexAdapter(BasePlatformAdapter):
 
         Returns ``None`` (not ``[]``) when the WebSocket is down or the daemon is unresponsive so
         the directory falls back to session-history discovery instead of wiping known targets.
-        Entry ``id`` values match the send targets: display name for DMs, ``group:<id>`` for groups.
+        Entry ``id`` values match the send targets: numeric ``contactId`` for DMs, ``group:<id>`` for groups.
         """
         if not self._ws:
             return None
@@ -731,11 +731,11 @@ class SimplexAdapter(BasePlatformAdapter):
             if not isinstance(contact, dict):
                 continue
             contact_id = contact.get("contactId")
-            name = _display_name(contact, "profile")
-            if contact_id is None and not name:
+            if contact_id is None:
                 continue
-            # Display name is what the DM send path addresses; fall back to contactId.
-            channels.append({"id": str(name or contact_id), "name": str(name or contact_id), "type": "dm"})
+            name = _display_name(contact, "profile")
+            # /_send addresses DMs by numeric contactId; keep the display name as the label.
+            channels.append({"id": str(contact_id), "name": str(name or contact_id), "type": "dm"})
         resp = await self._send_command("/groups", timeout=10.0)
         for group in (resp.get("groups") or []) if resp is not None else []:
             if isinstance(group, list) and group:  # groupInfo dict or [groupInfo, groupSummary] pair

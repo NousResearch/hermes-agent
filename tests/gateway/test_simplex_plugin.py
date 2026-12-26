@@ -199,6 +199,7 @@ async def test_list_channels_contacts_and_groups():
                 "contacts": [
                     {"contactId": 1, "localDisplayName": "alice"},
                     {"contactId": 2, "profile": {"displayName": "bob"}},
+                    {"profile": {"displayName": "no-id"}},
                     "garbage",
                 ]
             }
@@ -215,10 +216,39 @@ async def test_list_channels_contacts_and_groups():
     adapter._send_command = fake_send_command
     channels = await adapter.list_channels()
 
-    assert {"id": "alice", "name": "alice", "type": "dm"} in channels
-    assert {"id": "bob", "name": "bob", "type": "dm"} in channels
+    assert {"id": "1", "name": "alice", "type": "dm"} in channels
+    assert {"id": "2", "name": "bob", "type": "dm"} in channels
+    assert all(ch["name"] != "no-id" for ch in channels)
     assert {"id": "group:7", "name": "friends", "type": "group"} in channels
     assert {"id": "group:9", "name": "work", "type": "group"} in channels
+
+
+@pytest.mark.asyncio
+async def test_list_channels_dm_name_resolves_to_numeric_id(monkeypatch):
+    from gateway import channel_directory
+
+    adapter = _adapter_with_ws()
+
+    async def fake_send_command(command, timeout=30.0):
+        if command == "/contacts":
+            return {
+                "contacts": [
+                    {"contactId": 1, "localDisplayName": "Alex"},
+                    {"contactId": 2, "localDisplayName": "alex"},
+                    {"contactId": 3, "localDisplayName": "alice"},
+                ]
+            }
+        return {"groups": []}
+
+    adapter._send_command = fake_send_command
+    channels = await adapter.list_channels()
+    monkeypatch.setattr(channel_directory, "load_directory", lambda: {"platforms": {"simplex": channels}})
+
+    assert channel_directory.resolve_channel_name("simplex", "Alex") == "1"
+    assert channel_directory.resolve_channel_name("simplex", "alex") == "2"
+    assert channel_directory.resolve_channel_name("simplex", "1") == "1"
+    assert channel_directory.resolve_channel_name("simplex", "2") == "2"
+    assert channel_directory.resolve_channel_name("simplex", "ALICE") == "3"
 
 
 @pytest.mark.asyncio

@@ -450,6 +450,12 @@ def resolve_channel_name(platform_name: str, name: str) -> Optional[str]:
     for ch in channels:
         if ch.get("id") == raw:
             return ch["id"]
+    # 0b. Exact-case name match before case-insensitive fallback: SimpleX allows distinct contacts
+    # whose display names differ only in case (e.g. "Alex" and "alex"), and numeric IDs no longer
+    # separate them at step 0.
+    for ch in channels:
+        if raw in (ch["name"], _channel_target_name(platform_name, ch)):
+            return ch["id"]
     query = _normalize_channel_query(name)
     # 1. Exact name match, including the display labels shown by `hermes send --list`
     for ch in channels:

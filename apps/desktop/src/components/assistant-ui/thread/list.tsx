@@ -26,6 +26,7 @@ import { useComposerSurfaceId } from '@/app/chat/composer/scope'
 import { usePaneLifecycle, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { type ImageFrames, ImageFramesContext } from '@/hooks/use-media-image'
 import { useI18n } from '@/i18n'
+import { LIGHTBOX_ROW_ATTR } from '@/lib/lightbox-gallery'
 import { messagePaintWeight } from '@/lib/render-weight'
 import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
@@ -426,6 +427,7 @@ interface TurnRowProps {
   components: ThreadMessageComponents
   group: MessageGroup
   resetKey: string
+  rowKey: string
   virtualized: boolean
 }
 
@@ -456,7 +458,7 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ components, group, resetKey, rowKey, virtualized }: TurnRowProps) {
   return (
     <div
       className={cn(
@@ -464,6 +466,7 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
         virtualized && '[content-visibility:auto]'
       )}
       data-slot="aui_message-group"
+      {...{ [LIGHTBOX_ROW_ATTR]: rowKey }}
     >
       <MessageRenderBoundary resetKey={resetKey}>
         {group.kind === 'turn' ? (
@@ -1914,6 +1917,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           group={group}
           key={key}
           resetKey={structuralSignature}
+          rowKey={key}
           virtualized={!measuringPrepend && indexInVisible < tailStart}
         />
       )

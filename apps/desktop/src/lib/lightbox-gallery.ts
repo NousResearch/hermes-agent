@@ -1,5 +1,22 @@
 /** Attribute every `ZoomableImage` stamps with the source its lightbox opens. */
 export const LIGHTBOX_SRC_ATTR = 'data-lightbox-src'
+export const LIGHTBOX_OWNER_ATTR = 'data-lightbox-owner'
+export const LIGHTBOX_ROW_ATTR = 'data-lightbox-row-key'
+
+export function lightboxOccurrence(anchor: HTMLElement, src: string): string | null {
+  const surfaceId = anchor.closest<HTMLElement>('[data-chat-surface]')?.dataset.composerSurfaceId
+  const row = anchor.closest(`[${LIGHTBOX_ROW_ATTR}]`)
+  const rowKey = row?.getAttribute(LIGHTBOX_ROW_ATTR)
+  if (!surfaceId || !row || !rowKey) {
+    return null
+  }
+
+  const copies = [...row.querySelectorAll(`[${LIGHTBOX_SRC_ATTR}]`)].filter(
+    thumb => thumb.getAttribute(LIGHTBOX_SRC_ATTR) === src
+  )
+  const position = copies.indexOf(anchor)
+  return position < 0 ? null : JSON.stringify([surfaceId, rowKey, position])
+}
 
 /** Marks a container whose images form one lightbox gallery (a plugin's screenshots). */
 export const LIGHTBOX_GALLERY_ATTR = 'data-lightbox-gallery'
@@ -39,10 +56,11 @@ export function lightboxNeighbors(anchor: Element | null, currentSrc: string): L
 }
 
 /** Scroll the thumbnail for `src` into view, so closing the lightbox lands where the user stepped to. */
-export function revealLightboxThumbnail(anchor: Element | null, src: string): void {
+export function revealLightboxThumbnail(anchor: Element | null, src: string): HTMLElement | undefined {
   const thumb = galleryThumbnails(anchor).find(el => el.getAttribute(LIGHTBOX_SRC_ATTR) === src)
 
   if (typeof thumb?.scrollIntoView === 'function') {
     thumb.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
+  return thumb
 }

@@ -268,6 +268,27 @@ describe('ZoomableImage gallery', () => {
 
   const shown = () => (within(screen.getByRole('dialog')).getByRole('img') as HTMLImageElement).src
 
+  it('steps to the thumbnail in the gallery when the same source is also shown outside it', async () => {
+    await renderWithI18n(
+      <>
+        <ZoomableImage alt="outside" src="https://e.x/b.png" />
+        <section data-lightbox-gallery="">
+          <ZoomableImage alt="first" src="https://e.x/a.png" />
+          <ZoomableImage alt="inside" src="https://e.x/b.png" />
+        </section>
+      </>
+    )
+
+    fireEvent.click(screen.getByAltText('first'))
+    fireEvent.click(screen.getByRole('button', { name: 'Next image' }))
+
+    await waitFor(() => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('inside')).toBeTruthy()
+    })
+  })
+
   // The viewer owns the sideways arrows while open: a key it uses (or ignores
   // at the gallery's end, or with no gallery) never reaches the page or dialog
   // that rendered the thumbnails, where it would page the plugin catalog.
@@ -445,26 +466,74 @@ describe('ZoomableImage zoomSrc', () => {
     expect(screen.queryAllByAltText('shot').some(img => img.getAttribute('src') === THUMB)).toBe(true)
   })
 
-  // #123018: transcript rows remount routinely while a turn streams (render-
-  // budget slice recycling, markdown AST re-parse). The open flag lives in a
-  // store keyed by source identity, so a remounted row re-presents its own
-  // open lightbox instead of dropping it.
-  it('re-presents an open lightbox after the row unmounts and remounts (#123018)', async () => {
-    const { unmount } = await renderWithI18n(<ZoomableImage alt="shot" src={THUMB} zoomSrc={FULL} />)
+  it('keeps the viewer with the clicked copy as its transcript row remounts', async () => {
+    await renderWithI18n(
+      <div data-chat-surface="" data-composer-surface-id="other-pane">
+        <div data-lightbox-row-key="same-row">
+          <ZoomableImage alt="other copy" src={THUMB} zoomSrc={FULL} />
+        </div>
+      </div>
+    )
+    const renderClicked = () =>
+      renderWithI18n(
+        <div data-chat-surface="" data-composer-surface-id="clicked-pane">
+          <div data-lightbox-row-key="same-row">
+            <ZoomableImage alt="another copy in the same row" src={THUMB} zoomSrc={FULL} />
+            <ZoomableImage alt="clicked copy" src={THUMB} zoomSrc={FULL} />
+          </div>
+        </div>
+      )
 
-    fireEvent.click(screen.getByAltText('shot'))
+    const { unmount } = await renderClicked()
+    fireEvent.click(screen.getByAltText('clicked copy'))
 
-    await waitFor(() => {
-      expect(screen.getAllByAltText('shot').some(img => img.getAttribute('src') === FULL)).toBe(true)
-    })
+    const expectClickedViewer = () => {
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('clicked copy').getAttribute('src')).toBe(FULL)
+    }
+    await waitFor(expectClickedViewer)
 
-    // The row recycles — component-local state dies with it.
     unmount()
-    await renderWithI18n(<ZoomableImage alt="shot" src={THUMB} zoomSrc={FULL} />)
+    expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+    const { container } = await renderClicked()
+    await waitFor(expectClickedViewer)
 
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
     await waitFor(() => {
-      expect(screen.getAllByAltText('shot').some(img => img.getAttribute('src') === FULL)).toBe(true)
+      expect(screen.queryAllByRole('dialog', { hidden: true })).toHaveLength(0)
+      const trigger = within(container).getByAltText('clicked copy').closest('button')
+      expect(globalThis.document.activeElement).toBe(trigger)
     })
+  })
+
+  it('keeps the clicked viewer when an earlier copy finishes loading in the same row', async () => {
+    const thumbnails = (earlierSrc?: string, clickedKey = 'original') => (
+      <div data-chat-surface="" data-composer-surface-id="pane">
+        <div data-lightbox-row-key="row">
+          <ZoomableImage alt="earlier copy" src={earlierSrc} />
+          <ZoomableImage alt="clicked copy" key={clickedKey} src={FULL} />
+        </div>
+      </div>
+    )
+    const { rerender } = await renderWithI18n(thumbnails())
+
+    fireEvent.click(screen.getByAltText('clicked copy'))
+    expect(within(screen.getByRole('dialog')).getByAltText('clicked copy')).toBeTruthy()
+
+    for (const clickedKey of ['original', 'remounted']) {
+      await act(async () => {
+        rerender(
+          <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+            {thumbnails(FULL, clickedKey)}
+          </I18nProvider>
+        )
+      })
+
+      const dialogs = screen.getAllByRole('dialog', { hidden: true })
+      expect(dialogs).toHaveLength(1)
+      expect(within(dialogs[0]!).getByAltText('clicked copy')).toBeTruthy()
+    }
   })
 
   it('keeps only one preview open at a time and only the owning row can close it', async () => {

@@ -37,7 +37,7 @@ def test_peer_credentials_refuse_before_hello(monkeypatch, field):
     pid = record['pid'] + (field == 'pid')
     uid = os.getuid() + (field == 'uid')
     peer = Mock(spec=socket.socket)
-    peer.getsockopt.return_value = struct.pack('3i', pid, uid, 0)
+    peer.getsockopt.return_value = struct.pack('iII', pid, uid, 0)
     connect = Mock(return_value=peer)
     monkeypatch.setattr(detached, '_connect_spared_worker', connect)
     with pytest.raises(AuthorityRefusal, match='permission_denied'):
@@ -46,6 +46,25 @@ def test_peer_credentials_refuse_before_hello(monkeypatch, field):
     peer.close.assert_called_once()
     peer.recv.assert_not_called()
     peer.sendall.assert_not_called()
+
+
+@pytest.mark.platforms('linux')
+def test_a_worker_whose_uid_is_at_or_above_2_31_is_accepted(monkeypatch):
+    # uid_t is unsigned; Google Cloud OS Login and AD/SSSD mappings hand out such uids (#146782).
+    uid = 3093752771
+    record = dict(pid=os.getpid(), birth=1.0, execution_id='fixture', generation=3)
+
+    class Peer(socket.socket):
+        def getsockopt(self, *_args):
+            return struct.pack('iII', record['pid'], uid, uid)
+
+    local, worker = socket.socketpair()
+    with Peer(fileno=local.detach()) as peer, worker:
+        worker.sendall(encode_frame({'type': 'hello', **record}))
+        monkeypatch.setattr(detached, '_connect_spared_worker', lambda *_args: peer)
+        monkeypatch.setattr(detached.os, 'getuid', lambda: uid)
+        sock, _ = detached._handshake(record)
+        assert sock is peer
 
 
 @pytest.mark.platforms('linux')

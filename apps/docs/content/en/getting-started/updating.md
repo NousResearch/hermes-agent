@@ -261,7 +261,8 @@ that could do it refuses instead of corrupting history:
   cannot read** (a saved-state feature it does not know) refuses to take the store over
   before it recovers, replays or runs any of that work. For the launch profile the boot
   fails with `incompatible_saved_state` and names the blocking features; a served secondary
-  profile is parked and the others are served. Go back to the newer release to finish or
+  profile is parked and the others are served. Desktop, the TUI and the CLI name this reason
+  when they cannot start the gateway. Go back to the newer release to finish or
   cancel that work, or restore the pre-update state as below.
 
 To go back anyway, restore the state from before the update instead of running the

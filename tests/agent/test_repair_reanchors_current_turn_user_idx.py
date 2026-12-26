@@ -152,7 +152,7 @@ def test_generated_turns_select_the_current_row_by_identity_only(data: st.DataOb
     from agent.turn_context import (
         _bind_turn_identity, _reset_per_turn_agent_state, _stage_turn_user_message, export_current_turn_boundary,
     )
-    from agent.turn_context_compaction import _reanchor
+    from agent.compaction.turn_context_compaction import _reanchor
     from agent.turn_finalizer import _close_transcript_tail
     from agent.turn_identity_projection import compress_keeping_turn
     from agent.turn_iteration_prep import prepare_iteration

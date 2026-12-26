@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import prepared_compaction as pc
+from agent.compaction import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY
 from tests.agent.test_prepared_compaction import _grow, _messages
 from tests.agent.test_prepared_compaction_would_grow import _agent

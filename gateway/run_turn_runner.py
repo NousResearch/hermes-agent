@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from agent.i18n import t
 from agent.interrupt_compat import _accepts_keyword
-from agent.replay_cleanup import canonicalize_replay_history
+from agent.compaction.replay_cleanup import canonicalize_replay_history
 from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from agent.turn_facade_lease import STOPPED_BEFORE_START
 from gateway.config import Platform
@@ -33,6 +33,7 @@ from gateway.platforms.base_exec_approval import (
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
+from hermes_cli.mem_trim import note_agent_building
 from hermes_cli.plugins_dispatch import stream_held
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from session_rules.recovery import trailing_tool_run_has_receipt
@@ -367,6 +368,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     _live_resume_history: list[dict] | None = None
 
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
+        note_agent_building()  # the agent's callbacks will close a cycle through this turn and *ctx*
         self._runner = runner
         self._ctx = ctx
         from gateway.session_authorities import active_authority

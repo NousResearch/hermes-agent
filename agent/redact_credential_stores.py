@@ -8,6 +8,8 @@ classified as secret-bearing (``_is_secret_file_arg``). Also home to the rendere
 
 import re
 
+from agent.redaction.gates import fold
+
 _SECRET_CFG_NAMES = r"(?:api[ _.\-]?key|token|secret|passwd|password|credential|auth)"
 # Rendered line-number prefix: ``5|line`` (read_file), ``6:line`` (grep -n), ``7-line`` (grep -A/-B/-C
 # context lines) and ``     8\tline`` (cat -n / nl: right-aligned number + TAB). Callers put the ONLY
@@ -20,12 +22,10 @@ def may_have_assignment_key(text: str) -> bool:
     """Necessary substrings for the equals-only passes in agent.redact._redact_assignments: every
     cookie, ENV (``_SECRET_ENV_NAMES``, lowercase and glued names) and config (``_SECRET_CFG_NAMES``)
     key holds one. A new keyword in those grammars belongs here too; test_redact_assignment_gate
-    derives their literal words and fails if one is missing. Unicode keeps the full regex path
-    because re.IGNORECASE folding is not ASCII lowercasing.
+    derives their literal words and fails if one is missing. ``fold`` covers the non-ASCII letters
+    re.IGNORECASE accepts, which plain lowercasing does not.
     """
-    if not text.isascii():
-        return True
-    low = text.lower()
+    low = fold(text)
     return any(word in low for word in ("cookie", "key", "token", "secret", "pass", "pw", "credential", "auth"))
 
 # AWS ``credential_process`` (``~/.aws/config`` / ``~/.aws/credentials``) holds the helper command that

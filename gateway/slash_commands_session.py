@@ -17,7 +17,7 @@ from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
 from approval import preapproved
-from agent.prepared_compaction import hand_over
+from agent.compaction.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -347,7 +347,7 @@ class GatewaySessionCommandsMixin:
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
         # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
-        from agent.prepared_compaction import forget_for_agent, forget_saved
+        from agent.compaction.prepared_compaction import forget_for_agent, forget_saved
         from gateway.run import _cached_agent_for_hygiene
         forget_for_agent(_cached_agent_for_hygiene(self, session_key))
         stores = getattr(self, "session_store", None)

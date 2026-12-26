@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from agent.context_compressor import _PRUNE_MIN_CHARS, _summarize_tool_result
+from agent.compaction.stubs import _PRUNE_MIN_CHARS, _summarize_tool_result
 from agent.file_safety import get_write_denied_error
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files.models import WriteResult

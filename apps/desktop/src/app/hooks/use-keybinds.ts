@@ -101,7 +101,7 @@ import {
   setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
-import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
 import { reopenLastClosedTile } from '@/store/session-states'
 import {
   $switcherOpen,
@@ -145,6 +145,8 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+
+import { stepTileReasoning } from './step-tile-reasoning'
 
 function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
   if ($findInPage.get().active && findBarClaimsCombo(combo)) {
@@ -350,6 +352,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   const reasoningRequestSeqRef = useRef(0)
 
   const stepSessionReasoning = (direction: 1 | -1) => {
+    if ($focusedSessionIsTile.get()) {
+      stepTileReasoning(direction, deps.requestGateway)
+
+      return
+    }
+
     const sessionId = $activeSessionId.get()
 
     // No live session: the draft's pick still steps (it ships on the next

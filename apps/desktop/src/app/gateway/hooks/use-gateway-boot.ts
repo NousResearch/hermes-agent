@@ -76,6 +76,7 @@ import {
   registerPrimaryGatewayRecovery
 } from '@/store/gateway-reconnect'
 import { primaryDialTarget } from '@/store/gateway-registry-state'
+import { setFocusedRuntimeIdReader } from '@/store/gateway-socket-entry'
 import {
   $gatewaySwitching,
   beginGatewaySwitch,
@@ -113,6 +114,7 @@ import {
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 import {
   $attentionSessionIds,
+  $focusedRuntimeId,
   $sessionOwnerHoldRevision,
   $sessionTiles,
   $workingSessionIds,
@@ -124,7 +126,7 @@ import {
   recordSessionEventScope,
   resetTileRuntimeBindings
 } from '@/store/session-states'
-import { isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
+import { isMainWindow, isPeerInstanceWindow, isRestartedWindow, relayedWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway-attach-errors'
 
@@ -1168,9 +1170,10 @@ export function useGatewayBoot({
 
     // The stall probe's in-flight-work signal is the same one the primary's
     // window-lifecycle probe reads, so a busy turn keeps #95327's deferral.
+    setFocusedRuntimeIdReader(() => $focusedRuntimeId.get())
     const gateway = adoptedFromHmr
       ? survivor!.gateway
-      : new HermesGateway({ dialTarget: primaryDialTarget, workingSessionCount: () => $workingSessionIds.get().length })
+      : new HermesGateway({ dialTarget: primaryDialTarget, focusedRuntimeId: () => $focusedRuntimeId.get(), workingSessionCount: () => $workingSessionIds.get().length })
 
     // Every socket this window owns (the primary below, every registry
     // secondary via onEvent) funnels through this one gate before any store
@@ -1730,19 +1733,13 @@ export function useGatewayBoot({
         // resumed session's own cwd still supersedes this once its runtime
         // arrives. Non-fatal: the remembered cwd is a fine fallback and the
         // post-connect pass retries the sync.
-        try {
-          await ensureDefaultWorkspaceCwd()
-        } catch (err) {
-          console.warn('Failed to seed default workspace cwd pre-connect', err)
-        }
-
-        // Mint a fresh WS URL right before connecting. For OAuth gateways the
-        // ticket is single-use with a short TTL, so the ticket baked into
-        // conn.wsUrl is stale; resolveGatewayWsUrl() re-mints it rather than
-        // connecting with a dead ticket. Auth rejection asks for sign-in. This
-        // await is bounded like the reconnect path (#93454) so a wedged mint
-        // reaches the recovery affordance instead of hanging "Starting Hermes…".
-        const wsUrl = await mintBootGatewayWsUrl(desktop, conn, bootAbort.signal)
+        // Overlap workspace cwd seeding with WS URL minting; both finish before gateway.connect.
+        const [, wsUrl] = await Promise.all([
+          ensureDefaultWorkspaceCwd().catch(err => {
+            console.warn('Failed to seed default workspace cwd pre-connect', err)
+          }),
+          mintBootGatewayWsUrl(desktop, conn, bootAbort.signal)
+        ])
 
         if (!attemptLive()) {
           return
@@ -1873,7 +1870,8 @@ export function useGatewayBoot({
           clearBootRetryTimer()
           bootRetryTimer = setTimeout(() => {
             bootRetryTimer = null
-            void boot()
+            // Never force SSH: that closes a tunnel other windows' terminals run on. The probe retires a dead one.
+            void (!initialDialCompleted && bootConnection?.mode === 'remote' ? withTimeout(revalidateGatewayDescriptor(desktop.revalidateConnection, { connectionId: bootConnection.connectionId ?? activeGatewayConnectionId(), force: bootConnection.remoteKind !== 'ssh', primary: isMainWindow() }), RECONNECT_ATTEMPT_TIMEOUT_MS, 'Timed out revalidating remote gateway') : Promise.resolve()).catch(() => undefined).then(() => { if (!cancelled && failureId === bootAttemptSeq) { void boot() } })
           }, decision.delayMs)
 
           return

@@ -13,7 +13,7 @@ import pytest
 
 from agent.compaction import conversation_compression_checkpoint as gate
 from agent.compaction.conversation_compression_checkpoint import _prune_would_have_run
-from agent.turn_preflight import _proactive_tool_result_prune
+from agent.compaction.turn_preflight import _proactive_tool_result_prune
 
 
 class _CountingPruneCompressor:

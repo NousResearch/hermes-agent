@@ -14,7 +14,7 @@ from pydantic import Field, model_validator
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
-from .common import ApprovalBoundary, ApprovalJob, RuleProposal
+from .common import ApprovalBoundary, ApprovalFileDiff, ApprovalJob, RuleProposal
 from .registry import event, server_request
 
 
@@ -252,6 +252,8 @@ class ApprovalRequestParams(ServerRequestParams):
     # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
     rule_proposal: RuleProposal | None = None
     effect: ApprovalEffect | None = None
+    # A file write: the change itself. ``command`` still carries it as text for a client that draws no diffs.
+    file_diff: ApprovalFileDiff | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}

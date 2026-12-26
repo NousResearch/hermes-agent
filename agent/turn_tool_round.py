@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
-from agent.turn_preflight import compress_after_tool_results
+from agent.compaction.turn_preflight import compress_after_tool_results
 from agent.turn_tool_validation import repair_turn_tool_ids, validate_tool_calls
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -49,7 +49,7 @@ class ToolRoundVerdict:
 def _maybe_prepare_tool_batch(agent: Any, messages: Any, turn_compaction_guard: Any) -> None:
     """Start prepare-ahead unless this turn's convergence guard has paused elective compaction."""
     if not turn_compaction_guard.paused:
-        from agent.prepared_compaction import maybe_prepare
+        from agent.compaction.prepared_compaction import maybe_prepare
         maybe_prepare(agent, messages, origin="tool-batch")
 
 

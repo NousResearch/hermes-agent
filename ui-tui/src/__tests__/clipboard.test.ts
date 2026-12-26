@@ -135,7 +135,7 @@ describe('writeClipboardText', () => {
         return child
       }),
       unref: vi.fn(),
-      stdin: { end: vi.fn() }
+      stdin: { end: vi.fn(), on: vi.fn() }
     }
 
     const start = vi.fn().mockReturnValue(child)
@@ -145,7 +145,7 @@ describe('writeClipboardText', () => {
   })
 
   it('writes text to pbcopy on macOS', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -180,7 +180,7 @@ describe('writeClipboardText', () => {
         return child
       }),
       unref: vi.fn(),
-      stdin: { end: vi.fn() }
+      stdin: { end: vi.fn(), on: vi.fn() }
     }
 
     const start = vi.fn().mockReturnValue(child)
@@ -189,7 +189,7 @@ describe('writeClipboardText', () => {
   })
 
   it('uses wl-copy on Wayland Linux', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -218,7 +218,7 @@ describe('writeClipboardText', () => {
 
   it('falls back to xclip when wl-copy fails on Wayland', async () => {
     let callCount = 0
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -245,7 +245,7 @@ describe('writeClipboardText', () => {
 
   it('falls back to xsel when both wl-copy and xclip fail', async () => {
     let callCount = 0
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -269,7 +269,7 @@ describe('writeClipboardText', () => {
   })
 
   it('uses PowerShell on WSL2 when WSL_DISTRO_NAME is set', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -304,7 +304,7 @@ describe('writeClipboardText', () => {
   })
 
   it('prefers the Windows clipboard path over wl-copy inside WSLg', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -342,7 +342,7 @@ describe('writeClipboardText', () => {
   })
 
   it('uses PowerShell on Windows', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -369,7 +369,7 @@ describe('writeClipboardText', () => {
   })
 
   it('preserves CJK text via base64 encoding in PowerShell on WSL', async () => {
-    const stdin = { end: vi.fn() }
+    const stdin = { end: vi.fn(), on: vi.fn() }
 
     const child = {
       once: vi.fn((event: string, cb: (code?: number) => void) => {
@@ -430,7 +430,9 @@ describe.skipIf(process.platform === 'win32')('clipboard helpers that never exit
 
     const t0 = Date.now()
 
-    await expect(writeClipboardText('hi', 'linux', start, wayland, 300)).resolves.toBe(false)
+    // More than a pipe buffer, so the write is still pending when the helper is killed: its
+    // EPIPE must stay inside the call (an unhandled one fails this run, and exits a live TUI).
+    await expect(writeClipboardText('x'.repeat(1_000_000), 'linux', start, wayland, 300)).resolves.toBe(false)
     expect(Date.now() - t0).toBeLessThan(2000)
     expect(children).toHaveLength(1)
     expect(children[0]!.killed).toBe(true)

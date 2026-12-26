@@ -212,6 +212,9 @@ export async function writeClipboardText(
         child.once('close', (code: number | null) => settle(code === 0))
 
         if (cmdEntry.stdin) {
+          // Killing (or losing) a helper mid-write raises EPIPE on this pipe. Unhandled, the TUI
+          // counts it as a dead terminal and exits after five (entry.tsx); 'close' reports the failure.
+          child.stdin?.on('error', () => {})
           child.stdin?.end(text)
         }
       })

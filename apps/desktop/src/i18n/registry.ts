@@ -21,6 +21,9 @@
  * locales are code-split. Resolving one whose chunk has not landed answers
  * with English for this tick and starts the import; `ensureBundledCopy` bumps
  * the version once it arrives, so subscribers repaint in the target locale.
+ * An import that fails is retried once (`./lazy-store`); a locale whose retry
+ * also failed keeps English until `resetLazyCatalogs` — an explicit locale
+ * pick or a shell switch — lets it ask again.
  */
 
 import {
@@ -38,14 +41,18 @@ import { portalPresentation } from '@/store/shell-presentation'
 import {
   bundledCatalog,
   EN_CATALOG,
+  isBundledCatalogFailed,
   isBundledCatalogLoaded,
   isBundledLocale,
-  loadBundledCatalog
+  loadBundledCatalog,
+  resetBundledCatalogs
 } from './catalog'
 import {
+  isRedesignOverlayFailed,
   isRedesignOverlayLoaded,
   loadRedesignOverlay,
-  redesignCatalog
+  redesignCatalog,
+  resetRedesignOverlays
 } from './redesign'
 import type { BundledLocale, Locale, Translations } from './types'
 
@@ -283,66 +290,55 @@ export function currentShellWording(): ShellWording {
   return shellWordingFor(portalPresentation())
 }
 
-/** Per-locale chunk state. `loading`/`failed` both mean "already asked"; a failed chunk keeps the
- *  English fallback rather than retrying on every render. */
-const catalogRequests = new Map<BundledLocale, 'failed' | 'loading'>()
-const overlayRequests = new Map<BundledLocale, 'failed' | 'loading'>()
+/** Locales whose copy is still landing, keyed to the repaint that follows. Holds no load state
+ *  (the `lazy-store` instances own that): a second resolve — `resolveTranslations` also runs from
+ *  non-React translators on every call — joins the pending repaint instead of requesting again or
+ *  bumping twice for one landing. */
+const pendingRepaints = new Map<BundledLocale, Promise<void>>()
 
 /**
- * Start the code-split chunks a resolution needs, without waiting. A chunk that is still in
- * flight (or failed) is never requested twice. When at least one lands, ONE version bump makes
- * every subscriber re-resolve in the target locale.
+ * Start the code-split chunks a resolution needs, without waiting. A chunk that is still in flight
+ * (or failed) is never requested again, and a locale's base catalog and overlay share ONE version
+ * bump, so a foreign-locale boot repaints once. That bump makes every subscriber re-resolve.
  */
 function ensureBundledCopy(locale: Locale, shell: ShellWording): void {
-  if (!isBundledLocale(locale)) {
+  if (!isBundledLocale(locale) || pendingRepaints.has(locale)) {
     return
   }
 
-  const loadCatalog = !isBundledCatalogLoaded(locale) && !catalogRequests.has(locale)
-  const loadOverlay = shell === 'redesign' && !isRedesignOverlayLoaded(locale) && !overlayRequests.has(locale)
+  const loads: Promise<unknown>[] = []
 
-  if (!loadCatalog && !loadOverlay) {
+  if (!isBundledCatalogLoaded(locale) && !isBundledCatalogFailed(locale)) {
+    loads.push(loadBundledCatalog(locale))
+  }
+
+  if (shell === 'redesign' && !isRedesignOverlayLoaded(locale) && !isRedesignOverlayFailed(locale)) {
+    loads.push(loadRedesignOverlay(locale))
+  }
+
+  if (!loads.length) {
     return
   }
 
-  const loads: Promise<void>[] = []
-  let landed = false
+  pendingRepaints.set(
+    locale,
+    Promise.all(loads).then(chunks => {
+      pendingRepaints.delete(locale)
 
-  if (loadCatalog) {
-    catalogRequests.set(locale, 'loading')
-    loads.push(
-      loadBundledCatalog(locale).then(
-        () => {
-          catalogRequests.delete(locale)
-          landed = true
-        },
-        () => {
-          catalogRequests.set(locale, 'failed')
-        }
-      )
-    )
-  }
+      // A failed chunk resolves `undefined`; only a landed one is worth a repaint.
+      if (chunks.some(chunk => chunk !== undefined)) {
+        bump()
+      }
+    })
+  )
+}
 
-  if (loadOverlay) {
-    overlayRequests.set(locale, 'loading')
-    loads.push(
-      loadRedesignOverlay(locale).then(
-        () => {
-          overlayRequests.delete(locale)
-          landed = true
-        },
-        () => {
-          overlayRequests.set(locale, 'failed')
-        }
-      )
-    )
-  }
-
-  void Promise.all(loads).then(() => {
-    if (landed) {
-      bump()
-    }
-  })
+/** Let the code-split chunks ask again. An explicit locale pick or a shell switch is the user
+ *  saying "I want this wording now" — a chunk import that failed on a transient boot-time error
+ *  must not keep the window in English for the life of the window. */
+export function resetLazyCatalogs(): void {
+  resetBundledCatalogs()
+  resetRedesignOverlays()
 }
 
 /** The merged catalog for `locale` in `shell`'s wording: bundled (or English),
@@ -385,5 +381,7 @@ export function resetAppLocaleRegistry(): void {
 /** The string trees every source registered for `locale`, in arrival order (last wins). For layers
  *  that resolve their own slice of a pack, such as the redesigned shell's copy modules. */
 export function registeredTranslations(locale: string): Record<string, unknown>[] {
-  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry => (entry.translations ? [entry.translations] : []))
+  return (entries.get(normalizeLocaleId(locale)) ?? []).flatMap(entry =>
+    entry.translations ? [entry.translations] : []
+  )
 }

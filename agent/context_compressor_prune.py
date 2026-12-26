@@ -110,7 +110,29 @@ def _outcome_from_text(tool_name: str, content: str) -> str | None:
         return f"INTERRUPTED, {_EFFECT_UNKNOWN}"
     if body.startswith("Error executing tool '"):
         return f"TIMED OUT, {_EFFECT_UNKNOWN}" if "': timed out after " in body[:200] else "FAILED"
-    return _unfinished_payload(tool_name, _result_dict(body))
+    payload = _result_dict(body)
+    if _file_guard_refusal(tool_name, payload, body):
+        return "BLOCKED, not run"
+    return _unfinished_payload(tool_name, payload)
+
+
+def _file_guard_refusal(tool_name: str, payload: dict, raw: str = "") -> bool:
+    """Only a refusal before any file changed can be summarized as not run."""
+    if tool_name not in ("write_file", "patch"):
+        return False
+    reason = payload.get("error", raw)
+    if not isinstance(reason, str) or payload.get("success") or payload.get("bytes_written") or payload.get("dirs_created"):
+        return False
+    # A failed patch can report partial changes. Only accept the fields of a refusal.
+    if payload.keys() - {"error", "success", "_warning", "resolved_path", "bytes_written", "dirs_created"}:
+        return False
+    reason = reason.lstrip()
+    if tool_name == "write_file":
+        return reason.startswith("Write denied:")
+    prefixes = ("Write denied:", "Delete denied:", "Move denied:")
+    if reason.startswith("Patch validation failed (no files were modified):\n"):
+        return any(item.startswith(prefixes) for item in reason.split("\n  • ")[1:])
+    return reason.startswith(prefixes)
 
 
 def _unfinished_payload(tool_name: str, payload: dict) -> str | None:
@@ -218,10 +240,12 @@ _EXECUTOR_REFUSAL_KEYS = frozenset({"error", "message", "argument_paths", "guard
 
 def _is_native_refusal(tool_name: str, body: Any) -> bool:
     """*body* has the exact shape a built-in tool gives a call it refused to run. Command output and file
-    text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
+    text cannot take it: terminal's guards leave ``output`` empty, file guards report no changes."""
     if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
         return False
     if body.get("executed") is False and set(body) <= _EXECUTOR_REFUSAL_KEYS:
+        return True
+    if _file_guard_refusal(tool_name, body):
         return True
     if error.startswith("BLOCKED"):
         if set(body) == {"error"}:  # policy, plugin, or write guard

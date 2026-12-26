@@ -147,13 +147,7 @@ import {
 } from './bundle-swap'
 import { CHALLENGE_PARTITION } from './challenge-window'
 import { registerChallengeWindowIpc } from './challenge-window-ipc'
-import {
-  hasSoftwareRenderingFlag,
-  readChromiumFlags,
-  splitChromiumFlag,
-  withSoftwareRenderingFlags,
-  writeChromiumFlags
-} from './chromium-flags'
+import { applyChromiumFlags, crashPageRecovery } from './chromium-flags'
 import { readClipboardImagePng } from './clipboard-image'
 import { registerClipboardTextIpc } from './clipboard-ipc'
 import { createWindowFocusClock, deliverCloseRequest } from './close-request-route'
@@ -630,7 +624,7 @@ import {
 import { enableRendererAccessibility } from './renderer-accessibility'
 import { missingRendererAssets, presentRendererIndexes } from './renderer-bundle'
 import { applyLaunchSwitches, readDesktopLaunchConfig } from './renderer-heap-flags'
-import { loadRendererLoadErrorPage, type RecoveryActions } from './renderer-load-error-page'
+import { loadRendererLoadErrorPage } from './renderer-load-error-page'
 import { attachRendererConsoleCapture, formatRendererBoundaryReport } from './renderer-log'
 import { fetchRosterSourceData } from './roster-source-fetch'
 import { rosterSourceStatus } from './roster-source-status'
@@ -898,26 +892,7 @@ if (REMOTE_DISPLAY_REASON) {
 }
 
 // Switches the crash page saved ("Restart with software rendering"), see chromium-flags.ts.
-const PERSISTED_CHROMIUM_FLAGS = readChromiumFlags(app.getPath('userData'))
-const PERSISTED_SOFTWARE_RENDERING = hasSoftwareRenderingFlag(PERSISTED_CHROMIUM_FLAGS)
-
-for (const flag of PERSISTED_CHROMIUM_FLAGS) {
-  const { name, value } = splitChromiumFlag(flag)
-
-  if (value === undefined) {
-    app.commandLine.appendSwitch(name)
-  } else {
-    app.commandLine.appendSwitch(name, value)
-  }
-}
-
-if (PERSISTED_CHROMIUM_FLAGS.length > 0) {
-  console.log(`[hermes] applied Chromium flags from chromium-flags.json: ${PERSISTED_CHROMIUM_FLAGS.join(' ')}`)
-}
-
-if (PERSISTED_SOFTWARE_RENDERING) {
-  app.disableHardwareAcceleration()
-}
+const PERSISTED_SOFTWARE_RENDERING = applyChromiumFlags(app)
 
 // #108047: a local Windows renderer crash loop with STATUS_STACK_BUFFER_OVERRUN
 // (0xC0000409) is recovered by disabling GPU — NOT by dropping the sandbox
@@ -1059,9 +1034,7 @@ let linuxGpuFallbackSticky = false
 let linuxGpuRelaunchAttempted = false
 
 const LINUX_GPU_SOFTWARE_ACTIVE =
-  Boolean(REMOTE_DISPLAY_REASON) ||
-  PERSISTED_SOFTWARE_RENDERING ||
-  NVIDIA_EGL_FALLBACK.enable ||
+  Boolean(REMOTE_DISPLAY_REASON) || PERSISTED_SOFTWARE_RENDERING || NVIDIA_EGL_FALLBACK.enable ||
   alreadyHasDisableGpu(process.argv, process.env)
 
 if (process.platform === 'linux') {
@@ -12152,39 +12125,6 @@ function closeQuickEntryWindow() {
   quickEntryWindow = null
 }
 
-/** The crash page's restart buttons (renderer-load-error-page.ts). */
-function crashPageRecovery(): RecoveryActions {
-  const argv = process.argv.slice(1)
-
-  const relaunch = (args: string[]) => {
-    rememberLog('[renderer:main] crash page: restarting Hermes')
-    relaunchApp(relauncher, { args })
-    void exitAfterBackendShutdown(0)
-  }
-
-  const gpuAlreadyOff =
-    LINUX_GPU_SOFTWARE_ACTIVE ||
-    linuxGpuFallbackActive ||
-    windowsGpuStackCookieFallbackActive ||
-    app.commandLine.hasSwitch('disable-gpu')
-
-  return {
-    restart: () => relaunch(argv),
-    ...(!gpuAlreadyOff && {
-      softwareRendering: () => {
-        try {
-          writeChromiumFlags(app.getPath('userData'), withSoftwareRenderingFlags(PERSISTED_CHROMIUM_FLAGS))
-        } catch (error) {
-          rememberLog(`[renderer:main] could not save chromium-flags.json: ${errorMessage(error)}`)
-        }
-
-        // These switches carry this one relaunch even if the save failed.
-        relaunch(buildDisableGpuRelaunchArgs(argv))
-      }
-    })
-  }
-}
-
 function createWindow(bootRenderer?: { index: string; missing: string[] } | null) {
   const icon = getAppIconPath()
   const savedWindowState = readWindowState()
@@ -12549,7 +12489,20 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
             title: 'Hermes desktop UI was terminated',
             errorDescription: `The desktop UI process was terminated unexpectedly (reason: ${reason}${exit}). Your sessions and the background gateway are unaffected — reload to continue.`,
             reloadUrl: DEV_SERVER || pathToFileURL(resolveRendererIndex()).toString(),
-            recovery: crashPageRecovery()
+            recovery: crashPageRecovery({
+              argv: process.argv.slice(1),
+              gpuAlreadyOff:
+                LINUX_GPU_SOFTWARE_ACTIVE ||
+                linuxGpuFallbackActive ||
+                windowsGpuStackCookieFallbackActive ||
+                app.commandLine.hasSwitch('disable-gpu'),
+              log: rememberLog,
+              relaunch: args => {
+                relaunchApp(relauncher, { args })
+                void exitAfterBackendShutdown(0)
+              },
+              userData: app.getPath('userData')
+            })
           }) }
       }
     },

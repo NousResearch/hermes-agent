@@ -16,6 +16,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { RecoveryActions } from './renderer-load-error-page'
+import { buildDisableGpuRelaunchArgs } from './windows-stack-cookie-fallback'
+
 export const CHROMIUM_FLAGS_FILENAME = 'chromium-flags.json'
 export const SOFTWARE_RENDERING_FLAGS = ['--disable-gpu', '--disable-gpu-compositing'] as const
 
@@ -121,4 +124,68 @@ export function hasSoftwareRenderingFlag(flags: readonly string[]): boolean {
 /** Persisted flags plus the software-rendering pair, without duplicates. */
 export function withSoftwareRenderingFlags(flags: readonly string[]): string[] {
   return sanitizeChromiumFlags([...flags, ...SOFTWARE_RENDERING_FLAGS])
+}
+
+interface FlagHost {
+  commandLine: { appendSwitch: (name: string, value?: string) => void }
+  disableHardwareAcceleration: () => void
+  getPath: (name: 'userData') => string
+}
+
+/** Apply the saved switches; must run before app `ready`. True when they turn the GPU off. */
+export function applyChromiumFlags(app: FlagHost): boolean {
+  const flags = readChromiumFlags(app.getPath('userData'))
+  const software = hasSoftwareRenderingFlag(flags)
+
+  for (const flag of flags) {
+    const { name, value } = splitChromiumFlag(flag)
+
+    if (value === undefined) {
+      app.commandLine.appendSwitch(name)
+    } else {
+      app.commandLine.appendSwitch(name, value)
+    }
+  }
+
+  if (flags.length > 0) {
+    console.log(`[hermes] applied Chromium flags from ${CHROMIUM_FLAGS_FILENAME}: ${flags.join(' ')}`)
+  }
+
+  if (software) {
+    app.disableHardwareAcceleration()
+  }
+
+  return software
+}
+
+/** The crash page's restart buttons (renderer-load-error-page.ts). */
+export function crashPageRecovery(options: {
+  argv: readonly string[]
+  gpuAlreadyOff: boolean
+  log: (message: string) => void
+  relaunch: (args: string[]) => void
+  userData: string
+}): RecoveryActions {
+  const { argv, gpuAlreadyOff, log, userData } = options
+
+  const relaunch = (args: string[]) => {
+    log('[renderer:main] crash page: restarting Hermes')
+    options.relaunch(args)
+  }
+
+  return {
+    restart: () => relaunch([...argv]),
+    ...(!gpuAlreadyOff && {
+      softwareRendering: () => {
+        try {
+          writeChromiumFlags(userData, withSoftwareRenderingFlags(readChromiumFlags(userData)))
+        } catch (error) {
+          log(`[renderer:main] could not save ${CHROMIUM_FLAGS_FILENAME}: ${String(error)}`)
+        }
+
+        // These switches carry this one relaunch even if the save failed.
+        relaunch(buildDisableGpuRelaunchArgs(argv))
+      }
+    })
+  }
 }

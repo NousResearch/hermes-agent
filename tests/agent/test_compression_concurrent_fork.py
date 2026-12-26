@@ -1056,7 +1056,7 @@ def test_signature_introspection_exception_releases_lock_and_refresher(
             return super().start()
 
     monkeypatch.setattr(
-        "agent.conversation_compression._CompressionLockLeaseRefresher",
+        "agent.compaction.conversation_compression_lease._CompressionLockLeaseRefresher",
         RecordingLeaseRefresher,
     )
 

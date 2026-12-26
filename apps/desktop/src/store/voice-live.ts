@@ -61,8 +61,16 @@ export function voiceLiveStatusFor(owner?: null | OwnerScope): null | VoiceLiveS
   return key ? ($voiceLiveOwnerStatuses.get()[key] ?? null) : $voiceLiveStatus.get()
 }
 
-/** Re-read `owner`'s voice status (the active route's without one). */
-export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+function resolvedFlightKey(owner?: null | OwnerScope): string {
+  const { connectionId, profile } = resolveOwnerNow(owner && voiceLiveOwnerKey(owner) ? owner : undefined)
+
+  return JSON.stringify([connectionId, profile])
+}
+
+function refreshVoiceLiveStatusInBatch(
+  owner?: null | OwnerScope,
+  batch?: Map<string, Promise<null | VoiceLiveStatus>>
+): Promise<null | VoiceLiveStatus> {
   const ownerKey = voiceLiveOwnerKey(owner)
   const slot = statusSlot(owner)
   const current = inflight.get(slot)
@@ -73,13 +81,26 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
     return current.promise
   }
 
+  // Within one synchronous refresh batch, a retained composer owner and the ambient
+  // route can resolve to the exact same (connection, profile). Share one fresh GET
+  // across both slots instead of sending two identical requests on the same tick.
+  const batchKey = batch ? `${writeEpoch}\0${resolvedFlightKey(owner)}` : null
+  const shared = batchKey ? batch?.get(batchKey) : undefined
+  const rawPromise =
+    shared ??
+    // Fresh, not joined onto a GET already in flight: that one may predate a write or a sign-in.
+    fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined, {
+      fresh: true
+    })
+
+  if (batchKey && !shared) {
+    batch?.set(batchKey, rawPromise)
+  }
+
   const flight = {
     epoch: writeEpoch,
     generation,
-    // Fresh, not joined onto a GET already in flight: that one may predate a write or a sign-in.
-    promise: fetchVoiceLiveStatus(ownerKey ? { connectionId: owner?.connectionId, profile: owner?.profile } : undefined, {
-      fresh: true
-    })
+    promise: rawPromise
       .then(status => {
         // A late answer still resolves for its caller but must not overwrite a
         // newer read of its slot, nor the ambient status of another route.
@@ -108,13 +129,20 @@ export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise
   return flight.promise
 }
 
+/** Re-read `owner`'s voice status (the active route's without one). */
+export async function refreshVoiceLiveStatus(owner?: null | OwnerScope): Promise<null | VoiceLiveStatus> {
+  return refreshVoiceLiveStatusInBatch(owner)
+}
+
 /** A config snapshot changed: re-read the ambient status and every mounted composer's owner. */
 export function refreshVoiceLiveStatuses(): Promise<null | VoiceLiveStatus> {
+  const batch = new Map<string, Promise<null | VoiceLiveStatus>>()
+
   for (const owner of retainedVoiceLiveOwners()) {
-    void refreshVoiceLiveStatus(owner).catch(() => undefined)
+    void refreshVoiceLiveStatusInBatch(owner, batch).catch(() => undefined)
   }
 
-  return refreshVoiceLiveStatus()
+  return refreshVoiceLiveStatusInBatch(undefined, batch)
 }
 
 /**
@@ -259,21 +287,24 @@ function voiceAgentKey(owner?: null | OwnerScope): string {
  *  slot that still names that agent now: `owner`'s own, the ambient one, and each mounted pane's
  *  entry. A slot that moved to another agent meanwhile (the route switched) is left alone. */
 function refreshAgentVoiceLiveStatus(owner: null | OwnerScope | undefined, agent: string): Promise<null | VoiceLiveStatus> {
+  const batch = new Map<string, Promise<null | VoiceLiveStatus>>()
   const own = voiceLiveOwnerKey(owner)
 
   if (own && agent === ambientAgentKey()) {
-    void refreshVoiceLiveStatus().catch(() => undefined)
+    void refreshVoiceLiveStatusInBatch(undefined, batch).catch(() => undefined)
   }
 
   for (const pane of retainedVoiceLiveOwners()) {
     const key = voiceLiveOwnerKey(pane)
 
     if (key === agent && key !== own) {
-      void refreshVoiceLiveStatus(pane).catch(() => undefined)
+      void refreshVoiceLiveStatusInBatch(pane, batch).catch(() => undefined)
     }
   }
 
-  return voiceAgentKey(owner) === agent ? refreshVoiceLiveStatus(owner) : Promise.resolve(voiceLiveStatusFor(owner))
+  return voiceAgentKey(owner) === agent
+    ? refreshVoiceLiveStatusInBatch(owner, batch)
+    : Promise.resolve(voiceLiveStatusFor(owner))
 }
 
 function ambientAgentKey(): string {

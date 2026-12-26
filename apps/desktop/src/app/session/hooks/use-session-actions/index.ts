@@ -198,11 +198,7 @@ import { createGatewaySession, desktopSessionCreateParams } from './session-crea
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
 import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
-import {
-  createPersistedDisplayTranscriptProvenance,
-  hasPersistedDisplayTranscriptProvenance,
-  withoutTranscriptProvenance
-} from './transcript-provenance'
+import { createPersistedDisplayTranscriptProvenance, withoutTranscriptProvenance } from './transcript-provenance'
 import {
   appendLiveSessionProjection,
   applyRuntimeInfo,
@@ -229,6 +225,7 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
+import { applyWarmEntryMessages, resolveWarmPaintMessages } from './warm-resume'
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
@@ -1156,24 +1153,6 @@ export function useSessionActions({
       const warmAtEntry = takeWarmCache()
       const foregroundIsTarget = warmAtEntry !== null && warmAtEntry.runtimeId === activeSessionIdRef.current
 
-      if (!foregroundIsTarget) {
-        setActiveSessionId(null)
-        activeSessionIdRef.current = null
-        // History load is not turn-busy. Drop the previous session's leftover
-        // lock so focusing this session cannot inherit another chat's run.
-        busyRef.current = false
-        setBusy(false)
-
-        if (!keepsPaintedTranscript) {
-          setMessages([])
-        }
-      }
-
-      // Swap the single live gateway to this session's profile before any
-      // gateway call (no-op when it's already on that profile / single-profile).
-      // resolveStoredSession finds the row by id (cheap), so an uncached pasted
-      // id loads as fast as a sidebar click instead of hanging on a list scan.
-      //
       // Only the REMEMBERED hint is validated (remembered-owner.ts); an explicitly captured owner
       // (requestSessionResume with a row route, a plugin open) is authoritative as given.
       const rememberedOwner = capturedOwner ? undefined : rememberedOwnerForResume(storedSessionId)
@@ -1182,37 +1161,35 @@ export function useSessionActions({
       // fills in when the caller had no route to give.
       const ownerRoute = capturedOwner || rememberedOwner
 
-      // Capture the list's source connection before the async metadata lookup.
       const ambientConnectionId = ambientResumeConnectionId()
+      const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
+      const entryRestScope = transcriptRestScope(ownerRoute, listedStored, ambientConnectionId)
+      const warmPaintMessages = resolveWarmPaintMessages(warmAtEntry, foregroundIsTarget, listedStored, entryRestScope, storedSessionId)
 
+      if (!foregroundIsTarget) {
+        applyWarmEntryMessages(warmPaintMessages, keepsPaintedTranscript, setMessages)
+        setActiveSessionId(null)
+        activeSessionIdRef.current = null
+        // History load is not turn-busy. Drop the previous session's leftover
+        // lock so focusing this session cannot inherit another chat's run.
+        busyRef.current = false
+        setBusy(false)
+      }
+
+      // Swap the single live gateway to this session's profile before any
+      // gateway call (no-op when it's already on that profile / single-profile).
+      // resolveStoredSession finds the row by id (cheap), so an uncached pasted
+      // id loads as fast as a sidebar click instead of hanging on a list scan.
       const provisional = provisionalTranscriptPaint(
         storedSessionId,
         () => isCurrentResume() && !resumedSameSelectedSession && !takeWarmCache()
       )
 
-      const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
-      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
+      const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, entryRestScope, {
         authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
       })
       // The click-time read paints when it lands, not when the gateway swap below settles.
-      const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? transcriptRestScope(ownerRoute, listedStored, ambientConnectionId) : undefined, hoistedColdPrefetch, listedStored?.id)
-
-      // An unbound warm target whose transcript is already persisted-display
-      // authority paints now, display-only, instead of waiting out the awaits
-      // below; the fast path re-proves it against the resolved owner before
-      // binding. An unproven warm cache can be a compressed runtime tail, so it
-      // keeps the loader (#73646).
-      if (warmAtEntry && !foregroundIsTarget && listedStored) {
-        const entryProvenance = createPersistedDisplayTranscriptProvenance({
-          lineageRootId: listedStored._lineage_root_id ?? null,
-          scope: transcriptRestScope(ownerRoute, listedStored, ambientConnectionId),
-          storedSessionId
-        })
-
-        if (hasPersistedDisplayTranscriptProvenance(warmAtEntry.state, entryProvenance)) {
-          setMessages(warmAtEntry.state.messages)
-        }
-      }
+      const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? entryRestScope : undefined, hoistedColdPrefetch, listedStored?.id)
 
       const storedForProfile = await resolveStoredSession(storedSessionId, ownerRoute)
       const sessionProfile = storedForProfile?.profile
@@ -1731,9 +1708,8 @@ export function useSessionActions({
               }
 
               hydration.release()
-              // Cache backend transcript truth only. The pending/running bit and
-              // any synthetic clarify row are a live resume projection and must
-              // not survive after the server-side request expires.
+              // Always save the activated transcript tail so later in-memory turns
+              // are persisted, LRU recency stays accurate, and cleared caches refill.
               saveTranscriptTail(
                 storedSessionId,
                 stripPendingClarifyProjectionForCache(

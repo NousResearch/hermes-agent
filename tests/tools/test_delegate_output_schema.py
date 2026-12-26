@@ -231,6 +231,19 @@ class TestRunSingleChildSchemaValidation:
         assert len(child.calls) == 1
         assert entry.get("schema_valid") is False
 
+    def test_json_quoted_in_a_refusal_is_not_a_validated_answer(self):
+        """The content filter stopped the reply; the notice quotes the JSON written so far."""
+        child = _StubChild(['The safety filter refused this request.\n\nProvider said: {"city": "Berlin"}'])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        run = child.run_conversation
+        child.run_conversation = lambda *a, **kw: {
+            **run(*a, **kw), "completed": False, "failed": True, "failure_reason": "content_policy_blocked",
+            "error": "content_policy_blocked: model declined"}
+        entry = _run(child)
+        assert entry["status"] == "failed"
+        assert entry["schema_valid"] is False and entry["schema_errors"]
+        assert len(child.calls) == 1
+
     def test_schema_failure_returns_raw_text_with_schema_valid_false(self):
         """A final answer that still violates the contract after the bounded retry is NOT discarded: the
         child did the work (audits of 400-4100 s were written off over a stray fence or one missing

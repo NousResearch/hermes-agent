@@ -1289,15 +1289,21 @@ def _model_dedup_key(model_id: str) -> str:
 def _merge_with_models_dev(provider: str, curated: list[str]) -> list[str]:
     """models.dev entries first (their order), then curated-only extras, case-insensitively deduped
     while preserving curated casing. Curated unchanged when models.dev is unreachable/empty."""
+    normalized = normalize_provider(provider)
+    if normalized in _LIVE_FIRST_PICKER_PROVIDERS:
+        # Live-first relays are authoritative: models.dev carries dozens of ids the relay does not
+        # serve (verified 60 mdev-only vs the live Zen catalog), so merging it resurrects phantoms
+        # (cat-jam-free, mimo-v2-flash-free, ...) faster than any denylist can retire them.
+        return _drop_delisted_live_first_models(normalized, list(curated)) or []
     try:
         from agent.models_dev import list_agentic_models
         mdev = list_agentic_models(provider)
     except Exception:
         mdev = []
     if not mdev:
-        return _drop_delisted_live_first_models(normalize_provider(provider), list(curated)) or []
+        return _drop_delisted_live_first_models(normalized, list(curated)) or []
     merged = _merge_unique(_merge_unique([], mdev), curated)
-    return _drop_delisted_live_first_models(normalize_provider(provider), merged) or []
+    return _drop_delisted_live_first_models(normalized, merged) or []
 
 
 def _openai_discovery_base_url(provider: str) -> str:
@@ -1518,9 +1524,10 @@ _PROVIDER_CATALOG_FETCHERS: dict[str, Any] = {
 # (``deepseek-v4-flash-free``, ``x-preview-f-free``), and ``cat-jam-free`` (models.dev-only; the Zen
 # relay answers 400 'Model is unavailable'). Live-first pickers filter through this at every merge
 # point so a stale listing can never route into a 400/403 (#111749).
-_DELILISTED_LIVE_FIRST_MODELS = frozenset(
-    {"ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free", "cat-jam-free"}
-)
+_DELILISTED_LIVE_FIRST_MODELS = frozenset({
+    "ox-alpha-free", "deepseek-v4-flash-free", "x-preview-f-free",
+    "cat-jam-free", "mimo-v2-flash-free",
+})
 
 
 def _catalog_fetcher(normalized: str):

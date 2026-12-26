@@ -161,18 +161,25 @@ class TestGenericProviderLiveCuratedMerge:
         assert {"kimi-k3", "gpt-5.6-sol"} <= set(result)
 
     def test_picker_fallback_drops_models_dev_cat_jam_free(self):
-        """The /model picker fallback (empty live cache -> curated + models.dev merge) must apply
-        the same delisted filter; models.dev alone resurrects cat-jam-free into the picker."""
+        """The /model picker fallback (empty live cache -> curated + models.dev merge) must not
+        resurrect models.dev-only slugs for live-first providers: models.dev lists ids the relay
+        does not serve (cat-jam-free, mimo-v2-flash-free), so the merge is skipped entirely and
+        only the curated floor (minus delisted slugs) is offered."""
         from hermes_cli.model_switch_providers import _live_or_curated_ids
 
         with (
             patch("hermes_cli.models.cached_provider_model_ids", return_value=[]),
-            patch("agent.models_dev.list_agentic_models", return_value=["cat-jam-free", "kimi-k3"]),
+            patch(
+                "agent.models_dev.list_agentic_models",
+                return_value=["cat-jam-free", "mimo-v2-flash-free", "kimi-k3"],
+            ),
         ):
             result = _live_or_curated_ids("opencode-zen", {"opencode-zen": ["kimi-k4"]})
 
         assert "cat-jam-free" not in result
-        assert {"kimi-k3", "kimi-k4"} <= set(result)
+        assert "mimo-v2-flash-free" not in result
+        assert "kimi-k3" not in result  # models.dev additions ignored for live-first providers
+        assert "kimi-k4" in result
 
     def test_delisted_filter_applies_to_all_live_first_pickers(self):
         """The filter is keyed to the live-first picker class, not OpenCode: every live-first

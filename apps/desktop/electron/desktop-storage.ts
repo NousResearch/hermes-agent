@@ -65,6 +65,13 @@ export async function scanStorage(root: string, options: StorageScanOptions = {}
   const queue: Array<{ dir: string; owner: number }> = []
   const totals: number[] = []
 
+  // Sibling folders share a slot and are read at once: await first, then add,
+  // or each read would overwrite what the others added meanwhile.
+  const addSizes = async (owner: number, files: string[]): Promise<void> => {
+    const bytes: number = await sumSizes(files)
+    totals[owner] += bytes
+  }
+
   async function readDir(dir: string, owner: number): Promise<void> {
     let handle: Dir
 
@@ -98,7 +105,7 @@ export async function scanStorage(root: string, options: StorageScanOptions = {}
           files.push(full)
 
           if (files.length >= FILE_CHUNK) {
-            totals[owner] += await sumSizes(files.splice(0))
+            await addSizes(owner, files.splice(0))
           }
         }
       }
@@ -107,7 +114,7 @@ export async function scanStorage(root: string, options: StorageScanOptions = {}
       await handle.close().catch((): void => undefined)
     }
 
-    totals[owner] += await sumSizes(files)
+    await addSizes(owner, files)
   }
 
   // The scanned folder itself is streamed under the same budget.

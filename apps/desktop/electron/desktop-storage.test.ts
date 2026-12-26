@@ -114,6 +114,25 @@ describe('registerDesktopStorageIpc', () => {
     return { handlers, showItemInFolder }
   }
 
+  it('adds up every sibling folder, however their reads interleave', async () => {
+    let expected = 0
+
+    for (let dir = 0; dir < 12; dir += 1) {
+      const folder = path.join(root, 'sessions', `day-${dir}`)
+      fs.mkdirSync(folder, { recursive: true })
+
+      // One folder is past the 32-file chunk, so both adds are covered.
+      for (let file = 0; file < (dir === 5 ? 70 : 3); file += 1) {
+        fs.writeFileSync(path.join(folder, `${file}.json`), Buffer.alloc(10 + dir))
+        expected += 10 + dir
+      }
+    }
+
+    const summary = setup().handlers.get('hermes:storage:summary') as Handler
+
+    expect(((await summary({}, { trail: [] })) as { totalBytes: number }).totalBytes).toBe(expected)
+  })
+
   it('scans the home, or the folder named by the trail', async () => {
     fs.mkdirSync(path.join(root, 'logs', 'old'), { recursive: true })
     fs.writeFileSync(path.join(root, 'logs', 'a.log'), Buffer.alloc(7))

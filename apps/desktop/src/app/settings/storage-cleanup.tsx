@@ -10,6 +10,7 @@ import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $settingsRequestProfile, $settingsScopeProfile } from '@/store/settings-scope'
 
 import { CONTROL_TEXT } from './constants'
@@ -25,13 +26,29 @@ function formatDay(epochSeconds: null | number): string {
   return epochSeconds ? new Date(epochSeconds * 1000).toLocaleDateString() : ''
 }
 
+/** The sizes above are this machine's, and a profile can have its own remote, SSH or cloud
+ *  backend while the window is local. Unknown counts as elsewhere: a delete cannot be undone. */
+async function runsOnThisMachine(profile: string): Promise<boolean> {
+  if ($connection.get()?.mode !== 'local') {
+    return false
+  }
+
+  try {
+    return (await window.hermesDesktop.getConnectionConfig(profile)).mode === 'local'
+  } catch {
+    return false
+  }
+}
+
 /** "Free up space" card under the Storage breakdown: preview, confirm, then the owner prunes. */
-export function StorageCleanup({ onFreed }: { onFreed: () => void }): ReactElement {
+export function StorageCleanup({ hidden, onFreed }: { hidden?: boolean; onFreed: () => void }): null | ReactElement {
   const { t } = useI18n()
   const s = t.settings.storageSection
   const profile = useStore($settingsScopeProfile)
   const requestProfile = useStore($settingsRequestProfile)
   const connectionId = useStore($activeConnectionId)
+  const connectionMode = useStore($connection)?.mode
+  const [here, setHere] = useState(false)
   const [days, setDays] = useState<number>(DEFAULT_DAYS)
   const [preview, setPreview] = useState<null | SessionPrunePreview>(null)
   const [previewFailed, setPreviewFailed] = useState(false)
@@ -41,14 +58,33 @@ export function StorageCleanup({ onFreed }: { onFreed: () => void }): ReactEleme
   useEffect(() => {
     let alive = true
 
+    const count = async () => {
+      const local = await runsOnThisMachine(profile)
+
+      if (!alive) {
+        return
+      }
+
+      setHere(local)
+
+      if (local) {
+        const result = await previewSessionPrune(days, {
+          connectionId: connectionId ?? undefined,
+          profile: requestProfile
+        })
+
+        if (alive) {
+          setPreview(result)
+        }
+      }
+    }
+
     setPreview(null)
     setPreviewFailed(false)
-    previewSessionPrune(days, { connectionId: connectionId ?? undefined, profile: requestProfile })
-      .then(result => alive && setPreview(result))
-      .catch(() => alive && setPreviewFailed(true))
+    count().catch(() => alive && setPreviewFailed(true))
 
     return () => void (alive = false)
-  }, [connectionId, days, generation, requestProfile])
+  }, [connectionId, connectionMode, days, generation, profile, requestProfile])
 
   const remove = useCallback(async () => {
     if (!preview?.matched) {
@@ -75,6 +111,13 @@ export function StorageCleanup({ onFreed }: { onFreed: () => void }): ReactEleme
       return
     }
 
+    // The profile may have been pointed at another machine while the dialog was open.
+    if (!(await runsOnThisMachine(profile))) {
+      setGeneration(n => n + 1)
+
+      return
+    }
+
     setBusy(true)
 
     try {
@@ -97,6 +140,10 @@ export function StorageCleanup({ onFreed }: { onFreed: () => void }): ReactEleme
   }, [connectionId, days, onFreed, preview, profile, s])
 
   const matched = preview?.matched ?? 0
+
+  if (hidden || !here) {
+    return null
+  }
 
   return (
     <div className="mt-6 flex flex-col gap-2 rounded-xl border border-border/60 bg-background/40 px-4 py-3">

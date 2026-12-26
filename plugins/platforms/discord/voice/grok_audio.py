@@ -23,8 +23,12 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import hmac
 import json
+import logging
 import os
+import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -46,7 +50,11 @@ _UPSAMPLE_BLOCK_IN_BYTES = _UPSAMPLE_BLOCK_SAMPLES * 2
 _UPSAMPLE_BLOCK_LOOKAHEAD_BYTES = _UPSAMPLE_BLOCK_IN_BYTES + 2
 _UPSAMPLE_BLOCK_OUT_BYTES = _UPSAMPLE_BLOCK_SAMPLES * 8
 
-_NYTRO_KERNEL_CACHE: dict[tuple[str, str], Optional[Any]] = {}
+logger = logging.getLogger(__name__)
+
+_NYTRO_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+_NYTRO_KERNEL_LOCK = threading.Lock()
+_NYTRO_KERNEL_CACHE: dict[tuple[str, str], Any] = {}
 
 _NYTRO_PCM_ARGTYPES = [
     ctypes.c_void_p,
@@ -69,6 +77,18 @@ _NYTRO_MIX_ARGTYPES = [
 ]
 
 
+def _validate_nytro_file(path: Path, base_dir: Path, label: str) -> Path:
+    """Ensure a Nytro artifact path is a regular non-symlink file inside base_dir."""
+    if path.is_symlink():
+        raise ValueError(f"Symlink not allowed for Nytro {label}: {path}")
+    resolved = path.resolve()
+    if not resolved.is_relative_to(base_dir):
+        raise ValueError(f"Nytro {label} escapes base directory: {path}")
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Missing Nytro {label} file: {path}")
+    return resolved
+
+
 def _load_nytro_kernel(module_name: str, symbol: str, argtypes: list[Any]) -> Optional[Any]:
     """Optionally load a verified Nytro native PCM kernel library.
 
@@ -79,31 +99,66 @@ def _load_nytro_kernel(module_name: str, symbol: str, argtypes: list[Any]) -> Op
     raw_dir = os.environ.get("HERMES_NYTRO_PCM_DIR", "").strip()
     if not raw_dir:
         return None
-    cache_key = (raw_dir, module_name)
-    if cache_key in _NYTRO_KERNEL_CACHE:
-        return _NYTRO_KERNEL_CACHE[cache_key]
-    fn: Optional[Any] = None
     try:
-        d = Path(raw_dir)
-        manifest = json.loads((d / f"{module_name}.native-manifest.json").read_text(encoding="utf-8"))
-        for field, filename in (
-            ("pyvir", f"{module_name}.pyvir"),
-            ("pyrcert", f"{module_name}.pyrcert"),
-            ("shared_lib", manifest["shared_lib"]),
-        ):
-            digest = hashlib.sha256((d / filename).read_bytes()).hexdigest()
-            if digest != manifest[f"{field}_sha256"]:
-                _NYTRO_KERNEL_CACHE[cache_key] = None
-                return None
-        lib = ctypes.CDLL(str(d / manifest["shared_lib"]))
-        candidate = getattr(lib, symbol)
-        candidate.argtypes = argtypes
-        candidate.restype = ctypes.c_int
-        fn = candidate
-    except Exception:
-        fn = None
-    _NYTRO_KERNEL_CACHE[cache_key] = fn
-    return fn
+        d = Path(raw_dir).resolve()
+    except OSError as exc:
+        logger.warning("Failed to resolve HERMES_NYTRO_PCM_DIR=%r: %s", raw_dir, exc)
+        return None
+    cache_key = (str(d), module_name)
+    with _NYTRO_KERNEL_LOCK:
+        cached = _NYTRO_KERNEL_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            manifest_path = _validate_nytro_file(
+                d / f"{module_name}.native-manifest.json", d, "manifest"
+            )
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError(f"Nytro manifest is not a JSON object: {manifest_path}")
+            if manifest.get("schema") != "nytro.native_lib.v1":
+                raise ValueError(f"Unsupported Nytro manifest schema: {manifest.get('schema')!r}")
+            if manifest.get("module") != module_name:
+                raise ValueError(
+                    f"Nytro manifest module mismatch: expected {module_name!r}, got {manifest.get('module')!r}"
+                )
+            shared_lib = manifest.get("shared_lib")
+            if (
+                not isinstance(shared_lib, str)
+                or not shared_lib
+                or Path(shared_lib).name != shared_lib
+                or "/" in shared_lib
+                or "\\" in shared_lib
+            ):
+                raise ValueError(f"Invalid Nytro shared_lib filename: {shared_lib!r}")
+
+            lib_path: Optional[Path] = None
+            for field, filename in (
+                ("pyvir", f"{module_name}.pyvir"),
+                ("pyrcert", f"{module_name}.pyrcert"),
+                ("shared_lib", shared_lib),
+            ):
+                expected = manifest.get(f"{field}_sha256")
+                if not isinstance(expected, str) or not _NYTRO_SHA256_RE.fullmatch(expected):
+                    raise ValueError(f"Invalid SHA-256 digest for Nytro {field}: {expected!r}")
+                artifact_path = _validate_nytro_file(d / filename, d, field)
+                actual = hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+                if not hmac.compare_digest(actual.lower(), expected.lower()):
+                    raise ValueError(f"SHA-256 mismatch for Nytro {field} file: {artifact_path}")
+                if field == "shared_lib":
+                    lib_path = artifact_path
+
+            assert lib_path is not None
+            lib = ctypes.CDLL(str(lib_path))
+            candidate = getattr(lib, symbol)
+            candidate.argtypes = argtypes
+            candidate.restype = ctypes.c_int
+            fn = candidate
+        except Exception as exc:
+            logger.warning("Failed to verify/load Nytro kernel %r from %s: %s", module_name, d, exc)
+            return None
+        _NYTRO_KERNEL_CACHE[cache_key] = fn
+        return fn
 
 
 def _load_nytro_pcm() -> Optional[Any]:
@@ -142,7 +197,7 @@ def mix_pcm16(chunks: Sequence[bytes]) -> bytes:
             a, b = b, a
         prefix_len = len(a) - len(b)
         overlap_bytes = len(b)
-        nytro_mix = _load_nytro_mix()
+        nytro_mix = _load_nytro_mix() if isinstance(a, bytes) and isinstance(b, bytes) else None
         if nytro_mix is not None and overlap_bytes >= _MIX_BLOCK_BYTES:
             blocks = overlap_bytes // _MIX_BLOCK_BYTES
             out_buf = ctypes.create_string_buffer(blocks * _MIX_BLOCK_BYTES)
@@ -200,7 +255,7 @@ def downsample_48k_stereo_to_16k_mono(pcm: bytes) -> tuple[bytes, bytes]:
         return b"", pcm
     remainder = pcm[usable:]
     groups = usable // _DOWNSAMPLE_GROUP_BYTES
-    nytro_fn = _load_nytro_pcm()
+    nytro_fn = _load_nytro_pcm() if isinstance(pcm, bytes) else None
     if nytro_fn is not None and groups >= _DOWNSAMPLE_BLOCK_GROUPS:
         blocks = groups // _DOWNSAMPLE_BLOCK_GROUPS
         out_buf = ctypes.create_string_buffer(blocks * _DOWNSAMPLE_BLOCK_OUT_BYTES)
@@ -248,7 +303,7 @@ def upsample_24k_mono_to_48k_stereo(pcm: bytes) -> bytes:
     usable = len(pcm) - (len(pcm) % 2)
     if usable <= 0:
         return b""
-    nytro_upsample = _load_nytro_upsample()
+    nytro_upsample = _load_nytro_upsample() if isinstance(pcm, bytes) else None
     if nytro_upsample is not None and usable >= _UPSAMPLE_BLOCK_LOOKAHEAD_BYTES:
         blocks = (usable - 2) // _UPSAMPLE_BLOCK_IN_BYTES
         out_buf = ctypes.create_string_buffer(blocks * _UPSAMPLE_BLOCK_OUT_BYTES)

@@ -1311,6 +1311,44 @@ class TestOpencodeRelayVisionMarker:
         assert caps.supports_vision is False and caps.context_window == 500000
 
 
+class TestDeepInfraModelsDevMapping:
+    """DeepInfra's provider id has to resolve to its models.dev catalog, or every
+    capability lookup returns None and image routing falls back to the text lane."""
+
+    REGISTRY = {
+        "deepinfra": {
+            "id": "deepinfra",
+            "models": {
+                "zai-org/GLM-5.3-Flash": {
+                    "id": "zai-org/GLM-5.3-Flash",
+                    "attachment": True,
+                    "modalities": {"input": ["text", "image"], "output": ["text"]},
+                    "limit": {"context": 1048576, "output": 131072},
+                },
+                "deepseek-ai/DeepSeek-V4.1-Flash": {
+                    "id": "deepseek-ai/DeepSeek-V4.1-Flash",
+                    "attachment": False,
+                    "modalities": {"input": ["text"], "output": ["text"]},
+                    "limit": {"context": 1048576, "output": 131072},
+                },
+            },
+        },
+    }
+
+    def test_deepinfra_maps_to_its_models_dev_catalog(self):
+        from agent.models_dev import models_dev_id_for
+        assert PROVIDER_TO_MODELS_DEV["deepinfra"] == "deepinfra"
+        assert models_dev_id_for("deepinfra") == "deepinfra"
+
+    def test_deepinfra_distinguishes_vision_and_text_only_models(self):
+        with patch("agent.models_dev.fetch_models_dev", return_value=self.REGISTRY):
+            vision = get_model_capabilities("deepinfra", "zai-org/GLM-5.3-Flash")
+            text = get_model_capabilities("deepinfra", "deepseek-ai/DeepSeek-V4.1-Flash")
+        assert vision is not None and vision.supports_vision is True
+        assert vision.context_window == 1048576
+        assert text is not None and text.supports_vision is False
+
+
 class TestBedrockAndVertexModelsDevMapping:
     """Bedrock and Vertex profiles map to their models.dev provider catalogs and normalize
     Hermes's provider-specific ID shapes (e.g. ``google/`` prefix on Vertex, dotted/prefixed

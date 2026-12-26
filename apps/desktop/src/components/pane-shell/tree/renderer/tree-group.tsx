@@ -566,6 +566,18 @@ function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolea
   return portal && (Boolean(headerStripless) || Boolean(page))
 }
 
+/** --panel-titlebar-left/right are physical (usePanelTitlebar measures the fixed clusters), while
+ *  the header row follows the text direction: under dir=rtl its start is the right edge, so the start
+ *  spacer takes the right reservation. ClassicTitlebarTrailing's end spacer mirrors this. */
+function ClassicTitlebarLeading() {
+  return (
+    <div
+      aria-hidden="true"
+      className="w-[var(--panel-titlebar-left,100%)] shrink-0 rtl:w-[var(--panel-titlebar-right,100%)]"
+    />
+  )
+}
+
 function ClassicTitlebarTrailing({
   headerVisible,
   tabsInTitlebar,
@@ -589,7 +601,11 @@ function ClassicTitlebarTrailing({
           width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
         }}
       />
-      <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
+      {/* Physical reservation at the row's end: under dir=rtl that end is the left edge. */}
+      <div
+        aria-hidden="true"
+        className="w-[var(--panel-titlebar-right,0px)] shrink-0 rtl:w-[var(--panel-titlebar-left,0px)]"
+      />
     </>
   )
 }
@@ -1085,9 +1101,7 @@ export function TreeGroup({
             onDoubleClick={headerDoubleClick(minimizable && !node.minimized, toggleCollapse)}
             style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
           >
-            {topEdge && !portal && (
-              <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
-            )}
+            {topEdge && !portal && <ClassicTitlebarLeading />}
             {headerLeading}
             {pageHeader && headerVisible ? (
               <PageHeaderMenu menu={zoneMenu}>

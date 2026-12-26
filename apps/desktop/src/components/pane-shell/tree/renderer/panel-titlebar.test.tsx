@@ -42,6 +42,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  globalThis.document.documentElement.removeAttribute('dir')
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   $connection.set(null)
@@ -69,6 +70,28 @@ describe('usePanelTitlebar', () => {
     })
 
     expect(element.style.getPropertyValue('--panel-titlebar-left')).toBe('86px')
+  })
+
+  it('re-measures when the document direction flips and mirrors the panel to the other edge', async () => {
+    let panelLeft = 0
+    const element = globalThis.document.createElement('div')
+    element.getBoundingClientRect = () => rect(panelLeft, 260)
+    globalThis.document.body.append(element)
+    const ref = { current: element }
+
+    renderHook(() => usePanelTitlebar(ref, true, false))
+    expect(element.style.getPropertyValue('--panel-titlebar-left')).toBe('172px')
+    expect(element.style.getPropertyValue('--panel-titlebar-right')).toBe('0px')
+
+    // An Arabic locale applied after the first measure moves this sidebar to the right edge, under
+    // the right cluster, without resizing anything.
+    panelLeft = 720
+    await act(async () => {
+      globalThis.document.documentElement.dir = 'rtl'
+    })
+
+    expect(element.style.getPropertyValue('--panel-titlebar-left')).toBe('0px')
+    expect(element.style.getPropertyValue('--panel-titlebar-right')).toBe('80px')
   })
 
   it('ignores connection updates that leave the chrome where it is', () => {

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import sqlite3
 import sys
 import tarfile
@@ -461,3 +462,114 @@ def test_an_older_archive_schema_is_still_migrated_on_import(kanban_root, tmp_pa
     task = _tasks_by_title(result["board"])["scratch task"]
     assert task["status"] == "scheduled"
     assert task["scheduled_until"] == 1893456000
+
+
+# ---------------------------------------------------------------------------
+# Imports of boards that already hold an idempotency_key duplicate
+# ---------------------------------------------------------------------------
+
+def _seed_degraded_board(slug: str = "degraded") -> tuple[str, str]:
+    """A board that predates the partial unique index: two live tasks, one key.
+
+    Base could hold this state (the key was not unique before #173275), so real
+    boards export like this. Importing it used to hit UNIQUE constraint failed
+    and leave an empty board behind.
+    """
+    kb.create_board(slug, name="Degraded Board")
+    with kbc.connect_closing(board=slug) as conn:
+        first = kb.create_task(conn, title="dup-a", idempotency_key="dup-key")
+        second = kb.create_task(conn, title="dup-b", idempotency_key="other")
+        # Simulate the pre-index board: drop the guard, then share the key.
+        conn.execute(f"DROP INDEX {kbc.IDEMPOTENCY_UNIQUE_INDEX}")
+        conn.execute("UPDATE tasks SET idempotency_key = 'dup-key' WHERE id = ?", (second,))
+        conn.commit()
+    return first, second
+
+
+def _board_slugs() -> set[str]:
+    return {board["slug"] for board in kb.list_boards()}
+
+
+def _task_count(slug: str) -> int:
+    with kbc.connect_closing(board=slug) as conn:
+        return conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+
+
+def test_import_board_accepts_an_export_with_a_live_duplicate_key(
+    kanban_root, tmp_path, caplog
+):
+    """MAJOR-1: a degraded export imports as a degraded board, not an empty one."""
+    _seed_degraded_board("degraded")
+    assert _task_count("degraded") == 2
+    archive = kt.export_board("degraded", str(tmp_path / "degraded"))["archive"]
+
+    kanban_root("target")
+    caplog.set_level(logging.WARNING)
+    result = kt.import_board(archive, slug="imported")
+
+    assert result["counts"]["tasks"] == 2
+    assert result["board"] == "imported"
+    # The warning names the key and says the board landed degraded.
+    assert any("dup-key" in w and "degraded" in w for w in result["warnings"]), result[
+        "warnings"
+    ]
+
+    with kbc.connect_closing(board="imported") as conn:
+        rows = conn.execute(
+            "SELECT id, status FROM tasks WHERE idempotency_key = 'dup-key' "
+            "ORDER BY created_at, id"
+        ).fetchall()
+        indexes = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+    assert len(rows) == 2
+    # Degraded: no UNIQUE index, the legacy lookup index stays.
+    assert kbc.IDEMPOTENCY_UNIQUE_INDEX not in indexes
+    assert "idx_tasks_idempotency" in indexes
+    # ...and the helper's own per-key warning was logged.
+    assert any("dup-key" in record.getMessage() for record in caplog.records)
+
+    # The source is untouched and no empty board was left behind.
+    assert _task_count("imported") == 2
+    assert sorted(s for s in _board_slugs() if s != kb.DEFAULT_BOARD) == ["imported"]
+    assert all(
+        _task_count(slug) > 0 for slug in _board_slugs() if slug != kb.DEFAULT_BOARD
+    )
+
+
+def test_import_failure_leaves_no_stray_board(kanban_root, tmp_path, monkeypatch):
+    _seed_board("alpha")
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("simulated import failure")
+
+    monkeypatch.setattr(kt, "_relocate_imported_rows", boom)
+    with pytest.raises(RuntimeError, match="simulated import failure"):
+        kt.import_board(archive, slug="should-be-gone")
+
+    assert not kb.board_dir("should-be-gone").exists()
+    assert "should-be-gone" not in _board_slugs()
+    assert _task_count("alpha") == 2  # the source board is untouched
+
+
+def test_import_rebuilds_the_unique_index_when_the_export_is_clean(
+    kanban_root, tmp_path
+):
+    """The drop/rebuild must not leave every import degraded."""
+    _seed_board("alpha")
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+
+    kanban_root("target")
+    result = kt.import_board(archive)
+
+    assert result["counts"]["tasks"] == 2
+    # The park warning for the exporting machine's worktree is expected; what
+    # must not appear is any idempotency/degraded notice on a clean export.
+    assert not any("idempotency" in w or "degraded" in w for w in result["warnings"])
+    with kbc.connect_closing(board=result["board"]) as conn:
+        indexes = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+        }
+    assert kbc.IDEMPOTENCY_UNIQUE_INDEX in indexes
+    assert "idx_tasks_idempotency" not in indexes

@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from gateway.platforms.base import SendResult
 
@@ -69,6 +69,9 @@ class SlackVaultCodeMixin:
     """``send_vault_code_prompt``: the capability the gateway detects to offer the code prompt here."""
 
     _app: Any
+
+    if TYPE_CHECKING:
+        async def _workspace_allows(self, user_id: str, team_id: str) -> bool: ...
 
     def _vault_code_cards(self) -> dict:
         return self._lazy_attr("_vault_code_requests", dict)
@@ -164,8 +167,10 @@ class SlackVaultCodeMixin:
         code = str(((values.get(_BLOCK_ID) or {}).get(_INPUT_ACTION) or {}).get("value") or "").strip()
         user_id = str(((body or {}).get("user") or {}).get("id") or "")
         team_id = self._event_team_id({}, body or {}, install_set=getattr(self, "_team_clients", None))
+        # Check liveness after the lookup: the card can expire while users.info is in flight.
+        allowed = await self._workspace_allows(user_id, team_id)
         card = self._live_vault_code_card(token)
-        if card is None or not self._vault_code_author_matches(card, user_id, team_id):
+        if card is None or not allowed or not self._vault_code_author_matches(card, user_id, team_id):
             key = "platform.shared.vault_code.ended" if card is None else "platform.shared.vault_code.not_author"
             await ack(response_action="errors", errors={_BLOCK_ID: t(key)})
             return

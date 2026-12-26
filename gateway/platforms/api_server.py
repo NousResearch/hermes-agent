@@ -78,7 +78,10 @@ _CAPABILITY_ENDPOINTS = (
     ("session_fork", ("POST", "/api/sessions/{session_id}/fork")),
     ("session_chat", ("POST", "/api/sessions/{session_id}/chat")),
     ("session_chat_stream", ("POST", "/api/sessions/{session_id}/chat/stream")),
-    ("session_model_lock", ("POST", "/api/sessions/{session_id}/model")))
+    ("session_model_lock", ("POST", "/api/sessions/{session_id}/model")),
+    ("session_maintenance", ("GET", "/api/sessions/maintenance")),
+    ("session_stuck_turn_discard",
+     ("POST", "/api/sessions/{session_id}/admissions/{admission_id}/discard")))
 
 
 def _approval_event_choices(*, smart_denied: bool, allow_session: bool, allow_permanent: bool) -> list[str]:
@@ -1512,6 +1515,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             ("GET", "/v1/toolsets", self._handle_toolsets),
             ("GET", "/api/sessions", self._handle_list_sessions),
             ("POST", "/api/sessions", self._handle_create_session),
+            # Before /api/sessions/{session_id}: the maintenance view is not a session id.
+            ("GET", "/api/sessions/maintenance", self._handle_session_maintenance),
+            ("POST", "/api/sessions/{session_id}/admissions/{admission_id}/discard",
+             self._handle_discard_stuck_turn),
             ("GET", "/api/sessions/{session_id}", self._handle_get_session),
             ("PATCH", "/api/sessions/{session_id}", self._handle_patch_session),
             ("DELETE", "/api/sessions/{session_id}", self._handle_delete_session),
@@ -2363,6 +2370,61 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _session_db_unavailable() -> web.Response:
         return _error_response("Session database unavailable", 503, code="session_db_unavailable")
+
+    def _maintenance_authority(self):
+        """The active profile's session authority -- the owner of the turn queue -- or None."""
+        runner = self.gateway_runner
+        if runner is None:
+            return None
+        from gateway.session_authorities import active_authority
+        return active_authority(runner)
+
+    @staticmethod
+    def _maintenance_refusal(exc) -> web.Response:
+        """An ``AuthorityRefusal`` (or storage failure) from the maintenance routes -> HTTP."""
+        from persistence.core.errors import AuthorityRefusal
+        reason = exc.reason if isinstance(exc, AuthorityRefusal) else 'storage_unavailable'
+        status = {'invalid_params': 400, 'not_found': 404, 'permission_denied': 403}.get(reason)
+        if status is None:
+            status = 503 if reason in ('runtime_draining', 'storage_unavailable') else 409
+        return _error_response(reason.replace('_', ' '), status, err_type='server_error', code=reason)
+
+    @_require_auth
+    async def _handle_session_maintenance(self, request: web.Request) -> web.Response:
+        """GET /api/sessions/maintenance -- queued and stuck (unknown) turns per active session."""
+        authority = self._maintenance_authority()
+        if authority is None:
+            return _error_response("Session authority unavailable", 503, err_type="server_error",
+                                   code="authority_unavailable")
+        from gateway.session_maintenance import maintenance_snapshot
+        try:
+            payload = await asyncio.to_thread(maintenance_snapshot, authority)
+        except Exception as exc:
+            logger.warning("[%s] session maintenance snapshot failed: %s", self.name, exc)
+            return self._maintenance_refusal(exc)
+        return web.json_response(payload)
+
+    @_require_auth
+    async def _handle_discard_stuck_turn(self, request: web.Request) -> web.Response:
+        """POST /api/sessions/{session_id}/admissions/{admission_id}/discard -- acknowledge one
+        lost (``unknown``) turn through the authority's fenced ``resolve_unknown``, the same path
+        ``hermes sessions discard`` uses. The lost input is not replayed."""
+        authority = self._maintenance_authority()
+        if authority is None:
+            return _error_response("Session authority unavailable", 503, err_type="server_error",
+                                   code="authority_unavailable")
+        from dataclasses import asdict
+        from gateway.session_maintenance import discard_stuck_turn
+        try:
+            receipt = await discard_stuck_turn(
+                authority, request.match_info.get("session_id", ""),
+                request.match_info.get("admission_id", ""))
+        except Exception as exc:
+            from persistence.core.errors import AuthorityRefusal
+            if not isinstance(exc, AuthorityRefusal):
+                logger.warning("[%s] stuck-turn discard failed: %s", self.name, exc)
+            return self._maintenance_refusal(exc)
+        return web.json_response({"ok": True, "admission": asdict(receipt)})
 
     @staticmethod
     def _session_response(session: dict[str, Any]) -> dict[str, Any]:

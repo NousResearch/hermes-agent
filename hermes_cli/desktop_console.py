@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 logger = logging.getLogger("hermes_cli.desktop")
 
@@ -99,8 +99,9 @@ def run_attached(command: list[str], **popen_kwargs) -> int:
     except KeyboardInterrupt:
         if app.poll() is None:
             app.send_signal(signal.SIGINT)  # In case only this process got the first one.
-            print("\n→ Waiting for Hermes Desktop to close. If it asks first, answer in its window, "
-                  "or press Ctrl-C again to close it anyway.")
+            with suppress(BrokenPipeError):  # The same Ctrl-C ends `| tee log`; keep waiting for the app.
+                print("\n→ Waiting for Hermes Desktop to close. If it asks first, answer in its window, "
+                      "or press Ctrl-C again to close it anyway.")
         while app.poll() is None:  # A blocking wait can miss a signal that arrives just before it starts.
             time.sleep(0.1)
         raise

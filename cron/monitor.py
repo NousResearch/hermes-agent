@@ -297,7 +297,8 @@ def _stage_monitor_change(
                         os.replace(temp, pending_path)
                     except OSError as exc:
                         logger.warning("Monitor: failed to stage pending output for %r: %s", job_id, exc)
-                existing_pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
+                raw_pending = state.get("pending")
+                existing_pending = raw_pending if isinstance(raw_pending, dict) else {}
                 retry = _retry_for(state, new_hash) if existing_pending.get("hash") == new_hash else None
                 state = _clean_monitor_state(state)
                 state["pending"] = {
@@ -633,9 +634,8 @@ def claim_failure_notice(job_id: str) -> bool:
                 return True
             retry = _retry_for(state, str(pending.get("hash") or ""))
             attempts = int(retry.get("attempts") or 0)
-            if _monitor_retry_eligible(job) and attempts <= len(RETRY_DELAYS_SECONDS):
-                allowed = False
-            elif retry.get("notified"):
+            if ((_monitor_retry_eligible(job) and attempts <= len(RETRY_DELAYS_SECONDS))
+                    or retry.get("notified")):
                 allowed = False
             else:
                 retry["notified"] = True

@@ -2754,6 +2754,25 @@ def run_one_job(
 _OWNERSHIP_LOST_INTERRUPTED = "Interrupted by shutdown before terminal completion."
 
 
+def _crash_mark_kwargs(job: dict, fire_owner: Optional[str], contained: bool,
+                       delivery_error) -> dict[str, Any]:
+    """``mark_job_run`` keyword args for the exception tail of one cron attempt."""
+    from cron.unreachable_retry import is_retry_run
+
+    kwargs: dict[str, Any] = {}
+    if fire_owner is not None:
+        kwargs["expected_fire_owner"] = fire_owner
+    token = job.get("_monitor_pending_token")
+    if isinstance(token, str) and token:
+        kwargs["monitor_token"] = token
+    if contained:
+        kwargs["delivery_error"] = delivery_error
+    if is_retry_run(job):
+        # A crashed ladder re-run: its occurrence already counted toward repeat.
+        kwargs["ladder_rung"] = True
+    return kwargs
+
+
 def _record_fire_ownership_lost(
     job: dict, fire_owner: Optional[str], execution_id: str,
 ) -> None:
@@ -2810,10 +2829,9 @@ def _compose_run_delivery(
         incident_acked, failure_incident_id = _upsert_incident_for_failure(
             job, error or "", output_file=output_file, failure_type="agent" if agent_declared else None
         )
-        if incident_acked:
-            deliver_content = ""
-        elif (job.get("_monitor_attempt_failed") and not job.get("_quota_hold_seconds")
-              and not _monitor_failure_notice_allowed(job)):
+        if incident_acked or (job.get("_monitor_attempt_failed")
+                              and not job.get("_quota_hold_seconds")
+                              and not _monitor_failure_notice_allowed(job)):
             deliver_content = ""
         elif agent_declared:
             # The agent already diagnosed the failure in prose; the summarizer's substring
@@ -3220,8 +3238,9 @@ def _run_one_job_body(
             return True
 
         success, error, agent_declared = _apply_agent_failure_marker(job, success, error, final_response)
-        if not success:
-            _record_monitor_failure(job)
+        # A still-pending change here means this run did not succeed normally (failed or blank
+        # response); a successful run already finalized it inside run_job (no-op otherwise).
+        _record_monitor_failure(job)
 
         # Agent is still live through delivery; wrap ALL of save/compose/deliver in try/finally so a
         # raise anywhere still tears the deferred agent down.
@@ -3244,8 +3263,7 @@ def _run_one_job_body(
 
         from cron.scheduler_bookkeeping import fail_empty_response
         fail_empty_response(d, final_response)
-        if not d.success:
-            _record_monitor_failure(job)
+        _record_monitor_failure(job)
 
         if _fire_claim_ownership_lost():
             # #105861: the claim check is one sample; a miss AFTER a completed delivery must not
@@ -3309,8 +3327,7 @@ def _run_one_job_body(
         delivery_outcome = "suppressed"
         # Owner fencing: a stale worker whose claim was taken over (or transport-cancelled) must not
         # send a failure alert on top of the replacement run's; fall through to fenced bookkeeping.
-        if contained and not delivery_attempted and not _fire_claim_ownership_lost():
-            _record_monitor_failure(job)
+        _record_monitor_failure(job)
         if (
             contained
             and not delivery_attempted
@@ -3324,18 +3341,10 @@ def _run_one_job_body(
                 not _consume_interrupted_flag(job["id"], execution_token)
                 and not self_removal_delivery_allowed(job["id"])  # no record left to mark
             ):
-                mark_kwargs = {}
-                if fire_owner is not None:
-                    mark_kwargs["expected_fire_owner"] = fire_owner
-                if job.get("_monitor_pending_token"):
-                    mark_kwargs["monitor_token"] = job["_monitor_pending_token"]
-                if contained:
-                    mark_kwargs["delivery_error"] = delivery_error
-                from cron.unreachable_retry import is_retry_run
-                if is_retry_run(job):
-                    # A crashed ladder re-run: its occurrence already counted toward repeat.
-                    mark_kwargs["ladder_rung"] = True
-                mark_job_run(job["id"], False, _err_text, **mark_kwargs)
+                mark_job_run(
+                    job["id"], False, _err_text,
+                    **_crash_mark_kwargs(job, fire_owner, contained, delivery_error),
+                )
         except Exception as record_err:
             # Never let bookkeeping mask the original interruption.
             logger.error("Failed to record interrupted run for job %s: %s", job["id"], record_err)

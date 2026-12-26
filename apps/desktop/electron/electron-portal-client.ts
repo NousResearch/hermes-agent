@@ -12,6 +12,7 @@ import { type JsonCacheValue, readStatusCode } from './api-transport'
 import type { NativeAccessTokenOptions } from './native-access-token'
 import type {
   PortalGrantAccount,
+  PortalGrantPage,
   PortalGrantPermissions,
   PortalGrantRead,
   PortalGrantRequest,
@@ -29,6 +30,7 @@ export interface PortalRequestOptions {
 export interface ElectronPortalClientDeps {
   accessToken: (options?: NativeAccessTokenOptions) => Promise<null | string>
   now?: () => number
+  openExternal: (url: string) => Promise<void>
   portalBaseUrl: () => string
   request: (url: string, options: PortalRequestOptions & { bearer: string }) => Promise<JsonCacheValue>
 }
@@ -238,7 +240,20 @@ export function createElectronPortalClient(deps: ElectronPortalClientDeps) {
     },
 
     deny: async (requestId: unknown): Promise<PortalGrantStatus> =>
-      decideGrant(portalId(requestId, 'Not an access request id.'), '/deny', {})
+      decideGrant(portalId(requestId, 'Not an access request id.'), '/deny', {}),
+
+    // SAFETY: portalId parses the renderer's value; agentAddress is only origin-compared against portalBaseUrl.
+    async openPage(requestId: unknown, agentAddress?: unknown): Promise<PortalGrantPage> {
+      const page = new URL(`${deps.portalBaseUrl()}/grants/${portalId(requestId, 'Not an access request id.')}`)
+
+      if (agentAddress !== undefined && !(URL.canParse(String(agentAddress)) && new URL(String(agentAddress)).origin === page.origin)) {
+        return 'other-portal'
+      }
+
+      await deps.openExternal(page.href)
+
+      return 'opened'
+    }
   }
 
   return { grants }
@@ -250,4 +265,7 @@ export function registerElectronPortalIpc(ipcMain: Pick<IpcMain, 'handle'>, clie
   ipcMain.handle('hermes:portal-grants:read', (_event, requestId) => client.grants.read(requestId))
   ipcMain.handle('hermes:portal-grants:approve', (_event, approval) => client.grants.approve(approval))
   ipcMain.handle('hermes:portal-grants:deny', (_event, requestId) => client.grants.deny(requestId))
+  ipcMain.handle('hermes:portal-grants:open-page', (_event, requestId, agentAddress) =>
+    client.grants.openPage(requestId, agentAddress)
+  )
 }

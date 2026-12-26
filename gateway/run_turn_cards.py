@@ -11,8 +11,10 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from tools.cards.model import CardView
-from tools.cards.text import card_text
+from gateway.bot_peer_notices import automatic_notices_allowed
+from gateway.platforms.card_links import CardLinksMixin
+from tools.cards.model import SETTLED_STATES, CardView
+from tools.cards.text import chat_text
 
 logger = logging.getLogger(__name__)
 
@@ -38,21 +40,27 @@ class MessagingCards:
         # Asked again at a later revision, the message already in the chat still carries the same link.
         if request["card_id"] not in self._sent:
             self._sent.add(request["card_id"])
-            self._send(card_text(CardView.model_validate(request["view"])), lambda: on_answer(None))
-        return lambda reason: _open.pop(self._session_key, None)
+            self._send(CardView.model_validate(request["view"]), lambda: on_answer(None))
+        return lambda reason: _open.pop(self._session_key, None) is not None
 
     def send(self, event, payload):
-        pass
+        if payload["state"] not in SETTLED_STATES:
+            return
+        self._turn._ctx._status_adapter.release_typing(self._session_key)
+        self._turn.resume_after_prompt()
 
-    def _send(self, text: str | None, undelivered: Callable[[], None]) -> None:
-        context = self._turn._ctx
-        if text is None:
+    def _send(self, view: CardView, undelivered: Callable[[], None]) -> None:
+        context, text = self._turn._ctx, chat_text(view)
+        if view.link is None or text is None:
             undelivered()
             return
+        context._status_adapter.hold_typing(context._status_chat_id, self._session_key)
+        self._turn.make_way_for_prompt("Card")
         # Telegram's "important" mode pushes only prompts marked this way.
         metadata: dict[str, Any] = {**(context._status_thread_metadata or {}), "is_approval_prompt": True}
         sent = self._turn._schedule(
-            context._status_adapter.send(chat_id=context._status_chat_id, content=text, metadata=metadata),
+            context._status_adapter.send_card_link(context._status_chat_id, text, label=view.link.label, url=view.link.url,
+                                                   metadata=metadata),
             "Card message failed to schedule")
         if sent is None:
             undelivered()
@@ -67,4 +75,8 @@ class MessagingCards:
 
 
 def messaging_card_channel(turn) -> MessagingCards | None:
-    return MessagingCards(turn) if turn._ctx._status_adapter else None
+    """None where no person would see the card: the tool then gives the agent the link for its reply."""
+    adapter = turn._ctx._status_adapter
+    # A plugin may register an adapter that is not built on BasePlatformAdapter.
+    reached = isinstance(adapter, CardLinksMixin) and adapter.reaches_person and automatic_notices_allowed(turn._ctx.source)
+    return MessagingCards(turn) if reached else None

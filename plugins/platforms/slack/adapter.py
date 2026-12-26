@@ -122,6 +122,7 @@ def _model_picker_expired_notice() -> str:
     return t("platform.shared.model_picker_expired")
 
 
+_OPEN_LINK_ACTION = "hermes_open_link"
 _MODEL_PICKER_ACTION_IDS = (
     _MODEL_PICKER_PROVIDER_ACTION,
     _MODEL_PICKER_MODEL_ACTION,
@@ -1665,6 +1666,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         for _action_id in self._CONFIRM_CHOICES:
             self._app.action(_action_id)(self._handle_slash_confirm_action)
         self._app.action("hermes_feedback")(self._handle_feedback_action)
+        self._app.action(_OPEN_LINK_ACTION)(self._handle_link_opened)
         # Clarify buttons (approval/clarify_gateway.py); indexed action IDs because
         # Block Kit requires unique IDs within an actions block.
         self._app.action(re.compile(r"^hermes_clarify_choice_\d+$"))(self._handle_clarify_action)
@@ -5080,7 +5082,24 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return SendResult(success=True, message_id=msg_ts, raw_response=result)
         except Exception as e:
             logger.error("[Slack] %s failed: %s", label, e, exc_info=True)
-            return SendResult(success=False, error=str(e))
+            return SendResult(success=False, error=str(e),
+                              error_kind="bad_format" if self._is_block_payload_rejection(e) else None)
+
+    async def _send_card_link_button(self, chat_id, text, label, url, metadata) -> Optional[SendResult]:
+        if blocked := self._outbound_blocked(chat_id, "outbound link to"):
+            return blocked
+        if slash_reply_owner(await self._dm_target(chat_id, metadata), self._metadata_team_id(metadata)):
+            return None  # only the member who typed the command may read it, which send() sees to
+
+        def build() -> tuple[str, list]:
+            button = {**self._button(label, _OPEN_LINK_ACTION, "open"), "url": url}
+            return text, [{"type": "section", "text": {"type": "mrkdwn", "text": self.format_message(text)}},
+                          {"type": "actions", "elements": [button]}]
+        return await self._send_interactive_prompt(chat_id, metadata, build, "send_card_link")
+
+    async def _handle_link_opened(self, ack, body, action) -> None:
+        """Slack reports a pressed link button too and shows a warning on it unless that is acknowledged."""
+        await ack()
 
     # The fence uses the base's own-line opener/closer: a fence touching the command's own backticks would merge into
     # one longer run. Resolved per call (not at class-body time) so the active language applies; the budget

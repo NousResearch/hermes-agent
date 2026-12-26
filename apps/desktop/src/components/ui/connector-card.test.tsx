@@ -11,7 +11,7 @@ const LINEAR = { homepage: 'https://linear.app', name: 'linear', title: 'Linear'
 
 function renderRow(overrides: Partial<ConnectorRowProps> = {}) {
   return render(
-    <ConnectorCard title="Connect your apps">
+    <ConnectorCard title="Connect apps">
       <ConnectorRow connector={LINEAR} mark="none" markLabel="Not connected" {...overrides} />
     </ConnectorCard>
   )

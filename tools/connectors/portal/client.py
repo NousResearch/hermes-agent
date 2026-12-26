@@ -182,6 +182,11 @@ class PortalConnectorClient:
         response, status, route = self._request("GET", f"/api/v1/grants/requests/{quote(request_id, safe='')}/status")
         return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
 
+    def withdraw_grant(self, request_id: str) -> GrantRequestStatus:
+        """Close a request the person said not now to. An answer given before stands, and is what comes back."""
+        response, status, route = self._request("POST", f"/api/v1/grants/requests/{quote(request_id, safe='')}/withdraw")
+        return self._parse(GrantRequestStatus, response, status, route, PortalConnectorUnavailable, "portal grants unavailable")
+
     def _request(
         self,
         method: str,
@@ -236,7 +241,8 @@ def _route_key(path: str) -> str:
     return ".".join(["portal", *named]) or "portal"
 
 
-_PORTAL_ROUTE_WORDS = frozenset({"connectors", "tools", "catalog", "public", "accounts", "policy"})
+_PORTAL_ROUTE_WORDS = frozenset({"connectors", "tools", "catalog", "public", "accounts", "policy",
+                                 "grants", "requests", "status", "withdraw"})
 
 
 def _safe_json(response: Any) -> Any:

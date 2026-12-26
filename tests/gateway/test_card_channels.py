@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway import session_server_requests
+from gateway.platforms.card_links import CardLinksMixin
 from gateway.local_desktop_ui import _card_channel as viewer_channel
 from gateway.run_turn_cards import messaging_card_channel
 from tools.cards.model import CardAction, CardDefinition, CardLink, CardModel, CardState, CardView
@@ -23,7 +24,7 @@ class Note(CardModel):
 
 
 NOTE = CardDefinition("note", Note, lambda data: CardView(
-    title="Let this agent use your Gmail?", detail="To find the invoice",
+    title="Gmail access", detail="To find the invoice",
     actions=[CardAction(id="allow", label="Allow", role="primary"), CardAction(id="no", label="Not now", role="decline")],
     link=CardLink(label="Review", url=data.url) if data.url else None))
 
@@ -196,7 +197,7 @@ def test_a_window_that_reconnects_is_handed_the_open_card_again(session):
             session.client.presses(waiting[0], "no")
 
     assert _run(viewer_channel(session.turn), observe=reconnect).state == "declined"
-    assert replayed[0]["params"]["view"]["title"] == "Let this agent use your Gmail?"
+    assert replayed[0]["params"]["view"]["title"] == "Gmail access"
 
 
 @pytest.fixture
@@ -204,17 +205,23 @@ def chat():
     """A messaging chat on a running loop; ``delivered`` is what the platform says about each message."""
     messages, delivered = [], [True]
 
-    async def send(*, chat_id, content, metadata):
-        messages.append((content, metadata))
-        return SimpleNamespace(success=delivered[0])
+    class Adapter(CardLinksMixin):
+        async def send_card_link(self, _chat_id, text, *, label, url, metadata=None):
+            assert (label, url) == ("Review", LINK.url)
+            messages.append((text, metadata))
+            return SimpleNamespace(success=delivered[0])
 
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, daemon=True).start()
+    adapter = Adapter()
+    steps = []
     turn = SimpleNamespace(
-        _ctx=SimpleNamespace(_status_adapter=SimpleNamespace(send=send), _status_chat_id="42", _status_thread_metadata=None,
-                             session_key="telegram:42"),
+        _ctx=SimpleNamespace(_status_adapter=adapter, _status_chat_id="42", _status_thread_metadata=None,
+                             session_key="telegram:42", source=SimpleNamespace(is_bot=False)),
+        make_way_for_prompt=lambda _reason: steps.append(("make way", len(messages))),
+        resume_after_prompt=lambda: steps.append(("resume", len(messages))),
         _schedule=lambda coroutine, _problem: asyncio.run_coroutine_threadsafe(coroutine, loop))
-    yield SimpleNamespace(channel=messaging_card_channel(turn), messages=messages, delivered=delivered)
+    yield SimpleNamespace(turn=turn, channel=messaging_card_channel(turn), messages=messages, delivered=delivered, steps=steps)
     loop.call_soon_threadsafe(loop.stop)
 
 
@@ -222,8 +229,55 @@ def test_a_messaging_chat_gets_the_link_once_and_the_tool_resumes(chat):
     looks = iter([CardState.open, CardState.working, CardState.done])
     assert _run(chat.channel, LINK, observe=lambda card: card.change(state=next(looks))).state == "done"
     ((text, metadata),) = chat.messages
-    assert "Gmail" in text and LINK.url in text
+    assert text == "**Gmail access**\n> To find the invoice", "the address is on the button"
     assert metadata["is_approval_prompt"] is True, "a muted chat must still ring for a question"
+    assert chat.steps == [("make way", 0), ("resume", 1)], "Slack locks its typing box while the agent types"
+
+
+def _types(adapter, chat_id="42"):
+    """Whether a turn's typing loop shows typing in the chat now."""
+    async def tick():
+        shown = AsyncMock()
+        adapter.send_typing, adapter._stop_typing_quietly = shown, AsyncMock()
+        held = set(adapter._typing_paused)
+        loop = asyncio.create_task(adapter._keep_typing(chat_id, interval=0.3))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        loop.cancel()
+        await loop
+        adapter._typing_paused.update(held)  # the end of a loop clears the chat's shared pause
+        return shown.await_count > 0
+    return asyncio.run(tick())
+
+
+@pytest.mark.parametrize("still_waits", ["another card", "an approval", "nothing"])
+def test_a_card_that_ends_shows_typing_again_only_when_nothing_else_waits(chat, still_waits):
+    """Slack locks the reply box of every thread in a chat while the agent types."""
+    from tests.gateway.test_slack_clarify_buttons import _make_adapter
+
+    adapter = chat.turn._ctx._status_adapter = _make_adapter()
+    adapter.send_card_link = AsyncMock(return_value=SimpleNamespace(success=True))
+    other = SimpleNamespace(**{**vars(chat.turn), "_ctx": SimpleNamespace(**{**vars(chat.turn._ctx), "session_key": "telegram:42:2"})})
+    second = messaging_card_channel(other)
+    typing = {}
+
+    def first_ends(card):
+        typing["while it waits"] = _types(adapter)
+        if still_waits == "an approval":
+            adapter.pause_typing_for_chat("42")
+        card.change(state=CardState.done)
+
+    def second_waits(card):
+        _run(chat.channel, LINK, observe=first_ends)
+        typing["after it ended"] = _types(adapter)
+        card.change(state=CardState.done)
+
+    if still_waits == "another card":
+        _run(second, LINK, observe=second_waits)
+    else:
+        _run(chat.channel, LINK, observe=first_ends)
+        typing["after it ended"] = _types(adapter)
+    assert typing == {"while it waits": False, "after it ended": still_waits == "nothing"}
 
 
 @pytest.mark.parametrize("handler", ["_hm_busy_preempt", "_handle_active_session_busy_message"])

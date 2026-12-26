@@ -3234,7 +3234,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _send_chunk_with_retries(
         self, chat_id: str, chunk: str, index: int, reply_to: Optional[str], metadata: Optional[dict[str, Any]],
-        thread_id: Optional[str], used_thread_fallback: bool, error_types: tuple):
+        thread_id: Optional[str], used_thread_fallback: bool, error_types: tuple, reply_markup: Any = None):
         """Deliver one chunk: routing, up to 3 attempts, thread-not-found / deleted-anchor / flood handling.
 
         Returns ``(msg, used_thread_fallback)`` on success or a ``SendResult`` to return verbatim (fail-loud DM-topic
@@ -3255,6 +3255,8 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 send_kwargs = {
                     "chat_id": normalize_telegram_chat_id(chat_id), "reply_to_message_id": reply_to_id, **thread_kwargs,
                     **self._link_preview_kwargs(), **self._notification_kwargs(metadata)}
+                if reply_markup is not None:
+                    send_kwargs["reply_markup"] = reply_markup
                 return await self._send_chunk_markdown_or_plain(chunk, send_kwargs), used_thread_fallback
             except _NetErr as send_err:
                 # BadRequest subclasses NetworkError in PTB but is permanent; handle specific cases.
@@ -3806,6 +3808,24 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     def _rows_of_two(buttons: list) -> list:
         """2-per-row layout keeps labels readable on mobile (a 4-button row truncates)."""
         return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+
+    async def _send_card_link_button(self, chat_id, text, label, url, metadata) -> SendResult:
+        """One message with the retries and topic routing of ``send()``."""
+        if not self._bot:
+            return SendResult(success=False, error="Not connected")
+        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton(label, url=url)]])
+        try:
+            async with self._chat_send_lock(chat_id):
+                if (cooldown := self._send_flood_cooldown_remaining(chat_id)) is not None:
+                    return _flood_cap_result(cooldown)
+                outcome = await self._send_chunk_with_retries(
+                    chat_id, self.format_message(text), 0, None, metadata, self._metadata_thread_id(metadata), False,
+                    self._telegram_error_types(), reply_markup=keyboard)
+        except Exception as e:  # health: allow BLE001 -- a traceback can carry the bot token; the redacted text is logged
+            logger.warning("[%s] send_card_link failed: %s", self.name, _redact_telegram_error_text(e))
+            return SendResult(success=False, error=_redact_telegram_error_text(e),
+                              error_kind="bad_format" if self._is_bad_request_error(e) else None)
+        return outcome if isinstance(outcome, SendResult) else SendResult(success=True, message_id=str(outcome[0].message_id))
 
     async def send_update_prompt(
         self, chat_id: str, prompt: str, default: str = "", session_key: str = "", metadata: Optional[dict[str, Any]] = None) -> SendResult:

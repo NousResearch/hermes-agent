@@ -31,7 +31,7 @@ def access_label(permissions: list[Permission]) -> str:
 
 def _view(data: GrantData) -> CardView:
     return CardView(
-        title=f"Let this agent use your {data.app}?",
+        title=f"{data.app} access",
         detail=data.reason,
         facts=[CardFact(label="Access", value=access_label(data.permissions))],
         actions=[CardAction(id="allow", label="Allow", role="primary"),

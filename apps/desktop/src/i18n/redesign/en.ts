@@ -44,7 +44,6 @@ export const enRedesign: RedesignOverlay = {
   },
   connectors: {
     disclaimer: 'Connecting is optional. Only authorize the apps you want the agent to use.',
-    namedAccount: (app: string, alias: string) => `The agent named this ${app} account ${alias}.`,
     unavailable: 'Connectors are unavailable for this chat.'
   },
   catalog: {

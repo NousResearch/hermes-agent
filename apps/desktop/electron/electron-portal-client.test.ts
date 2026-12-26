@@ -23,6 +23,7 @@ function portal({
   token?: null | string
 } = {}) {
   const calls: string[] = []
+  const opened: string[] = []
   let activeToken = token
 
   const client = createElectronPortalClient({
@@ -34,6 +35,7 @@ function portal({
       return activeToken
     },
     now: () => Date.parse('2026-12-25T00:00:00Z'),
+    openExternal: async url => void opened.push(url),
     portalBaseUrl: () => 'https://portal.test',
     request: async (url, { bearer, body, method }) => {
       calls.push(`${method} ${url.replace('https://portal.test/api/v1/grants/requests', '')} ${JSON.stringify(body)}`)
@@ -60,7 +62,7 @@ function portal({
     }
   })
 
-  return { calls, grants: client.grants }
+  return { calls, grants: client.grants, opened }
 }
 
 const approval = { accountId: 'acct_1', permissions: REQUEST.permissions, requestId: 'gr_1' }
@@ -114,6 +116,30 @@ describe('ElectronPortalClient', () => {
 
   it('reports the answer that stands when someone else answered first', async () => {
     expect(await portal({ answered: true }).grants.approve(approval)).toBe('denied')
+  })
+
+  it('opens the page of a request on its own Portal, and nothing that is not a request id', async () => {
+    const { grants, opened } = portal({ token: null })
+
+    expect(await grants.openPage('gr_1')).toBe('opened')
+
+    for (const id of ['https://evil.test/grants/gr_1', '//evil.test', '../login', '@evil.test', undefined]) {
+      await expect(grants.openPage(id)).rejects.toThrow('Not an access request id')
+    }
+
+    expect(opened).toEqual(['https://portal.test/grants/gr_1'])
+  })
+
+  it.each([
+    ['https://portal.test/grants/gr_1', 'opened'],
+    ['https://staging.portal.test/grants/gr_1', 'other-portal'],
+    ['https://portal.test.evil.test/grants/gr_1', 'other-portal'],
+    ['not an address', 'other-portal']
+  ])('opens nothing for a request on another Portal (%s)', async (address, outcome) => {
+    const { grants, opened } = portal({ token: null })
+
+    expect(await grants.openPage('gr_1', address)).toBe(outcome)
+    expect(opened).toEqual(outcome === 'opened' ? ['https://portal.test/grants/gr_1'] : [])
   })
 
   it('sends the login only to a request id, never to a path', async () => {

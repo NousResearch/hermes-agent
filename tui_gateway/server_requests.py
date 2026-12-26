@@ -281,10 +281,10 @@ def send(method: str, sid: str, params: dict, *, timeout: float | None,
 
 
 def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | None], None], *,
-               by_events: Callable[[], bool] = lambda: False) -> Callable[[str], None]:
+               by_events: Callable[[], bool] = lambda: False) -> Callable[[str], bool]:
     """Send one request whose wait is owned elsewhere (the approval queue's own timeout). ``on_result``
     runs on the dispatching thread when the response lands. Returns ``settle(reason)``: call it when
-    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``.
+    the underlying wait ends; if the request is still open it is withdrawn with ``request.cancel``, else that is False.
     ``by_events()``: a client that is not sent requests can answer it another way. While that holds it stays open,
     for a client that joins, although every client it was sent to declined."""
     req = ServerRequest(sid, method, params, on_result=on_result)
@@ -296,13 +296,14 @@ def send_async(method: str, sid: str, params: dict, on_result: Callable[[dict | 
             _open[req.id] = req  # nobody to send it to yet; one that joins finds it open
     else:
         on_result(None)
-        return lambda reason: None
+        return lambda reason: False
 
-    def settle(reason: str) -> None:
+    def settle(reason: str) -> bool:
         with _lock:
             still_open = _open.pop(req.id, None) is not None
         if still_open:
             _emit_cancel(req, reason)
+        return still_open
 
     return settle
 

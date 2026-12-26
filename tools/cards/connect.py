@@ -205,15 +205,20 @@ def _fields(target: ConnectionOperationTarget) -> list[CardField]:
     return fields
 
 
+def _shown_name(target: ConnectionOperationTarget) -> str:
+    from tools.tool_labels import app_title  # health: allow PLC0415 -- 400 ms on every import of the card catalog
+    return target.display or (app_title(target.name) if target.kind == ConnectionTargetKind.connector else target.name)
+
+
 def _title(targets: list[ConnectionOperationTarget]) -> str:
     verb = "update" if all(t.update for t in targets) else targets[0].action.value
-    return f"{verb.capitalize()} {', '.join(t.display or t.name for t in targets)}"
+    return f"{verb.capitalize()} {', '.join(map(_shown_name, targets))}"
 
 
 def _view(data: ConnectData) -> CardView:
     if data.display is not None:
         return CardView(
-            title="Connect your apps",
+            title="Connect apps",
             fields=[CardField(id=SAID, label="Or say what you need", kind="text", required=True)],
             actions=[CardAction(id=SAY, label="Send", role="secondary"),
                      CardAction(id=CONTINUE, label="Continue", role="decline", fields=[])])
@@ -224,14 +229,15 @@ def _view(data: ConnectData) -> CardView:
             mine = _fields(target)
             fields += mine
             verb = "Try again" if target.state in _FAILED else target.action.value.capitalize()
-            actions.append(CardAction(id=f"{RUN}:{target.name}", label=f"{verb}: {target.name}", role="secondary",
+            actions.append(CardAction(id=f"{RUN}:{target.name}", label=f"{verb} {_shown_name(target)}", role="secondary",
                                       fields=[field.id for field in mine]))
         if target.state not in _ENDED:
-            actions.append(CardAction(id=f"{SKIP}:{target.name}", label=f"Skip: {target.name}", role="secondary", fields=[]))
+            actions.append(CardAction(id=f"{SKIP}:{target.name}", label=f"Skip {_shown_name(target)}", role="secondary",
+                                      fields=[]))
     links = [target.connect_url for target in data.targets if target.connect_url]
     return CardView(
         title=_title(data.targets),
-        facts=[CardFact(label=target.name, value=target.detail or target.state.value) for target in data.targets],
+        facts=[CardFact(label=_shown_name(target), value=target.detail or target.state.value) for target in data.targets],
         fields=fields,
         actions=[*actions, CardAction(id=SKIP_REST, label="Not now", role="secondary", fields=[]),
                  CardAction(id=CONTINUE, label="Continue", role="decline", fields=[])],

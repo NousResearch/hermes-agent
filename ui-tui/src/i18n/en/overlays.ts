@@ -50,7 +50,7 @@ export const overlaysEn = {
     confirm: {
       confirm: 'Yes',
       cancel: 'No',
-      hint: '↑/↓ select · Enter confirm · Y/N quick · Esc cancel'
+      hint: '↑↓ select · Enter · Esc close'
     }
   }
 }

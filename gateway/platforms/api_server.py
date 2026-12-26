@@ -993,10 +993,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     supports_async_delivery: bool = False
     # ``/p/<profile>/v1/...`` on the shared listener (``_make_profile_prefix_middleware``).
     serves_profile_prefix: bool = True
-    # Same statelessness applies to the startup auto-resume prompt: no client is waiting to answer "session
-    # restored — what next?", so a resumed turn should complete the interrupted work rather than acknowledge
-    # (#57056).
+    # Nor is a client waiting to answer the startup auto-resume's "session restored — what next?": a resumed turn
+    # completes the interrupted work instead (#57056).
     interactive_resume: bool = False
+    reaches_person: bool = False
     # Opt-in cap (chars) on tool outputs / tool-call arguments in the stored /v1/responses
     # transcript; 0 = store verbatim (gateway.api_server.history_tool_output_max_chars, #82513).
     _history_tool_output_max_chars: int = 0

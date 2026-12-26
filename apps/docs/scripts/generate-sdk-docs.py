@@ -32,7 +32,7 @@ PAGES = {
 }
 
 # PluginAdapter extends the gateway's own adapter. What it inherits is host code, not plugin API.
-HOST_MODULES = {"gateway.platforms.base", "gateway.platforms.session_model"}
+HOST_MODULES = {"gateway.platforms.base", "gateway.platforms.card_links", "gateway.platforms.session_model"}
 # Every hook event inherits these fields, so only Event itself documents them.
 EVENT = "hermes_sdk.projection.Event"
 EVENT_FIELDS = {"present", "empty_ids"}

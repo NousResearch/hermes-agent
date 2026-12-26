@@ -22,7 +22,9 @@ const card = (rev: number, view: object = {}) => ({
       { id: 'not_now', label: 'Not now', role: 'decline' }
     ],
     link: { label: 'Review in Nous Portal', url: 'https://portal.test/grants/gr_1' },
-    title: 'Let this agent use your Gmail?',
+    detail: 'To find the invoice',
+    facts: [{ label: 'Access', value: 'Read' }],
+    title: 'Gmail access',
     ...view
   }
 })
@@ -51,8 +53,13 @@ describe('a card in the terminal', () => {
   it('prints the whole link once and opens it from the prompt', () => {
     show(card(1))
     show(card(3), 'srq-2')
-    expect(lines).toHaveLength(1)
-    expect(lines[0]).toContain('https://portal.test/grants/gr_1')
+    expect(lines).toEqual(['https://portal.test/grants/gr_1'])
+    expect(getOverlayState().confirm).toMatchObject({
+      confirmLabel: 'Review in Nous Portal',
+      detail: '“To find the invoice”',
+      opensPage: true,
+      title: 'Gmail access · Read'
+    })
 
     show(card(1), 'srq-1')
     getOverlayState().confirm?.onConfirm()
@@ -66,14 +73,20 @@ describe('a card in the terminal', () => {
     const settled = {
       card: { data: {}, type: 'grant' },
       card_id: 'card_2',
-      outcome: 'Gmail: access allowed',
+      outcome: 'Gmail allowed',
       state: 'done'
     } as unknown as CardUpdatePayload
     reportSettledCard(settled, text => void lines.push(text))
-    expect(lines.at(-1)).toBe('Gmail: access allowed')
+    expect(lines.at(-1)).toBe('Gmail allowed')
     expect(getOverlayState().confirm).toBeNull()
     show({ ...card(1), card_id: 'card_2' }, 'srq-9')
     expect(getOverlayState().confirm).toBeNull()
+  })
+
+  it('is not declined by closing it: the link must keep working', () => {
+    show({ ...card(1), card_id: 'card_4' })
+    getOverlayState().confirm?.onDismiss?.()
+    expect(respond).toHaveBeenCalledWith({ action: null, rev: 1 })
   })
 
   it('declines with the card, and leaves a form to a client that can draw one', () => {

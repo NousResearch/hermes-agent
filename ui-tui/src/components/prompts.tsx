@@ -652,14 +652,36 @@ export function ClarifyPrompt({ cols = 80, onCancel, onQuestionAnswer, req, t }:
   )
 }
 
-export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProps) {
+export function ConfirmPrompt({ onCancel, onConfirm, onDismiss, req, t }: ConfirmPromptProps) {
   const T = useT()
   const [sel, setSel] = useState(0)
+  const [asked, setAsked] = useState(req)
+
+  // Another question can take this one's place. The row picked for the last one must not answer it.
+  if (asked !== req) {
+    setAsked(req)
+    setSel(0)
+  }
+
+  const cancel = { color: t.color.text, label: req.cancelLabel ?? T.prompt.confirm.cancel, press: onCancel }
+
+  const confirm = {
+    color: req.danger ? t.color.error : t.color.text,
+    label: req.confirmLabel ?? T.prompt.confirm.confirm,
+    press: onConfirm
+  }
+
+  // The default row is first: the page to answer on, or the safe answer.
+  const rows = req.opensPage ? [confirm, cancel] : [cancel, confirm]
 
   useInput((ch, key) => {
     const lower = ch.toLowerCase()
 
-    if (key.escape || (key.ctrl && lower === 'c') || lower === 'n') {
+    if (key.escape || (key.ctrl && lower === 'c')) {
+      return onDismiss()
+    }
+
+    if (lower === 'n') {
       return onCancel()
     }
 
@@ -676,39 +698,39 @@ export function ConfirmPrompt({ onCancel, onConfirm, req, t }: ConfirmPromptProp
     }
 
     if (key.return) {
-      sel === 0 ? onCancel() : onConfirm()
+      rows[sel]?.press()
     }
   })
 
-  const accent = req.danger ? t.color.error : t.color.warn
-
-  const rows = [
-    { color: t.color.text, label: req.cancelLabel ?? T.prompt.confirm.cancel },
-    { color: req.danger ? t.color.error : t.color.text, label: req.confirmLabel ?? T.prompt.confirm.confirm }
-  ]
+  const accent = req.danger ? t.color.error : t.color.accent
 
   return (
-    <Box borderColor={accent} borderStyle="double" flexDirection="column" paddingX={1}>
-      <Text bold color={accent}>
-        {req.danger ? '⚠' : '?'} {req.title}
+    <Box
+      alignSelf="flex-start"
+      borderColor={accent}
+      borderStyle={req.danger ? 'double' : 'round'}
+      flexDirection="column"
+      paddingX={1}
+    >
+      <Text bold color={req.danger ? accent : t.color.text}>
+        {req.danger ? '⚠ ' : ''}
+        {req.title}
       </Text>
 
       {req.detail ? (
-        <Box paddingLeft={1}>
-          <Text color={t.color.text} wrap="truncate-end">
-            {req.detail}
-          </Text>
-        </Box>
+        <Text color={t.color.text} wrap="wrap">
+          {req.detail}
+        </Text>
       ) : null}
 
-      <Text />
-
-      {rows.map((row, i) => (
-        <Text key={row.label}>
-          <Text color={sel === i ? accent : t.color.muted}>{sel === i ? '▸ ' : '  '}</Text>
-          <Text color={sel === i ? row.color : t.color.muted}>{row.label}</Text>
-        </Text>
-      ))}
+      <Box flexDirection="column" marginTop={1}>
+        {rows.map((row, i) => (
+          <Text key={row.label}>
+            <Text color={sel === i ? accent : t.color.muted}>{sel === i ? '▸ ' : '  '}</Text>
+            <Text color={sel === i ? row.color : t.color.muted}>{row.label}</Text>
+          </Text>
+        ))}
+      </Box>
 
       <Text color={t.color.muted}>{T.prompt.confirm.hint}</Text>
     </Box>
@@ -735,6 +757,7 @@ interface ClarifyPromptProps {
 interface ConfirmPromptProps {
   onCancel: () => void
   onConfirm: () => void
+  onDismiss: () => void
   req: ConfirmReq
   t: Theme
 }

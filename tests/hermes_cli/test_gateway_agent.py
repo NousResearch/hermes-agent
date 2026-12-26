@@ -1078,7 +1078,7 @@ def test_another_viewer_answering_a_vault_prompt_releases_mains_panel(make_agent
 
 def _card_turn(make_agent, *after, panel, **options):
     request = {"jsonrpc": "2.0", "id": "srq-card", "method": "card", "params": {
-        "session_id": SID, "rev": 3, "card": {"type": "grant", "data": {}}, "deadline_at": time.time() + 600, "view": {"title": "Let this agent use your Gmail?", "actions": [
+        "session_id": SID, "rev": 3, "card": {"type": "grant", "data": {}}, "deadline_at": time.time() + 600, "view": {"title": "Gmail access", "actions": [
             {"id": "allow", "label": "Allow", "role": "primary"}, {"id": "not_now", "label": "Not now", "role": "decline"}]}}}
     done = frame("message.complete", {"text": "ok", "outcome": "completed"})
     agent, _client = make_agent([request, *after, done], clarify_callback=panel, **options)

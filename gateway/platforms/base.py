@@ -26,6 +26,7 @@ from gateway.platforms.base_media_flags import pad_inline_flags
 from gateway.platforms.base_kanban_media import _kanban_attachment_roots, _kanban_board_db_paths
 from gateway.run_plugin_rewire import snapshot_platform_factories, wire_platform_handlers
 from gateway.runtime_footer import footer_onto_photo_caption, send_footer_unless_captioned
+from gateway.platforms.card_links import CardLinksMixin
 from gateway.platforms.session_model import _SessionModelSettingsMixin
 from utils import normalize_proxy_url, unlink_files_older_than
 from agent.file_safety import is_project_env_basename
@@ -1730,7 +1731,7 @@ _strip_media_directives = _strip_media_tag_directives
 
 
 
-class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
+class BasePlatformAdapter(CardLinksMixin, _SessionModelSettingsMixin, ABC):
     """Base class for platform adapters: connect/auth, receive, send, handle media."""
 
     # Paths removed after delivery. Deferred transports must retain their own copy.
@@ -1764,8 +1765,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
     # the whole-channel bucket ``(platform, chat_id, None)``; needs a flat-reply outbound gate too
     # (Slack ``reply_in_thread: false``). False fails SAFE -> ``thread``.
     supports_inchannel_continuable: bool = False
-    # A human can answer "session restored — what next?"; webhook-style platforms set False so
-    # auto-resume finishes the work instead of asking nobody.
+    # A human can answer "session restored — what next?".
     # The startup auto-resume turn (``_schedule_resume_pending_sessions`` → the ``_is_resume_pending``
     # branch in ``_handle_message_with_agent``) reads this to pick its guidance: interactive platforms
     # (Telegram, Slack, Discord DMs, …) get "report the restore and ask what the user wants next";
@@ -3145,7 +3145,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             while True:
                 if stop_event is not None and stop_event.is_set():
                     return
-                if chat_id not in self._typing_paused and typing_pause_key(chat_id, metadata) not in self._typing_paused:
+                if not (self.typing_held(chat_id) or chat_id in self._typing_paused or typing_pause_key(chat_id, metadata) in self._typing_paused):
                     try:  # asyncio.timeout: 3.11's wait_for swallows a same-tick cancel (stuck "typing")
                         async with asyncio.timeout(_send_typing_timeout):
                             await self.send_typing(chat_id, metadata=metadata)

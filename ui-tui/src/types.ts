@@ -129,6 +129,10 @@ export interface ConfirmReq {
   detail?: string
   onCancel?: () => void
   onConfirm: () => void
+  /** Escape and Ctrl+C, where closing the prompt is not the same as the answer Cancel gives. */
+  onDismiss?: () => void
+  /** Confirm opens the page where the person decides. That alone decides nothing, so it is the default. */
+  opensPage?: boolean
   /** The server request this answers, so its withdrawal closes the prompt. */
   requestId?: string
   title: string

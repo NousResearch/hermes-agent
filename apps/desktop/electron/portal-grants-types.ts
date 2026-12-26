@@ -21,5 +21,8 @@ export interface PortalGrantApproval {
   requestId: string
 }
 
+/** `other-portal`: the request is on a Portal this app does not use, so nothing was opened. */
+export type PortalGrantPage = 'opened' | 'other-portal'
+
 /** `signed-out`: this app has no Portal login that may answer, so the person answers in the browser. */
 export type PortalGrantRead = { kind: 'request'; request: PortalGrantRequest } | { kind: 'signed-out' }

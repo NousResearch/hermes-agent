@@ -1,7 +1,7 @@
 import type { Translations } from './types'
 
 export const enConnectorCard: Translations['connectors'] = {
-  title: 'Connect your apps',
+  title: 'Connect apps',
   connect: 'Connect',
   skip: 'Not now',
   skipRemaining: 'Skip remaining',
@@ -32,7 +32,7 @@ export const enConnectorCard: Translations['connectors'] = {
   setupCancel: 'Cancel',
   authorizedToolsUnavailable: 'Authorized. Tools unavailable.',
   required: 'Required',
-  namedAccount: (app: string, alias: string) => `Hermes named this ${app} account ${alias}.`,
+  namedAccount: (_app: string, alias: string) => `Saved as ${alias}`,
   renameAccount: 'Rename',
   directory: {
     suggested: 'Suggested',
@@ -47,9 +47,8 @@ export const enConnectorCard: Translations['connectors'] = {
     account: 'Account',
     allow: 'Allow',
     review: 'Review in Nous Portal',
-    connectFirst: app => `Connect your ${app}? Then choose what this agent may use.`,
-    asks: (agent, access) => `${agent} asks for ${access}`,
-    answered: 'Already answered.',
-    failed: "Couldn't save the access"
+    answered: 'Answered',
+    otherPortal: address => `Different Portal. Open only if you trust ${address}`,
+    failed: "Couldn't save. Try again."
   }
 }

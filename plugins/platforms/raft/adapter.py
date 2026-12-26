@@ -309,6 +309,8 @@ def _error_response(error: str, status: int) -> web.Response:
 class RaftAdapter(BasePlatformAdapter):
     """Local HTTP endpoint for Raft channel bridge delivery."""
 
+    reaches_person = False  # ``send`` delivers nothing: the agent answers through the raft CLI
+
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform("raft"))
         extra = config.extra or {}

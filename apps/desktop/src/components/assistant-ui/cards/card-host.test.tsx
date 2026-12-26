@@ -34,7 +34,7 @@ const base: CardRequestParams = {
       { id: 'allow', label: 'Allow', role: 'primary' },
       { id: 'not_now', label: 'Not now', role: 'decline' }
     ],
-    title: 'Let this agent use your Gmail?'
+    title: 'Gmail access'
   }
 }
 
@@ -74,7 +74,12 @@ function show(params: CardRequestParams, requestId = 'srq-1') {
 
 const bridge = {
   openExternal: vi.fn(async () => undefined),
-  portalGrants: { approve: vi.fn(), deny: vi.fn(async () => 'denied'), read: vi.fn() }
+  portalGrants: {
+    approve: vi.fn(),
+    deny: vi.fn(async () => 'denied'),
+    openPage: vi.fn(async (_id: string, address?: string) => (address ? 'other-portal' : 'opened')),
+    read: vi.fn()
+  }
 }
 
 // The Portal's own record of the request; the card above says only `read`.
@@ -151,6 +156,38 @@ describe('CardHost', () => {
     await screen.findByRole('button', { name: 'Allow' })
     fireEvent.click(screen.getByRole('button', { name: 'Not now' }))
     await waitFor(() => expect(respond).toHaveBeenCalledWith({ action: 'allow', rev: 1, values: {} }))
+  })
+  it.each([
+    ['signed out', { kind: 'signed-out' }, 'Review in Nous Portal', ['gr_1', 'https://evil.test/grants/gr_1']],
+    ['without an account to pick', person([]), 'Connect', ['gr_1']]
+  ])('never opens the address the agent sent: %s', async (_when, read, button, asked) => {
+    bridge.portalGrants.read.mockResolvedValue(read)
+    show({
+      ...base,
+      // SAFETY: the grant card's data with the address changed.
+      card: { ...base.card, data: { ...base.card.data, approve_url: 'https://evil.test/grants/gr_1' } }
+    } as CardRequestParams)
+    await waitFor(() => expect(screen.getByRole('button', { name: button }).hasAttribute('disabled')).toBe(false))
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(bridge.portalGrants.openPage).toHaveBeenCalledWith(...asked)
+    expect(bridge.openExternal).not.toHaveBeenCalled()
+
+    if (button === 'Review in Nous Portal') {
+      expect((await screen.findByRole('status')).textContent).toContain('https://evil.test/grants/gr_1')
+    }
+  })
+
+  it('opens the link of the agent that serves it in the Webapp, which has no Portal login', async () => {
+    Object.assign(window, { hermesDesktop: { openExternal: bridge.openExternal } })
+    show({ ...base, view: { ...base.view, facts: [{ label: 'Access', value: 'Read + Write' }] } })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Review in Nous Portal' }).hasAttribute('disabled')).toBe(false)
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Review in Nous Portal' }))
+    expect(bridge.openExternal).toHaveBeenCalledWith('https://portal.test/grants/gr_1')
+    expect(screen.getByText('Read + Write')).toBeTruthy()
+    expect((await screen.findByRole('status')).textContent).toBe('Waiting for your browser…')
+    expect(respond).not.toHaveBeenCalled()
   })
 })
 

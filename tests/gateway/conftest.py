@@ -321,7 +321,7 @@ def _ensure_discord_mock() -> None:
     )
     discord_mod.ButtonStyle = SimpleNamespace(
         success=1, primary=2, secondary=2, danger=3,
-        green=1, grey=2, blurple=2, red=3,
+        green=1, grey=2, blurple=2, red=3, link=5,
     )
     discord_mod.Color = SimpleNamespace(
         orange=lambda: 1, green=lambda: 2, blue=lambda: 3,

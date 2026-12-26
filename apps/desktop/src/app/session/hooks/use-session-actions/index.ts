@@ -1943,7 +1943,7 @@ export function useSessionActions({
         const completed = () => turnSettledSinceAnyView(resumed.session_id, settleWatermark)
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
-          previousMessages: viewMessagesWithPending, retries: options?.authoritativeSnapshot ? 2 : 0,
+          previousMessages: viewMessagesWithPending, retries: 2,
           retryDelayMs: 100, shouldContinue: isCurrentResume, watchWindow
         })
         if (reread.page) {

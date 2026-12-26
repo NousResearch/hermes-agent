@@ -208,3 +208,47 @@ def test_housekeeping_factory_silent_on_no_runner(monkeypatch, caplog):
     assert not [rec for rec in caplog.records if "housekeeping" in rec.getMessage().lower()], \
         "no-runner fallback is the documented quiet case and must not warn"
     pool.shutdown(wait=False)
+
+
+@pytest.mark.parametrize("bad_width", [0, -1, None, False, "", "lots", 3.5])
+def test_housekeeping_factory_warns_on_invalid_width(monkeypatch, caplog, bad_width):
+    # A present-but-invalid width (falsy, wrong type, or <1) is invalid config, not an
+    # intentional default: it must warn and fall back, never silently become 4 (round-4 nano).
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    class _Cfg:
+        housekeeping_max_workers = bad_width
+
+    class _Runner:
+        config = _Cfg()
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: _Runner())
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    assert any("housekeeping_max_workers" in rec.getMessage() for rec in caplog.records), \
+        f"invalid width {bad_width!r} must warn, not silently default"
+    pool.shutdown(wait=False)
+
+
+def test_housekeeping_factory_silent_when_knob_unset(monkeypatch, caplog):
+    # Config present but knob intentionally absent -> documented quiet default (not a failure).
+    import logging
+    import gateway.run as run_mod
+    from gateway.turn_setup_io import _housekeeping_executor_factory
+
+    class _CfgNoKnob:
+        pass  # no housekeeping_max_workers attribute
+
+    class _Runner:
+        config = _CfgNoKnob()
+
+    monkeypatch.setattr(run_mod, "_gateway_runner_ref", lambda: _Runner())
+    with caplog.at_level(logging.WARNING, logger="gateway.turn_setup_io"):
+        pool = _housekeeping_executor_factory()
+    assert pool._max_workers == 4
+    assert not [rec for rec in caplog.records if "housekeeping" in rec.getMessage().lower()], \
+        "knob-unset default is intentional and must stay quiet"
+    pool.shutdown(wait=False)

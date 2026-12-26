@@ -25,18 +25,21 @@ def _housekeeping_executor_factory():
     runner = None
     try:
         from gateway.run import _gateway_runner_ref
-        runner = _gateway_runner_ref()
     except ImportError:
-        # Module not importable yet = intentional early-import / bare-test context: quiet
-        # default. Any OTHER exception here is unexpected (the factory only runs post-init)
-        # and must be observable, not silently folded into the no-runner path.
+        # Module not importable yet = intentional early-import / bare-test context: quiet.
         runner = None
-    except Exception:
-        logger.warning(
-            "housekeeping factory could not resolve the gateway runner ref; "
-            "falling back to width 4",
-            exc_info=True,
-        )
+    else:
+        # Module imported: resolve the runner. Any failure here is unexpected (the factory
+        # only runs post-init) and must be observable, not silently folded into no-runner.
+        try:
+            runner = _gateway_runner_ref()
+        except Exception:
+            logger.warning(
+                "housekeeping factory could not resolve the gateway runner ref; "
+                "falling back to width 4",
+                exc_info=True,
+            )
+            runner = None
     if runner is not None:
         # Runner is live: its config is authoritative. A missing/None config or an
         # unreadable width is a real misconfiguration — surface it instead of silently
@@ -49,14 +52,22 @@ def _housekeeping_executor_factory():
                 "pinning housekeeping pool to fallback width 4",
             )
         else:
-            try:
-                workers = max(1, int(getattr(cfg, "housekeeping_max_workers", 4) or 4))
-            except Exception:
+            # A missing sentinel (not a falsy default) so a present-but-falsy width
+            # (0/None/False/"") is treated as invalid config and warned, not silently
+            # defaulted. Upstream _coerce_int rejects these for real config; this catches
+            # hand-built configs and keeps every runner-present fallback observable.
+            _MISSING = object()
+            raw = getattr(cfg, "housekeeping_max_workers", _MISSING)
+            if raw is _MISSING:
+                workers = 4  # knob intentionally unset -> documented default, quiet
+            elif not isinstance(raw, int) or isinstance(raw, bool) or raw < 1:
                 logger.warning(
-                    "housekeeping_max_workers unreadable on live runner; pinning housekeeping pool "
-                    "to fallback width 4 — check the gateway config knob",
-                    exc_info=True,
+                    "housekeeping_max_workers=%r is not a positive integer; pinning housekeeping "
+                    "pool to fallback width 4 — check the gateway config knob",
+                    raw,
                 )
+            else:
+                workers = raw
     return ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hermes-gateway-hk")
 
 

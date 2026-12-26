@@ -855,7 +855,7 @@ gateway:
     interrupting_tail: ". Freagróidh mé do theachtaireacht go luath."
     slash_rejected: "⏳ Tá an gníomhaire ag rith — ní féidir `/{command}` a rith i lár seala. Fan leis an bhfreagra reatha nó `/stop` ar dtús."
     reject_goal: "Tá an gníomhaire ag rith — úsáid /goal status / pause / clear / wait i lár an reatha, nó /stop roimh sprioc nua a shocrú."
-    reject_loop: "Tá an gníomhaire ag rith — úsáid /loop status / pause / stop i lár an reatha, nó /stop roimh lúb nua a shocrú."
+    reject_loop: "Tá an gníomhaire ag rith. Fan go dtí go mbeidh an seal seo críochnaithe, nó úsáid /stop, roimh lúb nua a shocrú."
     draining_maintenance: "⏳ Tá an gníomhaire seo ag draenáil le haghaidh gníomh cothabhála agus ní ghlacann sé le sealanna nua faoi láthair. Beidh sé ar ais i gceann nóiméid — seol arís go luath le do thoil."
     compressing_history: "⏳ Tá stair an chomhrá fós á comhbhrú. Níor próiseáladh an teachtaireacht seo. Seol arís í i gceann tamaill, le do thoil."
     another_turn_running: "⏳ Tá seal eile fós ag rith ar an seisiún seo. Chun an traschríbhinn a chosaint, níor próiseáladh an teachtaireacht seo. Fan go gcríochnóidh an seal gníomhach, ansin seol arís í."

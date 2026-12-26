@@ -211,6 +211,8 @@ class GitHubSource(SkillSource):
         {"repo": "openai/skills", "path": "skills/.curated/"},
         {"repo": "openai/skills", "path": "skills/.system/"},
         {"repo": "anthropics/skills", "path": "skills/"},
+        # Adjacent directories contain evaluation fixtures. Index just the Hermes skill.
+        {"repo": "intel/dokimi", "path": "dokimi/data/skills/hermes-memory-review/SKILL.md"},
         {"repo": "huggingface/skills", "path": "skills/"},
         # NVIDIA-verified skills (CUDA-X, NeMo, cuOpt, ...), each with a signed skill.oms.sig
         # + governance card; `trusted` via tools/skills_guard.py::TRUSTED_REPOS.
@@ -432,20 +434,25 @@ class GitHubSource(SkillSource):
         cached = _cached_metas(cache_key)
         if cached is not None:
             return cached
-        resp = self._github_get(f"{_API}/{repo}/contents/{path.rstrip('/')}")
-        if resp is None or resp.status_code != 200:
-            return []
-        entries = resp.json()
-        if not isinstance(entries, list):
-            return []
+        prefix = path.rstrip("/")
+        if prefix.rsplit("/", 1)[-1] == "SKILL.md":
+            directories = [prefix.rpartition("/")[0]]
+        else:
+            resp = self._github_get(f"{_API}/{repo}/contents/{prefix}")
+            if resp is None or resp.status_code != 200:
+                return []
+            entries = resp.json()
+            if not isinstance(entries, list):
+                return []
+            directories = [
+                _skill_file_path(prefix, entry["name"]) for entry in entries
+                if entry.get("type") == "dir" and not entry["name"].startswith((".", "_"))
+            ]
         skills: list[SkillMeta] = []
         groupings = self._get_skillsh_groupings(repo)
-        prefix = path.rstrip("/")
-        for entry in entries:
-            if entry.get("type") != "dir" or entry["name"].startswith((".", "_")):
-                continue
-            dir_name = entry["name"]
-            meta = self.inspect(f"{repo}/{prefix}/{dir_name}" if prefix else f"{repo}/{dir_name}")
+        for directory in directories:
+            dir_name = directory.rsplit("/", 1)[-1]
+            meta = self.inspect(f"{repo}/{directory}")
             if meta:
                 category = (groupings and (groupings.get(meta.name) or groupings.get(dir_name))) or bucket
                 if category:

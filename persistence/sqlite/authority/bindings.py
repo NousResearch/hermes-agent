@@ -23,6 +23,7 @@ from persistence.authority.bindings import (
     SessionBinding,
 )
 from persistence.authority.vocabulary import OwnerRule
+from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import JsonValue, SessionId
 from session_rules.legacy_local import login_label
 
@@ -43,6 +44,38 @@ def _new_receipt(binding: NewSessionBinding) -> dict:
     if binding.lineage is not None:
         receipt["lineage"] = list(binding.lineage)
     return receipt
+
+
+def _api_binding_record(receipt: object) -> ApiBinding:
+    """Older API receipts omit the storage source and generation. Only hosted rooms need a member identity."""
+    if not isinstance(receipt, dict) or not isinstance(receipt.get("entry"), dict):
+        raise AuthorityRefusal("storage_unavailable")
+    if not all(isinstance(receipt.get(key), str) for key in ("profile_id", "session_id", "route")):
+        raise AuthorityRefusal("storage_unavailable")
+
+    source = receipt.get("storage_source", "api_server")
+    declared = receipt.get("declared_key")
+    if not isinstance(source, str) or (declared is not None and not isinstance(declared, str)):
+        raise AuthorityRefusal("storage_unavailable")
+
+    identity = receipt.get("room_identity")
+    if source == "bot_room" or identity is not None:
+        if not isinstance(identity, list) or len(identity) != 4 or not all(isinstance(part, str) for part in identity):
+            raise AuthorityRefusal("storage_unavailable")
+
+    # Keep decimal strings readable without silently turning true or 1.5 into generation 1.
+    generation = receipt.get("room_generation", 0)
+    if isinstance(generation, bool) or not isinstance(generation, (int, str)):
+        raise AuthorityRefusal("storage_unavailable")
+    try:
+        generation = int(generation)
+    except ValueError as exc:
+        raise AuthorityRefusal("storage_unavailable") from exc
+
+    return ApiBinding(
+        profile_id=receipt["profile_id"], session_id=SessionId(receipt["session_id"]), route=receipt["route"],
+        entry=receipt["entry"], declared_key=declared, storage_source=source,
+        room_identity=tuple(identity) if identity is not None else None, room_generation=generation)
 
 
 class SQLiteSessionBindingRepository:
@@ -144,15 +177,7 @@ class SQLiteSessionBindingRepository:
     def api_binding(self, session_id: SessionId) -> Optional[ApiBinding]:
         with refused():
             receipt = _binding_api.api_binding_receipt(self._store.holder(), session_id)
-        if receipt is None:
-            return None
-        identity = receipt.get("room_identity")
-        return ApiBinding(
-            profile_id=receipt["profile_id"], session_id=SessionId(receipt["session_id"]), route=receipt["route"],
-            entry=receipt["entry"], declared_key=receipt.get("declared_key"),
-            storage_source=receipt.get("storage_source", "api_server"),
-            room_identity=tuple(identity) if identity is not None else None,
-            room_generation=int(receipt.get("room_generation", 0)))
+        return _api_binding_record(receipt) if receipt is not None else None
 
     def declared_session(self, declared_key: str) -> Optional[SessionId]:
         with refused():

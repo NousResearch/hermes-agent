@@ -4127,7 +4127,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             "type": "message",
             "subtype": "file_share",
             "text": "",
-            "user": event.get("user_id") or file_obj.get("user", ""),
+            "user": event.get("user_id") or "",  # the file's owner is not who shared it here
             "channel": channel_id,
             "channel_type": "im" if channel_id.startswith("D") else "channel",
             "team": team_id,

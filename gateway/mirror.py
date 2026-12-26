@@ -36,18 +36,16 @@ def _origin_user_id(entry: dict) -> str:
 def mirror_to_session(
     platform: str, chat_id: str, message_text: str, source_label: str = "cli", thread_id: Optional[str] = None,
     user_id: Optional[str] = None, role: str = "assistant", session_id: Optional[str] = None,
+    display_metadata: Optional[dict] = None,
 ) -> bool:
     """Append a delivery-mirror message to the target session's SQLite transcript.
 
     Pass ``session_id`` when the caller already holds the exact session (e.g. the
     cron in_channel seed) to skip the origin scan, which drops the mirror when a bare
     target's room can't be told apart (no General/thread-1 and no flat session).
-    Text that is NOT the agent speaking (e.g. a cron brief) must pass
-    ``role="user"``: ``mirror`` metadata is dropped at the SQLite boundary, so an
-    assistant-role mirror replays as a real turn and yields assistant→assistant
-    pairs that break strict-alternation providers, while a user-role mirror
-    collapses safely via the consecutive-user merge.
-    Returns True if mirrored, False if no matching session or error. Never raises.
+    ``mirror`` and ``mirror_source`` (plus optional ``display_metadata``) are stored in
+    the row's ``display_metadata`` column for client presentation and never sent to LLM
+    providers. Returns True if mirrored, False if no matching session or error. Never raises.
 
     ``role`` defaults to ``"assistant"`` — correct for the interactive ``send_message`` mirror, where the
     mirrored text is the agent's own outgoing reply (a genuine assistant turn). See #2221.
@@ -61,10 +59,13 @@ def mirror_to_session(
                 platform, chat_id, thread_id, user_id,
             )
             return False
-        _append_to_sqlite(session_id, {
+        payload = {
             "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
             "mirror": True, "mirror_source": source_label,
-        })
+        }
+        if isinstance(display_metadata, dict) and display_metadata:
+            payload["display_metadata"] = display_metadata
+        _append_to_sqlite(session_id, payload)
         logger.debug("Mirror: wrote to session %s (from %s)", session_id, source_label)
         return True
     except Exception as e:
@@ -145,5 +146,18 @@ def _append_to_sqlite(session_id: str, message: dict) -> None:
     from persistence.conversation.messages import NewMessage
     from persistence_assembly import open_persistence, profile_scope
 
+    raw_meta = message.get("display_metadata")
+    meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+    if message.get("mirror"):
+        meta.setdefault("mirror", True)
+    if message.get("mirror_source"):
+        meta.setdefault("mirror_source", str(message["mirror_source"]))
     with open_persistence(profile_scope()) as store:
-        store.messages.append(session_id, NewMessage(role=message.get("role", "assistant"), content=message.get("content")))
+        store.messages.append(
+            session_id,
+            NewMessage(
+                role=message.get("role", "assistant"),
+                content=message.get("content"),
+                display_metadata=meta or None,
+            ),
+        )

@@ -1,5 +1,7 @@
 import type { SessionMessage } from '@/types/hermes'
 
+import { parseDisplayMetadata } from './text-coerce'
+
 export interface ScheduledReportContent {
   title: string
   body: string
@@ -22,7 +24,30 @@ export function legacyCronReport(text: string, hasAttachments = false): Schedule
 
 /** Failed runs and delegation batches remain diagnostics, not successful reports. */
 export function scheduledReportField(message: SessionMessage): { scheduledReport?: ScheduledReportContent } {
-  if (message.display_kind !== 'async_delegation_complete' || typeof message.content !== 'string') {
+  if (typeof message.content !== 'string') {
+    return {}
+  }
+
+  if (message.role === 'assistant') {
+    const meta = parseDisplayMetadata(message.display_metadata)
+
+    if (meta?.mirror_source === 'cron') {
+      if (!message.content.trim()) {
+        return {}
+      }
+
+      const rawTitle = typeof meta.cron_job_name === 'string' ? meta.cron_job_name.trim() : ''
+
+      return {
+        scheduledReport: {
+          title: rawTitle || 'Scheduled report',
+          body: message.content
+        }
+      }
+    }
+  }
+
+  if (message.display_kind !== 'async_delegation_complete') {
     return {}
   }
 

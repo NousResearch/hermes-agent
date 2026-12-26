@@ -30,7 +30,7 @@ import { parsePluginCard } from './plugin-card'
 import { legacyCronReport, scheduledReportField } from './scheduled-report'
 import { storedRendererId, storedRowId } from './stored-ids'
 import { storedSubmissionIds } from './submission-ids'
-import { textFromUnknown } from './text-coerce'
+import { parseDisplayMetadata, textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
@@ -312,22 +312,6 @@ function legacyNoticeField(message: SessionMessage, content: unknown): Pick<Chat
     LEGACY_PROCESS_NOTICE_RE.test(displayContentForMessage(message.role, content).trim())
     ? { legacyProcessNotice: true }
     : {}
-}
-
-// A remote backend older than this app serves display_metadata as raw JSON text,
-// and `in` throws on a primitive — which used to fail the whole session resume.
-function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): null | Record<string, unknown> {
-  let parsed: unknown = metadata
-
-  if (typeof parsed === 'string') {
-    try {
-      parsed = JSON.parse(parsed)
-    } catch {
-      return null
-    }
-  }
-
-  return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
@@ -732,7 +716,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
   /** A row drawn on its own: assistant output goes on with the reply, anything else stands between. */
   const drawnRow = (bubble: ChatMessage) => {
-    if (bubble.role === 'assistant') {
+    if (bubble.role === 'assistant' && !bubble.scheduledReport) {
       wentOn(bubble)
     } else {
       stoppedBubble = null
@@ -760,6 +744,34 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     if (bubble.interrupted) {
       stoppedBubble = bubble
     }
+  }
+
+  const tryFoldIntoActiveAssistant = (
+    message: SessionMessage,
+    parts: ChatMessagePart[],
+    durableComplete: boolean | undefined
+  ): boolean => {
+    const activeAssistant =
+      activeAssistantIndex !== null && result[activeAssistantIndex]?.role === 'assistant'
+        ? result[activeAssistantIndex]
+        : null
+
+    const currentHasToolCall = parts.some(part => part.type === 'tool-call')
+    const activeHasToolCall = Boolean(activeAssistant?.parts.some(part => part.type === 'tool-call'))
+
+    if (!activeAssistant || (!currentHasToolCall && !activeHasToolCall)) {
+      return false
+    }
+
+    foldContinuing(activeAssistant, message, parts, durableComplete)
+    activeAssistant.timestamp = earliestTimestamp(
+      activeAssistant.timestamp,
+      message.timestamp,
+      ...parts.map(part => part.timestamp)
+    )
+    absorbRows(activeAssistant, 1)
+
+    return true
   }
 
   const appendPartsToActiveAssistant = (parts: ChatMessagePart[], timestamp?: number): boolean => {
@@ -963,10 +975,12 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     let pendingAbsorbedRows = 0
     let foldedId: string | undefined
+    const scheduledReport = scheduledReportField(message)
+    const isAssistantScheduledReport = displayRole === 'assistant' && Boolean(scheduledReport.scheduledReport)
 
-    // A machine notice stored as an assistant row (the failed-turn boundary) is
-    // Hermes speaking: it must not join the tool-call reply it follows.
-    if (displayRole === 'assistant') {
+    // A machine notice or mirrored cron report stored as an assistant row must
+    // stay its own message and never join the tool-call reply it follows.
+    if (displayRole === 'assistant' && !isAssistantScheduledReport) {
       if (pendingToolParts.length) {
         if (!appendPartsToActiveAssistant(pendingToolParts, message.timestamp ?? pendingToolTimestamp)) {
           parts.unshift(...pendingToolParts)
@@ -977,23 +991,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         clearPendingTools()
       }
 
-      const activeAssistant =
-        activeAssistantIndex !== null && result[activeAssistantIndex]?.role === 'assistant'
-          ? result[activeAssistantIndex]
-          : null
-
-      const currentHasToolCall = parts.some(part => part.type === 'tool-call')
-      const activeHasToolCall = Boolean(activeAssistant?.parts.some(part => part.type === 'tool-call'))
-
-      if (activeAssistant && (currentHasToolCall || activeHasToolCall)) {
-        foldContinuing(activeAssistant, message, parts, durableComplete)
-        activeAssistant.timestamp = earliestTimestamp(
-          activeAssistant.timestamp,
-          message.timestamp,
-          ...parts.map(part => part.timestamp)
-        )
-        absorbRows(activeAssistant, 1)
-
+      if (tryFoldIntoActiveAssistant(message, parts, durableComplete)) {
         return
       }
     } else {
@@ -1019,7 +1017,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
       ...asyncResultField(message, content),
       ...legacyNoticeField(message, content),
-      ...scheduledReportField(message),
+      ...scheduledReport,
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
@@ -1035,7 +1033,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...contentRefused
     })
 
-    activeAssistantIndex = message.role === 'assistant' ? result.length - 1 : null
+    activeAssistantIndex = message.role === 'assistant' && !isAssistantScheduledReport ? result.length - 1 : null
     drawnRow(result[result.length - 1])
   })
   flushPendingTools(messages.length)

@@ -338,7 +338,7 @@ async def test_a_resend_whose_raw_payload_changed_conflicts_even_when_its_prompt
             retry = await _post_webhook(client, {"action": "opened", "detail": detail}, delivery_id)
             assert (retry.status, (await retry.json())["status"]) == (200, "duplicate")
         changed = await _post_webhook(client, {"action": "opened", "detail": "handle two"}, "d-1")
-        assert changed.status == 503
+        assert changed.status == 409
         rows = raw_holder(authority.persistence)._read_all("SELECT request_id, payload_json FROM session_admissions")
     assert sorted((row["request_id"], json.loads(row["payload_json"])["text"]) for row in rows) == [
         ("d-1", "handle one"), ("d-2", "")]
@@ -362,7 +362,7 @@ async def test_rewritten_webhook_delivery_retries_to_its_receipt_and_a_changed_o
         assert (await _post_webhook(client, "please rewrite", "d-1")).status == 202
         retry = await _post_webhook(client, "please rewrite", "d-1")
         assert (retry.status, (await retry.json())["status"]) == (200, "duplicate")
-        assert (await _post_webhook(client, "please rewrite it twice", "d-1")).status == 503
+        assert (await _post_webhook(client, "please rewrite it twice", "d-1")).status == 409
         rows = raw_holder(authority.persistence)._read_all("SELECT payload_json FROM session_admissions")
     assert [json.loads(row["payload_json"])["text"] for row in rows] == ["rewritten"]
     assert fired == ["d-1"]
@@ -390,7 +390,7 @@ async def test_a_webhook_row_committed_before_the_fingerprint_retries_exactly_an
         _rewriting_hook(fired)  # the plugin arrives with the upgrade
         retry = await _post_webhook(client, "please rewrite", "d-old")
         assert (retry.status, (await retry.json())["status"]) == (200, "duplicate")
-        assert (await _post_webhook(client, "please rewrite it twice", "d-old")).status == 503
+        assert (await _post_webhook(client, "please rewrite it twice", "d-old")).status == 409
         [row] = raw_holder(authority.persistence)._read_all("SELECT target_session_id, payload_json FROM session_admissions")
         assert "ingress_sha256" not in json.loads(row["payload_json"])["native_text_v1"]
 

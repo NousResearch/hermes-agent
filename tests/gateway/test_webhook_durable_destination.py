@@ -257,7 +257,7 @@ async def test_exact_legacy_webhook_retry_keeps_receipt_without_inference():
         adapter._seen_deliveries.clear()
         changed = json.dumps({'text': 'changed'}).encode()
         headers = standard_webhook_headers('owned-secret', 'legacy-one', changed)
-        assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 503
+        assert (await client.post('/webhooks/fixture', data=changed, headers=headers)).status == 409
 
 
 @pytest.mark.asyncio
@@ -299,3 +299,52 @@ async def test_fenced_webhook_retry_only_observes_existing_receipt(fence):
         assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 503
         assert len(raw_holder(authority.persistence)._read_all('SELECT admission_id FROM session_admissions')) == 1
         assert schedules == []
+
+
+@pytest.mark.asyncio
+async def test_admission_conflict_is_refused_as_permanent_not_retryable():
+    """A delivery the ledger already holds with other content (here the route's prompt was edited
+    after it was admitted) conflicts on every resend, so it is answered 409, not a 503 that tells
+    a sender to retry it forever (#170925). A new delivery on the edited route is still admitted."""
+    config = PlatformConfig(enabled=True, extra={'secret': 'owned-secret', 'routes': {
+        'fixture': {'prompt': '{text}', 'deliver': 'log'}}})
+    adapter = WebhookAdapter(config)
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = json.dumps({'text': 'wake'}).encode()
+        headers = standard_webhook_headers('owned-secret', 'conflict-one', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
+        adapter._routes['fixture'] = {**adapter._routes['fixture'], 'prompt': 'edited: {text}'}
+        for _ in range(2):
+            adapter._seen_deliveries.clear()
+            resent = await client.post('/webhooks/fixture', data=body, headers=headers)
+            assert resent.status == 409, await resent.text()
+            assert resent.headers.get('webhook-delivery') == 'abort-message'
+        fresh = standard_webhook_headers('owned-secret', 'conflict-two', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=fresh)).status == 202
+
+
+@pytest.mark.asyncio
+async def test_coalesced_admission_conflict_releases_the_delivery_id():
+    """A coalesced flush that hits admission_conflict releases its delivery id, as a failed admission
+    does, so a resend inside the idempotency window is not answered duplicate with nothing admitted."""
+    from tests.waiting import async_wait_until
+    config = PlatformConfig(enabled=True, extra={'secret': 'owned-secret', 'routes': {
+        'fixture': {'prompt': '{text}', 'deliver': 'log'}}})
+    adapter = WebhookAdapter(config)
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = json.dumps({'text': 'wake'}).encode()
+        headers = standard_webhook_headers('owned-secret', 'conflict-one', body)
+        assert (await client.post('/webhooks/fixture', data=body, headers=headers)).status == 202
+        adapter._routes['fixture'] = {**adapter._routes['fixture'], 'prompt': 'edited: {text}',
+                                      'coalesce': {'key': 'text', 'window_seconds': 0.05}}
+        adapter._seen_deliveries.clear()
+        resent = await client.post('/webhooks/fixture', data=body, headers=headers)
+        assert (resent.status, (await resent.json())['status']) == (202, 'coalesced')
+        await async_wait_until(lambda: not adapter._coalescer.pending and adapter._seen_deliveries == {},
+                               what='the conflicting delivery id released after the flush')

@@ -1,7 +1,7 @@
 name: live-status-bubble
 title: Live Status Bubble
 repo: https://github.com/sandstorm12/hermes-plugins
-sha: e25d0db2048eacc09ab3df9dcae356feb7952267
+sha: 131692ebadfaa37196da1fa149e159b287fd916a
 subdir: live-status-bubble
 description: >-
   A temporary Telegram status bubble: on each turn the plugin sends one message
@@ -17,7 +17,7 @@ maintainer: sandstorm12
 tier: community
 category: tools
 requires_hermes: ">=1.1.0"
-docs_url: https://github.com/sandstorm12/hermes-plugins/blob/e25d0db2048eacc09ab3df9dcae356feb7952267/live-status-bubble/README.md
+docs_url: https://github.com/sandstorm12/hermes-plugins/blob/131692ebadfaa37196da1fa149e159b287fd916a/live-status-bubble/README.md
 version: "0.2.0"
 capabilities:
   provides_hooks: [agent_loop_stopped, on_session_end, on_session_finalize, on_stream_delta, on_tool_start, pre_llm_call]

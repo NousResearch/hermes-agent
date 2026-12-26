@@ -15,6 +15,7 @@ import difflib
 import hashlib
 import json
 import logging
+import ntpath
 import secrets
 import time
 from abc import ABC, abstractmethod
@@ -40,6 +41,39 @@ from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v
 from tools.builtin.files import native as _native_io
 
 logger = logging.getLogger(__name__)
+
+
+def _windows_native_path(cwd: str, path: str) -> Optional[str]:
+    """Windows spelling of *path* for the in-process file tools, or None when only the shell resolves it.
+
+    ``/c/Users/x`` (Git-Bash drive path) becomes ``C:\\\\Users\\\\x``; drive paths, UNC paths and
+    forward-slash Windows paths pass through; a relative path is joined to *cwd* (itself translated
+    when it is an MSYS drive path). A rooted MSYS path (``/usr``, ``/tmp``, ``/dev``) has no on-disk
+    location this process can name - the Git installation owns it - so it returns None and the
+    caller takes the shell path, exactly as every file tool did on Windows before."""
+    if not path:
+        return None
+    if path.startswith("//"):
+        win = path  # forward-slash UNC: a Windows spelling, not an MSYS drive path
+    elif path.startswith("/"):
+        win = msys_drive_to_windows(path)
+        if win == path:
+            return None
+    else:
+        win = path
+    drive, rest = ntpath.splitdrive(win)
+    if drive:
+        return win if ntpath.isabs(win) or rest[:1] in ("\\", "/") else None
+    if ntpath.isabs(win):
+        return win
+    if not cwd:
+        return None
+    base = cwd
+    if base.startswith("/") and not base.startswith("//"):
+        base = msys_drive_to_windows(base)
+        if base == cwd:
+            return None
+    return ntpath.join(base, win)
 
 # --- Binary-content identification -------------------------------------------
 
@@ -268,18 +302,35 @@ class Shell:
             getattr(self.env, "host_cwd_mount", None) or "/workspace",
         )
 
+    def _native_file_read_flag(self) -> bool:
+        """The ``HERMES_NATIVE_FILE_READ`` switch: off only for its documented false spellings."""
+        flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
+        return flag not in ("0", "false", "no", "off")
+
     def native_read_enabled(self) -> bool:
         """Whether ``read_file`` and ``search_files`` may bypass the shell: only POSIX + a backend whose
         files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
         Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
-        flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-        if flag in ("0", "false", "no", "off"):
-            return False
-        return sys.platform != "win32" and self.host_fs
+        return self._native_file_read_flag() and sys.platform != "win32" and self.host_fs
 
-    def native_path(self, path: str) -> str:
-        """``path`` resolved the way the shell resolves it: against the live backend cwd."""
+    def file_fast_path_enabled(self) -> bool:
+        """Whether the read/write/edit file tools may use the in-process path.
+
+        On Windows the files are still the host's own (``host_fs``) and the tools' Git-Bash-style
+        paths have a native spelling whenever :meth:`native_path` can translate them (``/c/...``
+        to ``C:\\...``, drive paths, UNC, relative to a translatable cwd). Only the shell knows where
+        the MSYS root (``/usr``, ``/tmp``) lives on disk, so those paths keep the shell path;
+        ``HERMES_NATIVE_FILE_READ=0`` turns the whole fast path off."""
+        return self.host_fs and self._native_file_read_flag()
+
+    def native_path(self, path: str) -> Optional[str]:
+        """``path`` resolved the way the shell resolves it: against the live backend cwd.
+
+        On Windows the result is a real Windows path, or ``None`` when only the shell can resolve
+        it (an MSYS-root path such as ``/usr/...``, a relative path under an untranslatable cwd)."""
+        if sys.platform == "win32":
+            return _windows_native_path(self.cwd, path)
         return path if os.path.isabs(path) else os.path.join(self.cwd, path)
 
     def session_cwd_usable(self) -> tuple[str, bool]:
@@ -575,7 +626,7 @@ class ShellFileOperations(FileOperations):
         """The file's bytes exactly, for the edit paths that write back every line they did not touch.
 
         The text transport cannot carry them: it decodes with errors="replace", so a byte UTF-8 cannot
-        decode comes back as U+FFFD and the edit then persists it. A native read on the local POSIX host,
+        decode comes back as U+FFFD and the edit then persists it. A native read on the host,
         else base64 over the transport; ``(None, result)`` hands back the failed shell read for the
         caller's message. Only a regular file gets a native open (a FIFO would block this thread); the
         rest take the shell path and its timeout, as before. Past *max_bytes* the read is refused, and
@@ -584,10 +635,9 @@ class ShellFileOperations(FileOperations):
         too_large = None if max_bytes is None else _TooLarge(
             stdout=f"{path}: file is too large (over {max_bytes:,} bytes); read a range with offset/limit",
             exit_code=1)
-        if self._native_read_enabled():
+        full = self._native_path(path) if self._native_read_enabled() else None
+        if full is not None:
             import stat as _stat
-            full = path if os.path.isabs(path) else os.path.join(
-                self.shell.cwd, path)
             try:
                 # One lookup, not two: a stat-then-open pair can have the path swapped for a FIFO in
                 # between, and that open blocks this thread forever (no backend timeout covers it).
@@ -803,10 +853,11 @@ class ShellFileOperations(FileOperations):
         gives umask-default perms instead of mktemp's 0600 — not ``$(umask)``
         arithmetic (zsh parses leading-zero constants as decimal), quoted so zsh
         doesn't =word-expand. ``trap ... EXIT`` removes the temp on every failure.
-        The local POSIX backend does the same in-process (``tools.builtin.files.native``).
+        The host backend does the same in-process (``tools.builtin.files.native``).
         """
-        if self._native_read_enabled():
-            error = _native_io.atomic_write(self._native_path(path), content.encode("utf-8", "surrogateescape"))
+        full = self._native_path(path) if self._native_read_enabled() else None
+        if full is not None:
+            error = _native_io.atomic_write(full, content.encode("utf-8", "surrogateescape"))
             return ExecuteResult(stdout=error or "", exit_code=1 if error else 0)
         q_path = self._escape_shell_arg(path)
         q_parent = self._escape_shell_arg(os.path.dirname(path) or ".")
@@ -1049,8 +1100,9 @@ class ShellFileOperations(FileOperations):
         One shell round-trip answers every question the read needs (existence, size,
         binary sample, page, line count, trailing newline; see ``_read_probe_cmd``).
         An unparseable reply falls back to ``_read_file_sequential`` (one probe per
-        question), so an exotic shell can never do worse than before. On a local
-        POSIX environment the read never touches the shell (``_read_file_native``).
+        question), so an exotic shell can never do worse than before. On a host backend whose paths
+        the process can resolve (local POSIX, Windows with a native spelling) the read never touches
+        the shell (``_read_file_native``).
         """
         path = self._expand_path(path)  # before shell escaping: ~ doesn't expand in quotes
         offset, limit = normalize_read_pagination(offset, limit)
@@ -1134,9 +1186,9 @@ class ShellFileOperations(FileOperations):
             file_size=file_size, file_ends_with_newline=file_ends_with_newline)
 
     def _native_read_enabled(self) -> bool:
-        return self.shell.native_read_enabled()
+        return self.shell.file_fast_path_enabled()
 
-    def _native_path(self, path: str) -> str:
+    def _native_path(self, path: str) -> Optional[str]:
         return self.shell.native_path(path)
 
     @staticmethod
@@ -1174,8 +1226,9 @@ class ShellFileOperations(FileOperations):
         means that tail could not be read here."""
         import stat as _stat
 
-        full = path if os.path.isabs(path) else os.path.join(
-            self.shell.cwd, path)
+        full = self._native_path(path)
+        if full is None:  # the shell is the only one that can resolve this spelling
+            return self._read_file_sequential(path, offset, limit)
         try:
             st = os.stat(full)
         except (FileNotFoundError, NotADirectoryError):
@@ -1253,7 +1306,11 @@ class ShellFileOperations(FileOperations):
             # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
             page.append(bytes(kept) + b"\n")
 
-        read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
+        # The shell transport reads through ``Popen(text=True)``, whose universal newlines translate
+        # CRLF/CR to LF; the native path must return the same text (models and tests treat ``read_file``
+        # output as LF, and a stray ``\r`` also breaks the line-budget/clamp accounting).
+        text = b"".join(page).decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        read_output = _strip_terminal_fence_leaks(text)
         result = self._assemble_read_result(
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
@@ -1666,7 +1723,8 @@ class ShellFileOperations(FileOperations):
         else:
             body_mode = None
 
-        native = _native_io.probe(self._native_path(path), body_mode == "cat") if self._native_read_enabled() else None
+        probe_path = self._native_path(path) if self._native_read_enabled() else None
+        native = _native_io.probe(probe_path, body_mode == "cat") if probe_path is not None else None
         if native is not None:
             has_bom, raw = native
             # Decoded as the shell transport decodes (errors="replace"): same pre_content either way.
@@ -1739,7 +1797,8 @@ class ShellFileOperations(FileOperations):
         The explicit flag saves the model a confirming re-read; a mismatch is a hard
         error. ``verified`` is None when the hash could not be taken."""
         try:
-            disk_sha = _native_io.sha256_of(self._native_path(path)) if self._native_read_enabled() else None
+            sha_path = self._native_path(path) if self._native_read_enabled() else None
+            disk_sha = _native_io.sha256_of(sha_path) if sha_path is not None else None
             hash_result = None if disk_sha else self._exec(f"sha256sum {self._escape_shell_arg(path)} 2>/dev/null")
             if hash_result is not None and hash_result.exit_code == 0 and hash_result.stdout.strip():
                 disk_sha = hash_result.stdout.strip().split()[0]

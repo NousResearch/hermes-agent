@@ -9,14 +9,16 @@ Authenticating moves the caller onto the token's 5,000/hour budget.
 Credential ladder: GITHUB_TOKEN, then GH_TOKEN, then ``gh auth token`` (the
 gh CLI's own login — the only rung most desktop users have, since a
 GUI-launched app inherits a minimal environment; its answer is cached per
-process so the check never spawns gh more than once), then anonymous. A
-token GitHub rejects (401) drops that request to anonymous. The token itself
+process so the check never spawns gh more than once, and only its token-shaped
+line counts), then anonymous. A token GitHub rejects (401) drops that request to
+anonymous. The token itself
 never reaches a log line or an error string.
 """
 from __future__ import annotations
 
 import logging
 import os
+import re
 import subprocess
 import time
 import urllib.error
@@ -26,6 +28,11 @@ logger = logging.getLogger(__name__)
 
 GITHUB_TOKEN_ENV_VARS = ("GITHUB_TOKEN", "GH_TOKEN")
 _GH_CLI_TIMEOUT_SECONDS = 3
+# Prefixed tokens (ghp_/gho_/ghu_/ghs_/ghr_), fine-grained PATs (github_pat_) and the
+# 40-hex tokens issued before the prefixes. Anything else in a gh capture is wrapper output.
+# Past the prefix the body is opaque (stateless ``ghs_APPID_JWT`` installation tokens carry
+# ``.``/``-``/``_`` and run ~520 chars), so only header-safe printable ASCII is required.
+_GITHUB_TOKEN_SHAPE = re.compile(r"(?:gh[a-z]|github_pat)_[\x21-\x7e]{20,}|[0-9a-f]{40}")
 _gh_cli_cache: Optional[str] = None
 _gh_cli_probed = False
 
@@ -54,9 +61,25 @@ def _gh_cli_token() -> Optional[str]:
     except (OSError, subprocess.SubprocessError) as exc:
         logger.debug("gh CLI token lookup unavailable: %s", exc)
         return None
-    token = result.stdout.strip() if result.returncode == 0 else ""
-    _gh_cli_cache = token or None
+    _gh_cli_cache = token_from_gh_output(result.stdout) if result.returncode == 0 else None
     return _gh_cli_cache
+
+
+def token_from_gh_output(stdout: str) -> Optional[str]:
+    """The GitHub token in a ``gh auth token`` capture, or None when it holds none.
+
+    A PATH wrapper around gh (mise/asdf shims, corporate hooks) can print its own
+    lines around gh's answer, and a newline inside the credential makes every
+    Authorization header built from it invalid (#138444). Only a line shaped like a
+    GitHub token is the credential; the last one wins, since an exec'ing wrapper
+    leaves gh's own answer last.
+    """
+    for line in reversed((stdout or "").splitlines()):
+        if _GITHUB_TOKEN_SHAPE.fullmatch(line.strip()):
+            return line.strip()
+    if (stdout or "").strip():
+        logger.debug("gh auth token output held no GitHub-shaped token; ignoring it")
+    return None
 
 
 def github_token() -> Optional[str]:

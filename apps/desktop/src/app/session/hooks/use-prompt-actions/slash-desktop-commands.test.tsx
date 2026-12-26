@@ -671,6 +671,133 @@ describe('folded command names', () => {
     expect($petGenInput.get()).toBe('a cyber fox')
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
+
+  it('disables the active pet on /pet off without calling slash.exec', async () => {
+    const { $petInfo, setPetInfo } = await import('@/store/pet')
+    const { resetPetGallery } = await import('@/store/pet-gallery')
+    resetPetGallery()
+    setPetInfo({ enabled: true, slug: 'boba', displayName: 'Boba' })
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+
+    const requestGateway = gateway(method => {
+      if (method === 'pet.disable') {
+        return { ok: true }
+      }
+      if (method === 'pet.info.meta' || method === 'pet.info') {
+        return { enabled: false }
+      }
+
+      return undefined
+    })
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/pet off')
+
+    expect(callsOf(requestGateway, 'pet.disable')).toHaveLength(1)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect($petInfo.get().enabled).toBe(false)
+    expect(renderedText(handle)).toContain('pet hidden')
+    resetPetGallery()
+  })
+
+  it('toggles the pet on bare /pet and /pet toggle using local gallery state', async () => {
+    const { $petInfo, setPetInfo } = await import('@/store/pet')
+    const { resetPetGallery } = await import('@/store/pet-gallery')
+    resetPetGallery()
+    setPetInfo({ enabled: false })
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+
+    const requestGateway = gateway(method => {
+      if (method === 'pet.gallery') {
+        return {
+          enabled: false,
+          active: 'boba',
+          pets: [{ slug: 'boba', displayName: 'Boba', installed: true }]
+        }
+      }
+      if (method === 'pet.select') {
+        return { ok: true, slug: 'boba', displayName: 'Boba' }
+      }
+      if (method === 'pet.disable') {
+        return { ok: true }
+      }
+      if (method === 'pet.info.meta' || method === 'pet.info') {
+        return {
+          enabled: true,
+          slug: 'boba',
+          displayName: 'Boba',
+          scale: 0.33,
+          spritesheetBase64: 'x',
+          spritesheetRevision: '1:1'
+        }
+      }
+
+      return undefined
+    })
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/pet')
+    expect(callsOf(requestGateway, 'pet.select')).toEqual([expect.objectContaining({ slug: 'boba' })])
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain('pet on (Boba)')
+
+    await handle.submitText('/pet toggle')
+    expect(callsOf(requestGateway, 'pet.disable')).toHaveLength(1)
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain('pet hidden')
+
+    setPetInfo({ enabled: false })
+    resetPetGallery()
+  })
+
+  it('adopts a known slug on /pet <slug> and rejects an unknown slug without calling pet.select', async () => {
+    const { setPetInfo } = await import('@/store/pet')
+    const { resetPetGallery } = await import('@/store/pet-gallery')
+    resetPetGallery()
+    setPetInfo({ enabled: false })
+    rememberDesktopCommandsCatalog(FOLDED_CATALOG, RUNTIME_SESSION_ID)
+
+    const requestGateway = gateway((method, params) => {
+      if (method === 'pet.gallery') {
+        expect(params).toEqual(expect.objectContaining({ localOnly: true }))
+
+        return {
+          enabled: false,
+          active: '',
+          pets: [{ slug: 'boba', displayName: 'Boba', installed: true }]
+        }
+      }
+      if (method === 'pet.select') {
+        return { ok: true, slug: 'boba', displayName: 'Boba' }
+      }
+      if (method === 'pet.info.meta' || method === 'pet.info') {
+        return {
+          enabled: true,
+          slug: 'boba',
+          displayName: 'Boba',
+          scale: 0.33,
+          spritesheetBase64: 'x',
+          spritesheetRevision: '1:1'
+        }
+      }
+
+      return undefined
+    })
+    const handle = await mount(requestGateway)
+
+    await handle.submitText('/pet notapet')
+    expect(callsOf(requestGateway, 'pet.select')).toEqual([])
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain('Unknown pet "notapet"')
+
+    await handle.submitText('/pet boba')
+    expect(callsOf(requestGateway, 'pet.select')).toEqual([expect.objectContaining({ slug: 'boba' })])
+    expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
+    expect(renderedText(handle)).toContain('pet: Boba is out')
+
+    setPetInfo({ enabled: false })
+    resetPetGallery()
+  })
 })
 
 describe('/backup on the desktop', () => {

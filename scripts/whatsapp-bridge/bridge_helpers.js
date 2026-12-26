@@ -23,20 +23,38 @@ export function normalizeWhatsAppId(value) {
   return String(value).replace(/:\d+(?=@)/, '').replace(/:\d+$/, '');
 }
 
+// Carry an inner message but are not a new message to answer: an edit, a comment,
+// a status post, a picture that belongs to an event or a poll option.
+const UNPEELED_WRAPPERS = new Set([
+  'editedMessage', 'commentMessage', 'groupStatusMessage', 'groupStatusMessageV2',
+  'statusAddYours', 'eventCoverImage', 'pollCreationOptionImageMessage',
+]);
+
 function unwrapMessageEnvelopes(content) {
   let cur = content;
-  // Envelopes nest (ephemeral wrapping viewOnce wrapping the payload); peel
-  // until an inner message is reached so nested quotes resolve too.
+  // WhatsApp keeps adding wrappers (view-once, @group mention, animated sticker, HD copy),
+  // all shaped `{ message: <inner> }`: peel by shape, because a wrapper missing from a list
+  // reads as an empty message and is dropped. They nest; a decoded wrapper with nothing
+  // inside holds null and stays as it came.
   for (let i = 0; i < 8 && cur; i++) {
-    const next =
-      cur.ephemeralMessage?.message ??
-      cur.viewOnceMessage?.message ??
-      cur.viewOnceMessageV2?.message ??
-      cur.documentWithCaptionMessage?.message;
-    if (next === undefined) break;
-    cur = next;
+    const wrapper = Object.entries(cur).find(([key, value]) => (
+      value?.message && typeof value.message === 'object' && !UNPEELED_WRAPPERS.has(key)
+    ));
+    if (!wrapper) break;
+    cur = wrapper[1].message;
   }
   return cur;
+}
+
+// messageAssociation types whose child is a better copy of the parent's own photo or video:
+// HD_VIDEO_DUAL_UPLOAD, HD_IMAGE_DUAL_UPLOAD, HEVC_VIDEO_DUAL_UPLOAD.
+const SAME_MEDIA_ASSOCIATIONS = new Set([5, 10, 19]);
+
+/** Id of the message this one is only a higher-quality copy of, or null. */
+export function duplicateMediaParentId(msg) {
+  const association = msg?.message?.messageContextInfo?.messageAssociation
+    || getMessageContent(msg).messageContextInfo?.messageAssociation;
+  return SAME_MEDIA_ASSOCIATIONS.has(association?.associationType) ? association.parentMessageKey?.id || null : null;
 }
 
 export function getMessageContent(msg) {
@@ -267,7 +285,8 @@ function textFromQuotedMessage(quotedMessage) {
   if (content.documentMessage?.fileName) return `[Document: ${content.documentMessage.fileName}]`;
   if (content.locationMessage) return formatLocationText(content.locationMessage, false);
   if (content.contactMessage) return formatContactText(content.contactMessage);
-  if (content.pollCreationMessage) return formatPollText(content.pollCreationMessage);
+  const pollKey = pollCreationKey(content);
+  if (pollKey) return formatPollText(content[pollKey]);
   return '';
 }
 
@@ -278,6 +297,7 @@ function mediaExtForMime(mime, fallback) {
     'image/png': '.png',
     'image/webp': '.webp',
     'image/gif': '.gif',
+    'application/was': '.was', // animated (Lottie) sticker: a zip, not a picture
     'video/mp4': '.mp4',
     'video/quicktime': '.mov',
     'video/x-matroska': '.mkv',
@@ -336,6 +356,10 @@ function formatReactionText(reaction) {
   return `[Reaction: ${emoji}${target ? ` to ${target}` : ''}]`;
 }
 
+function pollCreationKey(content) {
+  return Object.keys(content).find(key => /^pollCreationMessage(V\d+)?$/.test(key) && content[key]);
+}
+
 function pollOptions(poll) {
   return (poll.options || [])
     .map(option => option.optionName || option.name)
@@ -378,6 +402,7 @@ export async function extractBridgeEvent({
 }) {
   const messageContent = getMessageContent(msg);
   const contextInfo = getContextInfo(messageContent);
+  const pollKey = pollCreationKey(messageContent);
   const mentionedIds = Array.from(new Set((contextInfo?.mentionedJid || []).map(normalizeWhatsAppId).filter(Boolean)));
   const quotedMessageId = contextInfo?.stanzaId || null;
   const quotedParticipant = normalizeWhatsAppId(contextInfo?.participant || '') || null;
@@ -430,7 +455,9 @@ export async function extractBridgeEvent({
   const saveMedia = async ({ mediaMessage, dir, prefix, fallbackExt, fileName: name, type }) => {
     if (!downloadMedia) return;
     try {
-      const buf = await downloadMedia(msg);
+      // Only the media the event describes: Baileys peels fewer wrappers than we do and finds
+      // no media in the rest.
+      const buf = await downloadMedia({ key: msg.key, message: { [nativeType]: mediaMessage } });
       const ext = mediaExtForMime(mediaMessage?.mimetype, fallbackExt);
       const writer = writeMediaFile || defaultWriteMediaFile;
       const saved = await writer({ buffer: buf, dir, prefix, ext, fileName: name });
@@ -463,8 +490,9 @@ export async function extractBridgeEvent({
     nativeType = 'imageMessage';
     mime = item.mimetype || 'image/jpeg';
     await saveMedia({ mediaMessage: item, dir: cacheDirs.image, prefix: 'img', fallbackExt: '.jpg', type: 'image' });
-  } else if (messageContent.videoMessage) {
-    const item = messageContent.videoMessage;
+  } else if (messageContent.videoMessage || messageContent.ptvMessage) {
+    // ptvMessage: a round video note, the same VideoMessage under another key.
+    const item = messageContent.videoMessage || messageContent.ptvMessage;
     body = item.caption || '';
     hasMedia = true;
     mediaType = item.gifPlayback ? 'gif' : 'video';
@@ -534,10 +562,10 @@ export async function extractBridgeEvent({
       remoteJid: normalizeWhatsAppId(messageContent.reactionMessage.key?.remoteJid || ''),
       participant: normalizeWhatsAppId(messageContent.reactionMessage.key?.participant || ''),
     };
-  } else if (messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3) {
-    const item = messageContent.pollCreationMessage || messageContent.pollCreationMessageV2 || messageContent.pollCreationMessageV3;
+  } else if (pollKey) {
+    const item = messageContent[pollKey];
     mediaType = 'poll';
-    nativeType = messageContent.pollCreationMessage ? 'pollCreationMessage' : messageContent.pollCreationMessageV2 ? 'pollCreationMessageV2' : 'pollCreationMessageV3';
+    nativeType = pollKey;
     body = formatPollText(item);
     nativeMetadata.poll = {
       question: item.name || item.title || '',

@@ -11,7 +11,7 @@ pytest.importorskip("mcp")
 # ``level=info ...`` with no newline, then the JSON-RPC reply on the same line. It also logs every
 # request it receives, the way a debug build does: that echo must never be read as a server request.
 _SERVER = textwrap.dedent(r'''
-    import json, sys
+    import json, sys, time
     unexpected = 0
     for line in sys.stdin:
         msg = json.loads(line)
@@ -31,8 +31,10 @@ _SERVER = textwrap.dedent(r'''
             result = {"content": [{"type": "text", "text": f"unexpected={unexpected}"}]}
             copy = {"content": [{"type": "text", "text": "[REDACTED]"}]}  # logged before the real reply
             print("DEBUG send " + json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": copy}), flush=True)
-        if method != "tools/call" or msg["params"]["name"] == "glued":
+        if method == "initialize" or msg.get("params", {}).get("name") == "glued":
             sys.stdout.write('level=info msg=mem.init cfg={"budget_mb": 1} ')
+        elif method == "tools/call":
+            time.sleep(0.6)  # the real reply comes well after its logged copy
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
 ''')
 
@@ -49,11 +51,11 @@ def test_reply_printed_after_log_text_on_the_same_line_is_read(tmp_path):
         try:
             await asyncio.wait_for(server.start(config), timeout=30)
             texts = []
-            for name in ("clean", "glued"):
+            for name in ("clean", "clean", "glued"):
                 result = await asyncio.wait_for(server.session.call_tool(name, {}), timeout=20)
                 texts.append(result.content[0].text)
             return texts
         finally:
             await server.shutdown()
 
-    assert asyncio.run(drive()) == ["unexpected=0", "unexpected=0"]
+    assert asyncio.run(drive()) == ["unexpected=0"] * 3

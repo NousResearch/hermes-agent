@@ -1248,6 +1248,7 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
         return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
     from hermes_cli.plugins_admission import AdmissionRefused
 
+    toolset_key = None if enabled else _saved_list_toolset_key(key)
     try:
         changed = _activate_key(key, enable=enabled, force=force)
     except (AdmissionRefused, PluginOperationError) as exc:
@@ -1258,18 +1259,24 @@ def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool, force: bool 
             "unchanged": True,
             "restart_required": False,
         }
-    if changed and enabled:
-        # Load it now, here and in the running gateway; ``activation`` tells the UI what is live vs
-        # deferred, and ``restart_required`` only survives when no gateway answered (#87770).
+    if changed:
+        # Both directions go live through upstream's activation seam (#87770): activate_plugin_now
+        # force-resweeps THIS process — the unload disposes the changed plugin's registrations, so
+        # an enable re-registers and a disable UN-WIRES (the primitive upstream's comment claims is
+        # missing; discover_and_load(force=True) is it) — then nudges the running gateway's control
+        # socket to resweep too, so hooks fire from the fresh registry in both processes. For a
+        # disable the activation summary is None (the plugin did not load); ``restart_required``
+        # survives when no gateway answered or the local resweep itself failed. The hook dispatcher (plugins_dispatch) never
+        # re-reads plugins.enabled/disabled, so this resweep is the only thing that makes a toggle
+        # reach per-turn hooks without a restart.
         from hermes_cli.plugins_activation import activate_plugin_now
         result = {"ok": True, "name": key, "unchanged": False, **activate_plugin_now(key)}
-        # Only now is the plugin loaded here, so its toolset key resolves: a backend that scanned
-        # while the plugin was off held a placeholder and the toolset was never re-added.
-        _toggle_plugin_toolset(key, enable=True)
+        # Only now is the plugin loaded here (enable), so its toolset key resolves: a backend that
+        # scanned while the plugin was off held a placeholder and the toolset was never re-added.
+        # A disable passes *toolset_key*, saved before the plugin went away.
+        _toggle_plugin_toolset(key, enable=enabled, toolset_key=toolset_key)
         return result
-    # Disable is config-only: there is no un-wire primitive, so a running gateway keeps the plugin's
-    # handlers until restart and every UI says so — #71595/#54941.
-    return {"ok": True, "name": key, "unchanged": not changed, "restart_required": changed}
+    return {"ok": True, "name": key, "unchanged": True, "restart_required": False}
 
 
 def _user_installed_plugin_dir(name: str) -> Optional[Path]:

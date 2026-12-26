@@ -153,16 +153,20 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
     whose updated API did not load (the previous version keeps serving).
     ``activation.live_now`` lists what is usable in open chats now; ``activation.deferred`` what waits
     for the next session. ``restart_required`` is True when no gateway answered (old gateway, not
-    running), or when this process or the gateway cannot import the plugin's Python dependencies
+    running), when this process's reload failed, or when this process or the gateway cannot import the plugin's Python dependencies
     (``activation.missing_dependencies``; ``activation.missing_in`` names which: ``gateway`` and/or
     ``backend``, the Desktop / dashboard process): a running process never switches to the dependency
     generation an enable just installed, so only restarting that process loads them. ``backend_error``,
     when present, reports a separate dashboard / Desktop activation failure even if the gateway
     reloaded successfully."""
     from hermes_constants import get_hermes_home
-    activation: Optional[dict[str, Any]] = load_and_go_live(name) if in_process else None
     backend = None
-    if not in_process:
+    local_failed = False
+    if in_process:
+        # Keep the failure flag: ``load_and_go_live`` drops it, so a discovery error in this
+        # process would be indistinguishable from a clean disable and report live success.
+        activation, local_failed = go_live_outcome(name)
+    else:
         backend = notify_serve_backend(name, Path(get_hermes_home()))
         activation = (backend or {}).get("activation")
     answer = reload_running_gateway()
@@ -181,7 +185,7 @@ def activate_plugin_now(name: str, *, in_process: bool = True) -> dict[str, Any]
         now = {k: v for k, v in ((activation or {}).get("activated_now") or {}).items() if k != "provider"}
         activation = {**(activation or gateway_activation), "activated_now": now, "load_error": gateway_error}
     result = {"gateway_reloaded": reloaded, "activation": activation,
-              "restart_required": not reloaded or bool(missing)}
+              "restart_required": not reloaded or bool(missing) or local_failed}
     if reloaded and (answer or {}).get("platforms_restarted"):
         # The gateway rebuilt these adapters from the plugin's new code: no restart is owed for them.
         result["platforms_restarted"] = list((answer or {})["platforms_restarted"])

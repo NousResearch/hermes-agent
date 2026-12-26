@@ -182,21 +182,58 @@ describe('deletes that must not happen', () => {
 })
 
 describe('plugin-local state is cleaned up behind the delete', () => {
-  it('commits the source-scoped bot-meta-v2 snapshot atomically', async () => {
+  it('commits the source-scoped bot-meta-v2 snapshot atomically, stripping confirmed avatars only on proven single-machine installs', async () => {
     overrides.deleteProfile = vi.fn()
 
     const { data, ops, profileOps } = await loadModules()
 
     data.$botMeta.set({
-      'source-a::worker': { title: 'Worker' },
-      'source-a::writer': { title: 'Writer' }
+      'local::worker': { image: 'data:image/png;base64,WORKER', title: 'Worker' },
+      'local::writer': { image: 'data:image/png;base64,WRITER', title: 'Writer' }
+    })
+    data.observeAgentTopology({
+      agents: [
+        { connectionId: 'local', connectionKind: 'local', profile: 'worker' },
+        { connectionId: 'local', connectionKind: 'local', profile: 'writer' }
+      ],
+      sources: [{ connectionId: 'local', kind: 'local' }]
+    })
+    data.noteServerAvatarConfirmed('local::writer', 'data:image/png;base64,WRITER')
+
+    await profileOps.deleteBot({
+      name: 'worker',
+      route: { connectionId: 'local', mode: 'local', profile: 'worker', targetProfile: 'worker' },
+      sourceScoped: true
+    } as RosterRow)
+
+    expect(ops.slice(-3)).toEqual([
+      { key: 'bot-meta-v2-migrated', op: 'remove' },
+      { key: 'bot-meta-v2', op: 'set', value: { 'local::writer': { title: 'Writer' } } },
+      { key: 'bot-meta-v2-migrated', op: 'set', value: true }
+    ])
+    // In-memory surviving avatar stays intact.
+    expect(data.$botMeta.get()['local::writer']?.image).toBe('data:image/png;base64,WRITER')
+  })
+
+  it('commits the remote bot-meta-v2 snapshot atomically without dropping surviving remote photos', async () => {
+    overrides.deleteProfile = vi.fn()
+
+    const { data, ops, profileOps } = await loadModules()
+
+    data.$botMeta.set({
+      'source-a::worker': { image: 'data:image/png;base64,WORKER', title: 'Worker' },
+      'source-a::writer': { image: 'data:image/png;base64,WRITER', title: 'Writer' }
     })
 
     await profileOps.deleteBot({ name: 'worker', route: remoteRoute, sourceScoped: true } as RosterRow)
 
     expect(ops.slice(-3)).toEqual([
       { key: 'bot-meta-v2-migrated', op: 'remove' },
-      { key: 'bot-meta-v2', op: 'set', value: { 'source-a::writer': { title: 'Writer' } } },
+      {
+        key: 'bot-meta-v2',
+        op: 'set',
+        value: { 'source-a::writer': { image: 'data:image/png;base64,WRITER', title: 'Writer' } }
+      },
       { key: 'bot-meta-v2-migrated', op: 'set', value: true }
     ])
   })

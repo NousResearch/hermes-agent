@@ -131,7 +131,8 @@ import {
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
 import { useArchiveActions } from './archive-actions'
-import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
+import { noBranchText } from './branch-boundary'
+import { hydrateBranchAuthoritativeMessages, isMissingBranchTarget, patchForkTileIfSeeded, resolveBranchCount, resolveBranchMessages, resolveDirectCanonicalBranch, resolveForkSeed, resolveThroughRowId } from './branch-canonical'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
@@ -2399,7 +2400,8 @@ export function useSessionActions({
       profile?: null | string,
       branchCount?: number,
       ownerRoute?: SessionOwnerRoute,
-      idempotencyKey?: string
+      idempotencyKey?: string,
+      throughMessageId?: number
     ): Promise<boolean> => {
       creatingSessionRef.current = true
 
@@ -2441,6 +2443,7 @@ export function useSessionActions({
         // The owner is part of the identity: the same parent id on two
         // connections is two different sessions, so a route-blind key would
         // coalesce them onto one create.
+        const resolvedThroughRowId = resolveThroughRowId(throughMessageId, branchMessages)
         const createKey = branchCreateKey({
           branchCount,
           branchMessages,
@@ -2448,7 +2451,8 @@ export function useSessionActions({
           ownerRoute,
           parentStoredId,
           profile,
-          sourceSessionId
+          sourceSessionId,
+          throughMessageId: resolvedThroughRowId
         })
 
         let createFlight = branchCreateFlightsRef.current.get(createKey)
@@ -2461,7 +2465,7 @@ export function useSessionActions({
             // session.branch_whole returns the SAME child (#65410).
             idempotency_key: key,
             ...(branchCount !== undefined
-              ? { count: branchCount, through_message_id: branchThroughRowId(branchMessages) }
+              ? { count: branchCount, through_message_id: resolvedThroughRowId }
               : {})
           }
 
@@ -2561,6 +2565,8 @@ export function useSessionActions({
         // wrong machine and the chat pane spins on a session that backend never
         // had — the create is right, the row is a lie. Mirrors the routed
         // creates at the top of this file, which already pass their route here.
+        const forkSeed = resolveForkSeed({ branchedMessageCount: branched.message_count, effectiveBranchMessages, responseBranchMessagesLength: responseBranchMessages.length, throughMessageId })
+
         upsertOptimisticSession(
           branched,
           routedSessionId,
@@ -2568,7 +2574,7 @@ export function useSessionActions({
           preview,
           parentStoredId,
           parent ? parent.last_active || parent.started_at : undefined,
-          ownerRoute ?? null, effectiveBranchMessages.filter(({ source }) => !source.hidden).length
+          ownerRoute ?? null, forkSeed.forkMessageCount
         )
         ensureSessionState(branched.session_id, routedSessionId)
         const branchOwner = runtimeOwner(ownerRoute, profile)
@@ -2578,7 +2584,7 @@ export function useSessionActions({
             ...state,
             owner: branchOwner ?? state.owner,
             runtimeStartedAt,
-            messages: effectiveBranchMessages.map(({ source }) => source),
+            messages: forkSeed.messages,
             busy: false,
             awaitingResponse: false
           }),
@@ -2613,7 +2619,7 @@ export function useSessionActions({
             ownerRoute,
             workspaceMode: 'sessions'
           })
-          patchSessionTile(routedSessionId, { runtimeId: branched.session_id })
+          patchForkTileIfSeeded(patchSessionTile, routedSessionId, branched.session_id, throughMessageId, forkSeed)
           revealTreePane(`session-tile:${routedSessionId}`)
         }
 
@@ -2642,7 +2648,8 @@ export function useSessionActions({
                 profile,
                 branchCount,
                 ownerRoute,
-                key
+                key,
+                throughMessageId
               )
             }
           }
@@ -2714,33 +2721,22 @@ export function useSessionActions({
           ? owner
           : await resolveSessionProfile(storedSessionId)
 
-      if (messageId && storedSessionId) {
-        try {
-          const persisted = await getAllSessionMessages(storedSessionId, ownerRoute ?? profile)
-          const hydrated = toChatMessages(persisted.messages)
-
-          if (hydrated.length) {
-            authoritativeMessages = hydrated
-          }
-        } catch (error) {
-          // The branch RPC has a backend-side display projection fallback; a history page has none.
-          readError = error
-        }
-      }
+      const parentState = sessionStateByRuntimeIdRef.current.get(runtimeId)
+      const { directThroughRowId, localBranch } = resolveDirectCanonicalBranch(ownerRoute, messages, messageId, historyRowId, storedSessionId !== null && selectedStoredSessionIdRef.current === storedSessionId, Boolean(parentState?.busy || parentState?.awaitingResponse))
+      const hydratedBranch = await hydrateBranchAuthoritativeMessages(messageId, storedSessionId, directThroughRowId, ownerRoute ?? profile)
+      authoritativeMessages = hydratedBranch.authoritativeMessages
+      readError = hydratedBranch.readError
 
       const drift = contextDrift?.()
 
       if (drift) {
-        console.warn('[branch-drift-abort]', drift, {
-          phase: 'transcript-hydration'
-        })
-
+        console.warn('[branch-drift-abort]', drift, { phase: 'transcript-hydration' })
         return false
       }
 
-      const branchMessages = selectMessageBranch(messages, authoritativeMessages, messageId, historyRowId)
+      const branchMessages = resolveBranchMessages(directThroughRowId, localBranch, messages, authoritativeMessages, messageId, historyRowId)
 
-      if (messageId && !branchMessages.length) {
+      if (isMissingBranchTarget(messageId, directThroughRowId, branchMessages)) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: noBranchText(copy, historyRowId, readError) })
 
         return false
@@ -2754,11 +2750,13 @@ export function useSessionActions({
         storedSessionId,
         cwd?.trim(),
         profile,
-        messageId ? branchMessages.length : undefined,
-        ownerRoute
+        resolveBranchCount(messageId, directThroughRowId, branchMessages),
+        ownerRoute,
+        undefined,
+        directThroughRowId
       )
     },
-    [copy, forkBranch]
+    [copy, forkBranch, selectedStoredSessionIdRef, sessionStateByRuntimeIdRef]
   )
 
   // Branch the open chat — optionally from a specific message — off its live transcript.
